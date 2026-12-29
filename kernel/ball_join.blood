@@ -1,0 +1,121 @@
+namespace bloodform
+
+// The axis joining the centers turns the two-sphere problem into a
+// meridian in (axial distance, radius). Revolve only its positive half.
+// A cut traverses the tool's spherical cap inward, back toward its pole.
+priv fn ball_sections(p:RoundPair,finish:SeamFinish,mut j:Junction,mut edges:Vec<PrismEdge>) -> bool {
+    if !p.spherical || p.d<=TOL || finish.distance<=0.0 ||
+        (finish.kind!="fillet" && finish.kind!="chamfer") { return false }
+    if finish.opposite is .Some(_) { return false }
+    if !seam_corner(p,1.0,finish.distance,finish.kind=="fillet",mut j) { return false }
+    if j.radius>0.0 && j.center.y<=j.radius+TOL { return false }
+    let zero=vec(0.0,0.0,0.0)
+    let center=vec(p.d,0.0,0.0)
+    let left=vec(-p.a,0.0,0.0)
+    let right=vec(p.a,0.0,0.0)
+    let near=vec(p.d-p.b,0.0,0.0)
+    let far=vec(p.d+p.b,0.0,0.0)
+    if p.op==2 {
+        edges.push(seam_arc(near,j.b,center,p.b,true))
+        if !seam_bridge(j,false,true,mut edges) { return false }
+        edges.push(seam_arc(j.a,right,zero,p.a,true))
+    } else {
+        edges.push(seam_arc(left,j.a,zero,p.a,true))
+        if !seam_bridge(j,true,p.op==1,mut edges) { return false }
+        edges.push(seam_arc(j.b,if p.op==1 { near } else { far },center,p.b,p.op!=1))
+    }
+    if edges.len()!=3 { return false }
+    for edge in edges {
+        if norm(sub(edge.a,edge.b))<=1e-7 || edge.angle.abs()>=PI { return false }
+    }
+    true
+}
+
+@derive(Copy)
+priv struct AxialMeasures { volume:f64=0.0,area:f64=0.0,moment:f64=0.0 }
+
+// For a revolved profile integrate pi*r²*dz, pi*z*r²*dz and 2*pi*r*ds.
+// Signed dz automatically subtracts the inward wall of a spherical cut.
+priv fn ball_arc_measure(e:PrismEdge,mut sum:AxialMeasures) {
+    let a=e.a.y
+    let b=e.b.y
+    let dz=e.b.x-e.a.x
+    if e.radius==0.0 {
+        let v=PI*dz*(a*a+a*b+b*b)/3.0
+        sum.volume+=v
+        sum.moment+=v*e.a.x+PI*dz*dz*(a*a+2.0*a*b+3.0*b*b)/12.0
+        sum.area+=PI*(a+b)*norm(sub(e.a,e.b))
+        return
+    }
+    let r=e.radius
+    let c=e.center.y
+    let start=times(sub(e.a,e.center),1.0/r)
+    let end=times(sub(e.b,e.center),1.0/r)
+    // Definite integrals of sin(t), sin²(t) and sin³(t) over the arc.
+    let i1=start.x-end.x
+    let i2=0.5*(e.angle+start.x*start.y-end.x*end.y)
+    let i3=i1*(1.0-(start.x*start.x+start.x*end.x+end.x*end.x)/3.0)
+    let v= -PI*r*(c*c*i1+2.0*c*r*i2+r*r*i3)
+    sum.volume+=v
+    // (z-zc) dz = -(r-rc) dr for a circle.
+    let cubic=(b-a)*(a*a+a*b+b*b)
+    let quartic=(b-a)*(a+b)*(a*a+b*b)
+    sum.moment+=e.center.x*v+PI*(c*cubic/3.0-quartic*0.25)
+    sum.area+=2.0*PI*r*(c*e.angle+r*i1).abs()
+}
+
+priv fn ball_join_mesh(edges:[PrismEdge],frame:Frame,mut out:Output) -> bool {
+    let rings:Vec<Point>=[]
+    for i in 0..edges.len() {
+        let e:view PrismEdge=edges[i]
+        let steps=if e.radius==0.0 { 1u64 } else { prism_sample_count(edges,i) }
+        for k in 0..steps {
+            if i==0 && k==0 { continue }
+            let point=if k==0 { e.a } else { add(e.center,prism_radial(e,k.to_f64()/steps.to_f64())) }
+            if point.y<=TOL { return false }
+            rings.push(point)
+        }
+    }
+    let n=128u32
+    for q in rings {
+        for k in 0..n {
+            let (s,c)=(2.0*PI*k.to_f64()/n.to_f64()).sin_cos()
+            append_vertex(mut out,world(frame,vec(q.y*c,q.y*s,q.x)))
+        }
+    }
+    let pole=rings.len().to_u32()*n
+    let last=pole-n
+    stitch(mut out.mesh,n,last)
+    append_vertex(mut out,shifted(frame,edges[0].a.x).origin)
+    append_vertex(mut out,shifted(frame,edges[2].b.x).origin)
+    for i in 0..n {
+        let j=(i+1)%n
+        triangle(mut out.mesh,pole,j,i)
+        triangle(mut out.mesh,pole+1,last+i,last+j)
+    }
+    finish_wire_mesh(mut out)
+}
+
+priv fn blank_junction() -> Junction {
+    let zero=vec(0.0,0.0,0.0)
+    Junction {a:zero,b:zero}
+}
+
+priv fn ball_join_body(p:RoundPair,finish:SeamFinish,mut part:EvaluatedPart) -> u32 {
+    let edges:Vec<PrismEdge>=[]
+    let j=blank_junction()
+    if !ball_sections(p,finish,mut j,mut edges) { return 66 }
+    let out=Output {box:empty_box()}
+    if !ball_join_mesh(edges,p.frame,mut out) { return 66 }
+    let stats=properties(out,false)
+    if stats.is_empty() || stats[17]!=1.0 || stats[19]!=2.0 { return 66 }
+    let measure=AxialMeasures {}
+    for e in edges { ball_arc_measure(e,mut measure) }
+    if !measure.volume.is_finite() || measure.volume<=0.0 ||
+        !measure.area.is_finite() || measure.area<=0.0 { return 66 }
+    let center=shifted(p.frame,measure.moment/measure.volume).origin
+    if !query_point(center) { return 66 }
+    placed_measures(measure.volume,measure.area,center,[],false,mut stats)
+    part=standalone_part(move out,move stats)
+    0
+}

@@ -1,0 +1,97 @@
+namespace bloodform
+
+@derive(Copy, std.Json)
+priv struct PatchSeed { t:f64,u:f64,v:f64 }
+
+@derive(std.Json)
+priv struct PatchRequest {
+    surface:Spline
+    seed:PatchSeed
+    curve:Option<Spline> = .None
+    line:Option<QueryLine> = .None
+}
+
+priv fn seed_valid(q:PatchRequest) -> bool {
+    if q.line.is_some()==q.curve.is_some() || !spline_valid(q.surface,true) { return false }
+    if !q.seed.t.is_finite() || !in_domain(q.surface.u,q.seed.u) ||
+        !in_domain(q.surface.v,q.seed.v) { return false }
+    if q.curve is .Some(s) { return spline_valid(s,false) && in_domain(s.u,q.seed.t) }
+    if q.line is .Some(l) {
+        return query_point(l.origin) && query_point(l.direction) && norm(l.direction)>=1e-12
+    }
+    false
+}
+
+priv fn patch_path(q:PatchRequest,t:f64) -> (Point,Point) {
+    if q.curve is .Some(s) {
+        let sample=curve_sample(s,t)
+        return (sample.point,sample.du)
+    }
+    let .Some(line)=q.line else { return (vec(0.0,0.0,0.0),vec(0.0,0.0,0.0)) }
+    (add(line.origin,times(line.direction,t)),line.direction)
+}
+
+priv fn clamp_to_axis(k:KnotAxis,t:f64) -> f64 {
+    std.num.clamp(t,k.knots[k.degree],k.knots[k.knots.len()-k.degree-1])
+}
+
+priv fn patch_sample(s:Spline,p:PatchSeed) -> SplineSample {
+    spline_sample(s,spline_basis(s.u,p.u),spline_basis(s.v,p.v))
+}
+
+// Seek one transverse intersection near the supplied seed. Solve
+// C'(t) dt - Su du - Sv dv = S(u,v) - C(t) by triple products.
+// Backtracking must decrease the actual Euclidean residual. Neither a
+// singular Jacobian nor a step pinned at a domain edge proves a hit.
+priv fn refine_patch(q:PatchRequest,mut out:[f64]) -> u32 {
+    let at=q.seed
+    for _ in 0..40u64 {
+        let (p,d)=patch_path(q,at.t)
+        let s=patch_sample(q.surface,at)
+        if !regular_normal(s) || norm(d)<1e-16 { return 0 }
+        let n=cross(s.du,s.dv)
+        let det=dot(n,d)
+        if det.abs()<1e-7*norm(n)*norm(d) { return 0 }
+        let gap=sub(s.point,p)
+        let distance=norm(gap)
+        if !distance.is_finite() { return 0 }
+        let dt=dot(gap,n)/det
+        let du=dot(gap,cross(d,s.dv))/det
+        let dv=dot(gap,cross(s.du,d))/det
+        if distance<=1e-10 && dt.abs()*norm(d)<=1e-9 &&
+            du.abs()*norm(s.du)<=1e-9 && dv.abs()*norm(s.dv)<=1e-9 {
+            out[0]=at.t
+            out[1]=at.u
+            out[2]=at.v
+            write_xyz(mut out,3,p)
+            return 6
+        }
+        let step=1.0f64
+        let advanced=for _ in 0..16u64 {
+            let t=at.t+dt*step
+            if q.curve is .Some(c) { t=clamp_to_axis(c.u,t) }
+            let trial=PatchSeed {
+                t,
+                u:clamp_to_axis(q.surface.u,at.u+du*step)
+                v:clamp_to_axis(q.surface.v,at.v+dv*step)
+            }
+            let (point,_)=patch_path(q,t)
+            if norm(sub(point,patch_sample(q.surface,trial).point))<distance {
+                at=trial
+                break true
+            }
+            step*=0.5
+        } else { false }
+        if !advanced { return 0 }
+    }
+    0
+}
+
+@export("cad_patch_hit")
+pub fn patch_hit(data:[u8],mut out:[f64]) -> u32 {
+    if data.len()>1048576 || out.len()<6 { return 0 }
+    let raw=data.to_str() ?? { return 0 }
+    let q=std.json.decode<PatchRequest>(raw) ?? { return 0 }
+    if !seed_valid(q) { return 0 }
+    refine_patch(q,mut out)
+}

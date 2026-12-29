@@ -3,7 +3,7 @@ import type { Part } from './engine.ts'
 
 // Split normals on machined edges while keeping each curved wall smooth.
 // Keep the original triangle order for picking and the untouched mesh for export.
-export function displayMesh(part: Part, hidden?: Set<number>) {
+export function displayMesh(part: Pick<Part, 'assembly' | 'mesh'>, hidden?: Set<number>) {
   const { mesh } = part
   // Hide triangles only in the display buffers. Preserve Blood's original
   // occurrence IDs for picking, and keep mass and export on the full mesh.
@@ -182,7 +182,7 @@ export function grid() {
   return new T.Mesh(new T.PlaneGeometry(1, 1), mat)
 }
 
-export function contact(part: Part, size: number) {
+export function contact(part: Pick<Part, 'box' | 'mesh'>, size: number) {
   const canvas = document.createElement('canvas')
   const n = (canvas.width = canvas.height = 512)
   const ctx = canvas.getContext('2d')!

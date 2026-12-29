@@ -1,0 +1,125 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct GalleryEdit { surface:Spline,axis:str,t:f64=0.0 }
+
+@derive(std.Json)
+priv struct GalleryCurvature { surface:Spline,u:f64,v:f64 }
+
+@derive(std.Json)
+priv struct GalleryArch { surface:Spline,v:f64,point:Point }
+
+// Use the kernel's row operations in the requested direction. Iso curves
+// already have the surviving axis in U and need no transposition back.
+priv fn shape_edits(s:Spline,axis:str,op:str,t:f64) -> Vec<Spline> {
+    if !spline_valid(s,true) || (axis!="u" && axis!="v") { return [] }
+    let rows=if axis=="u" { edit_rows(s,op,t) } else { edit_rows(transpose_net(s),op,t) }
+    for item in mut rows {
+        if !spline_valid(item,op!="iso") { return [] }
+        if axis=="v" && op!="iso" {
+            let transposed=transpose_net(item)
+            item=move transposed
+        }
+    }
+    rows
+}
+
+priv fn gallery_edit_patch(recipe:str,op:str,mut result:GallerySurface) -> bool {
+    let q=std.json.decode<GalleryEdit>(recipe) ?? { return false }
+    let refined=op=="insert" || op=="remove"
+    let rows=shape_edits(q.surface,q.axis,if refined { "insert" } else { op },q.t)
+    let s=rows.pop() ?? { return false }
+    if op=="insert" {
+        let weight=(1.0+0.5f64.sqrt())/2.0
+        if s.points.len()!=12 || s.weights.len()!=12 || !shape_close(s.weights[1],weight) { return false }
+        for t in [0.1f64,0.5,0.9] {
+            let a=shape_at(s,t,0.25) ?? { return false }
+            let b=shape_at(q.surface,t,0.25) ?? { return false }
+            if !shape_same(a.point,b.point) || !shape_same(a.du,b.du) { return false }
+        }
+        result.note="Nine controls became twelve. Positions and tangents agree."
+    } else if op=="remove" {
+        if s.points.len()!=16 || q.surface.points.len()!=12 { return false }
+        let recovered=shape_edits(s,q.axis,"remove",q.t)
+        s=recovered.pop() ?? { return false }
+        if s.points.len()!=12 { return false }
+        for i in 0..s.points.len() {
+            if !shape_same(s.points[i],q.surface.points[i]) { return false }
+        }
+        result.note="All twelve poles recovered within 10⁻⁹ mm."
+    } else if op=="elevate" {
+        if s.u.degree!=3 || knot_count(s.u,0.5)!=2 { return false }
+        let a=shape_at(s,0.5,0.5) ?? { return false }
+        let b=shape_at(q.surface,0.5,0.5) ?? { return false }
+        if !shape_same(a.point,vec(0.0,0.0,15.0)) || !shape_same(a.du,b.du) { return false }
+        result.note="Cubic spans meet at a double knot with a shared tangent."
+    } else if op=="split" {
+        let left=rows.pop() ?? { return false }
+        for v in [0.0f64,0.25,0.5,0.75,1.0] {
+            let a=shape_at(left,q.t,v) ?? { return false }
+            let b=shape_at(s,q.t,v) ?? { return false }
+            if !shape_same(a.point,b.point) ||
+                !shape_same(unit(cross(a.du,a.dv)),unit(cross(b.du,b.dv))) { return false }
+        }
+        result.note="Five seam positions and normals agree."
+    } else if op=="reverse" {
+        if !shape_point(s,0.0,0.0,vec(-20.0,0.0,0.0)) { return false }
+        let a=shape_at(q.surface,0.5,0.5) ?? { return false }
+        let b=shape_at(s,0.5,0.5) ?? { return false }
+        if !shape_same(unit(cross(a.du,a.dv)),vec(0.0,0.0,-1.0)) ||
+            !shape_same(unit(cross(b.du,b.dv)),vec(0.0,0.0,1.0)) { return false }
+        result.note="The arch remains 20 mm high with reversed orientation."
+    } else if op=="iso" {
+        if !in_domain(s.u,0.5) { return false }
+        let diagonal=16.0*0.5f64.sqrt()
+        if !shape_same(curve_sample(s,0.5).point,vec(diagonal,diagonal,15.0)) { return false }
+        let out=Vec.filled<f64>(4,0.0)
+        if curve_curvature_at(s,0.35,mut out)!=4 ||
+            !shape_close(out[3],1.0/16.0) { return false }
+        result.note="Section radius 16 mm at a height of 15 mm."
+        s=move q.surface
+    } else { return false }
+    result.surface=move s
+    true
+}
+
+priv fn gallery_curvature(recipe:str,saddle:bool,mut result:GallerySurface) -> bool {
+    let q=std.json.decode<GalleryCurvature>(recipe) ?? { return false }
+    let out=Vec.filled<f64>(11,0.0)
+    if surface_curvature_at(q.surface,q.u,q.v,mut out)!=11 { return false }
+    if saddle {
+        if !shape_same(at3(out,1),vec(0.0,0.0,80.0)) || !shape_close(out[10],0.0) ||
+            !shape_close(out[9],-1.0/400.0) { return false }
+        result.note="The center has Gaussian curvature −0.0025 mm⁻²."
+    } else {
+        if !shape_close(out[9],0.0) || !shape_close(out[10],-0.025) { return false }
+        result.note="Zero Gaussian curvature and mean curvature −0.025 mm⁻¹."
+    }
+    result.surface=move q.surface
+    true
+}
+
+priv fn gallery_arch(recipe:str,mut result:GallerySurface) -> bool {
+    let q=std.json.decode<GalleryArch>(recipe) ?? { return false }
+    let rows=shape_edits(q.surface,"v","iso",q.v)
+    let curve=rows.pop() ?? { return false }
+    let request=ProjectCurve {curve:move curve,point:q.point}
+    let hit=Vec.filled<f64>(5,0.0)
+    if project_curve_data(request,mut hit)!=5 ||
+        !shape_same(vec(hit[1],hit[2],hit[3]),vec(-12.0,12.5,16.0)) ||
+        !shape_close(hit[4],5.0) { return false }
+    result.surface=move q.surface
+    result.note="Closest point (−12, 12.5, 16) lies 5 mm from the probe."
+    true
+}
+
+priv fn gallery_projection(recipe:str,mut result:GallerySurface) -> bool {
+    let q=std.json.decode<ProjectSurface>(recipe) ?? { return false }
+    let hit=Vec.filled<f64>(6,0.0)
+    if project_surface_data(q,mut hit)!=6 || !shape_close(hit[0],0.5) ||
+        !(hit[1]>0.0 && hit[1]<1.0 && hit[5]>0.0) ||
+        !shape_point(q.surface,hit[0],hit[1],vec(hit[2],hit[3],hit[4])) { return false }
+    result.surface=move q.surface
+    result.note="Interior normal projection at U = 0.5."
+    true
+}

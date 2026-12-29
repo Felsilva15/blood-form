@@ -1,0 +1,159 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct SheetSet { surfaces:Vec<Spline>,steps:u64=8 }
+priv struct SheetShell {
+    grid:Output=Output {box:empty_box()}
+    corners:Vec<u32>=[]
+    twins:Vec<u64>=[]
+    reversed:Vec<bool>=[]
+    stats:Vec<f64>=[]
+}
+
+// Return a boundary curve in the native increasing parameter direction.
+// Normalize the domain and a constant projective weight factor. Neither
+// change affects the geometry or the fractional position along a side.
+priv fn sheet_edge(s:Spline,side:u64) -> Spline {
+    let nx=axis_count(s.u)
+    let ny=axis_count(s.v)
+    let u=side%2==0
+    let start=if side==1 { nx-1 } else if side==2 { (ny-1)*nx } else { 0u64 }
+    let stride=if u { 1u64 } else { nx }
+    let axis=if u { s.u.clone() } else { s.v.clone() }
+    let extent=slice_extent(axis)
+    let low=axis.knots[0]
+    for x in mut axis.knots { x=(x-low)/extent }
+    let curve=Spline {u:move axis,points:[]}
+    let scale=spline_weight(s,start)
+    for i in 0..axis_count(curve.u) {
+        let h=pole_at(s,start+i*stride)
+        curve.points.push(h.p)
+        curve.weights.push(h.w/scale)
+    }
+    curve
+}
+
+// The same two corners alone are insufficient. Compare full splines in
+// a common degree and knot basis before welding a seam.
+priv fn matched_seam(a:Spline,b:Spline,opposite:bool) -> bool {
+    if !spline_valid(a,false) || !spline_valid(b,false) { return false }
+    let other=if opposite { reverse_rows(b) } else { b.clone() }
+    let rows=matching_sections(a,other)
+    // A decimal knot can change by one ulp under 1-(1-t). Try the
+    // other parameter direction before rejecting a near-zero span.
+    if opposite && rows.is_empty() { rows=matching_sections(reverse_rows(a),b) }
+    if rows.len()!=2 { return false }
+    let scale=spline_weight(rows[0],0)/spline_weight(rows[1],0)
+    for i in 0..rows[0].points.len() {
+        let x=pole_at(rows[0],i)
+        let y=pole_at(rows[1],i)
+        if norm(sub(x.p,y.p))>TOL || (x.w-scale*y.w).abs()>1e-11*x.w { return false }
+    }
+    true
+}
+
+priv fn sheet_next(i:u64) -> u64 { 4*(i/4)+(i+1)%4 }
+
+priv fn pair_patches(faces:[Spline],mut shell:SheetShell) -> bool {
+    let n=shell.corners.len()
+    let lookup:Map<u64,u64>=Map.new()
+    for i in 0..n {
+        let a=shell.corners[i]
+        let b=shell.corners[sheet_next(i)]
+        let key=if a<b { edge_id(a,b) } else { edge_id(b,a) }
+        if lookup.lookup(key) is .Some(j) {
+            if shell.twins[j]!=n || i/4==j/4 { return false }
+            let opposite=((i%4<2)!=(j%4<2))!=(a!=shell.corners[j])
+            let x=sheet_edge(faces[i/4],i%4)
+            let y=sheet_edge(faces[j/4],j%4)
+            if !matched_seam(x,y,opposite) { return false }
+            shell.twins[j]=i
+            shell.twins.push(j)
+        } else {
+            lookup.insert(key,i)
+            shell.twins.push(n)
+        }
+    }
+    lookup.len()*2==n
+}
+
+priv fn patch_grid(s:Spline,n:u64,id:u32,mut index:Indexed,mut shell:SheetShell) -> bool {
+    if !patch_exportable(s) { return false }
+    let ids:Vec<u32>=[]
+    let width=n+1
+    for j in 0..width {
+        let row=spline_basis(s.v,grid_parameter(s.v,j,n))
+        for i in 0..width {
+            let sample=spline_sample(s,spline_basis(s.u,grid_parameter(s.u,i,n)),row)
+            if !regular_normal(sample) { return false }
+            let key=vertex(mut index,sample.point)
+            if key.to_u64()==shell.grid.mesh.vertices.len()/3 { append_vertex(mut shell.grid,sample.point) }
+            ids.push(key)
+        }
+    }
+    for k in [0u64,n,n*width+n,n*width] { shell.corners.push(ids[k]) }
+    let prior=shell.grid.owners.len()
+    for j in 0..n {
+        for i in 0..n {
+            let a=j*width+i
+            let b=a+1
+            let c=b+width
+            let d=a+width
+            let center=trim_point(s,XY {x:(i.to_f64()+0.5)/n.to_f64(),y:(j.to_f64()+0.5)/n.to_f64()})
+            let normal=unit(cross(center.du,center.dv))
+            for tri in [[ids[a],ids[b],ids[c]],[ids[a],ids[c],ids[d]]] {
+                let p=index.points[tri[0]]
+                let x=sub(index.points[tri[1]],p)
+                let y=sub(index.points[tri[2]],p)
+                if dot(cross(x,y),normal)<=1e-14 { return false }
+                triangulate(mut shell.grid,tri,id,0)
+            }
+        }
+    }
+    shell.grid.owners.len()==prior+n*n*2
+}
+
+priv fn make_patch_shell(req:SheetSet,mut shell:SheetShell) -> u32 {
+    let n=req.steps
+    let count=req.surfaces.len()
+    if n<2 || n>32 || count<4 || count>64 || count*n*n>3072 { return 55 }
+    let index=Indexed {}
+    for i in 0..count {
+        if !patch_grid(req.surfaces[i],n,i.to_u32(),mut index,mut shell) { return 55 }
+    }
+    if !pair_patches(req.surfaces,mut shell) || !orient_seams(mut shell.grid.mesh) { return 56 }
+    for i in 0..count {
+        let flip=shell.grid.mesh.indices[i*n*n*6]!=shell.corners[i*4]
+        shell.reversed.push(flip)
+    }
+    for i in 0..shell.twins.len() {
+        let j=shell.twins[i]
+        let same=shell.corners[i]==shell.corners[j]
+        if same!=(shell.reversed[i/4]!=shell.reversed[j/4]) { return 56 }
+    }
+    if !sheets_clear(req.surfaces,shell) || !sewn_clear(shell.grid) { return 56 }
+    let stats=properties(shell.grid,false)
+    if stats.is_empty() || stats[17]!=1.0 { return 56 }
+    if !shell_integral(req.surfaces,shell.reversed,shell.grid.box,mut stats) { return 57 }
+    shell.stats=move stats
+    0
+}
+
+@export("cad_sew_surfaces")
+pub fn sew_surfaces(bytes:[u8]) -> u32 needs { Display } {
+    let part=EvaluatedPart {}
+    let status=evaluate_sew_surfaces(bytes,mut part)
+    if status==0 { display_part(part) }
+    status
+}
+
+priv fn evaluate_sew_surfaces(bytes:[u8],mut part:EvaluatedPart) -> u32 {
+    if bytes.len()>2097152 { return 55 }
+    let raw=bytes.to_str() ?? { return 55 }
+    let req=std.json.decode<SheetSet>(raw) ?? { return 55 }
+    let shell=SheetShell {}
+    let code=make_patch_shell(req,mut shell)
+    if code!=0 { return code }
+    part=standalone_part(move shell.grid,move shell.stats)
+    0
+}

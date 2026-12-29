@@ -1,0 +1,141 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct DiscoveryRequest { a:Spline,b:Spline,steps:u64 }
+
+priv struct DiscoverySearch {
+    domain:TraceRange
+    spacing:f64
+    paths:Vec<TracePath>=[]
+    visits:u64=0
+    solves:u64=0
+    samples:u64=0
+}
+
+// The correction is performed on the original splines. Do not let
+// convergence to a distant branch dispose of a local candidate pair.
+priv fn discovery_near(cell:TraceRange,p:TraceSeed) -> bool {
+    for i in 0..4u64 {
+        let x=trace_coord(p,i)
+        let pad=trace_width(cell,i)
+        if x<trace_coord(cell.low,i)-pad || x>trace_coord(cell.high,i)+pad { return false }
+    }
+    true
+}
+
+priv fn discovery_record(q:TraceRequest,mut search:DiscoverySearch,node:TraceNode) -> u32 {
+    if trace_known(q,search.domain,search.paths,node) { return 1 }
+    if search.paths.len()>=16 { return 3 }
+    let path=TracePath {vertices:[]}
+    let status=trace_branch(q,search.domain,node,mut path)
+    if status!=1 { return status }
+    let resolved=for point in path.vertices {
+        if norm(sub(point.p,path.vertices[0].p))>TOL { break true }
+    } else { false }
+    if !resolved { return 3 }
+    search.samples+=path.vertices.len()
+    if search.samples>8192 { return 3 }
+    search.paths.push(move path)
+    1
+}
+
+// Try a central transverse solve, then the sides of the candidate box.
+// The latter catches short components that enter and leave close to a
+// chart corner. A failed local solve requests subdivision, never a miss.
+priv fn discovery_probe(q:TraceRequest,mut search:DiscoverySearch,cell:TraceRange,center:TraceSeed) -> u32 {
+    let node=trace_guess(center)
+    search.solves+=1
+    if trace_seed(q,search.domain,mut node)==1 && discovery_near(cell,node.uv) {
+        return discovery_record(q,mut search,node)
+    }
+    let zero=vec(0.0,0.0,0.0)
+    for k in 0..4u64 {
+        for end in [cell.low,cell.high] {
+            let uv=center
+            trace_set(mut uv,k,trace_coord(end,k))
+            let trial=trace_guess(uv)
+            search.solves+=1
+            if trace_correct(q,search.domain,mut trial,zero,zero,k)==1 && discovery_near(cell,trial.uv) {
+                return discovery_record(q,mut search,trial)
+            }
+        }
+    }
+    0
+}
+
+priv fn discover_pair(q:TraceRequest,mut search:DiscoverySearch,a:DiscoveryTile,b:DiscoveryTile,depth:u64) -> u32 {
+    search.visits+=1
+    if search.visits>65536 || search.solves>16384 { return 3 }
+    if disjoint(a.hull,b.hull) { return 1 }
+    let center=TraceSeed {a:discovery_center(a),b:discovery_center(b)}
+    let x=trace_sample(q.a,center.a)
+    let y=trace_sample(q.b,center.b)
+    if !regular_normal(x) || !regular_normal(y) { return 4 }
+    let na=trace_normal(x)
+    let nb=trace_normal(y)
+    let gap=sub(x.point,y.point)
+    if norm(gap)<=1e-10 && norm(cross(na,nb))<1e-6 { return 2 }
+    for axis in [na,nb,add(na,nb),sub(na,nb),gap,cross(x.du,y.du),cross(x.du,y.dv),
+        cross(x.dv,y.du),cross(x.dv,y.dv)] {
+        if discovery_separated(a,b,axis) { return 1 }
+    }
+    let cell=TraceRange {low:TraceSeed {a:a.lo,b:b.lo},high:TraceSeed {a:a.hi,b:b.hi}}
+    let width=0.0f64
+    let split=0u64
+    for i in 0..4u64 {
+        let size=trace_width(cell,i)/trace_width(search.domain,i)
+        if size>width { width=size; split=i }
+    }
+    if width<=search.spacing && discovery_transverse(a,b) {
+        let status=discovery_probe(q,mut search,cell,center)
+        if status!=0 { return status }
+    }
+    if depth>=60 { return 3 }
+    let children=if split<2 { discovery_halves(a,split==0) } else { discovery_halves(b,split==2) }
+    if children.len()!=2 { return 3 }
+    for child in children {
+        let status=if split<2 { discover_pair(q,mut search,child,b,depth+1) }
+            else { discover_pair(q,mut search,a,child,depth+1) }
+        if status!=1 { return status }
+    }
+    1
+}
+
+@export("cad_discover_intersections")
+pub fn discover_intersections(data:[u8],mut out:[f64]) -> u32 {
+    if data.len()>1048576 || out.is_empty() { return 0 }
+    let raw=data.to_str() ?? { return 0 }
+    let req=std.json.decode<DiscoveryRequest>(raw) ?? { return 0 }
+    if req.steps<4 || req.steps>256 || !spline_valid(req.a,true) || !spline_valid(req.b,true) { return 0 }
+    // A coarse search must not use long continuation chords between
+    // nearby components. A transverse correction from the middle of such
+    // a chord can otherwise jump branches during closure or matching.
+    let density=std.num.max(req.steps,64u64)
+    let q=TraceRequest {a:move req.a,b:move req.b,seeds:[],steps:density}
+    if !regular_rectangles(q.a) || !regular_rectangles(q.b) { return trace_failure(mut out,4) }
+    let origin=q.a.points[0]
+    let first=discovery_cells(q.a,origin)
+    let second=discovery_cells(q.b,origin)
+    if first.is_empty() || second.is_empty() { return trace_failure(mut out,3) }
+    let domain=TraceRange {
+        low:TraceSeed {a:trace_low(q.a),b:trace_low(q.b)}
+        high:TraceSeed {a:trace_high(q.a),b:trace_high(q.b)}
+    }
+    let spacing=1.0/std.num.clamp(req.steps.to_f64()/4.0,8.0,32.0)
+    let search=DiscoverySearch {domain,spacing}
+    for a in first {
+        for b in second {
+            let status=discover_pair(q,mut search,a,b,0)
+            if status!=1 { return trace_failure(mut out,status) }
+        }
+    }
+    pack_traces(search.paths,mut out)
+}
+
+test "discover a transverse line between two rectangles without seeds" {
+    let raw=std.bytes.of_str(r#"{"a":{"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":-1,"y":-1,"z":0},{"x":1,"y":-1,"z":0},{"x":-1,"y":1,"z":0},{"x":1,"y":1,"z":0}]},"b":{"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":0,"y":-1,"z":-1},{"x":0,"y":1,"z":-1},{"x":0,"y":-1,"z":1},{"x":0,"y":1,"z":1}]},"steps":16}"#)
+    let out=Vec.filled<f64>(1024,0.0)
+    assert discover_intersections(raw,mut out)>0
+    assert out[0]==1.0 && out[1]==0.0 && out[2]>=16.0
+    assert out[7].abs()<1e-8 && out[9].abs()<1e-8
+}

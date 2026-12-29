@@ -1,0 +1,287 @@
+namespace bloodform
+
+// d²N[i,p] combines two first derivatives of degree p-1. Trimming the
+// outer two knots keeps the same domain and shifts the lower indices by one.
+priv fn basis_second(a:KnotAxis,t:f64,first:u64) -> Vec<f64> {
+    let p=a.degree
+    let values=Vec.filled<f64>(p+1,0.0)
+    if p<2 { return values }
+    let k:view Vec<f64>=a.knots
+    let lower=spline_basis(KnotAxis {degree:p-1,knots:k.slice(1,k.len()-1)},t)
+    for j in 0..p {
+        let i=first+j+1
+        let slope=p.to_f64()*lower.d[j]/(k[i+p]-k[i])
+        values[j]-=slope
+        values[j+1]+=slope
+    }
+    values
+}
+
+priv struct SecondPartials { uu:Point,uv:Point,vv:Point }
+
+// Differentiate A = W S twice and regroup around S. This avoids
+// subtracting large homogeneous positions after summation.
+priv fn partials(s:Spline,sample:SplineSample,u:BasisRow,v:BasisRow,uu:[f64],vv:[f64]) -> SecondPartials {
+    let stride=axis_count(s.u)
+    let w=0.0f64
+    let wu=0.0f64
+    let wv=0.0f64
+    let a=vec(0.0,0.0,0.0)
+    let b=a
+    let c=a
+    for j in 0..v.b.len() {
+        for i in 0..u.b.len() {
+            let id=(j+v.first)*stride+i+u.first
+            let h=spline_weight(s,id)
+            let delta=times(sub(s.points[id],sample.point),h)
+            w+=h*u.b[i]*v.b[j]
+            wu+=h*u.d[i]*v.b[j]
+            wv+=h*u.b[i]*v.d[j]
+            a=add(a,times(delta,uu[i]*v.b[j]))
+            b=add(b,times(delta,u.d[i]*v.d[j]))
+            c=add(c,times(delta,u.b[i]*vv[j]))
+        }
+    }
+    SecondPartials {
+        uu:times(sub(a,times(sample.du,2.0*wu)),1.0/w)
+        uv:times(sub(sub(b,times(sample.du,wv)),times(sample.dv,wu)),1.0/w)
+        vv:times(sub(c,times(sample.dv,2.0*wv)),1.0/w)
+    }
+}
+
+@export("cad_curve_curvature")
+pub fn curve_curvature(data:[u8],u:f64,mut out:[f64]) -> u32 {
+    if data.len()>1048576 || out.len()<4 { return 0 }
+    let raw=data.to_str() ?? { return 0 }
+    let s=std.json.decode<Spline>(raw) ?? { return 0 }
+    curve_curvature_at(s,u,mut out)
+}
+
+priv fn curve_curvature_at(s:Spline,u:f64,mut out:[f64]) -> u32 {
+    if out.len()<4 || !spline_valid(s,false) || !in_domain(s.u,u) { return 0 }
+    let basis=spline_basis(s.u,u)
+    let dummy=BasisRow { first:0,b:[1.0],d:[0.0] }
+    let sample=spline_sample(s,basis,dummy)
+    let speed=norm(sample.du)
+    if speed<1e-14 { return 0 }
+    let d=partials(s,sample,basis,dummy,basis_second(s.u,u,basis.first),[0.0])
+    write_xyz(mut out,0,d.uu)
+    out[3]=norm(cross(sample.du,d.uu))/(speed*speed*speed)
+    if !out[3].is_finite() { return 0 }
+    4
+}
+
+@export("cad_surface_curvature")
+pub fn surface_curvature(data:[u8],u:f64,v:f64,mut out:[f64]) -> u32 {
+    if data.len()>1048576 || out.len()<11 { return 0 }
+    let raw=data.to_str() ?? { return 0 }
+    let s=std.json.decode<Spline>(raw) ?? { return 0 }
+    surface_curvature_at(s,u,v,mut out)
+}
+
+priv fn surface_curvature_at(s:Spline,u:f64,v:f64,mut out:[f64]) -> u32 {
+    if out.len()<11 || !spline_valid(s,true) || !in_domain(s.u,u) || !in_domain(s.v,v) { return 0 }
+    let bu=spline_basis(s.u,u)
+    let bv=spline_basis(s.v,v)
+    let sample=spline_sample(s,bu,bv)
+    if !regular_normal(sample) { return 0 }
+    let d=partials(s,sample,bu,bv,basis_second(s.u,u,bu.first),basis_second(s.v,v,bv.first))
+    let normal=cross(sample.du,sample.dv)
+    let det=dot(normal,normal)
+    let axis=unit(normal)
+    let a=dot(sample.du,sample.du)
+    let b=dot(sample.du,sample.dv)
+    let c=dot(sample.dv,sample.dv)
+    let e=dot(axis,d.uu)
+    let f=dot(axis,d.uv)
+    let g=dot(axis,d.vv)
+    write_xyz(mut out,0,d.uu)
+    write_xyz(mut out,3,d.uv)
+    write_xyz(mut out,6,d.vv)
+    out[9]=(e*g-f*f)/det
+    out[10]=(a*g-2.0*b*f+c*e)/(2.0*det)
+    if !out[9].is_finite() || !out[10].is_finite() { return 0 }
+    11
+}
+
+@derive(std.Json)
+priv struct ProjectCurve { curve:Spline,point:Point }
+
+// Stationarity of squared distance D / W² requires D'W - 2DW' = 0.
+// Here D is the squared norm of the translated homogeneous numerator.
+// Build its coefficients directly in the span's Bernstein basis.
+priv fn stationary(s:Spline,span:u64,p:Point) -> Vec<f64> {
+    let degree=s.u.degree
+    let xyz:Vec<Vec<f64>>=[]
+    for axis in [vec(1.0,0.0,0.0),vec(0.0,1.0,0.0),vec(0.0,0.0,1.0)] {
+        xyz.push(cut_polynomial(s,span,p,axis))
+    }
+    let w=cut_polynomial(s,span,p,vec(0.0,0.0,0.0))
+    let bin=binomial_row(degree)
+    let square=binomial_row(2*degree)
+    let d=Vec.filled<f64>(2*degree+1,0.0)
+    for i in 0..(degree+1) {
+        for j in 0..(degree+1) {
+            let pair=0.0f64
+            for c in xyz { pair+=c[i]*c[j] }
+            d[i+j]+=pair*bin[i]*bin[j]/square[i+j]
+        }
+    }
+    let product=binomial_row(3*degree-1)
+    let diff=binomial_row(2*degree-1)
+    let lower=binomial_row(degree-1)
+    let f=Vec.filled<f64>(3*degree,0.0)
+    for i in 0..(2*degree+1) {
+        for j in 0..(degree+1) {
+            if i<2*degree { f[i+j]+=(d[i+1]-d[i])*w[j]*diff[i]*bin[j]/product[i+j] }
+            if j<degree { f[i+j]-=(w[j+1]-w[j])*d[i]*square[i]*lower[j]/product[i+j] }
+        }
+    }
+    f
+}
+
+@export("cad_project_curve")
+pub fn project_curve(data:[u8],mut out:[f64]) -> u32 {
+    if data.len()>1048576 || out.len()<5 { return 0 }
+    let raw=data.to_str() ?? { return 0 }
+    let q=std.json.decode<ProjectCurve>(raw) ?? { return 0 }
+    project_curve_data(q,mut out)
+}
+
+priv fn project_curve_data(q:ProjectCurve,mut out:[f64]) -> u32 {
+    let s:view Spline=q.curve
+    if out.len()<5 || !spline_valid(s,false) || !query_point(q.point) { return 0 }
+    let k:view Vec<f64>=s.u.knots
+    let best=k[s.u.degree]
+    let foot=curve_sample(s,best).point
+    let distance=norm(sub(foot,q.point))
+    for span in s.u.degree..s.points.len() {
+        let start=k[span]
+        let end=k[span+1]
+        if start==end { continue }
+        let roots=polynomial_roots(stationary(s,span,q.point))
+        roots.push(1.0)
+        for t in roots {
+            let u=if t==1.0 { end } else { start+(end-start)*t }
+            let candidate=curve_sample(s,u).point
+            let d=norm(sub(candidate,q.point))
+            if d<distance {
+                best=u
+                foot=candidate
+                distance=d
+            }
+        }
+    }
+    out[0]=best
+    write_xyz(mut out,1,foot)
+    out[4]=distance
+    5
+}
+
+test "second rational derivatives preserve unit curvature throughout an arc" {
+    let out=Vec.filled<f64>(4,0.0)
+    assert curve_curvature(std.bytes.of_str(r#"{"u":{"degree":2,"knots":[0,0,0,1,1,1]},"points":[{"x":1,"y":0,"z":0},{"x":1,"y":1,"z":0},{"x":0,"y":1,"z":0}],"weights":[1,0.7071067811865476,1]}"#),0.5,mut out)==4
+    assert (out[3]-1.0).abs()<1e-12
+}
+
+test "surface mixed partial gives negative Gaussian curvature on a saddle" {
+    let data=std.bytes.of_str(r#"{"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":-1,"y":-1,"z":1},{"x":1,"y":-1,"z":-1},{"x":-1,"y":1,"z":-1},{"x":1,"y":1,"z":1}]}"#)
+    let out=Vec.filled<f64>(11,0.0)
+    assert surface_curvature(data,0.5,0.5,mut out)==11
+    assert out[5]==4.0 && out[9]== -1.0 && out[10]==0.0
+}
+
+test "projection finds an interior foot on a segment" {
+    let data=std.bytes.of_str(r#"{"curve":{"u":{"degree":1,"knots":[1,1,3,3]},"points":[{"x":0,"y":0,"z":0},{"x":8,"y":0,"z":0}]},"point":{"x":2,"y":3,"z":4}}"#)
+    let out=Vec.filled<f64>(5,0.0)
+    assert project_curve(data,mut out)==5
+    assert (out[0]-1.5).abs()<1e-12 && (out[4]-5.0).abs()<1e-12
+}
+
+@derive(Copy,std.Json)
+priv struct ProjectionSeed { u:f64,v:f64 }
+
+@derive(std.Json)
+priv struct ProjectSurface { surface:Spline,point:Point,seed:ProjectionSeed }
+
+priv fn fixed_limit(a:KnotAxis,t:f64,slope:f64) -> bool {
+    (t==a.knots[a.degree] && slope>0.0) ||
+        (t==a.knots[a.knots.len()-a.degree-1] && slope<0.0)
+}
+
+// Minimize half the squared distance locally, constraining the two
+// parameters to their domains. Use the exact Hessian where positive,
+// and the positive tangent metric for descent elsewhere.
+priv fn closest_patch(s:Spline,p:Point,seed:ProjectionSeed,mut out:[f64]) -> u32 {
+    let u=seed.u
+    let v=seed.v
+    for _ in 0..48u64 {
+        let bu=spline_basis(s.u,u)
+        let bv=spline_basis(s.v,v)
+        let sample=spline_sample(s,bu,bv)
+        if !regular_normal(sample) { return 0 }
+        let d=partials(s,sample,bu,bv,basis_second(s.u,u,bu.first),basis_second(s.v,v,bv.first))
+        let delta=sub(sample.point,p)
+        let gu=dot(sample.du,delta)
+        let gv=dot(sample.dv,delta)
+        let fixed_u=fixed_limit(s.u,u,gu)
+        let fixed_v=fixed_limit(s.v,v,gv)
+        let a=dot(sample.du,sample.du)
+        let b=dot(sample.du,sample.dv)
+        let c=dot(sample.dv,sample.dv)
+        let e=a+dot(d.uu,delta)
+        let f=b+dot(d.uv,delta)
+        let g=c+dot(d.vv,delta)
+        let minimum=(fixed_u || e>1e-12*a) && (fixed_v || g>1e-12*c) &&
+            (fixed_u || fixed_v || e*g-f*f>1e-12*a*c)
+        if (fixed_u || gu.abs()<=1e-10*a.sqrt()) && (fixed_v || gv.abs()<=1e-10*c.sqrt()) {
+            if !minimum { return 0 }
+            out[0]=u
+            out[1]=v
+            write_xyz(mut out,2,sample.point)
+            out[5]=norm(delta)
+            return 6
+        }
+        if !minimum { e=a; f=b; g=c }
+        let det=e*g-f*f
+        let du=if fixed_u { 0.0 } else if fixed_v { -gu/e } else { (f*gv-g*gu)/det }
+        let dv=if fixed_v { 0.0 } else if fixed_u { -gv/g } else { (f*gu-e*gv)/det }
+        let step=1.0f64
+        let advanced=for j in 0..20u64 {
+            let x=clamp_to_axis(s.u,u+step*du)
+            let y=clamp_to_axis(s.v,v+step*dv)
+            let next=spline_sample(s,spline_basis(s.u,x),spline_basis(s.v,y))
+            let gap=sub(next.point,p)
+            if (x!=u || y!=v) && dot(gap,gap)<=dot(delta,delta)*(1.0+1e-15) {
+                u=x
+                v=y
+                break true
+            }
+            if j==9 { du= -gu/a; dv= -gv/c; step=1.0 } else { step*=0.5 }
+        } else { false }
+        if !advanced { return 0 }
+    }
+    0
+}
+
+@export("cad_project_surface")
+pub fn project_surface(data:[u8],mut out:[f64]) -> u32 {
+    if data.len()>1048576 || out.len()<6 { return 0 }
+    let raw=data.to_str() ?? { return 0 }
+    let q=std.json.decode<ProjectSurface>(raw) ?? { return 0 }
+    project_surface_data(q,mut out)
+}
+
+priv fn project_surface_data(q:ProjectSurface,mut out:[f64]) -> u32 {
+    if out.len()<6 || !spline_valid(q.surface,true) || !query_point(q.point) ||
+        !in_domain(q.surface.u,q.seed.u) || !in_domain(q.surface.v,q.seed.v) { return 0 }
+    closest_patch(q.surface,q.point,q.seed,mut out)
+}
+
+
+test "a planar patch projects a probe to local UV and returns the unsigned distance" {
+    let data=std.bytes.of_str(r#"{"surface":{"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":0,"y":0,"z":0},{"x":2,"y":0,"z":0},{"x":0,"y":2,"z":0},{"x":2,"y":2,"z":0}]},"point":{"x":1,"y":0.5,"z":4},"seed":{"u":0,"v":0}}"#)
+    let out=Vec.filled<f64>(6,0.0)
+    assert project_surface(data,mut out)==6
+    assert out[0]==0.5 && out[1]==0.25 && out[5]==4.0
+}

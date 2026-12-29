@@ -638,10 +638,29 @@ export class Viewport {
         coords.join(' ') +
         '"/>'
     }
-    if (f && this.picks.length === 1 && !f.hidden && mode === 'Select' && this.dims && f.sketch)
+    if (this.editing && f?.sketch && f.shape === 4 && !f.hidden) {
+      const vertices = this.profiles.get(i)
+      if (vertices) {
+        const projected = []
+        for (let j = 0; j < vertices.length; j += 3) {
+          const [x, y] = pp(new V().fromArray(vertices, j))
+          projected.push({ x, y })
+        }
+        svg += workbench('vertex-labels', { projected })
+      }
+    }
+    if (
+      f &&
+      !f.constraints?.length &&
+      this.picks.length === 1 &&
+      !f.hidden &&
+      mode === 'Select' &&
+      this.dims &&
+      f.sketch
+    )
       if (this.frames.has(i))
         svg += dimensions(f, 0, (p) => pp(p.applyMatrix4(screenBasis(this.frames.get(i)!))))
-    if (f?.profile && part && this.editing && !f.through) {
+    if (f?.profile && !f.form && part && this.editing && !f.through) {
       const source = project.features[f.profile - 1]
       const [x, y] = pp(new V(source.x, source.y, 0).applyMatrix4(screenBasis(this.frames.get(i)!)))
       const endFrame = this.frames.get(i)!

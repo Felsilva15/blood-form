@@ -1,0 +1,138 @@
+namespace bloodform
+
+// Each relief removes a corner in a single cylindrical meridian. The
+// inner radius is a coaxial through bore and the lower end is at row.low.
+@derive(Copy)
+priv struct RoundRelief {
+    inner:bool
+    upper:bool
+    size:f64=0.0
+    fillet:bool=false
+}
+
+priv fn relief_at(body:Meridian,inner:bool,upper:bool) -> RoundRelief {
+    for rim in body.reliefs {
+        if rim.inner==inner && rim.upper==upper { return rim }
+    }
+    RoundRelief { inner,upper }
+}
+
+// Use the resolved active picks from the same dress pass as the mesh.
+// A second finish on a chamfer creates additional intervals. Leave that
+// sequence on the general faceted path.
+priv fn recognize_turn(mut body:Meridian,f:Feature,h:Span,p:Pose,basis:Frame,op:u32,
+    fs:[Feature],edits:[EdgeEdit]) -> bool {
+    if body.reliefs.is_empty() && edits.is_empty() && f.bevel==0.0 {
+        return turn_operation(mut body,f,h,p,basis,op)
+    }
+    if f.shape==8 { return finished_tube(mut body,f,h,p,basis,op,fs,edits) }
+    if !circular_profile(f) || f.draft!=0.0 || f.nx*f.ny!=1 || body.ball!=0.0 || body.torus_major!=0.0 {
+        return false
+    }
+    let center=world(basis,vec(p.x,p.y,0.0))
+    let radius=f.width*0.5
+    let inner=op==1
+    if body.bands.is_empty() {
+        if op!=0 { return false }
+        body.axis=basis.clone()
+        body.axis.origin=center
+        body.bands.push(interval(h.low,h.high,0.0,radius))
+    } else {
+        if !inner || !f.through || body.bands.len()!=1 || norm(sub(basis.n,body.axis.n))>1e-12 { return false }
+        let offset=unrotate(body.axis,sub(center,body.axis.origin))
+        if offset.x.abs()>1e-12 || offset.y.abs()>1e-12 { return false }
+        let row=body.bands[0]
+        if row.inner!=0.0 || row.outer!=row.end || h.low+offset.z>row.low || h.high+offset.z<row.high {
+            return false
+        }
+        body.bands[0].inner=radius
+    }
+    let row=body.bands[0]
+    for upper in [false,true] {
+        let rim=RoundRelief { inner,upper }
+        if upper || f.reference==0 { rim.size=f.bevel }
+        for edit in edits {
+            if edit.code!=301 && edit.code!=302 { return false }
+            if (edit.code==301)!=upper { continue }
+            let change:view Feature=fs[edit.feature]
+            rim.fillet=change.dress==1
+            rim.size=edge_size(change)
+        }
+        let other=relief_at(body,!inner,upper)
+        if row.outer-row.inner<=rim.size+other.size+TOL { return false }
+        // Keep a non-singular ring torus as the STEP support surface.
+        if rim.fillet && !inner && radius-rim.size<=rim.size+TOL { return false }
+        if rim.size>0.0 { body.reliefs.push(rim) }
+    }
+    !body.reliefs.is_empty()
+}
+
+// Let x measure radial depth into the part from the original wall, and y
+// axial depth from the cap. A bevel removes a right triangle. A fillet
+// removes a square less the quarter disk centered at (d,d). Their area,
+// first moment and mixed moment are scaled by d², d³ and d⁴ respectively.
+// The revolution Jacobian is 2π(R ± x).
+priv fn rim_stats(body:Meridian,mut stats:Vec<f64>) {
+    let row=body.bands[0]
+    let height=row.high-row.low
+    let area0=disk_area(row.outer,row.inner)
+    let volume=height*area0
+    let area=2.0*(area0+PI*(row.outer+row.inner)*height)
+    let moment=volume*height*0.5
+    for rim in body.reliefs {
+        let d=rim.size
+        let r=if rim.inner { row.inner } else { row.outer }
+        let sign=if rim.inner { 1.0f64 } else { -1.0f64 }
+        let a=d*d*if rim.fillet { 1.0-PI/4.0 } else { 0.5 }
+        let m=d*d*d*if rim.fillet { 5.0/6.0-PI/4.0 } else { 1.0/6.0 }
+        let xy=d*d*d*d*if rim.fillet { 19.0/24.0-PI/4.0 } else { 1.0/24.0 }
+        let removed=2.0*PI*(r*a+sign*m)
+        let loss=2.0*PI*(r*m+sign*xy)
+        volume-=removed
+        moment-=if rim.upper { removed*height-loss } else { loss }
+        let mean=r+sign*d*0.5
+        let strip=if rim.fillet { (r+sign*d)*PI*0.5-sign*d } else { mean*2.0f64.sqrt() }
+        area+=2.0*PI*d*(strip-r-mean)
+    }
+    let center=shifted(body.axis,row.low+moment/volume).origin
+    for value in [volume,area,center.x,center.y,center.z] { stats.push(value) }
+}
+
+priv fn rim_query(p:Point,body:Meridian) -> NearestBoundary {
+    let row=body.bands[0]
+    let hit=NearestBoundary { inside:p.x>=row.inner && p.x<=row.outer && p.z>=row.low && p.z<=row.high }
+    for upper in [false,true] {
+        let z=if upper { row.high } else { row.low }
+        radial_face(mut hit,p,z,row.inner+relief_at(body,true,upper).size,
+            row.outer-relief_at(body,false,upper).size)
+    }
+    for inner in [false,true] {
+        let r=if inner { row.inner } else { row.outer }
+        if r==0.0 { continue }
+        let a=vec(r,0.0,row.low+relief_at(body,inner,false).size)
+        let b=vec(r,0.0,row.high-relief_at(body,inner,true).size)
+        test_segment(mut hit,p,a,b)
+    }
+    for rim in body.reliefs {
+        let d=rim.size
+        let r=if rim.inner { row.inner } else { row.outer }
+        let z=if rim.upper { row.high } else { row.low }
+        let sx=if rim.inner { 1.0f64 } else { -1.0f64 }
+        let sz=if rim.upper { -1.0f64 } else { 1.0f64 }
+        let x=sx*(p.x-r)
+        let y=sz*(p.z-z)
+        if !rim.fillet {
+            test_segment(mut hit,p,vec(r+sx*d,0.0,z),vec(r,0.0,z+sz*d))
+            if x+y<d { hit.inside=false }
+        } else if x<=d && y<=d {
+            // Other quadrants project to an endpoint, already included
+            // in an adjacent wall or cap.
+            let center=vec(r+sx*d,0.0,z+sz*d)
+            let v=sub(p,center)
+            let len=norm(v)
+            if len>0.0 { offer_boundary(mut hit,p,add(center,times(v,d/len))) }
+            if len>d { hit.inside=false }
+        }
+    }
+    hit
+}

@@ -151,12 +151,12 @@ priv fn permit(s:State) -> str {
     let allowed = match s.mode {
         "Rollback"=>key=="step-next" || key=="step-back" || key=="feature" || key=="history"
         "Plane" => key=="plane-offset" || key=="plane-angle" || key=="flip-plane"
-        "Sketch" => key=="sketch" || key=="equal" || key=="sketch-stage" || key=="sketch-final"
-        "Section" => key=="slice"
+        "Sketch" => key=="constraint" || key=="remove-constraint" || key=="sketch" || key=="equal" || key=="sketch-stage" || key=="sketch-final"
+        "Section" => key=="slice" || key=="half" || key=="section-step" || key=="section-stl"
         "Fillet" | "Chamfer" => key=="repick" || key=="remove-edge"
         "Insert" => key=="pick-part"
         "Edit" | "Extrude" => match key {
-            "join" | "cut" | "intersect" | "blind" | "through" | "single" |
+            "replace-body" | "keep-body" | "add-station" | "drop-station" | "join" | "cut" | "intersect" | "blind" | "through" | "single" |
             "one-side" | "symmetric" | "two-sides" | "polar" | "grid-pattern" | "reverse" | "forward" | "array" => true
             _ => false
         }

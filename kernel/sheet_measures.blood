@@ -1,0 +1,112 @@
+namespace bloodform
+
+// Integrate directly on each knot rectangle. The flux of x/3 gives
+// volume and that of x_i*x/4 gives its first moment along coordinate i.
+// A common origin near the part keeps cancellation small.
+@derive(Copy)
+priv struct SheetIntegral {
+    volume:f64=0.0
+    area:f64=0.0
+    moment:Point=Point {x:0.0,y:0.0,z:0.0}
+}
+
+@derive(Copy)
+priv struct QuadStation { x:f64,w:f64 }
+
+priv fn gauss_stations(n:u64) -> Vec<QuadStation> {
+    let nodes:Vec<QuadStation>=[]
+    let degree=n.to_f64()
+    for i in 0..(n/2) {
+        let x=(PI*(i.to_f64()+0.75)/(degree+0.5)).cos()
+        let slope=0.0f64
+        for _ in 0..16 {
+            let a=1.0f64
+            let b=x
+            for k in 2..(n+1) {
+                let j=k.to_f64()
+                let c=((2.0*j-1.0)*x*b-(j-1.0)*a)/j
+                a=b
+                b=c
+            }
+            slope=degree*(a-x*b)/(1.0-x*x)
+            if b.abs()<1e-15 { break }
+            x-=b/slope
+        }
+        let w=1.0/((1.0-x*x)*slope*slope)
+        nodes.push(QuadStation {x:(1.0-x)*0.5,w})
+        nodes.push(QuadStation {x:(1.0+x)*0.5,w})
+    }
+    nodes
+}
+
+priv fn quadrature_grid(axis:KnotAxis,nodes:[QuadStation]) -> Vec<QuadStation> {
+    let points:Vec<QuadStation>=[]
+    for i in axis.degree..axis_count(axis) {
+        let a=axis.knots[i]
+        let b=axis.knots[i+1]
+        if a==b { continue }
+        for node in nodes {
+            let x=a+node.x*(b-a)
+            if x<=a || x>=b { return [] }
+            points.push(QuadStation {x,w:node.w*(b-a)})
+        }
+    }
+    points
+}
+
+priv fn surface_flux(s:Spline,origin:Point,nodes:[QuadStation],mut budget:u64,mut integral:SheetIntegral) -> bool {
+    let us=quadrature_grid(s.u,nodes)
+    let vs=quadrature_grid(s.v,nodes)
+    let cost=us.len()*vs.len()
+    if cost==0 || cost>budget { return false }
+    budget-=cost
+    let columns:Vec<BasisRow>=[]
+    for u in us { columns.push(spline_basis(s.u,u.x)) }
+    for v in vs {
+        let row=spline_basis(s.v,v.x)
+        for i in 0..us.len() {
+            let sample=spline_sample(s,columns[i],row)
+            if !regular_normal(sample) { return false }
+            let pt=sub(sample.point,origin)
+            let jacobian=cross(sample.du,sample.dv)
+            let weight=v.w*us[i].w
+            let flux=weight*dot(pt,jacobian)
+            integral.volume+=flux/3.0
+            integral.area+=weight*norm(jacobian)
+            integral.moment=add(integral.moment,times(pt,flux/4.0))
+        }
+    }
+    true
+}
+
+priv fn shell_integral(sheets:[Spline],flip:[bool],box:Bounds,mut stats:Vec<f64>) -> bool {
+    let origin=times(add(box.lo,box.hi),0.5)
+    let span=norm(sub(box.hi,box.lo))
+    let sum=SheetIntegral {}
+    let budget=262144u64
+    for i in 0..sheets.len() {
+        let previous=SheetIntegral {}
+        let converged=for n in [6u64,12,24,48,96] {
+            let nodes=gauss_stations(n)
+            let now=SheetIntegral {}
+            if !surface_flux(sheets[i],origin,nodes,mut budget,mut now) { return false }
+            let tol=now.area*1e-11
+            if n>=12 && (now.area-previous.area).abs()<=tol &&
+                (now.volume-previous.volume).abs()<=tol*span &&
+                norm(sub(now.moment,previous.moment))<=tol*span*span {
+                let sign=if flip[i] { -1.0f64 } else { 1.0f64 }
+                sum.area+=now.area
+                sum.volume+=sign*now.volume
+                sum.moment=add(sum.moment,times(now.moment,sign))
+                break true
+            }
+            previous=now
+        } else { false }
+        if !converged { return false }
+    }
+    if !sum.volume.is_finite() || sum.volume<=1e-12*span*sum.area { return false }
+    let center=add(origin,times(sum.moment,1.0/sum.volume))
+    if !query_point(center) { return false }
+    for x in [sum.volume,sum.area,center.x,center.y,center.z] { stats.push(x) }
+    true
+}

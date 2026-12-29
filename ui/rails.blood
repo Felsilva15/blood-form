@@ -1,0 +1,42 @@
+namespace workbench
+
+@derive(Copy,std.Json)
+priv struct Station {
+    x:f64=0.0,y:f64=0.0,z:f64=0.0,scale:f64=1.0,angle:f64=0.0
+}
+
+priv fn rail_inputs(f:Row) -> str {
+    let out=""
+    for i in 0..f.rail.len() {
+        let station=f.rail[i]
+        let label="Station ${i+1}"
+        out.push("<div class=\"edge-heading\">$label")
+        if f.rail.len()>1 {
+            out.push(control("data-act=\"drop-station$i\" aria-label=\"Remove station ${i+1}\"","",Control {lead:glyph("close")}))
+        }
+        out.push("</div>")
+        out.push(field("rail.$i.x","$label X",Quantity {value:"${station.x}",unit:"mm"}))
+        out.push(field("rail.$i.y","$label Y",Quantity {value:"${station.y}",unit:"mm"}))
+        out.push(field("rail.$i.z","$label Z",Quantity {value:"${station.z}",unit:"mm"}))
+        if f.form==5 {
+            out.push(field("rail.$i.scale","$label scale",Quantity {value:"${station.scale}",unit:"×"}))
+            out.push(field("rail.$i.angle","$label angle",Quantity {value:"${station.angle}",unit:"°"}))
+        }
+    }
+    if f.rail.len()<64 { out.push(button("add-station","Add station",Caption {icon:"plus",help:"Add a station"})) }
+    out
+}
+
+priv fn rail_draft(s:State) -> str {
+    if !selected(s) { return "[]" }
+    let row:view Row=s.rows[s.selected.to_u64()]
+    let rail=row.rail.clone()
+    if s.name=="drop-station" && rail.len()>1 {
+        let _=rail.remove(s.tool_id.to_u64()) ?? { return std.json.encode(rail) }
+    } else if s.name=="add-station" && !rail.is_empty() && rail.len()<64 {
+        let next=rail[rail.len()-1]
+        next.z+=20.0
+        rail.push(next)
+    }
+    std.json.encode(rail)
+}

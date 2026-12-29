@@ -1,0 +1,263 @@
+namespace bloodform
+
+// Point numbers are zero-based. A required missing point must never default
+// to the first vertex. 96 and 1e9 are outside the accepted input ranges.
+@derive(Copy, std.Json)
+pub struct SketchConstraint {
+    kind: u32
+    a: u64
+    b: u64 = 96
+    c: u64 = 96
+    d: u64 = 96
+    value: f64 = 1e9
+}
+
+@derive(std.Json)
+priv struct SketchSystem { path: Vec<XY>, constraints: Vec<SketchConstraint> }
+
+priv fn valid_relation(r: SketchConstraint, n: u64) -> bool {
+    if r.kind<1 || r.kind>12 || r.a>=n { return false }
+    if r.kind==5 { return true }
+    if r.b>=n || r.a==r.b { return false }
+    if r.kind==12 { return r.c<n && r.c!=r.a && r.c!=r.b }
+    if r.kind>=7 && r.kind<=9 {
+        let same=(r.a==r.c && r.b==r.d) || (r.a==r.d && r.b==r.c)
+        return r.c<n && r.d<n && r.c!=r.d && !same
+    }
+    if r.kind==3 || r.kind==4 || r.kind==10 || r.kind==11 {
+        if !r.value.is_finite() || r.value.abs()>40000.0 { return false }
+        if r.kind==3 && r.value<0.000001 { return false }
+        if r.kind==4 && r.value.abs()>360.0 { return false }
+    }
+    true
+}
+
+// Keep derivatives sparse until one equation's contribution is assembled.
+// Summing every pair includes cross terms at shared vertices. A fixed point
+// has no free coordinates, so its position is exact at every iteration.
+@derive(Copy)
+priv struct PartialXY { id: u64, x: f64, y: f64 }
+priv fn partial_xy(id: u64,x: f64,y: f64) -> PartialXY { PartialXY { id,x,y } }
+
+priv struct NormalSystem {
+    fixed: Vec<bool> = []
+    matrix: Vec<f64> = []
+    rhs: Vec<f64> = []
+    cost: f64 = 0.0
+    worst: f64 = 0.0
+}
+
+priv fn add_residual(mut sys: NormalSystem, value: f64, grads: [PartialXY]) {
+    sys.cost += value*value
+    sys.worst = std.num.max(sys.worst,value.abs())
+    let n = sys.rhs.len()
+    if n==0 { return }
+    for p in grads {
+        if sys.fixed[p.id] { continue }
+        let i=2*p.id
+        sys.rhs[i] -= p.x*value
+        sys.rhs[i+1] -= p.y*value
+        for q in grads {
+            if sys.fixed[q.id] { continue }
+            let k=i*n+2*q.id
+            sys.matrix[k] += p.x*q.x
+            sys.matrix[k+1] += p.x*q.y
+            sys.matrix[k+n] += p.y*q.x
+            sys.matrix[k+n+1] += p.y*q.y
+        }
+    }
+}
+
+priv fn line_length(p: XY,q: XY) -> f64 {
+    let x=q.x-p.x
+    let y=q.y-p.y
+    (x*x+y*y).sqrt()
+}
+
+// Angles use a fixed initial lever arm in mm to balance angular and linear
+// residuals. The gradient of atan2(y,x) is (-y,x) / (x*x+y*y).
+priv fn sketch_residuals(points: [XY], seed: [XY], rules: [SketchConstraint], mut sys: NormalSystem) -> bool {
+    for p in points {
+        if !p.x.is_finite() || !p.y.is_finite() || p.x.abs()>20000.0 || p.y.abs()>20000.0 { return false }
+    }
+    for r in rules {
+        if r.kind==5 { continue }
+        let a=points[r.a]
+        let b=points[r.b]
+        let x=b.x-a.x
+        let y=b.y-a.y
+        if r.kind==12 {
+            let c=points[r.c]
+            add_residual(mut sys,a.x-0.5*(b.x+c.x),[
+                partial_xy(r.a,1.0,0.0),partial_xy(r.b,-0.5,0.0),partial_xy(r.c,-0.5,0.0)])
+            add_residual(mut sys,a.y-0.5*(b.y+c.y),[
+                partial_xy(r.a,0.0,1.0),partial_xy(r.b,0.0,-0.5),partial_xy(r.c,0.0,-0.5)])
+            continue
+        }
+        let l=line_length(a,b)
+        if l<1e-7 && r.kind!=6 && r.kind<10 { return false }
+        if r.kind==1 || r.kind==6 || r.kind==11 {
+            let dy=if r.kind==11 { r.value } else { 0.0 }
+            add_residual(mut sys,y-dy,[partial_xy(r.a,0.0,-1.0),partial_xy(r.b,0.0,1.0)])
+        }
+        if r.kind==2 || r.kind==6 || r.kind==10 {
+            let dx=if r.kind==10 { r.value } else { 0.0 }
+            add_residual(mut sys,x-dx,[partial_xy(r.a,-1.0,0.0),partial_xy(r.b,1.0,0.0)])
+        }
+        if r.kind==3 {
+            add_residual(mut sys,l-r.value,[partial_xy(r.a,-x/l,-y/l),partial_xy(r.b,x/l,y/l)])
+        }
+        if r.kind==4 {
+            let arm=std.num.max(1.0,line_length(seed[r.a],seed[r.b]))
+            let angle=y.atan2(x)-r.value*PI/180.0
+            let delta=angle-2.0*PI*(angle/(2.0*PI)).round()
+            let k=arm/(l*l)
+            add_residual(mut sys,arm*delta,[partial_xy(r.a,k*y,-k*x),partial_xy(r.b,-k*y,k*x)])
+        }
+        if r.kind>=7 && r.kind<=9 {
+            let c=points[r.c]
+            let d=points[r.d]
+            let u=d.x-c.x
+            let v=d.y-c.y
+            let t=line_length(c,d)
+            if t<1e-7 { return false }
+            if r.kind==9 {
+                add_residual(mut sys,l-t,[partial_xy(r.a,-x/l,-y/l),partial_xy(r.b,x/l,y/l),
+                    partial_xy(r.c,u/t,v/t),partial_xy(r.d,-u/t,-v/t)])
+                continue
+            }
+            // Both orientations satisfy parallel and perpendicular relations.
+            let arm=std.num.max(1.0,std.num.min(line_length(seed[r.a],seed[r.b]),line_length(seed[r.c],seed[r.d])))
+            let target=if r.kind==7 { 0.0 } else { PI*0.5 }
+            let angle=(x*v-y*u).atan2(x*u+y*v)-target
+            let delta=angle-PI*(angle/PI).round()
+            let k=arm/(l*l)
+            let h=arm/(t*t)
+            add_residual(mut sys,arm*delta,[partial_xy(r.a,-k*y,k*x),partial_xy(r.b,k*y,-k*x),
+                partial_xy(r.c,h*v,-h*u),partial_xy(r.d,-h*v,h*u)])
+        }
+    }
+    sys.cost.is_finite()
+}
+
+// Cholesky solve for (JᵀJ + damping I) step = -Jᵀr. Positive damping
+// allows redundant constraints and leaves unconstrained directions at rest.
+priv fn solve_step(mut matrix: [f64], mut rhs: [f64], damping: f64) -> bool {
+    let n=rhs.len()
+    for i in 0..n {
+        let base=i*n
+        for j in 0..=i {
+            let v=matrix[base+j]
+            for k in 0..j { v -= matrix[base+k]*matrix[j*n+k] }
+            if i==j {
+                v+=damping
+                if !v.is_finite() || v<=0.0 { return false }
+                matrix[base+j]=v.sqrt()
+            } else { matrix[base+j]=v/matrix[j*n+j] }
+        }
+        let value=rhs[i]
+        for j in 0..i { value-=matrix[base+j]*rhs[j] }
+        rhs[i]=value/matrix[base+i]
+    }
+    for k in 0..n {
+        let i=n-1-k
+        let value=rhs[i]
+        for j in (i+1)..n { value-=matrix[j*n+i]*rhs[j] }
+        rhs[i]=value/matrix[i*n+i]
+    }
+    true
+}
+
+priv fn solve_path(mut path: Vec<XY>, rules: [SketchConstraint]) -> u32 {
+    let n=path.len()
+    if n==0 || n>96 || rules.len()>192 { return 35 }
+    let fixed=Vec.filled<bool>(n,false)
+    for r in rules {
+        if !valid_relation(r,n) { return 35 }
+        if r.kind==5 { fixed[r.a]=true }
+    }
+    for p in path {
+        if !p.x.is_finite() || !p.y.is_finite() || p.x.abs()>20000.0 || p.y.abs()>20000.0 { return 35 }
+    }
+    let current=path.clone()
+    let damping=1e-5
+    for _ in 0..48u64 {
+        let sys=NormalSystem { fixed:fixed.clone(),matrix:Vec.filled<f64>(4*n*n,0.0),rhs:Vec.filled<f64>(2*n,0.0) }
+        if !sketch_residuals(current,path,rules,mut sys) { return 36 }
+        if sys.worst<=1e-10 {
+            path=move current
+            return 0
+        }
+        let trial=current.clone()
+        let check=NormalSystem {}
+        if solve_step(mut sys.matrix,mut sys.rhs,damping) {
+            for i in 0..n {
+                trial[i].x+=sys.rhs[2*i]
+                trial[i].y+=sys.rhs[2*i+1]
+            }
+            if sketch_residuals(trial,path,rules,mut check) && check.cost<sys.cost {
+                current=move trial
+                damping=std.num.max(1e-12,damping*0.2)
+                continue
+            }
+        }
+        damping*=10.0
+        if damping>1e9 { break }
+    }
+    37
+}
+
+// Resolve the editable seed before profile normalization. Preserve the
+// sketch placement and angle while measured spans drive both scale factors.
+priv fn solve_profile(mut f: Feature) -> u32 {
+    if f.constraints.is_empty() { return 0 }
+    if !f.sketch || f.shape!=4 || f.profile!=0 || f.datum!=0 || f.dress!=0 { return 35 }
+    let code=solve_path(mut f.path,f.constraints)
+    if code!=0 { return code }
+    let box=empty_box()
+    for p in f.path { grow(mut box,vec(p.x,p.y,0.0)) }
+    f.width=box.hi.x-box.lo.x
+    f.length=box.hi.y-box.lo.y
+    0
+}
+
+// Open point-set query. Never expose partial coordinates on failure.
+@export("cad_solve_sketch")
+pub fn solve_sketch(data: [u8],mut out: [f64]) -> u32 {
+    let raw=data.to_str() ?? { return 13 }
+    let doc=std.json.decode<SketchSystem>(raw) ?? { return 13 }
+    if doc.path.len()>96 || out.len()!=2*doc.path.len() { return 35 }
+    let code=solve_path(mut doc.path,doc.constraints)
+    if code!=0 { return code }
+    for i in 0..doc.path.len() {
+        out[2*i]=doc.path[i].x
+        out[2*i+1]=doc.path[i].y
+    }
+    0
+}
+
+// When an edited polyline receives its first rule, use its actual displayed
+// dimensions. Later edits keep the seed so each pin and branch stays stable.
+@export("cad_constraint_seed")
+pub fn constraint_seed(data: [u8], mut out: [f64]) -> u32 {
+    let raw=data.to_str() ?? { return 13 }
+    let f=std.json.decode<Feature>(raw) ?? { return 13 }
+    if !f.sketch || f.shape!=4 || f.path.len()>96 || out.len()!=2*f.path.len() { return 35 }
+    let points=f.path.clone()
+    if f.constraints.is_empty() {
+        if issue(f,f.reference)!=0 { return 17 }
+        points=unit_path(f.path)
+        for p in mut points {
+            p.x*=f.width
+            p.y*=f.length
+        }
+    } else {
+        let code=solve_profile(mut f)
+        if code!=0 { return code }
+    }
+    for i in 0..points.len() {
+        out[2*i]=points[i].x
+        out[2*i+1]=points[i].y
+    }
+    0
+}

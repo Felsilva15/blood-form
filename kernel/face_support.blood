@@ -159,8 +159,8 @@ test "a side face sketch cuts inward and its floor can support another sketch" {
     let out=tessellate(history.model.faces)
     assert (signed_volume(out.mesh.vertices,out.mesh.indices)-23964.0).abs()<TOL
     assert out.supports.len()==out.owners.len()
-    let index=StepMesh {}
-    assert step_index(out.mesh.vertices,out.mesh.indices,mut index)
+    let index=Incidence {}
+    assert index_shells(out.mesh.vertices,out.mesh.indices,mut index)
 }
 
 test "face support follows a raised cap, is lost when consumed and cannot retarget another owner" {

@@ -1,0 +1,124 @@
+namespace workbench
+
+@derive(Copy, std.Json)
+priv struct Relation {
+    kind:u32
+    a:u32
+    b:u32=0
+    c:u32=0
+    d:u32=0
+    value:f64=0.0
+}
+
+priv fn relation_label(r:Relation) -> str {
+    let edge="${r.a+1}–${r.b+1}"
+    let second="${r.c+1}–${r.d+1}"
+    match r.kind {
+        1=>"Horizontal $edge"
+        2=>"Vertical $edge"
+        3=>"$edge · ${r.value} mm"
+        4=>"$edge · ${r.value}°"
+        5=>"Pinned vertex ${r.a+1}"
+        6=>"Coincident $edge"
+        7=>"Parallel $edge, $second"
+        8=>"Perpendicular $edge, $second"
+        9=>"Equal $edge, $second"
+        10=>"ΔX $edge · ${r.value} mm"
+        11=>"ΔY $edge · ${r.value} mm"
+        _=>"Midpoint ${r.a+1} on ${r.b+1}–${r.c+1}"
+    }
+}
+
+priv fn sketch_constraints(s:State,f:Row) -> str {
+    let count=f.path.len()
+    if count<3 { return "" }
+    let out="<div class=\"section\"><div class=\"edge-heading\">Constraints ${badge("${f.constraints.len()}")}</div>"
+    if !f.constraints.is_empty() {
+        out.push("<ul class=\"finish-edges\" aria-label=\"Sketch constraints\">")
+        for i in 0..f.constraints.len() {
+            let label=relation_label(f.constraints[i])
+            let remove=control("data-act=\"remove-constraint$i\" aria-label=\"Remove constraint ${i+1}\" title=\"Remove $label\"","",Control { lead:glyph("close") })
+            out.push("<li class=\"reference\"><span>$label</span>$remove</li>")
+        }
+        out.push("</ul>")
+    }
+    let options=""
+    let second=""
+    for i in 0..count {
+        let label="${i+1} → ${(i+1)%count+1}"
+        options.push(option("$i",label,i==s.rule_edge))
+        second.push(option("$i",label,i==s.rule_other))
+    }
+    out.push("<div class=\"fields\">")
+    out.push(select_field("rule-edge",SelectLabel { text:"Edge",name:"Constraint edge" },options))
+    out.push("<div class=\"segments\">")
+    out.push(button("constraint1","Horizontal",Caption { icon:"",help:"Keep this edge horizontal" }))
+    out.push(button("constraint2","Vertical",Caption { icon:"",help:"Keep this edge vertical" }))
+    out.push(button("constraint5","Pin start",Caption { icon:"",help:"Fix the first vertex in local sketch coordinates" }))
+    out.push("</div>")
+    let length=entry("Edge length",Entry { attrs:"id=\"rule-length\" type=\"number\" step=\"any\" min=\"0.01\"",placeholder:"mm" })
+    let apply=button("constraint3","Set length",Caption { icon:"",help:"Set or replace the driving dimension in millimeters" })
+    out.push("<div class=\"pair\"><span class=\"field\">$length</span>$apply</div>")
+    out.push(select_field("rule-other",SelectLabel { text:"Compare to",name:"Second edge" },second))
+    out.push("<div class=\"segments\">")
+    out.push(button("constraint7","Parallel",Caption { icon:"",help:"Keep the two edges parallel" }))
+    out.push(button("constraint8","Perpendicular",Caption { icon:"",help:"Maintain a right angle" }))
+    out.push(button("constraint9","Equal",Caption { icon:"",help:"Keep the two edge lengths equal" }))
+    out.push("</div></div></div>")
+    out
+}
+
+// Build declarative edits only. The kernel evaluates all geometric relations.
+priv fn constraint_draft(s:State) -> str {
+    if !selected(s) { return "[]" }
+    let f:view Row=s.rows[s.selected.to_u64()]
+    let n=f.path.len()
+    if n<3 || !f.sketch || f.shape!=4 { return "[]" }
+    let rules=f.constraints.clone()
+    if s.name=="remove-constraint" {
+        let _=rules.remove(s.tool_id.to_u64()) ?? { return std.json.encode(rules) }
+        return std.json.encode(rules)
+    }
+    let k=s.tool_id.to_u32()
+    let a=s.rule_edge%n
+    let c=s.rule_other%n
+    let r=Relation { kind:k,a:a.to_u32(),b:((a+1)%n).to_u32() }
+    if k==3 { r.value=s.rule_length }
+    if k>=7 {
+        r.c=c.to_u32()
+        r.d=((c+1)%n).to_u32()
+    }
+    for i in 0..rules.len() {
+        let p=rules[i]
+        if p.kind==r.kind && p.a==r.a && (k==5 || p.b==r.b) && (k<7 || (p.c==r.c && p.d==r.d)) {
+            rules[i]=r
+            return std.json.encode(rules)
+        }
+    }
+    rules.push(r)
+    std.json.encode(rules)
+}
+
+test "constraint list preserves the closing edge and replaces its dimension" {
+    let f=Row { sketch:true,name:"Profile",shape:4,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0,
+        path:[Corner{x:0.0,y:0.0},Corner{x:5.0,y:0.0},Corner{x:3.0,y:4.0}],
+        constraints:[Relation{kind:3,a:2,b:0,value:5.0}] }
+    let s=State { region_name:"constraint-draft",mode:"Sketch",name:"constraint",tool_id:3,selected:0,rows:[f],rule_edge:2,rule_length:8.0 }
+    let draft=std.json.decode<Vec<Relation>>(constraint_draft(s))?
+    assert draft.len()==1 && draft[0].b==0 && draft[0].value==8.0
+    assert inspector(s).contains("Remove constraint 1")
+    s.name="remove-constraint"
+    s.tool_id=0
+    assert constraint_draft(s)=="[]"
+}
+
+// The host projects the ordered profile onto the viewport. Keep these
+// labels in input order so the last edge visibly closes at vertex one.
+priv fn vertex_labels(s:State) -> str {
+    let out=""
+    for i in 0..s.projected.len() {
+        let p=s.projected[i]
+        out.push("<g class=\"dim\" transform=\"translate(${p.x} ${p.y})\"><rect x=\"-11\" y=\"-10\" width=\"22\" height=\"20\" rx=\"5\"/><text text-anchor=\"middle\" y=\"4\">${i+1}</text></g>")
+    }
+    out
+}

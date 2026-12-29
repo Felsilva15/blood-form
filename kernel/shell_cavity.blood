@@ -1,0 +1,157 @@
+namespace bloodform
+
+// The two concentric bands describe stock minus a coaxial cavity.
+// A cavity flush with one end contributes the floor it exposes in place
+// of the missing material on that cap. A sealed cavity has two end faces.
+priv fn cavity_stats(body:Meridian,mut stats:Vec<f64>) {
+    if body.ball>0.0 {
+        // Factor the difference of cubes to retain thin-wall precision.
+        let r=body.ball
+        let b=body.inner_ball
+        let volume=4.0*PI*(r-b)*(r*r+r*b+b*b)/3.0
+        let center=body.axis.origin
+        for value in [volume,4.0*PI*(r*r+b*b),center.x,center.y,center.z] { stats.push(value) }
+        return
+    }
+    let stock=body.bands[0]
+    let void=body.bands[1]
+    if stock.outer!=stock.end {
+        taper_wall_stats(body.axis,stock,void,mut stats)
+        return
+    }
+    let cap=disk_area(stock.outer,stock.inner)
+    let cut=disk_area(void.outer,void.inner)
+    let height=stock.high-stock.low
+    let depth=void.high-void.low
+    let volume=cap*height-cut*depth
+    let area=2.0*cap+2.0*PI*((stock.outer+stock.inner)*height+(void.outer+void.inner)*depth)
+    if void.low!=stock.low && void.high!=stock.high { area+=2.0*cut }
+    let mid=stock.low+height*0.5
+    let offset=void.low-stock.low+(depth-height)*0.5
+    let center=shifted(body.axis,mid-offset*cut*depth/volume).origin
+    for value in [volume,area,center.x,center.y,center.z] { stats.push(value) }
+}
+
+priv fn in_cavity_band(row:Band,p:Point) -> bool {
+    if p.z<row.low || p.z>row.high || p.x<row.inner { return false }
+    let t=(p.z-row.low)/(row.high-row.low)
+    p.x<=row.outer+t*(row.end-row.outer)
+}
+
+priv fn cavity_query(p:Point,stock:Band,void:Band) -> NearestBoundary {
+    let hit=NearestBoundary { inside:in_cavity_band(stock,p) && !in_cavity_band(void,p) }
+    for row in [stock,void] {
+        test_segment(mut hit,p,vec(row.outer,0.0,row.low),vec(row.end,0.0,row.high))
+        if row.inner>0.0 {
+            test_segment(mut hit,p,vec(row.inner,0.0,row.low),vec(row.inner,0.0,row.high))
+        }
+    }
+    for top in [false,true] {
+        let cap=if top { stock.high } else { stock.low }
+        let floor=if top { void.high } else { void.low }
+        let a=if top { stock.end } else { stock.outer }
+        let b=if top { void.end } else { void.outer }
+        if cap==floor {
+            radial_face(mut hit,p,cap,stock.inner,void.inner)
+            radial_face(mut hit,p,cap,b,a)
+        } else {
+            radial_face(mut hit,p,cap,stock.inner,a)
+            radial_face(mut hit,p,floor,void.inner,b)
+        }
+    }
+    hit
+}
+
+// Each rim shares its exact half-circle edges with the adjoining walls.
+// Only a channel in a through tube has an additional inner rim.
+priv fn open_channel_faces(mut file:StepFile,frame:Frame,stock:Band,void:Band) -> str {
+    let faces=""
+    let top=stock.high==void.high
+    let outer_low=section_ring(mut file,frame,stock.low,stock.outer)
+    let outer_high=section_ring(mut file,frame,stock.high,stock.end)
+    let bore_low=SectionRing {}
+    let bore_high=SectionRing {}
+    let far_low=section_ring(mut file,frame,void.low,void.outer)
+    let far_high=section_ring(mut file,frame,void.high,void.end)
+    let near_low=SectionRing {}
+    let near_high=SectionRing {}
+    round_wall(mut file,mut faces,frame,outer_low,outer_high,false)
+    round_wall(mut file,mut faces,frame,far_low,far_high,true)
+    if stock.inner>0.0 {
+        bore_low=section_ring(mut file,frame,stock.low,stock.inner)
+        bore_high=section_ring(mut file,frame,stock.high,stock.inner)
+        near_low=section_ring(mut file,frame,void.low,void.inner)
+        near_high=section_ring(mut file,frame,void.high,void.inner)
+        round_wall(mut file,mut faces,frame,bore_low,bore_high,true)
+        round_wall(mut file,mut faces,frame,near_low,near_high,false)
+    }
+    if top {
+        annulus(mut file,mut faces,frame,outer_low,bore_low,false)
+        annulus(mut file,mut faces,frame,far_low,near_low,true)
+        annulus(mut file,mut faces,frame,outer_high,far_high,true)
+        annulus(mut file,mut faces,frame,near_high,bore_high,true)
+    } else {
+        annulus(mut file,mut faces,frame,outer_high,bore_high,true)
+        annulus(mut file,mut faces,frame,far_high,near_high,false)
+        annulus(mut file,mut faces,frame,outer_low,far_low,false)
+        annulus(mut file,mut faces,frame,near_low,bore_low,false)
+    }
+    faces
+}
+
+priv fn cavity_step(mut file:StepFile,body:Meridian,number:u64) -> u64 {
+    let stock=Meridian { axis:body.axis.clone(),ball:body.ball }
+    let void=Meridian { axis:body.axis.clone(),ball:body.inner_ball }
+    if body.ball==0.0 {
+        let a=body.bands[0]
+        let b=body.bands[1]
+        if a.high==b.high || a.low==b.low {
+            let faces=open_channel_faces(mut file,body.axis,a,b)
+            let shell=step_entity(mut file,"CLOSED_SHELL('',($faces))")
+            return step_entity(mut file,"MANIFOLD_SOLID_BREP('Solid $number',#$shell)")
+        }
+        stock.bands.push(a)
+        void.bands.push(b)
+    }
+    let outside=turned_faces(mut file,stock)
+    let inside=turned_faces(mut file,void)
+    let outer=step_entity(mut file,"CLOSED_SHELL('',($outside))")
+    let inner=step_entity(mut file,"CLOSED_SHELL('',($inside))")
+    let hole=step_entity(mut file,"ORIENTED_CLOSED_SHELL('',*,#$inner,.F.)")
+    step_entity(mut file,"BREP_WITH_VOIDS('Solid $number',#$outer,(#$hole))")
+}
+
+// The parallel generators share one slope. The difference of their squared
+// radii is linear in height, so integrate the wall directly. This avoids
+// subtracting two nearly equal volumes for a thin tapered wall.
+priv fn taper_wall_stats(frame:Frame,stock:Band,void:Band,mut stats:Vec<f64>) {
+    let height=stock.high-stock.low
+    let slope=(stock.end-stock.outer)/height
+    let lower=void.low-stock.low
+    let upper=stock.high-void.high
+    let depth=void.high-void.low
+    let start=stock.outer+slope*lower
+    let finish=stock.end-slope*upper
+    let bottom=disk_area(start,void.outer)
+    let top=disk_area(finish,void.end)
+    let volume=depth*(bottom+top)*0.5
+    let moment=volume*lower+depth*depth*(bottom+2.0*top)/6.0
+    let area=PI*((stock.outer+stock.end)*height+(void.outer+void.end)*depth)*(1.0+slope*slope).sqrt()
+    // A closed end contributes a solid frustum between the two end disks.
+    // At an opening there is just one exposed annulus.
+    for high in [false,true] {
+        let r=if high { stock.end } else { stock.outer }
+        let bore=if high { void.end } else { void.outer }
+        let h=if high { upper } else { lower }
+        if h==0.0 { area+=disk_area(r,bore); continue }
+        area+=PI*(r*r+bore*bore)
+        let a=if high { finish } else { stock.outer }
+        let b=if high { stock.end } else { start }
+        let z=if high { height-upper } else { 0.0 }
+        let cap=PI*h*(a*a+a*b+b*b)/3.0
+        volume+=cap
+        moment+=cap*z+PI*h*h*(a*a+2.0*a*b+3.0*b*b)/12.0
+    }
+    let center=shifted(frame,stock.low+moment/volume).origin
+    for value in [volume,area,center.x,center.y,center.z] { stats.push(value) }
+}

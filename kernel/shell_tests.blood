@@ -1,0 +1,87 @@
+namespace bloodform
+
+test "a shell retains a base and a rim after feature replay" {
+    let input=r#"[{"width":40,"length":30,"depth":20},{"shell_kind":2,"thickness":2,"open_face":1}]"#
+    let history=History {}
+    let fs=std.json.decode<Vec<Feature>>(input)?
+    assert replay(fs,mut history)==0
+    assert (volume_of(history.model.faces)-7152.0).abs()<TOL
+}
+
+test "an open shell may be thicker than half the axial depth but not the entire depth" {
+    let input=r#"[{"width":40,"length":30,"depth":6},{"shell_kind":2,"thickness":6,"open_face":1}]"#
+    let history=History {}
+    let fs=std.json.decode<Vec<Feature>>(input)?
+    assert replay(fs,mut history)==241
+}
+
+test "a nonconvex through aperture is not mistaken for a simple prismatic rim" {
+    let history=History {}
+    let fs:Vec<Feature>=[
+        Feature { width:40.0,length:30.0,depth:20.0 },
+        Feature { width:10.0,length:8.0,through:true,cut:true },
+        Feature { shell_kind:1,thickness:1.0 }
+    ]
+    assert replay(fs,mut history)==343
+}
+
+test "offsetting a frustum moves the sloped generator by its normal distance" {
+    let history=History {}
+    let fs:Vec<Feature>=[
+        Feature { shape:6,width:36.0,length:12.0,depth:16.0 },
+        Feature { shell_kind:1,thickness:2.0 }
+    ]
+    assert replay(fs,mut history)==0
+    assert history.turned.available && history.turned.bands.len()==1
+    let band=history.turned.bands[0]
+    assert band.outer==22.0 && band.end==7.0 && band.high==18.0 && band.low== -2.0
+}
+
+test "the inward wall of a sealed cylinder has a true circular area and volume" {
+    let h=History {}
+    let fs:Vec<Feature>=[
+        Feature { shape:1,width:40.0,depth:20.0 },
+        Feature { shell_kind:4,thickness:2.0 }
+    ]
+    assert replay(fs,mut h)==0
+    let stats:Vec<f64>=[]
+    analytic_stats(h.turned,mut stats)
+    assert stats.len()==5
+    assert (stats[0]-2816.0*PI).abs()<TOL
+    assert (stats[1]-2824.0*PI).abs()<TOL
+    assert (stats[4]-10.0).abs()<TOL
+}
+
+test "a sealed sphere keeps two radii and an empty center when scaled" {
+    let h=History {}
+    let fs:Vec<Feature>=[
+        Feature { shape:7,width:30.0,z: -15.0 },
+        Feature { shell_kind:4,thickness:3.0 },
+        Feature { transform:3,factor:2.0 }
+    ]
+    assert replay(fs,mut h)==0
+    let stats:Vec<f64>=[]
+    analytic_stats(h.turned,mut stats)
+    assert stats.len()==5
+    assert (stats[0]-17568.0*PI).abs()<TOL
+    assert (stats[1]-5904.0*PI).abs()<TOL
+    let hit=meridian_query(vec(0.0,0.0,0.0),h.turned)
+    assert !hit.inside && hit.squared==576.0
+}
+
+test "the surface of a hollow frustum includes the internal side and both cavity ends" {
+    let h=History {}
+    let fs:Vec<Feature>=[
+        Feature { shape:6,width:36.0,length:12.0,depth:16.0 },
+        Feature { shell_kind:4,thickness:2.0 }
+    ]
+    assert replay(fs,mut h)==0
+    let stats:Vec<f64>=[]
+    analytic_stats(h.turned,mut stats)
+    assert stats.len()==5
+    assert (stats[0]-1332.0*PI).abs()<TOL
+    assert (stats[1]-1346.0*PI).abs()<TOL
+    assert (stats[4]-547.0/111.0).abs()<TOL
+    let hit=meridian_query(vec(8.25,0.0,8.0),h.turned)
+    assert !hit.inside && (hit.squared-1.0).abs()<TOL
+}

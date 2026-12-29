@@ -1,0 +1,147 @@
+namespace bloodform
+
+// Each tile holds a rational Bernstein net and its original parameter
+// rectangle. Both sets of controls use one translated world coordinate
+// frame so small separations do not depend on a large common offset.
+priv struct DiscoveryTile {
+    net:JacobianTile
+    lo:ProjectionSeed
+    hi:ProjectionSeed
+    hull:Bounds
+}
+
+priv fn discovery_hull(t:JacobianTile) -> Bounds {
+    let box=empty_box()
+    for h in t.net { grow(mut box,h.p) }
+    box
+}
+
+priv fn discovery_cells(s:Spline,origin:Point) -> Vec<DiscoveryTile> {
+    let cells:Vec<DiscoveryTile>=[]
+    let stride=axis_count(s.u)
+    for j in s.v.degree..axis_count(s.v) {
+        if s.v.knots[j]==s.v.knots[j+1] { continue }
+        for i in s.u.degree..stride {
+            if s.u.knots[i]==s.u.knots[i+1] { continue }
+            if cells.len()>=256 { return [] }
+            let base=(j-s.v.degree)*stride+i-s.u.degree
+            let shift=sub(s.points[base],origin)
+            let t=jacobian_tile(s,i,j)
+            for k in 0..t.net.len() { t.net[k].p=add(t.net[k].p,shift) }
+            let hull=discovery_hull(t)
+            let lo=ProjectionSeed {u:s.u.knots[i],v:s.v.knots[j]}
+            let hi=ProjectionSeed {u:s.u.knots[i+1],v:s.v.knots[j+1]}
+            cells.push(DiscoveryTile {net:move t,lo,hi,hull})
+        }
+    }
+    cells
+}
+
+priv fn discovery_center(s:DiscoveryTile) -> ProjectionSeed {
+    ProjectionSeed {u:(s.lo.u+s.hi.u)*0.5,v:(s.lo.v+s.hi.v)*0.5}
+}
+
+// A separating projection of the poles excludes the entire positive-
+// weight rational tile. Intersecting hulls only suggest a candidate.
+priv fn discovery_separated(a:DiscoveryTile,b:DiscoveryTile,axis:Point) -> bool {
+    if norm(axis)<1e-25 { return false }
+    let n=unit(axis)
+    let low=1e30f64
+    let high= -1e30f64
+    for h in a.net.net {
+        let d=dot(n,h.p)
+        low=std.num.min(low,d)
+        high=std.num.max(high,d)
+    }
+    let before=true
+    let after=true
+    for h in b.net.net {
+        let d=dot(n,h.p)
+        if d>=low-TOL { before=false }
+        if d<=high+TOL { after=false }
+        if !before && !after { return false }
+    }
+    before || after
+}
+
+// Bound the rational partials up to positive scale factors. An interval
+// 3x3 minor of [Au Av -Bu -Bv] excluding zero proves transverse rank
+// throughout this pair. Otherwise subdivision must continue, even if
+// Newton already converges to one of several nearby branches.
+priv fn discovery_derivative(t:DiscoveryTile,stride:u64) -> Bounds {
+    let result=empty_box()
+    let peak=0.0f64
+    for k in stride..t.net.net.len() {
+        if stride==1 && k%t.net.nx==0 { continue }
+        tangent_hull(mut result,t.net.net[k-stride],t.net.net[k],t.hull)
+        peak=std.num.max(peak,std.num.max(t.net.net[k-stride].w,t.net.net[k].w))
+    }
+    let epsilon=norm(sub(t.hull.hi,t.hull.lo))*peak*1e-12
+    let pad=vec(epsilon,epsilon,epsilon)
+    Bounds {lo:sub(result.lo,pad),hi:add(result.hi,pad)}
+}
+
+priv fn discovery_minor(a:XY,b:XY) -> XY {
+    XY {x:a.x-b.y,y:a.y-b.x}
+}
+
+priv fn discovery_normal(u:Bounds,v:Bounds) -> Bounds {
+    let a=u.lo
+    let b=u.hi
+    let c=v.lo
+    let d=v.hi
+    let x=discovery_minor(jacobian_product(a.y,b.y,c.z,d.z),jacobian_product(a.z,b.z,c.y,d.y))
+    let y=discovery_minor(jacobian_product(a.z,b.z,c.x,d.x),jacobian_product(a.x,b.x,c.z,d.z))
+    let z=discovery_minor(jacobian_product(a.x,b.x,c.y,d.y),jacobian_product(a.y,b.y,c.x,d.x))
+    Bounds {lo:vec(x.x,y.x,z.x),hi:vec(x.y,y.y,z.y)}
+}
+
+priv fn discovery_rank(n:Bounds,v:Bounds) -> bool {
+    let x=jacobian_product(n.lo.x,n.hi.x,v.lo.x,v.hi.x)
+    let y=jacobian_product(n.lo.y,n.hi.y,v.lo.y,v.hi.y)
+    let z=jacobian_product(n.lo.z,n.hi.z,v.lo.z,v.hi.z)
+    x.x+y.x+z.x>0.0 || x.y+y.y+z.y<0.0
+}
+
+priv fn discovery_transverse(a:DiscoveryTile,b:DiscoveryTile) -> bool {
+    let au=discovery_derivative(a,1)
+    let av=discovery_derivative(a,a.net.nx)
+    let bu=discovery_derivative(b,1)
+    let bv=discovery_derivative(b,b.net.nx)
+    let na=discovery_normal(au,av)
+    let nb=discovery_normal(bu,bv)
+    discovery_rank(na,bu) || discovery_rank(na,bv) || discovery_rank(nb,au) || discovery_rank(nb,av)
+}
+
+// Bisect one Bernstein direction by homogeneous de Casteljau. The local
+// work row never exceeds the spline degree limit plus one control.
+priv fn discovery_halves(s:DiscoveryTile,along_u:bool) -> Vec<DiscoveryTile> {
+    let middle=discovery_center(s)
+    let left=s.clone()
+    let right=s.clone()
+    if along_u {
+        if middle.u<=s.lo.u || middle.u>=s.hi.u { return [] }
+        left.hi.u=middle.u
+        right.lo.u=middle.u
+    } else {
+        if middle.v<=s.lo.v || middle.v>=s.hi.v { return [] }
+        left.hi.v=middle.v
+        right.lo.v=middle.v
+    }
+    let length=if along_u { s.net.nx } else { s.net.ny }
+    let rows=if along_u { s.net.ny } else { s.net.nx }
+    let stride=if along_u { 1u64 } else { s.net.nx }
+    let work=Vec.filled<Pole>(length,s.net.net[0])
+    for j in 0..rows {
+        let start=if along_u { j*length } else { j }
+        for i in 0..length { work[i]=s.net.net[start+i*stride] }
+        for m in 1..length {
+            for i in 0..(length-m) { work[i]=mix_poles(work[i],work[i+1],0.5) }
+            left.net.net[start+m*stride]=work[0]
+            right.net.net[start+(length-m-1)*stride]=work[length-m-1]
+        }
+    }
+    left.hull=discovery_hull(left.net)
+    right.hull=discovery_hull(right.net)
+    [move left,move right]
+}

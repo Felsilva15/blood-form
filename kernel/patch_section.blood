@@ -1,0 +1,240 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct PlaneSlice { surface:Spline,plane:AnalyticSupport,steps:u64 }
+
+@derive(Copy)
+priv struct SliceUV { u:f64,v:f64 }
+@derive(Copy)
+priv struct SliceVertex {
+    uv:SliceUV
+    p:Point
+    a:u64=4096
+    b:u64=4096
+    visited:bool=false
+}
+
+priv struct SliceGraph {
+    nodes:Vec<SliceVertex>
+    work:u64=0
+    width:f64
+    height:f64
+}
+
+priv fn slice_extent(k:KnotAxis) -> f64 { k.knots[axis_count(k)]-k.knots[k.degree] }
+
+// A cut is tracked in parameter space. Nearby branches that happen to
+// cross in world space remain separate. Check the original rational
+// patch at every node before emitting any samples.
+priv fn slice_node(q:PlaneSlice,uv:SliceUV,mut g:SliceGraph) -> u64 {
+    let sample=spline_sample(q.surface,spline_basis(q.surface.u,uv.u),spline_basis(q.surface.v,uv.v))
+    if !regular_normal(sample) || support_residual(sample.point,q.plane).abs()>TOL ||
+        norm(cross(unit(cross(sample.du,sample.dv)),unit(q.plane.axis)))<1e-8 { return 4096 }
+    for i in 0..g.nodes.len() {
+        let v=g.nodes[i]
+        if (v.uv.u-uv.u).abs()<=1e-11*g.width && (v.uv.v-uv.v).abs()<=1e-11*g.height &&
+            norm(sub(v.p,sample.point))<=2.0*TOL { return i }
+    }
+    let id=g.nodes.len()
+    if id==4096 { return id }
+    g.nodes.push(SliceVertex {uv,p:sample.point})
+    id
+}
+
+priv fn add_neighbor(mut vertex:SliceVertex,id:u64) -> bool {
+    if vertex.a==id || vertex.b==id { return true }
+    if vertex.a==4096 { vertex.a=id; return true }
+    if vertex.b==4096 { vertex.b=id; return true }
+    false
+}
+
+// On a Bernstein patch, ordered differences of homogeneous plane
+// distances bound a partial derivative of the numerator. A monotone
+// direction rules out a hidden loop inside a terminal rectangle.
+priv fn slice_monotone(h:[f64],nx:u64,along_u:bool) -> bool {
+    let stride=if along_u { 1u64 } else { nx }
+    let up=false
+    let down=false
+    for i in stride..h.len() {
+        if along_u && i%nx==0 { continue }
+        if h[i]>h[i-stride] { up=true }
+        if h[i]<h[i-stride] { down=true }
+    }
+    up!=down
+}
+
+priv fn slice_mark(mut marks:Vec<SliceUV>,u:f64,v:f64) {
+    for a in marks { if a.u==u && a.v==v { return } }
+    marks.push(SliceUV {u,v})
+}
+
+// A single variation of the edge coefficients gives a unique crossing.
+// Multiple variations require a smaller rectangle. If the complete edge
+// lies on the plane both corners are already in the endpoint set.
+priv fn slice_edge(a:SliceUV,b:SliceUV,h:[f64],first:u64,stride:u64,n:u64,mut marks:Vec<SliceUV>) -> bool {
+    let coeff:Vec<f64>=[]
+    let previous=0.0f64
+    let changes=0u64
+    for i in 0..n {
+        let c=h[first+i*stride]
+        coeff.push(c)
+        if c==0.0 { continue }
+        if previous!=0.0 && (c<0.0)!=(previous<0.0) { changes+=1 }
+        previous=c
+    }
+    if coeff[0]==0.0 { slice_mark(mut marks,a.u,a.v) }
+    if coeff[n-1]==0.0 { slice_mark(mut marks,b.u,b.v) }
+    if changes==0 { return true }
+    if changes!=1 || coeff[0]==0.0 || coeff[n-1]==0.0 { return false }
+    let work=Vec.filled<f64>(n,0.0)
+    let t=crossing(coeff,0.0,1.0,coeff[0]<0.0,mut work)
+    slice_mark(mut marks,a.u+(b.u-a.u)*t,a.v+(b.v-a.v)*t)
+    true
+}
+
+priv fn slice_mid(k:KnotAxis) -> f64 {
+    let n=axis_count(k)
+    if n>k.degree+1 { return k.knots[(k.degree+1+n)/2] }
+    k.knots[k.degree]+0.5*slice_extent(k)
+}
+
+priv fn slice_cell(s:Spline,q:PlaneSlice,mut g:SliceGraph,depth:u64) -> bool {
+    if g.work>=32768 || depth>=44 { return false }
+    g.work+=1
+    let nx=axis_count(s.u)
+    let ny=axis_count(s.v)
+    let h:Vec<f64>=[]
+    let positive=false
+    let negative=false
+    let touch=false
+    for i in 0..s.points.len() {
+        let d=support_residual(s.points[i],q.plane)
+        if d.abs()<=1e-12 { touch=true; h.push(0.0); continue }
+        if d>0.0 { positive=true } else { negative=true }
+        h.push(d*spline_weight(s,i))
+    }
+    if !positive && !negative { return false }
+    if !touch && positive!=negative { return true }
+    let u0=s.u.knots[0]
+    let v0=s.v.knots[0]
+    let u1=s.u.knots[nx]
+    let v1=s.v.knots[ny]
+    let dx=(u1-u0)/g.width
+    let dy=(v1-v0)/g.height
+    let single_u=nx==s.u.degree+1
+    let single_v=ny==s.v.degree+1
+    if single_u && single_v && std.num.max(dx,dy)*q.steps.to_f64()<=1.0000000001 &&
+        (slice_monotone(h,nx,true) || slice_monotone(h,nx,false)) {
+        let a=SliceUV {u:u0,v:v0}
+        let b=SliceUV {u:u1,v:v0}
+        let c=SliceUV {u:u0,v:v1}
+        let d=SliceUV {u:u1,v:v1}
+        let hits:Vec<SliceUV>=[]
+        let simple=slice_edge(a,b,h,0,1,nx,mut hits) &&
+            slice_edge(c,d,h,nx*(ny-1),1,nx,mut hits) &&
+            slice_edge(a,c,h,0,nx,ny,mut hits) &&
+            slice_edge(b,d,h,nx-1,nx,ny,mut hits)
+        if simple && hits.len()<=2 {
+            if hits.is_empty() { return positive!=negative }
+            let x=slice_node(q,hits[0],mut g)
+            if x==4096 { return false }
+            if hits.len()==1 { return positive!=negative }
+            let y=slice_node(q,hits[1],mut g)
+            if y==4096 || x==y { return false }
+            // A one-sided Bernstein net has no interior zeros. Two
+            // corners in contact form a segment only when every control
+            // along the common edge also lies in the cutting plane.
+            if positive!=negative {
+                if hits[0].u==hits[1].u {
+                    let start=if hits[0].u==u0 { 0u64 } else { nx-1 }
+                    for j in 0..ny { if h[start+j*nx]!=0.0 { return true } }
+                } else if hits[0].v==hits[1].v {
+                    let start=if hits[0].v==v0 { 0u64 } else { nx*(ny-1) }
+                    for i in 0..nx { if h[start+i]!=0.0 { return true } }
+                } else { return true }
+            }
+            return add_neighbor(mut g.nodes[x],y) && add_neighbor(mut g.nodes[y],x)
+        }
+    }
+    // First split on existing knots to isolate rational Bernstein cells.
+    // Bisect only cells that can actually contain part of the section.
+    let along_u=if single_u==single_v { dx>=dy } else { !single_u }
+    let axis=if along_u { s.u.clone() } else { s.v.clone() }
+    let cut=slice_mid(axis)
+    // Both child axes must meet the same spacing rule as user splines,
+    // including before transposing a newly split V axis.
+    if cut-axis.knots[0]<1e-12 || axis.knots[axis_count(axis)]-cut<1e-12 { return false }
+    let children=if along_u { split_rows(s,cut) } else { split_rows(transpose_net(s),cut) }
+    for child in children {
+        if along_u {
+            if !slice_cell(child,q,mut g,depth+1) { return false }
+        } else if !slice_cell(transpose_net(child),q,mut g,depth+1) { return false }
+    }
+    true
+}
+
+// Open chains start on the rectangular domain boundary. Traverse them
+// first, then trace the degree-two cycles and repeat the closing sample.
+priv fn slice_output(mut g:SliceGraph,mut out:[f64]) -> u32 {
+    let offset=1u64
+    out[0]=0.0
+    for first_pass in [true,false] {
+        for i in 0..g.nodes.len() {
+            let start=g.nodes[i]
+            if start.visited || (start.b==4096)!=first_pass { continue }
+            if start.a==4096 { return 0 }
+            let head=offset
+            offset+=2
+            let previous=4096u64
+            let here=i
+            while true {
+                let vertex=g.nodes[here]
+                if offset+5>out.len() { return 0 }
+                out[offset]=vertex.uv.u
+                out[offset+1]=vertex.uv.v
+                write_xyz(mut out,offset+2,vertex.p)
+                offset+=5
+                let next=if vertex.a==previous { vertex.b } else { vertex.a }
+                if vertex.visited || next==4096 {
+                    if vertex.visited && here!=i { return 0 }
+                    out[head]=if norm(sub(vertex.p,start.p))<=TOL { 1.0 } else { 0.0 }
+                    out[head+1]=((offset-head-2)/5).to_f64()
+                    out[0]+=1.0
+                    g.nodes[here].visited=true
+                    break
+                }
+                g.nodes[here].visited=true
+                previous=here
+                here=next
+            }
+        }
+    }
+    offset.to_u32()
+}
+
+@export("cad_surface_plane")
+pub fn section_plane(data:[u8],mut out:[f64]) -> u32 {
+    if data.len()>1048576 || out.is_empty() { return 0 }
+    let raw=data.to_str() ?? { return 0 }
+    let q=std.json.decode<PlaneSlice>(raw) ?? { return 0 }
+    section_plane_data(q,mut out)
+}
+
+priv fn section_plane_data(q:PlaneSlice,mut out:[f64]) -> u32 {
+    if out.is_empty() || q.steps==0 || q.steps>256 || q.plane.kind!="plane" || !valid_support(q.plane) ||
+        !spline_valid(q.surface,true) || !clamped_axis(q.surface.u) || !clamped_axis(q.surface.v) { return 0 }
+    let g=SliceGraph {nodes:[],width:slice_extent(q.surface.u),height:slice_extent(q.surface.v)}
+    if !slice_cell(q.surface,q,mut g,0) { return 0 }
+    for node in g.nodes {
+        if node.b==4096 && node.uv.u!=q.surface.u.knots[0] && node.uv.u!=q.surface.u.knots[axis_count(q.surface.u)] &&
+            node.uv.v!=q.surface.v.knots[0] && node.uv.v!=q.surface.v.knots[axis_count(q.surface.v)] { return 0 }
+    }
+    slice_output(mut g,mut out)
+}
+
+test "a transverse plane through a bilinear patch makes a single open section" {
+    let data=std.bytes.of_str(r#"{"surface":{"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":0,"y":0,"z":0},{"x":2,"y":0,"z":0},{"x":0,"y":2,"z":0},{"x":2,"y":2,"z":0}]},"plane":{"kind":"plane","axis":{"x":1,"y":0,"z":0},"origin":{"x":0.75,"y":0,"z":0}},"steps":4}"#)
+    let out=Vec.filled<f64>(128,0.0)
+    assert section_plane(data,mut out)>0
+    assert out[0]==1.0 && out[1]==0.0 && out[2]>=5.0
+}

@@ -1,0 +1,81 @@
+namespace bloodform
+
+priv fn arc_data() -> Vec<u8> {
+    std.bytes.of_str(r#"{"u":{"degree":2,"knots":[0,0,0,1,1,1]},"points":[{"x":1,"y":0,"z":0},{"x":1,"y":1,"z":0},{"x":0,"y":1,"z":0}],"weights":[1,0.7071067811865476,1]}"#)
+}
+
+test "rational quarter arc has exact midpoint and endpoint derivative" {
+    let arc=arc_data()
+    let out=Vec.filled<f64>(6,0.0)
+    assert curve_value(arc,0.5,mut out)==6
+    assert (out[0]-0.7071067811865476).abs()<1e-12
+    assert (out[1]-out[0]).abs()<1e-12
+    assert curve_value(arc,0.0,mut out)==6
+    assert out[3].abs()<1e-12 && (out[4]-1.4142135623730951).abs()<1e-12
+    assert curve_value(arc,1.0,mut out)==6
+    assert (out[3]+1.4142135623730951).abs()<1e-12 && out[4].abs()<1e-12
+    assert curve_value(arc,1.01,mut out)==0
+    let path=Vec.filled<f64>(21,0.0)
+    assert curve_path(arc,6,mut path)==21
+    assert (path[9]-0.7071067811865476).abs()<1e-12
+}
+
+test "tensor product patch retains winding, derivatives and topology" {
+    let patch=std.bytes.of_str(r#"{"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,2,2]},"points":[{"x":0,"y":0,"z":0},{"x":4,"y":0,"z":0},{"x":0,"y":2,"z":0},{"x":4,"y":2,"z":0}]}"#)
+    let out=Vec.filled<f64>(12,0.0)
+    assert surface_value(patch,0.25,0.5,mut out)==12
+    assert out[0]==1.0 && out[1]==0.5 && out[3]==4.0 && out[7]==1.0 && out[11]==1.0
+    let pts=Vec.filled<f64>(18,0.0)
+    let ids=Vec.filled<u32>(12,0)
+    assert surface_grid(patch,2,1,mut pts,mut ids)==12
+    assert ids[0]==0 && ids[1]==1 && ids[2]==4
+    assert surface_grid(patch,3,1,mut pts,mut ids)==0
+}
+
+test "curve plane isolates a tangent even when neither side changes sign" {
+    let data=std.bytes.of_str(r#"{"curve":{"u":{"degree":2,"knots":[0,0,0,1,1,1]},"points":[{"x":0,"y":1,"z":0},{"x":1,"y":-2,"z":0},{"x":2,"y":4,"z":0}]},"plane":{"kind":"plane","origin":{"x":0,"y":0,"z":0},"axis":{"x":0,"y":1,"z":0}}}"#)
+    let out=Vec.filled<f64>(5,0.0)
+    assert curve_plane(data,mut out)==5
+    assert out[0]==1.0 && (out[1]-1.0/3.0).abs()<1e-11 && out[3].abs()<1e-11
+}
+
+test "unbounded line carries its non-unit parameter through both intersections" {
+    let data=std.bytes.of_str(r#"{"line":{"origin":{"x":-4,"y":0,"z":0},"direction":{"x":2,"y":0,"z":0}},"surface":{"kind":"sphere","origin":{"x":0,"y":0,"z":0},"radius":3}}"#)
+    let out=Vec.filled<f64>(9,0.0)
+    assert line_surface(data,mut out)==9
+    assert out[0]==2.0 && out[1]==0.5 && out[5]==3.5 && out[2]==-3.0 && out[6]==3.0
+}
+
+test "sphere plane produces a circle in the cutting plane" {
+    let data=std.bytes.of_str(r#"{"a":{"kind":"sphere","origin":{"x":0,"y":0,"z":0},"radius":5},"b":{"kind":"plane","origin":{"x":0,"y":0,"z":3},"axis":{"x":0,"y":0,"z":2}}}"#)
+    let out=Vec.filled<f64>(16,0.0)
+    assert surface_pair(data,mut out)==8
+    assert out[0]==3.0 && out[3]==3.0 && out[6]==1.0 && out[7]==4.0
+}
+
+test "line cylinder tangent and line plane intersection" {
+    let data=std.bytes.of_str(r#"{"line":{"origin":{"x":-4,"y":3,"z":0},"direction":{"x":2,"y":0,"z":1}},"surface":{"kind":"cylinder","origin":{"x":0,"y":0,"z":0},"axis":{"x":0,"y":0,"z":3},"radius":3}}"#)
+    let out=Vec.filled<f64>(9,0.0)
+    assert line_surface(data,mut out)==5 && out[1]==2.0 && out[4]==2.0
+    let plane=std.bytes.of_str(r#"{"line":{"origin":{"x":-4,"y":3,"z":0},"direction":{"x":2,"y":0,"z":1}},"surface":{"kind":"plane","origin":{"x":0,"y":0,"z":4},"axis":{"x":0,"y":0,"z":3}}}"#)
+    assert line_surface(plane,mut out)==5 && out[1]==4.0 && out[2]==4.0
+}
+
+test "intersecting planes give a line, parallel cylinders two rulings and offset spheres a circle" {
+    let planes=std.bytes.of_str(r#"{"a":{"kind":"plane","origin":{"x":1,"y":0,"z":0},"axis":{"x":1,"y":0,"z":0}},"b":{"kind":"plane","origin":{"x":0,"y":3,"z":0},"axis":{"x":0,"y":1,"z":0}}}"#)
+    let out=Vec.filled<f64>(16,0.0)
+    assert surface_pair(planes,mut out)==7 && out[1]==1.0 && out[2]==3.0 && out[6]==1.0
+    let tubes=std.bytes.of_str(r#"{"a":{"kind":"cylinder","origin":{"x":0,"y":0,"z":0},"axis":{"x":1,"y":0,"z":0},"radius":5},"b":{"kind":"cylinder","origin":{"x":0,"y":6,"z":0},"axis":{"x":1,"y":0,"z":0},"radius":5}}"#)
+    assert surface_pair(tubes,mut out)==10 && out[2]==3.0 && out[3].abs()==4.0 && out[6]== -out[3]
+    let spheres=std.bytes.of_str(r#"{"a":{"kind":"sphere","origin":{"x":0,"y":0,"z":0},"radius":5},"b":{"kind":"sphere","origin":{"x":0,"y":6,"z":0},"radius":5}}"#)
+    assert surface_pair(spheres,mut out)==8 && out[2]==3.0 && out[7]==4.0
+}
+
+test "oblique and axial plane sections distinguish ellipses from cylinder rulings" {
+    let sloped=std.bytes.of_str(r#"{"a":{"kind":"cylinder","origin":{"x":0,"y":0,"z":0},"axis":{"x":0,"y":0,"z":1},"radius":4},"b":{"kind":"plane","origin":{"x":0,"y":0,"z":2},"axis":{"x":0,"y":3,"z":4}}}"#)
+    let out=Vec.filled<f64>(16,0.0)
+    assert surface_pair(sloped,mut out)==10 && out[0]==6.0 && out[3]==2.0
+    assert (norm(vec(out[4],out[5],out[6]))-5.0).abs()<1e-10
+    let axial=std.bytes.of_str(r#"{"a":{"kind":"cylinder","origin":{"x":0,"y":0,"z":0},"axis":{"x":0,"y":0,"z":1},"radius":4},"b":{"kind":"plane","origin":{"x":0,"y":0,"z":2},"axis":{"x":0,"y":1,"z":0}}}"#)
+    assert surface_pair(axial,mut out)==10 && out[0]==5.0 && out[1].abs()==4.0
+}

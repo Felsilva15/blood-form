@@ -1,0 +1,4 @@
+namespace bloodform
+
+@derive(Copy, std.Json)
+pub struct RailSection { x:f64,y:f64,z:f64,scale:f64=1.0,angle:f64=0.0 }

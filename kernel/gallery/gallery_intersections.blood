@@ -1,0 +1,29 @@
+namespace bloodform
+
+// Each fixture checks its own geometry before supplying the sheet and
+// curves for display. A failed assertion must not leave a partial view.
+priv fn gallery_intersection(key:str,recipe:str,mut target:GallerySurface) -> bool {
+    let result=GallerySurface {}
+    let ok=if key=="Loop between opposed bowls" || key=="Intersecting parabolic troughs" ||
+        key=="A saddle through a curved wall" || key=="Cylinder through a curved roof" {
+        gallery_trace_pair(key,recipe,false,mut result)
+    } else if key=="Find two enclosed valleys" || key=="Three crossings of a wave" ||
+        key=="Two rings through a torus" {
+        gallery_trace_pair(key,recipe,true,mut result)
+    } else if key=="Plane-cut aperture" || key=="Oblique trim on a barrel" || key=="Two cuts on a saddle" {
+        gallery_trace_plane(key,recipe,mut result)
+    } else if key=="Cross on a saddle" || key=="Clipped diamond" || key=="Window subtraction" ||
+        key=="Point contact between trims" {
+        gallery_trace_boolean(key,recipe,mut result)
+    } else if key=="Two windows in a sheet" || key=="Triangular port in a curved sheet" ||
+        key=="Notched saddle" || key=="Hole touching the rim" || key=="Crossed trim wire" {
+        gallery_trace_wire(key,recipe,mut result)
+    } else { false }
+    if !ok { return false }
+    target=move result
+    true
+}
+
+priv fn gallery_trace_near(a:f64,b:f64) -> bool {
+    a.is_finite() && (a-b).abs()<=1e-7
+}

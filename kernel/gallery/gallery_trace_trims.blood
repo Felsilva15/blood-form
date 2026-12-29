@@ -1,0 +1,136 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct GalleryTraceWire {
+    surface:Spline
+    loops:Vec<Vec<TrimUV>>
+    insertU:f64=0.0
+}
+
+// The point-contact case exercises the default union on two valid wires.
+@derive(std.Json)
+priv struct GalleryTraceBoolean {
+    surface:Spline
+    first:Vec<Vec<TrimUV>>
+    second:Vec<Vec<TrimUV>>
+    operation:str="union"
+}
+
+priv fn gallery_trace_class(r:TrimRegion,u:f64,v:f64) -> i32 {
+    inside_trim(r,TrimUV {u,v})
+}
+
+priv fn gallery_trace_wire(key:str,recipe:str,mut result:GallerySurface) -> bool {
+    let raw=std.json.decode<GalleryTraceWire>(recipe) ?? { return false }
+    if !patch_exportable(raw.surface) { return false }
+    if key=="Triangular port in a curved sheet" {
+        let sheets=edit_rows(raw.surface,"insert",raw.insertU)
+        result.surface=sheets.pop() ?? { return false }
+    } else { result.surface=move raw.surface }
+    result.loops=move raw.loops
+    let data=TrimInput {surface:result.surface.clone(),loops:result.loops.clone()}
+    let regions=make_region(data)
+    if key=="Hole touching the rim" || key=="Crossed trim wire" {
+        // Reject malformed input separately. A bad surface, out-of-domain
+        // coordinates or a failed decode do not prove a topology refusal.
+        if !regions.is_empty() { return false }
+        let wires:Vec<Vec<XY>>=[]
+        for ring in data.loops {
+            if ring.len()!=4 { return false }
+            let wire:Vec<XY>=[]
+            for p in ring {
+                if !in_domain(data.surface.u,p.u) || !in_domain(data.surface.v,p.v) { return false }
+                wire.push(section_unit(data.surface,SliceUV {u:p.u,v:p.v}))
+            }
+            wires.push(move wire)
+        }
+        result.rejected=if key=="Hole touching the rim" {
+            wires.len()==2 && simple(wires[0]) && simple(wires[1]) && wires_cross(wires[0],wires[1])
+        } else { wires.len()==1 && !simple(wires[0]) }
+        return result.rejected
+    }
+    let r=regions.pop() ?? { return false }
+    if key=="Two windows in a sheet" {
+        let mesh=TrimMesh {}
+        if r.wires.len()!=3 || gallery_trace_class(r,0.1,0.5)!=1 || gallery_trace_class(r,0.3,0.5)!= -1 ||
+            gallery_trace_class(r,0.75,0.5)!= -1 || gallery_trace_class(r,0.2,0.5)!=0 ||
+            !trim_tessellate(result.surface,r,24,mut mesh) || (mesh.area-148.0).abs()>1e-8 { return false }
+        result.note="The two openings remove 52 mm². One continuous face retains 148 mm²."
+    } else if key=="Triangular port in a curved sheet" {
+        if r.wires.len()!=2 || !gallery_trace_area(result.surface,r,0.7) { return false }
+        result.note="Seven rational boundary curves enclose the face and its opening."
+    } else if key=="Notched saddle" {
+        if r.wires.len()!=1 || gallery_trace_class(r,0.5,0.8)!= -1 ||
+            gallery_trace_class(r,0.5,0.4)!=1 { return false }
+        result.note="The opening runs to the outer edge. One concave wire bounds the remaining surface."
+    } else { return false }
+    true
+}
+
+priv fn gallery_trace_area(s:Spline,r:TrimRegion,expected:f64) -> bool {
+    let mesh=TrimMesh {}
+    trim_tessellate(s,r,24,mut mesh) && (r.area*r.extent.x*r.extent.y-expected).abs()<=1e-10
+}
+
+// The clipped examples require one connected face. Use the same nested
+// cycle ordering and orientation as the trim API, then check the wires.
+priv fn gallery_trace_region(s:Spline,mut graph:SliceGraph,mut loops:Vec<Vec<TrimUV>>) -> Vec<TrimRegion> {
+    let rings:Vec<Vec<XY>>=[]
+    if !section_cycles(s,mut graph,mut rings) { return [] }
+    let data=Vec.filled<f64>(402,0.0)
+    let size=section_regions(s,rings,mut data).to_u64()
+    if size<2 || data[0]!=1.0 { return [] }
+    let cursor=2u64
+    for _ in 0..data[1].to_u64() {
+        if cursor>=size { return [] }
+        let n=data[cursor].to_u64()
+        cursor+=1
+        if n<3 || cursor+2*n>size { return [] }
+        let ring:Vec<TrimUV>=[]
+        for _ in 0..n {
+            ring.push(TrimUV {u:data[cursor],v:data[cursor+1]})
+            cursor+=2
+        }
+        loops.push(move ring)
+    }
+    if cursor!=size { return [] }
+    make_region(TrimInput {surface:s.clone(),loops:loops.clone()})
+}
+
+priv fn gallery_trace_boolean(key:str,recipe:str,mut result:GallerySurface) -> bool {
+    let raw=std.json.decode<GalleryTraceBoolean>(recipe) ?? { return false }
+    let s=move raw.surface
+    let op=move raw.operation
+    let first=make_region(TrimInput {surface:s.clone(),loops:move raw.first})
+    let a=first.pop() ?? { return false }
+    let second=make_region(TrimInput {surface:s.clone(),loops:move raw.second})
+    let b=second.pop() ?? { return false }
+    let graph=SliceGraph {nodes:[],width:a.extent.x,height:a.extent.y}
+    let clipped=clip_region(s,a,b,true,op,mut graph) && clip_region(s,b,a,false,op,mut graph)
+    if key=="Point contact between trims" {
+        // Both regions were accepted above. Their union would require
+        // four incident edges at the common vertex.
+        if op!="union" || clipped || a.wires.len()!=1 || b.wires.len()!=1 { return false }
+        let shared=0u64
+        for p in a.wires[0] { if trim_location(b.wires[0],p)==0 { shared+=1 } }
+        if shared!=1 { return false }
+        result.surface=move s
+        result.rejected=true
+        return true
+    }
+    if !clipped { return false }
+    let regions=gallery_trace_region(s,mut graph,mut result.loops)
+    let r=regions.pop() ?? { return false }
+    if key=="Cross on a saddle" {
+        if op!="union" || !gallery_trace_area(s,r,0.75) { return false }
+        result.note="One connected region retains 75% of the parameter domain."
+    } else if key=="Clipped diamond" {
+        if op!="intersection" || !gallery_trace_area(s,r,0.375) { return false }
+        result.note="One connected region retains 37.5% of the parameter domain."
+    } else if key=="Window subtraction" {
+        if op!="cut" || !gallery_trace_area(s,r,0.7) { return false }
+        result.note="One connected region retains 70% of the parameter domain."
+    } else { return false }
+    result.surface=move s
+    true
+}

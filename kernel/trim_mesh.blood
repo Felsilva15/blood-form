@@ -1,0 +1,181 @@
+namespace bloodform
+
+// Each horizontal slab has a fixed ordering of intersections. At a
+// split or join both incident slabs use the same sorted row, including
+// endpoints of horizontal edges and terminating holes.
+@derive(Copy)
+priv struct TrimInterval { low:f64,high:f64 }
+
+priv struct TrimRow {
+    y:f64
+    x:Vec<f64>=[]
+    ids:Vec<u32>=[]
+}
+
+priv struct TrimMesh {
+    uv:Vec<XY>=[]
+    body:Output=Output {box:empty_box()}
+    area:f64=0.0
+    uv_area:f64=0.0
+}
+
+priv fn trim_sorted(mut values:Vec<f64>) -> Vec<f64> {
+    values.sort_by_key { x => (x*1e13).round().to_i64() }
+    let result:Vec<f64>=[]
+    for x in values {
+        if result.is_empty() || x-result[result.len()-1]>1e-12 { result.push(x) }
+    }
+    result
+}
+
+priv fn trim_grid(k:KnotAxis,steps:u64) -> Vec<f64> {
+    let grid:Vec<f64>=[]
+    for j in 0..(steps+1) { grid.push(j.to_f64()/steps.to_f64()) }
+    for x in k.knots { grid.push((x-k.knots[k.degree])/slice_extent(k)) }
+    grid
+}
+
+priv fn crossing_x(a:XY,b:XY,y:f64) -> f64 {
+    // trim_sorted merges coincident rows. Use that same tolerance when
+    // recovering endpoint abscissas, including nearly horizontal edges.
+    if (y-a.y).abs()<=1e-12 { return a.x }
+    if (y-b.y).abs()<=1e-12 { return b.x }
+    a.x+(y-a.y)*(b.x-a.x)/(b.y-a.y)
+}
+
+priv fn trim_row(r:TrimRegion,grid:[f64],y:f64) -> TrimRow {
+    let all:Vec<f64>=[]
+    for v in grid { all.push(v) }
+    for w in r.wires {
+        for i in 0..w.len() {
+            let a=w[i]
+            let b=w[(i+1)%w.len()]
+            if (a.y-y).abs()<=1e-12 { all.push(a.x) }
+            if (a.y<y && y<b.y) || (b.y<y && y<a.y) { all.push(crossing_x(a,b,y)) }
+        }
+    }
+    let x=trim_sorted(mut all)
+    let n=x.len()
+    TrimRow {y,x,ids:Vec.filled<u32>(n,0)}
+}
+
+priv fn trim_index(row:TrimRow,x:f64) -> u64 {
+    for i in 0..row.x.len() { if (row.x[i]-x).abs()<=1e-12 { return i } }
+    row.x.len()
+}
+
+priv fn trim_vertex(mut mesh:TrimMesh,mut row:TrimRow,i:u64) -> u32 {
+    if row.ids[i]==0 {
+        mesh.uv.push(XY {x:row.x[i],y:row.y})
+        row.ids[i]=mesh.uv.len().to_u32()
+    }
+    row.ids[i]-1
+}
+
+priv fn trim_strip(mut mesh:TrimMesh,mut lower:TrimRow,mut upper:TrimRow,left:TrimInterval,right:TrimInterval) -> bool {
+    let i=trim_index(lower,left.low)
+    let j=trim_index(upper,left.high)
+    let end=trim_index(lower,right.low)
+    let last=trim_index(upper,right.high)
+    if i>end || j>last || end==lower.x.len() || last==upper.x.len() || (i==end && j==last) { return false }
+    while i<end || j<last {
+        let a=trim_vertex(mut mesh,mut lower,i)
+        let b=trim_vertex(mut mesh,mut upper,j)
+        if j==last || (i<end && (lower.x[i+1]-upper.x[j]).abs()<=(upper.x[j+1]-lower.x[i]).abs()) {
+            i+=1
+            let c=trim_vertex(mut mesh,mut lower,i)
+            triangle(mut mesh.body.mesh,a,c,b)
+        } else {
+            j+=1
+            let c=trim_vertex(mut mesh,mut upper,j)
+            triangle(mut mesh.body.mesh,a,c,b)
+        }
+        if mesh.body.mesh.indices.len()>12288 { return false }
+    }
+    true
+}
+
+priv fn trim_tessellate(s:Spline,r:TrimRegion,steps:u64,mut mesh:TrimMesh) -> bool {
+    trim_tessellate_uv(s,r,steps,steps,mut mesh)
+}
+
+priv fn trim_tessellate_uv(s:Spline,r:TrimRegion,nu:u64,nv:u64,mut mesh:TrimMesh) -> bool {
+    if nu==0 || nu>40 || nv==0 || nv>40 { return false }
+    let xs=trim_grid(s.u,nu)
+    let levels=trim_grid(s.v,nv)
+    for w in r.wires { for p in w { levels.push(p.y) } }
+    let ys=trim_sorted(mut levels)
+    let lower=trim_row(r,xs,ys[0])
+    for j in 1..ys.len() {
+        let low=ys[j-1]
+        let high=ys[j]
+        let mid=(low+high)*0.5
+        let upper=trim_row(r,xs,high)
+        let cuts:Vec<TrimInterval>=[]
+        for w in r.wires {
+            for i in 0..w.len() {
+                let a=w[i]
+                let b=w[(i+1)%w.len()]
+                if (a.y>mid)==(b.y>mid) { continue }
+                cuts.push(TrimInterval {low:crossing_x(a,b,low),high:crossing_x(a,b,high)})
+            }
+        }
+        if cuts.len()%2!=0 { return false }
+        cuts.sort_by_key { x => ((x.low+x.high)*1e13).round().to_i64() }
+        for k in 0..(cuts.len()/2) {
+            if !trim_strip(mut mesh,mut lower,mut upper,cuts[2*k],cuts[2*k+1]) { return false }
+        }
+        lower=move upper
+    }
+    if mesh.uv.len()>4096 || mesh.uv.is_empty() { return false }
+    for t in mesh.uv {
+        let sample=trim_point(s,t)
+        if !regular_normal(sample) { return false }
+        let p=sample.point
+        mesh.body.mesh.vertices.push(p.x)
+        mesh.body.mesh.vertices.push(p.y)
+        mesh.body.mesh.vertices.push(p.z)
+    }
+    for i in 0..(mesh.body.mesh.indices.len()/3) {
+        let a=mesh.body.mesh.indices[3*i]
+        let b=mesh.body.mesh.indices[3*i+1]
+        let c=mesh.body.mesh.indices[3*i+2]
+        let v=mesh.body.mesh.vertices[..]
+        let n=cross(sub(at3(v,b),at3(v,a)),sub(at3(v,c),at3(v,a)))
+        let x=mesh.uv[a]
+        let y=mesh.uv[b]
+        let z=mesh.uv[c]
+        let center=trim_point(s,XY {x:(x.x+y.x+z.x)/3.0,y:(x.y+y.y+z.y)/3.0})
+        let twice=turn(x,y,z)
+        if twice<=0.0 || !regular_normal(center) || dot(n,unit(cross(center.du,center.dv)))<=1e-14 { return false }
+        mesh.uv_area+=twice*0.5
+        mesh.area+=norm(n)*0.5
+        mesh.body.owners.push(i.to_u32())
+    }
+    (mesh.uv_area-r.area).abs()<1e-10 && sewn_clear(mesh.body)
+}
+
+@export("cad_trim_mesh")
+pub fn trim_mesh(bytes:[u8],mut out:[f64]) -> u32 {
+    if bytes.len()>1048576 { return 0 }
+    let raw=bytes.to_str() ?? { return 0 }
+    let data=std.json.decode<TrimInput>(raw) ?? { return 0 }
+    let result=make_region(data)
+    let r=result.pop() ?? { return 0 }
+    let mesh=TrimMesh {}
+    if !trim_tessellate(data.surface,r,data.steps,mut mesh) { return 0 }
+    let n=mesh.uv.len()
+    let size=4+5*n+mesh.body.mesh.indices.len()
+    if out.len()<size { return 0 }
+    out[0]=n.to_f64()
+    out[1]=mesh.body.mesh.indices.len().to_f64()
+    out[2]=r.area*r.extent.x*r.extent.y
+    out[3]=mesh.area
+    for i in 0..n {
+        write_xyz(mut out,4+3*i,at3(mesh.body.mesh.vertices,i.to_u32()))
+        out[4+3*n+2*i]=trim_knot(data.surface.u,mesh.uv[i].x)
+        out[5+3*n+2*i]=trim_knot(data.surface.v,mesh.uv[i].y)
+    }
+    for i in 0..mesh.body.mesh.indices.len() { out[4+5*n+i]=mesh.body.mesh.indices[i].to_f64() }
+    size.to_u32()
+}

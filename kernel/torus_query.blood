@@ -1,0 +1,89 @@
+namespace bloodform
+
+@derive(Copy, std.Json)
+priv struct RingSupport {
+    origin:Point
+    axis:Point
+    major:f64
+    minor:f64
+}
+
+@derive(std.Json)
+priv struct TorusQuery { line:QueryLine,torus:RingSupport }
+
+priv fn ring_residual(torus:RingSupport,p:Point) -> f64 {
+    let h=dot(p,torus.axis)
+    let dr=norm(off_axis(p,torus.axis))-torus.major
+    (h*h+dr*dr).sqrt()-torus.minor
+}
+
+// Measure signed distance s from the line's closest point to the torus
+// center. The implicit quartic loses its cubic term. Isolate its stationary
+// points on [-bound,bound] with the cubic derivative in Bernstein form.
+// Test the original section circle to preserve double roots and thin rings.
+priv fn torus_cuts(line:QueryLine,ring:RingSupport,mut out:[f64]) -> u32 {
+    let bound=ring.major+ring.minor
+    let d=unit(line.direction)
+    let base=sub(line.origin,ring.origin)
+    let offset= -dot(d,base)
+    let closest=add(base,times(d,offset))
+    if norm(closest)>bound+TOL { return no_hits(mut out,false) }
+    let dz=dot(d,ring.axis)
+    let h=dot(closest,ring.axis)
+    let r2=ring.major*ring.major
+    let a=dot(closest,closest)-ring.minor*ring.minor+r2*(2.0*dz*dz-1.0)
+    let b=2.0*r2*h*dz
+    let cube=bound*bound*bound
+    let stops=polynomial_roots([
+        -cube-a*bound+b, cube-a*bound/3.0+b,
+        -cube+a*bound/3.0+b, cube+a*bound+b
+    ])
+    stops.push(1.0)
+    let cuts:Vec<f64>=[]
+    let first= -bound
+    let fa=ring_residual(ring,add(closest,times(d,first)))
+    if fa.abs()<=TOL { cuts.push(first) }
+    for t in stops {
+        let last=(2.0*t-1.0)*bound
+        if last<=first { continue }
+        let fb=ring_residual(ring,add(closest,times(d,last)))
+        if fb.abs()<=TOL {
+            cuts.push(last)
+        } else if fa.abs()>TOL && (fa<0.0)!=(fb<0.0) {
+            let left=first
+            let right=last
+            for _ in 0..72u64 {
+                let s=(left+right)*0.5
+                if s==left || s==right { break }
+                let value=ring_residual(ring,add(closest,times(d,s)))
+                if (value<0.0)==(fa<0.0) { left=s } else { right=s }
+            }
+            cuts.push((left+right)*0.5)
+        }
+        first=last
+        fa=fb
+    }
+    if cuts.len()>4 || out.len()<1+4*cuts.len() { return 0 }
+    out[0]=0.0
+    for i in 0..cuts.len() {
+        let t=(offset+cuts[i])/norm(line.direction)
+        if ring_residual(ring,add(base,times(line.direction,t))).abs()>TOL { return 0 }
+        let _=line_hit(line,t,mut out,i)
+    }
+    (1+4*cuts.len()).to_u32()
+}
+
+@export("cad_line_torus")
+pub fn line_torus(data:[u8],mut out:[f64]) -> u32 {
+    if data.len()>1048576 || out.is_empty() { return 0 }
+    let raw=data.to_str() ?? { return 0 }
+    let q=std.json.decode<TorusQuery>(raw) ?? { return 0 }
+    let ring=q.torus
+    if !query_point(q.line.origin) || !query_point(q.line.direction) ||
+        !query_point(ring.axis) || !query_point(ring.origin) ||
+        norm(q.line.direction)<1e-12 || norm(ring.axis)<1e-12 ||
+        !ring.minor.is_finite() || !ring.major.is_finite() ||
+        ring.minor<=TOL || ring.major<=ring.minor+TOL || ring.major>1e8 { return 0 }
+    ring.axis=unit(ring.axis)
+    torus_cuts(q.line,ring,mut out)
+}

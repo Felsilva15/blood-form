@@ -1,0 +1,49 @@
+namespace bloodform
+
+// Two longitudinal and two transverse circles meet in four vertices.
+// Split each circle at opposite vertices and share its two half-edges.
+// Parameter u follows the major circle. Increasing v goes from the outer
+// equator over the top to the inner equator, then underneath to the start.
+@derive(Copy)
+priv struct MinorArcs { top:u64, bottom:u64 }
+
+priv fn minor_arcs(mut file:StepFile,body:Meridian,outer:SectionRing,inner:SectionRing,back:bool) -> MinorArcs {
+    let sign=if back { -1.0f64 } else { 1.0f64 }
+    let a=if back { outer.b } else { outer.a }
+    let b=if back { inner.b } else { inner.a }
+    let frame=Frame {
+        origin:world(body.axis,vec(sign*body.torus_major,0.0,0.0))
+        u:times(body.axis.u,sign)
+        v:body.axis.n
+        n:times(body.axis.v,-sign)
+    }
+    let axis=step_axis(mut file,frame,0.0,false)
+    let circle=step_entity(mut file,"CIRCLE('',#$axis,${step_real(body.torus_minor)})")
+    let top=step_entity(mut file,"EDGE_CURVE('',#$a,#$b,#$circle,.T.)")
+    let bottom=step_entity(mut file,"EDGE_CURVE('',#$b,#$a,#$circle,.T.)")
+    MinorArcs { top,bottom }
+}
+
+priv fn torus_faces(mut file:StepFile,body:Meridian) -> str {
+    let frame=body.axis.clone()
+    let outer=section_ring(mut file,frame,0.0,body.torus_major+body.torus_minor)
+    let inner=section_ring(mut file,frame,0.0,body.torus_major-body.torus_minor)
+    let right=minor_arcs(mut file,body,outer,inner,false)
+    let left=minor_arcs(mut file,body,outer,inner,true)
+    let axis=step_axis(mut file,frame,0.0,false)
+    let major=step_real(body.torus_major)
+    let minor=step_real(body.torus_minor)
+    let surface=step_entity(mut file,"TOROIDAL_SURFACE('',#$axis,$major,$minor)")
+    let patches=[
+        [outer.first,left.top,inner.first,right.top],
+        [outer.second,right.top,inner.second,left.top],
+        [inner.first,left.bottom,outer.first,right.bottom],
+        [inner.second,right.bottom,outer.second,left.bottom]
+    ]
+    let faces=""
+    for edges in patches {
+        let bound=trim_loop(mut file,edges,2,false,false)
+        step_ref(mut faces,step_entity(mut file,"ADVANCED_FACE('',(#$bound),#$surface,.T.)"))
+    }
+    faces
+}

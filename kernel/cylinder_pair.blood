@@ -1,0 +1,191 @@
+namespace bloodform
+
+// Two intersecting circles describe either the end section of parallel
+// cylinders or a meridian of a pair of spheres. For cylinders local X
+// connects the axes. For spheres local Z connects the centers.
+priv struct RoundPair {
+    frame:Frame=Frame {}
+    a:f64=0.0,b:f64=0.0,d:f64=0.0,height:f64=0.0
+    chord:f64=0.0,half:f64=0.0
+    op:u32=0,spherical:bool=false
+}
+
+priv fn common_chord(mut pair:RoundPair,delta:Point,b:f64) -> bool {
+    let d=norm(delta)
+    let a=pair.a
+    // Only accept transverse intersections with clearance greater
+    // than the combined chord error of the two display boundaries.
+    let error=if pair.spherical { 1.0-(PI/32.0).cos() } else { 1.0-(PI/128.0).cos() }
+    let gap=(a+b)*error+TOL
+    if d<=(a-b).abs()+gap || d>=a+b-gap { return false }
+    pair.d=d
+    pair.b=b
+    pair.chord=0.5*(d+(a-b)*(a+b)/d)
+    pair.half=((a-pair.chord)*(a+pair.chord)).sqrt()
+    if pair.spherical {
+        pair.frame.n=unit(delta)
+        let seed=if pair.frame.n.z.abs()<0.8 { vec(0.0,0.0,1.0) } else { vec(1.0,0.0,0.0) }
+        pair.frame.u=unit(cross(seed,pair.frame.n))
+    } else { pair.frame.u=unit(delta) }
+    pair.frame.v=cross(pair.frame.n,pair.frame.u)
+    true
+}
+
+priv fn round_pair(fs:[Feature],planes:[f64]) -> RoundPair {
+    let pair=RoundPair {}
+    for f in fs {
+        if f.hidden { continue }
+        if f.transform!=0 && pair.d>0.0 && !f.keep {
+            let t=body_map(f)
+            pair.frame.origin=map_point(t,pair.frame.origin)
+            pair.frame.n=direction(t.basis,pair.frame.n)
+            pair.frame.u=direction(t.basis,pair.frame.u)
+            pair.frame.v=cross(pair.frame.n,pair.frame.u)
+            pair.a*=t.scale
+            pair.b*=t.scale
+            pair.chord*=t.scale
+            pair.half*=t.scale
+            pair.height*=t.scale
+            pair.d*=t.scale
+            continue
+        }
+        if pair.d>0.0 || f.form!=0 || f.profile!=0 || f.sketch || f.dress!=0 || f.datum!=0 ||
+            f.shell_kind!=0 || f.transform!=0 || f.bevel!=0.0 || f.draft!=0.0 ||
+            f.nx*f.ny!=1 || (f.shape!=7 && !circular_profile(f)) { return RoundPair {} }
+        let p=placement(f,0)
+        let z=pair.frame.origin.z
+        let end=z+pair.height
+        let h=heights(f,planes[f.reference],z,end)
+        if pair.a==0.0 {
+            if f.cut || f.intersect { return RoundPair {} }
+            pair.spherical=f.shape==7
+            pair.frame.origin=vec(p.x,p.y,if pair.spherical { (h.low+h.high)*0.5 } else { h.low })
+            pair.a=f.width*0.5
+            pair.height=h.high-h.low
+            continue
+        }
+        if pair.spherical!=(f.shape==7) { return RoundPair {} }
+        if !pair.spherical && (h.low>z || h.high<end || (!f.cut && !f.intersect && (h.low!=z || h.high!=end))) {
+            return RoundPair {}
+        }
+        let next_z=if pair.spherical { (h.low+h.high)*0.5 } else { z }
+        let delta=sub(vec(p.x,p.y,next_z),pair.frame.origin)
+        if !common_chord(mut pair,delta,f.width*0.5) { return RoundPair {} }
+        pair.op=if f.cut { 1 } else if f.intersect { 2 } else { 0 }
+    }
+    pair
+}
+
+// The two circular segments meet at a common chord. Their first moments
+// about their own centers are opposite, each of magnitude 2*half^3/3.
+priv fn pair_stats(p:RoundPair,poses:[Instance],assembly:bool,mut stats:Vec<f64>) {
+    if p.spherical { spherical_pair_stats(p,poses,assembly,mut stats); return }
+    let alpha=p.half.atan2(p.chord)
+    let beta=p.half.atan2(p.d-p.chord)
+    let right=p.b*p.b*beta-(p.d-p.chord)*p.half
+    let lens=right+p.a*p.a*alpha-p.chord*p.half
+    let area=lens
+    let moment=p.d*right
+    let perimeter=2.0*(p.a*alpha+p.b*beta)
+    if p.op!=2 {
+        area=PI*p.a*p.a-lens
+        moment= -moment
+        perimeter=2.0*(p.a*(PI-alpha)+p.b*beta)
+        if p.op==0 {
+            area+=PI*p.b*p.b
+            moment+=p.d*PI*p.b*p.b
+            perimeter=2.0*(PI*(p.a+p.b))-2.0*(p.a*alpha+p.b*beta)
+        }
+    }
+    let center=world(p.frame,vec(moment/area,0.0,p.height*0.5))
+    placed_measures(area*p.height,area*2.0+perimeter*p.height,center,poses,assembly,mut stats)
+}
+
+priv fn pair_query(point:Point,p:RoundPair) -> NearestBoundary {
+    if p.spherical { return spherical_pair_query(point,p) }
+    let q=unrotate(p.frame,sub(point,p.frame.origin))
+    let z=std.num.clamp(q.z,0.0,p.height)
+    let a=norm(vec(q.x,q.y,0.0))<=p.a
+    let b=norm(vec(q.x-p.d,q.y,0.0))<=p.b
+    let cap=if p.op==0 { a || b } else if p.op==1 { a && !b } else { a && b }
+    let hit=NearestBoundary {inside:cap && z==q.z}
+    if cap {
+        offer_boundary(mut hit,q,vec(q.x,q.y,0.0))
+        offer_boundary(mut hit,q,vec(q.x,q.y,p.height))
+    }
+    for sign in [-1.0f64,1.0] { offer_boundary(mut hit,q,vec(p.chord,sign*p.half,z)) }
+    for left in [true,false] {
+        let x=if left { 0.0 } else { p.d }
+        let r=if left { p.a } else { p.b }
+        let delta=vec(q.x-x,q.y,0.0)
+        if norm(delta)==0.0 { continue }
+        let pt=add(vec(x,0.0,z),times(unit(delta),r))
+        let right=if left { p.op==2 } else { p.op==0 }
+        if (pt.x>=p.chord)==right { offer_boundary(mut hit,q,pt) }
+    }
+    hit.closest=world(p.frame,hit.closest)
+    hit
+}
+
+priv fn pair_arc(mut file:StepFile,r:Frame,z:f64,radius:f64,a:u64,b:u64,inward:bool) -> u64 {
+    let axis=step_axis(mut file,r,z,false)
+    let circle=step_entity(mut file,"CIRCLE('',#$axis,${step_real(radius)})")
+    step_entity(mut file,"EDGE_CURVE('',#$a,#$b,#$circle,${step_flag(!inward)})")
+}
+
+// The two side patches share both generators. A subtractive wall traverses
+// its circle clockwise and reverses the cylindrical support normal.
+priv fn pair_faces(mut file:StepFile,p:RoundPair,item:Instance) -> str {
+    if p.spherical { return spherical_pair_faces(mut file,p,item) }
+    let pose=occurrence_frame(item)
+    let r=Frame {origin:world(pose,p.frame.origin),u:direction(pose,p.frame.u),
+        v:direction(pose,p.frame.v),n:direction(pose,p.frame.n)}
+    let v:Vec<f64>=[]
+    file.points=Map.new()
+    file.edges=Map.new()
+    for z in [0.0f64,p.height] {
+        for y in [-p.half,p.half] {
+            let q=world(r,vec(p.chord,y,z))
+            v.push(q.x); v.push(q.y); v.push(q.z)
+        }
+    }
+    let faces=""
+    let bottom=""
+    let top=""
+    for left in [true,false] {
+        let x=if left { 0.0 } else { p.d }
+        let radius=if left { p.a } else { p.b }
+        let side=r.clone()
+        side.origin=world(r,vec(x,0.0,0.0))
+        let right=if left { p.op==2 } else { p.op==0 }
+        if right { side.u=times(r.u,-1.0); side.v=times(r.v,-1.0) }
+        let inward=!left && p.op==1
+        let a=if (p.op==2)==left { 0u32 } else { 1u32 }
+        let b=1-a
+        let m=step_vertex(mut file,v,a).vertex
+        let n=step_vertex(mut file,v,b).vertex
+        let low=pair_arc(mut file,side,0.0,radius,m,n,inward)
+        let s=step_vertex(mut file,v,a+2).vertex
+        let t=step_vertex(mut file,v,b+2).vertex
+        let high=pair_arc(mut file,side,p.height,radius,s,t,inward)
+        let uses=""
+        step_ref(mut uses,arc_use(mut file,low,true))
+        step_ref(mut uses,step_edge(mut file,v,b,b+2))
+        step_ref(mut uses,arc_use(mut file,high,false))
+        step_ref(mut uses,step_edge(mut file,v,a+2,a))
+        let axis=step_axis(mut file,side,0.0,false)
+        let wall=step_entity(mut file,"CYLINDRICAL_SURFACE('',#$axis,${step_real(radius)})")
+        let loop_id=step_entity(mut file,"EDGE_LOOP('',($uses))")
+        let bound=step_entity(mut file,"FACE_OUTER_BOUND('',#$loop_id,.T.)")
+        step_ref(mut faces,step_entity(mut file,"ADVANCED_FACE('',(#$bound),#$wall,${step_flag(!inward)})"))
+        step_ref(mut bottom,arc_use(mut file,low,false))
+        step_ref(mut top,arc_use(mut file,high,true))
+    }
+    let base=step_axis(mut file,r,0.0,true)
+    let cap=step_axis(mut file,r,p.height,false)
+    let first=step_entity(mut file,"PLANE('',#$base)")
+    let last=step_entity(mut file,"PLANE('',#$cap)")
+    trimmed_patch(mut file,mut faces,bottom,first)
+    trimmed_patch(mut file,mut faces,top,last)
+    faces
+}

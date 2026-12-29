@@ -1,0 +1,109 @@
+namespace bloodform
+
+// Project along the extrusion vector onto a coordinate system dual to the
+// center tangents. For a P-matrix Jacobian on the rectangle this projection
+// is globally one-to-one. Require the entire support, including removed
+// regions, to pass interval bounds on both diagonal entries and determinant.
+priv fn prism_projection(s:Spline,v:Point) -> bool {
+    let mid=trim_point(s,XY {x:0.5,y:0.5})
+    let n=cross(mid.du,mid.dv)
+    let sign=dot(n,v)
+    if sign.abs()<=1e-10*norm(n)*norm(v) { return false }
+    let axis=if sign>0.0 { v } else { times(v,-1.0) }
+    let x=unit(cross(mid.dv,axis))
+    let y=unit(cross(axis,mid.du))
+    let flat=s.clone()
+    for pt in mut flat.points {
+        let d=sub(pt,mid.point)
+        pt=vec(dot(d,x),dot(d,y),0.0)
+    }
+    jacobian_bounds(flat,true)
+}
+
+// Green's theorem turns the integral of f over the trimmed UV domain
+// into the oriented wire integral of (integral from u0 to u of f) dv.
+// The lower and upper faces share the same area. The solid's mean point
+// on each generator is the base point translated by half the vector.
+priv fn prism_column(s:Spline,v:Point,origin:Point,point:XY,weight:f64,nodes:[QuadStation],
+    mut sum:SheetIntegral,mut budget:u64) -> bool {
+    let row=spline_basis(s.v,point.y)
+    for k in s.u.degree..axis_count(s.u) {
+        let low=s.u.knots[k]
+        if low>=point.x { break }
+        let span=std.num.min(point.x,s.u.knots[k+1])-low
+        if span==0.0 { continue }
+        if budget<nodes.len() { return false }
+        budget-=nodes.len()
+        for u in nodes {
+            let p=spline_sample(s,spline_basis(s.u,low+span*u.x),row)
+            let normal=cross(p.du,p.dv)
+            let w=weight*u.w*span
+            let volume=w*dot(normal,v).abs()
+            sum.area+=2.0*w*norm(normal)
+            sum.volume+=volume
+            sum.moment=add(sum.moment,times(sub(p.point,origin),volume))
+        }
+    }
+    true
+}
+
+priv fn prism_strip(s:Spline,v:Point,origin:Point,a:XY,b:XY,nodes:[QuadStation],
+    mut sum:SheetIntegral,mut budget:u64) -> bool {
+    let delta=XY {x:b.x-a.x,y:b.y-a.y}
+    if budget<nodes.len() { return false }
+    budget-=nodes.len()
+    for t in nodes {
+        let p=trim_lerp(a,b,t.x)
+        let sample=spline_sample(s,spline_basis(s.u,p.x),spline_basis(s.v,p.y))
+        let derivative=add(times(sample.du,delta.x),times(sample.dv,delta.y))
+        sum.area+=t.w*norm(cross(derivative,v))
+        if delta.y!=0.0 && !prism_column(s,v,origin,p,t.w*delta.y,nodes,mut sum,mut budget) { return false }
+    }
+    true
+}
+
+priv fn prism_sum(s:Spline,r:TrimRegion,v:Point,origin:Point,nodes:[QuadStation],
+    mut sum:SheetIntegral,mut budget:u64) -> bool {
+    for wire in r.wires {
+        for j in 0..wire.len() {
+            let start=wire[j]
+            let end=wire[(j+1)%wire.len()]
+            let a=XY {x:trim_knot(s.u,start.x),y:trim_knot(s.v,start.y)}
+            let b=XY {x:trim_knot(s.u,end.x),y:trim_knot(s.v,end.y)}
+            let events:Vec<f64>=[0.0,1.0]
+            trim_breaks(s.u,a.x,b.x,mut events)
+            trim_breaks(s.v,a.y,b.y,mut events)
+            let cuts=trim_sorted(mut events)
+            if cuts.len()<2 || cuts[cuts.len()-1]!=1.0 { return false }
+            for i in 1..cuts.len() {
+                let low=trim_lerp(a,b,cuts[i-1])
+                let high=trim_lerp(a,b,cuts[i])
+                if !prism_strip(s,v,origin,low,high,nodes,mut sum,mut budget) { return false }
+            }
+        }
+    }
+    true
+}
+
+priv fn prism_integral(s:Spline,r:TrimRegion,v:Point,box:Bounds,mut stats:Vec<f64>) -> bool {
+    let origin=times(sub(add(box.lo,box.hi),v),0.5)
+    let span=norm(sub(box.hi,box.lo))
+    let prev=SheetIntegral {}
+    let budget=524288u64
+    for n in [6u64,12,24,48,96] {
+        let nodes=gauss_stations(n)
+        let sum=SheetIntegral {}
+        if !prism_sum(s,r,v,origin,nodes,mut sum,mut budget) { return false }
+        let tol=1e-11*sum.volume
+        if n>=12 && sum.volume>1e-12*sum.area*span && sum.area>0.0 &&
+            (sum.volume-prev.volume).abs()<=tol && (sum.area-prev.area).abs()<=sum.area*1e-11 &&
+            norm(sub(sum.moment,prev.moment))<=tol*span {
+            let center=add(add(origin,times(v,0.5)),times(sum.moment,1.0/sum.volume))
+            if !query_point(center) { return false }
+            for x in [sum.volume,sum.area,center.x,center.y,center.z] { stats.push(x) }
+            return true
+        }
+        prev=sum
+    }
+    false
+}

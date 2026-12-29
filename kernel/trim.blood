@@ -1,0 +1,128 @@
+namespace bloodform
+
+@derive(Copy,std.Json)
+priv struct TrimUV { u:f64,v:f64 }
+
+@derive(std.Json)
+priv struct TrimInput {
+    surface:Spline
+    loops:Vec<Vec<TrimUV>>
+    probes:Vec<TrimUV>=[]
+    steps:u64=24
+}
+
+// Work in the unit square for topology and restore the actual knot domain
+// for each evaluation. Outer and inner wires have opposite orientations.
+priv struct TrimRegion {
+    origin:XY
+    extent:XY
+    wires:Vec<Vec<XY>>=[]
+    area:f64=0.0
+}
+
+priv fn trim_local(r:TrimRegion,t:TrimUV) -> XY {
+    XY {x:(t.u-r.origin.x)/r.extent.x,y:(t.v-r.origin.y)/r.extent.y}
+}
+
+priv fn trim_knot(a:KnotAxis,x:f64) -> f64 {
+    if x==1.0 { return a.knots[axis_count(a)] }
+    a.knots[a.degree]+x*slice_extent(a)
+}
+
+priv fn trim_point(s:Spline,p:XY) -> SplineSample {
+    spline_sample(s,spline_basis(s.u,trim_knot(s.u,p.x)),spline_basis(s.v,trim_knot(s.v,p.y)))
+}
+
+// Half-open crossings count each shared vertex exactly once.
+priv fn trim_location(w:[XY],p:XY) -> i32 {
+    let inside=false
+    for i in 0..w.len() {
+        let a=w[i]
+        let b=w[(i+1)%w.len()]
+        let side=turn(a,b,p)
+        let length=((a.x-b.x)*(a.x-b.x)+(a.y-b.y)*(a.y-b.y)).sqrt()
+        if side.abs()<=EPS*length && !separated(a.x,b.x,p.x,p.x) && !separated(a.y,b.y,p.y,p.y) { return 0 }
+        if (a.y>p.y)!=(b.y>p.y) && (side>0.0)==(b.y>a.y) { inside=!inside }
+    }
+    if inside { 1 } else { -1 }
+}
+
+priv fn wires_cross(a:[XY],b:[XY]) -> bool {
+    for i in 0..a.len() {
+        let p=a[i]
+        let q=a[(i+1)%a.len()]
+        for j in 0..b.len() {
+            let x=b[j]
+            let y=b[(j+1)%b.len()]
+            if separated(p.x,q.x,x.x,y.x) || separated(p.y,q.y,x.y,y.y) { continue }
+            if !same_side(p,q,x,y) && !same_side(x,y,p,q) { return true }
+        }
+    }
+    false
+}
+
+priv fn make_region(data:TrimInput) -> Vec<TrimRegion> {
+    let s:view Spline=data.surface
+    if data.loops.is_empty() || data.loops.len()>16 || !patch_exportable(s) { return [] }
+    let r=TrimRegion {
+        origin:XY {x:s.u.knots[s.u.degree],y:s.v.knots[s.v.degree]}
+        extent:XY {x:slice_extent(s.u),y:slice_extent(s.v)}
+    }
+    let count=0u64
+    for ring in data.loops {
+        count+=ring.len()
+        if count>192 { return [] }
+        let w:Vec<XY>=[]
+        for uv in ring {
+            if !in_domain(s.u,uv.u) || !in_domain(s.v,uv.v) { return [] }
+            w.push(trim_local(r,uv))
+        }
+        if !simple(w) { return [] }
+        let outer=r.wires.is_empty()
+        let area=0.0f64
+        for i in 0..w.len() {
+            let a=w[i]
+            let b=w[(i+1)%w.len()]
+            area+=0.5*(a.x*b.y-a.y*b.x)
+            if norm(sub(trim_point(s,a).point,trim_point(s,b).point))<=1e-7 { return [] }
+        }
+        if area.abs()<EPS { return [] }
+        if outer!=(area>0.0) { w.reverse(); area= -area }
+        for i in 0..r.wires.len() {
+            let prior=r.wires[i][..]
+            if wires_cross(prior,w) || trim_location(prior,w[0])!=if i==0 { 1 } else { -1 } { return [] }
+            if i>0 && trim_location(w,prior[0])!= -1 { return [] }
+        }
+        r.area+=area
+        r.wires.push(move w)
+    }
+    if r.area<=EPS { return [] }
+    [move r]
+}
+
+priv fn inside_trim(r:TrimRegion,t:TrimUV) -> i32 {
+    let p=trim_local(r,t)
+    let outside=trim_location(r.wires[0],p)
+    if outside!=1 { return outside }
+    for i in 1..r.wires.len() {
+        let h=trim_location(r.wires[i],p)
+        if h>=0 { return -h }
+    }
+    1
+}
+
+@export("cad_trim_classify")
+pub fn classify_trim(bytes:[u8],mut out:[f64]) -> u32 {
+    if bytes.len()>1048576 { return 0 }
+    let raw=bytes.to_str() ?? { return 0 }
+    let data=std.json.decode<TrimInput>(raw) ?? { return 0 }
+    if data.probes.len()>out.len() || data.probes.len()>4096 { return 0 }
+    let result=make_region(data)
+    let r=result.pop() ?? { return 0 }
+    for i in 0..data.probes.len() {
+        let probe=data.probes[i]
+        if !probe.u.is_finite() || !probe.v.is_finite() { return 0 }
+        out[i]=inside_trim(r,probe).to_f64()
+    }
+    data.probes.len().to_u32()
+}

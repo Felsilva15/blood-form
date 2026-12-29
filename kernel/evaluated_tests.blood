@@ -1,0 +1,67 @@
+namespace bloodform
+
+// These use the serialized public inputs without a display service.
+test "history evaluation retains supports and replaces them when sectioned or suppressed" {
+    let raw=std.bytes.of_str(r#"[{"width":10,"length":8,"depth":4}]"#)
+    let part=EvaluatedPart {}
+    assert evaluate_build(raw,mut part)==0
+    assert !part.assembly && (part.stats[0]-320.0).abs()<TOL
+    assert part.body.owners.len()==part.body.supports.len() && !part.body.supports.is_empty()
+    assert part.planes.len()==2 && part.frames.len()==52 && part.face_frames.len()==90
+    assert !part.edges.is_empty()
+    assert evaluate_section(raw,2,25.0,mut part)==0
+    assert (part.stats[0]-80.0).abs()<TOL && part.body.supports.is_empty()
+    assert part.edges.is_empty() && part.face_frames.is_empty()
+    let doc=std.bytes.of_str(r#"{"features":[{"width":10,"length":8,"depth":4}],"instances":[{"x":0,"y":0,"z":0,"angle":0},{"x":20,"y":0,"z":0,"angle":0}]}"#)
+    assert evaluate_assembly(doc,mut part)==0 && part.assembly
+    assert (part.stats[0]-640.0).abs()<TOL && part.stats[17]==2.0
+    let hidden=std.bytes.of_str(r#"{"features":[{}],"instances":[{"x":0,"y":0,"z":0,"angle":0,"suppressed":true}]}"#)
+    assert evaluate_assembly(hidden,mut part)==0 && part.assembly
+    assert part.body.mesh.indices.is_empty() && part.stats.is_empty() && part.frames.len()==52
+    assert evaluate_build(std.bytes.of_str("[]"),mut part)==0 && !part.assembly
+    assert part.planes.len()==1 && part.frames.len()==39 && part.stats.is_empty()
+}
+
+test "split commits a negative and a positive part together only after both validate" {
+    let ok=std.bytes.of_str(r#"{"features":[{"width":10,"length":8,"depth":4}],"origin":{"x":0,"y":0,"z":1},"normal":{"x":0,"y":0,"z":1}}"#)
+    let bad=std.bytes.of_str(r#"{"features":[{"width":10,"length":8,"depth":4}],"origin":{"x":0,"y":0,"z":9},"normal":{"x":0,"y":0,"z":1}}"#)
+    let a=EvaluatedPart {}
+    let b=EvaluatedPart {}
+    assert evaluate_split(ok,mut a,mut b)==0
+    assert (a.stats[0]-80.0).abs()<TOL && (b.stats[0]-240.0).abs()<TOL
+    assert a.frames.len()==52 && b.frames.len()==52
+    assert a.body.supports.is_empty() && b.body.supports.is_empty()
+    assert evaluate_split(bad,mut a,mut b)==40
+    assert (a.stats[10]-0.5).abs()<TOL && (b.stats[10]-2.5).abs()<TOL
+}
+
+test "standalone evaluators transfer validated geometry and retain analytic measurements" {
+    let part=EvaluatedPart {}
+    let pair=std.bytes.of_str(r#"{"first":[{"width":10,"length":8,"depth":4}],"second":[{"width":10,"length":8,"depth":4,"x":3}],"operation":"intersection"}"#)
+    assert evaluate_combine(pair,mut part)==0
+    assert (part.stats[0]-224.0).abs()<TOL && part.body.supports.is_empty()
+    let sleeve=std.bytes.of_str(r#"{"features":[{"width":10,"length":8,"depth":4}],"openings":[1,2],"thickness":1}"#)
+    assert evaluate_open_shell(sleeve,mut part)==0
+    assert (part.stats[0]-128.0).abs()<TOL && part.stats[19]==0.0
+    let raw=std.bytes.of_str(r#"{"points":[{"x":0,"y":0},{"x":10,"y":0},{"x":10,"y":8},{"x":0,"y":8}],"radii":[1,1,1,1],"height":4}"#)
+    assert evaluate_fillet_prism(raw,mut part)==0
+    assert (part.stats[21]-4.0*(76.0+PI)).abs()<TOL
+    let sewn=std.json.encode(SewInput {faces:tetra_faces()})
+    assert evaluate_sew(std.bytes.of_str(sewn),mut part)==0
+    assert (part.stats[0]-40.0).abs()<TOL && part.body.owners.len()==4
+    assert evaluate_sew_surfaces(std.bytes.of_str(r#"{"surfaces":[]}"#),mut part)==55
+    assert (part.stats[0]-40.0).abs()<TOL
+}
+
+test "a rectangular patch yields the same volume by normal thickening and oblique extrusion" {
+    let k=KnotAxis {degree:1,knots:[0.0,0.0,1.0,1.0]}
+    let patch=Spline {u:k.clone(),v:move k,points:[vec(0.0,0.0,0.0),vec(8.0,0.0,0.0),vec(0.0,6.0,0.0),vec(8.0,6.0,0.0)]}
+    let uv:Vec<TrimUV>=[TrimUV {u:0.0,v:0.0},TrimUV {u:1.0,v:0.0},TrimUV {u:1.0,v:1.0},TrimUV {u:0.0,v:1.0}]
+    let normal=std.json.encode(ThickenRequest {surface:patch.clone(),steps_u:3,steps_v:3,thickness:2.0})
+    let prism=std.json.encode(TrimPrism {surface:move patch,steps:3,loops:[move uv],vector:vec(3.0,0.0,2.0)})
+    let part=EvaluatedPart {}
+    assert evaluate_thicken(std.bytes.of_str(normal),mut part)==0
+    assert (part.stats[0]-96.0).abs()<TOL && (part.stats[8]-4.0).abs()<TOL
+    assert evaluate_extrude_surface(std.bytes.of_str(prism),mut part)==0
+    assert (part.stats[21]-96.0).abs()<TOL && (part.stats[23]-5.5).abs()<TOL
+}

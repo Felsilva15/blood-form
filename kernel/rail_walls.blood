@@ -1,0 +1,191 @@
+namespace bloodform
+
+// Reject contact between non-neighboring legs. A separating projection is
+// sufficient even for a non-convex profile. If none is found on the cap,
+// transverse or common-normal axes, refuse the path conservatively.
+priv fn projected_leg(points:[Point],i:u64,n:u64,axis:Point) -> Span {
+    let lo=1e30
+    let hi= -1e30
+    for j in i*n..((i+2)*n) {
+        let d=dot(points[j],axis)
+        lo=std.num.min(lo,d)
+        hi=std.num.max(hi,d)
+    }
+    Span { low:lo,high:hi }
+}
+
+priv fn separate_legs(points:[Point],rows:[Frame],i:u64,j:u64,n:u64) -> bool {
+    let a=rows[i+1].n
+    let b=rows[j+1].n
+    for dir in [a,b,cross(a,b),cross(rows[i].u,rows[i].v),cross(rows[i+1].u,rows[i+1].v),
+        cross(rows[j].u,rows[j].v),cross(rows[j+1].u,rows[j+1].v),
+        cross(a,rows[i].u),cross(a,rows[i].v),cross(b,rows[j].u),cross(b,rows[j].v)] {
+        if norm(dir)<TOL { continue }
+        let axis=unit(dir)
+        let u=projected_leg(points,i,n,axis)
+        let v=projected_leg(points,j,n,axis)
+        if u.high+TOL<v.low || v.high+TOL<u.low { return true }
+    }
+    false
+}
+
+priv fn path_clear(points:[Point],rows:[Frame],n:u64) -> bool {
+    let boxes:Vec<Bounds>=[]
+    for i in 0..(rows.len()-1) {
+        let box=empty_box()
+        for j in 0..n {
+            let a=points[i*n+j]
+            let b=points[(i+1)*n+j]
+            // At an excessively tight corner the miter overtakes the
+            // previous one. No section edge is allowed to run backward.
+            if dot(sub(b,a),rows[i+1].n)<=TOL { return false }
+            grow(mut box,a)
+            grow(mut box,b)
+        }
+        for j in 0..i {
+            if j+1==i || disjoint(box,boxes[j]) { continue }
+            if !separate_legs(points,rows,i,j,n) { return false }
+        }
+        boxes.push(box)
+    }
+    true
+}
+
+priv fn screw_clear(f:Feature,pose:Pose,profile:[Point]) -> bool {
+    let box=empty_box()
+    for p in profile { grow(mut box,p) }
+    let left= -box.lo.x
+    let height=box.hi.y-box.lo.y
+    // Include the extrema of curved sections between sampled points.
+    let (s,c)=pose.angle.sin_cos()
+    if f.shape==1 || f.shape==5 {
+        let a=f.width*0.5
+        let b=if f.shape==5 { f.length*0.5 } else { a }
+        left=(a*a*c*c+b*b*s*s).sqrt()
+        height=2.0*(a*a*s*s+b*b*c*c).sqrt()
+    }
+    if f.shape==0 || f.shape==2 {
+        let r=if f.shape==2 { 0.5*f.length } else { f.radius }
+        let a=f.width*0.5-r
+        let b=f.length*0.5-r
+        left=a*c.abs()+b*s.abs()+r
+        height=2.0*(a*s.abs()+b*c.abs()+r)
+    }
+    f.x-f.axis_x>left+TOL && (f.turns<1.0 || f.pitch.abs()>height+TOL)
+}
+
+// Require a common interior point for each piece of a twisting or
+// helical strip. A reversed triangle or a fold through the center of its
+// sector makes the tool unsafe for the Boolean classifier.
+priv fn facing_inward(face:Polygon,center:Point,reverse:bool) -> bool {
+    let d=dot(face.plane.n,sub(center,face.pts[0]))
+    if reverse { d< TOL } else { d> -TOL }
+}
+
+priv fn rail_walls(f:Feature,id:u32,rows:[Frame],n:u64,points:[Point],mut tool:Vec<Polygon>,mut offsets:Vec<u64>) -> bool {
+    for i in 0..(rows.len()-1) {
+        offsets.push(tool.len())
+        let twist=f.form==5 && norm(cross(unit(rows[i].u),unit(rows[i+1].u)))>1e-12
+        for j in 0..n {
+            let k=i*n+j
+            let l=i*n+(j+1)%n
+            let a=points[k]
+            let b=points[l]
+            let c=points[l+n]
+            let d=points[k+n]
+            let start=tool.len()
+            if f.form==6 || twist {
+                // A twisted strip is generally non-planar. Use the bilinear
+                // midpoint so opposite sides do not acquire a systematic
+                // volume bias from choosing one winding-dependent diagonal.
+                let mid=times(add(add(a,b),add(c,d)),0.25)
+                poly(mut tool,[a,b,mid],id)
+                poly(mut tool,[b,c,mid],id)
+                poly(mut tool,[c,d,mid],id)
+                poly(mut tool,[d,a,mid],id)
+                if tool.len()!=start+4 { return false }
+                let center=times(add(rows[i].origin,rows[i+1].origin),0.5)
+                for k in start..tool.len() {
+                    if facing_inward(tool[k],center,f.reverse) { return false }
+                }
+            } else {
+                poly(mut tool,[a,b,c,d],id)
+                if tool.len()!=start+1 { return false }
+            }
+        }
+    }
+    offsets.push(tool.len())
+    true
+}
+
+priv fn rail_sections(f:Feature,id:u32,rows:[Frame],mut tool:Vec<Polygon>,mut offsets:Vec<u64>) -> u32 {
+    let failure:u32=if f.form==6 { 45 } else { 44 }
+    let pose=placement(f,0)
+    pose.x=0.0
+    pose.y=0.0
+    let m=Mesh {}
+    ring(mut m,f,pose,0.0,0.0)
+    let n=m.vertices.len()/3
+    if n<3 || (rows.len()-1)*n>16384 { return failure }
+    let profile:Vec<Point>=[]
+    for j in 0..n { profile.push(at3(m.vertices,j.to_u32())) }
+    if f.form==6 && !screw_clear(f,pose,profile) { return 45 }
+    let points:Vec<Point>=[]
+    for r in rows {
+        for p in profile { points.push(world(r,p)) }
+    }
+    if f.form==4 && !path_clear(points,rows,n) { return 44 }
+    if !rail_walls(f,id,rows,n,points,mut tool,mut offsets) { return failure }
+    // Retain ear-clipped caps of non-convex polylines.
+    let caps=prism(f,pose,Span { low:0.0,high:1.0 },id)
+    if !rail_caps(id,caps,rows[0],rows[rows.len()-1],mut tool) { return failure }
+    if f.reverse { reverse_rail(mut tool) }
+    if volume_of(tool)<=0.0 { return failure }
+    0
+}
+
+priv fn reverse_rail(mut walls:Vec<Polygon>) {
+    for face in mut walls {
+        face.pts.reverse()
+        face.plane=Plane { n:times(face.plane.n,-1.0),h: -face.plane.h }
+    }
+}
+
+priv fn rail_caps(id:u32,caps:[Polygon],first:Frame,last:Frame,mut tool:Vec<Polygon>) -> bool {
+    let start=tool.len()
+    for cap in caps {
+        if cap.plane.n.z.abs()<0.9999999 { continue }
+        let finish=cap.plane.n.z>0.0
+        let r=if finish { last.clone() } else { first.clone() }
+        let pts:Vec<Point>=[]
+        for q in cap.pts { pts.push(world(r,vec(q.x,q.y,0.0))) }
+        let k=tool.len()
+        poly(mut tool,move pts,id)
+        if tool.len()==k { return false }
+        tool[k].support=support_key(id,if finish { 1 } else { 2 })
+    }
+    tool.len()>=start+2
+}
+
+// Partition adjacent intervals independently. Temporary internal caps
+// classify membership only. They are never added to the exported boundary.
+priv fn apply_rail(mut model:Model,move tool:Vec<Polygon>,op:u32,f:Feature,id:u32,
+    basis:Frame,rows:[Frame],offsets:[u64]) -> u32 {
+    if model.faces.is_empty() && op!=0 { return 15 }
+    let pose=placement(f,0)
+    pose.x=0.0
+    pose.y=0.0
+    let caps=prism(f,pose,Span { low:0.0,high:1.0 },id)
+    let cells:Vec<Partition>=[]
+    for i in 0..(rows.len()-1) {
+        let patches:Vec<Polygon>=[]
+        if !rail_caps(id,caps,rows[i],rows[i+1],mut patches) { return 14 }
+        if f.reverse { reverse_rail(mut patches) }
+        orient_tool(mut patches,basis)
+        for k in offsets[i]..offsets[i+1] { patches.push(tool[k].clone()) }
+        let cell=build_partition(patches)
+        if cell.nodes.is_empty() { return 12 }
+        cells.push(move cell)
+    }
+    merge_boundary(mut model,move tool,Operand { cells:move cells,op })
+}

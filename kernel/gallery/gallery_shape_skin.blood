@@ -1,0 +1,106 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct GallerySweep {
+    profile:Spline
+    spine:Spline
+    xAxis:Point
+    stations:Vec<f64>=[]
+}
+
+priv fn skin_close(a:f64,b:f64) -> bool { (a-b).abs()<1e-8 }
+
+// Trace each original curve with the same grid used by the curve mesh.
+// Check those samples against the interpolated surface before retaining
+// the original points as overlays.
+priv fn shape_skin(recipe:str,mut result:GallerySurface) -> bool {
+    let q=std.json.decode<GallerySections>(recipe) ?? { return false }
+    if q.stations.len()!=q.sections.len() { return false }
+    let request=PatchBuild {op:"skin",sections:move q.sections,stations:move q.stations,degree:q.degree}
+    let s=shape_build(request) ?? { return false }
+    for j in 0..request.sections.len() {
+        let curve:view Spline=request.sections[j]
+        let line:Vec<Point>=[]
+        for i in 0..33u64 {
+            let reference=curve_sample(curve,grid_parameter(curve.u,i,32)).point
+            if i>0 && norm(sub(reference,line[i-1]))<1e-12 { return false }
+            let hit=shape_at(s,i.to_f64()/32.0,request.stations[j]) ?? { return false }
+            if !skin_close(hit.point.x,reference.x) || !skin_close(hit.point.y,reference.y) ||
+                !skin_close(hit.point.z,reference.z) { return false }
+            line.push(reference)
+        }
+        result.lines.push(move line)
+    }
+    result.surface=move s
+    true
+}
+
+priv fn gallery_canopy(recipe:str,mut result:GallerySurface) -> bool {
+    if !shape_skin(recipe,mut result) || result.surface.u.degree!=3 ||
+        result.surface.v.degree!=3 || result.lines.len()!=5 { return false }
+    result.note="All five ribs lie on the bicubic surface."
+    true
+}
+
+priv fn gallery_throat(recipe:str,mut result:GallerySurface) -> bool {
+    if !shape_skin(recipe,mut result) || result.lines.len()!=5 { return false }
+    for v in [-16.0f64,-8.0,0.0,3.0,16.0] {
+        let hit=shape_at(result.surface,0.37,v) ?? { return false }
+        let p=hit.point
+        if !skin_close(p.z,v) || !skin_close((p.x*p.x+p.y*p.y).sqrt(),9.0+v*v/32.0) { return false }
+    }
+    result.note="The radius reaches 9 mm at mid-height and 21.5 mm at both ends."
+    true
+}
+
+priv fn gallery_wave(recipe:str,mut result:GallerySurface) -> bool {
+    if !shape_skin(recipe,mut result) || result.lines.len()!=6 { return false }
+    let out=Vec.filled<f64>(11,0.0)
+    for v in [-17.0f64,-10.0,0.0,10.0,15.0] {
+        let hit=shape_at(result.surface,0.5,v) ?? { return false }
+        if !skin_close(hit.point.z,v*(v*v-300.0)/260.0) ||
+            !skin_close(hit.dv.z,(3.0*v*v-300.0)/260.0) ||
+            surface_curvature_at(result.surface,0.5,v,mut out)!=11 ||
+            !skin_close(out[8],6.0*v/260.0) { return false }
+    }
+    result.note="The slope reaches zero at both turning points, 10 mm on either side of center."
+    true
+}
+
+priv fn gallery_channel(recipe:str,circular:bool,mut result:GallerySurface) -> bool {
+    let q=std.json.decode<GallerySweep>(recipe) ?? { return false }
+    let request=PatchBuild {op:"sweep",sections:[move q.profile,move q.spine],
+        direction:q.xAxis,stations:move q.stations}
+    let info=SweepInfo {}
+    let patches=sweep_patch(request,mut info)
+    let s=patches.pop() ?? { return false }
+    if !spline_valid(s,true) { return false }
+    if circular {
+        if info.mode!=1 { return false }
+        for u in [0.0f64,0.23,0.5,0.81,1.0] {
+            for v in [0.0f64,0.173,0.5,0.678,1.0] {
+                let hit=shape_at(s,u,v) ?? { return false }
+                let p=hit.point
+                let r=(p.x*p.x+p.y*p.y).sqrt()-16.0
+                if !skin_close((r*r+p.z*p.z).sqrt(),4.0) { return false }
+            }
+        }
+        result.note="The return bend is an exact rational surface. Its inner and outer edges have radii of 12 and 20 mm."
+    } else {
+        if info.mode!=2 || request.stations.len()!=17 { return false }
+        for v in request.stations {
+            let spine=curve_sample(request.sections[1],v)
+            let line:Vec<Point>=[]
+            for i in 0..17u64 {
+                let hit=shape_at(s,i.to_f64()/16.0,v) ?? { return false }
+                let arm=sub(hit.point,spine.point)
+                if !skin_close(norm(arm),4.0) || !skin_close(dot(arm,spine.du),0.0) { return false }
+                line.push(hit.point)
+            }
+            result.lines.push(move line)
+        }
+        result.note="The sheet interpolates the 17 displayed sections. Between stations it approximates the swept channel."
+    }
+    result.surface=move s
+    true
+}

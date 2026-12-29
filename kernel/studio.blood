@@ -54,12 +54,19 @@ priv fn mate_positions(items:[Instance],mut world_items:Vec<Instance>) -> u32 {
 
 @export("cad_assembly")
 pub fn assembly(data:[u8]) -> u32 needs { Display } {
+    let part=EvaluatedPart {}
+    let status=evaluate_assembly(data,mut part)
+    if status==0 { display_part(part) }
+    status
+}
+
+priv fn evaluate_assembly(data:[u8],mut part:EvaluatedPart) -> u32 {
     let raw = data.to_str() ?? { return 13 }
     let doc = std.json.decode<Assembly>(raw) ?? { return 13 }
     let poses:Vec<Instance>=[]
     let status=mate_positions(doc.instances,mut poses)
     if status!=0 { return status }
-    rebuild(doc.features,true,poses,3,0.0)
+    rebuild(doc.features,true,poses,3,0.0,mut part)
 }
 
 // Switch a connector while preserving the actual world placement.
@@ -125,10 +132,17 @@ pub fn draw(kind:u32,data:[u8],mut out:[f64]) -> u32 {
 pub fn outline(data:[u8],z:f64,mut out:[f64]) -> u32 {
     let raw = data.to_str() ?? { return 0 }
     let f = std.json.decode<Feature>(raw) ?? { return 0 }
+    // This ABI returns one contour. A tube has two, and a linked
+    // operation needs its original sketch to define even the first.
+    if f.shape>5 || f.datum!=0 || f.dress!=0 || f.profile!=0 || f.form!=0 || f.shell_kind!=0 || f.transform!=0 || !z.is_finite() { return 0 }
+    if solve_profile(mut f)!=0 { return 0 }
     if f.equal { f.length=f.width }
     if issue(f,f.reference)!=0 { return 0 }
     let mesh = Mesh {}
-    ring(mut mesh,f,placement(f,0),z,0.0)
+    let pose=placement(f,0)
+    if f.sketch && f.shape==4 {
+        for pt in unit_path(f.path) { point(mut mesh,pose,pt.x*f.width,pt.y*f.length,z) }
+    } else { ring(mut mesh,f,pose,z,0.0) }
     if mesh.vertices.len()>out.len() { return 0 }
     for i in 0..mesh.vertices.len() { out[i] = mesh.vertices[i] }
     mesh.vertices.len().to_u32()
@@ -152,8 +166,15 @@ priv fn section_model(mut model:Model,axis:u32,percent:f64) -> u32 {
 
 @export("cad_section")
 pub fn section(data:[u8],axis:u32,percent:f64) -> u32 needs { Display } {
+    let part=EvaluatedPart {}
+    let status=evaluate_section(data,axis,percent,mut part)
+    if status==0 { display_part(part) }
+    status
+}
+
+priv fn evaluate_section(data:[u8],axis:u32,percent:f64,mut part:EvaluatedPart) -> u32 {
     let json = data.to_str() ?? { return 13 }
     let features = std.json.decode<Vec<Feature>>(json) ?? { return 13 }
     if axis>2 { return 20 }
-    rebuild(features,false,[],axis,percent)
+    rebuild(features,false,[],axis,percent,mut part)
 }

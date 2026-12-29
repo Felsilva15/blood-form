@@ -47,10 +47,12 @@ priv fn poly(mut dest: Vec<Polygon>,move pts: Vec<Point>,owner: u32) {
 }
 
 priv fn volume_of(faces: [Polygon]) -> f64 {
+    if faces.is_empty() { return 0.0 }
+    let origin=faces[0].pts[0]
     let total: f64 = 0.0
     for f in faces {
         for j in 2..f.pts.len() {
-            total += dot(f.pts[0],cross(f.pts[j-1],f.pts[j]))
+            total += dot(sub(f.pts[0],origin),cross(sub(f.pts[j-1],origin),sub(f.pts[j],origin)))
         }
     }
     total / 6.0

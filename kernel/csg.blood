@@ -4,7 +4,8 @@ namespace bloodform
 // result is classified by visiting operations from newest to oldest.
 @derive(Copy)
 priv struct Branch { divider: Plane, front: u64 = 0, back: u64 = 0 }
-priv struct Operand { nodes: Vec<Branch>, box: Bounds, op: u32 }
+priv struct Partition { nodes: Vec<Branch>, box: Bounds, convex:bool }
+priv struct Operand { cells:Vec<Partition>, op:u32 }
 priv struct Model { faces: Vec<Polygon> = [], log: Vec<Operand> = [] }
 priv struct Sides { front: Vec<Polygon> = [], back: Vec<Polygon> = [] }
 priv struct Job { parent: u64, front: bool, items: Vec<Polygon> }
@@ -57,7 +58,7 @@ priv fn partition(move items: Vec<Polygon>, divider: Plane, bias: i32) -> Sides 
     sides
 }
 
-priv fn operand(faces: [Polygon], op: u32) -> Operand {
+priv fn build_partition(faces: [Polygon]) -> Partition {
     let box = empty_box()
     let nodes: Vec<Branch> = []
     let items: Vec<Polygon> = []
@@ -81,7 +82,8 @@ priv fn operand(faces: [Polygon], op: u32) -> Operand {
         if !s.front.is_empty() { jobs.push(Job { parent:id,front:true,items:move s.front }) }
         if !s.back.is_empty() { jobs.push(Job { parent:id,front:false,items:move s.back }) }
     }
-    Operand { nodes:move nodes,box,op }
+    let convex = for node in nodes { if node.front != 0 { break false } } else { true }
+    Partition { nodes:move nodes,box,convex }
 }
 
 // A convex tool has no front children. One separating plane proves
@@ -96,14 +98,13 @@ priv fn separate3(f: Polygon,nodes: [Branch]) -> bool {
     false
 }
 
-priv fn classify(move input: Vec<Polygon>, body: Operand, bias: i32) -> Sides {
+priv fn split_cell(move input: Vec<Polygon>, body: Partition, bias: i32) -> Sides {
     let near: Vec<Polygon> = []
     let result = Sides {}
-    let convex = for node in body.nodes { if node.front != 0 { break false } } else { true }
     for f in move input {
         let box = empty_box()
         for p in f.pts { grow(mut box,p) }
-        if disjoint(box,body.box) || (convex && separate3(f,body.nodes)) { result.front.push(move f) }
+        if disjoint(box,body.box) || (body.convex && separate3(f,body.nodes)) { result.front.push(move f) }
         else { near.push(move f) }
     }
     let jobs: Vec<Job> = [Job { parent:1,front:false,items:move near }]
@@ -114,6 +115,21 @@ priv fn classify(move input: Vec<Polygon>, body: Operand, bias: i32) -> Sides {
         else if !s.front.is_empty() { jobs.push(Job { parent:node.front,front:true,items:move s.front }) }
         if node.back == 0 { result.back.append_move(move s.back) }
         else if !s.back.is_empty() { jobs.push(Job { parent:node.back,front:false,items:move s.back }) }
+    }
+    result
+}
+
+// A patterned operand denotes the union of all its tools. As soon as a
+// fragment is inside any of them it is done. Only the surviving outside
+// fragments reach the next cell. This rule also applies during later replay.
+priv fn classify(move input:Vec<Polygon>,body:Operand,bias:i32) -> Sides {
+    if body.cells.len()==1 { return split_cell(move input,body.cells[0],bias) }
+    let result=Sides { front:move input }
+    for cell in body.cells {
+        if result.front.is_empty() { break }
+        let parts=split_cell(move result.front,cell,bias)
+        result.front=move parts.front
+        result.back.append_move(move parts.back)
     }
     result
 }
@@ -142,8 +158,25 @@ priv fn filter_log(move items: Vec<Polygon>, log: [Operand], inside: bool, bias:
 priv fn apply_solid(mut model: Model, move tool: Vec<Polygon>,op: u32,_owner: u32) -> u32 {
     if tool.is_empty() { return 14 }
     if model.faces.is_empty() && op != 0 { return 15 }
-    let body = operand(tool,op)
-    if body.nodes.is_empty() { return 12 }
+    let partition=build_partition(tool)
+    if partition.nodes.is_empty() { return 12 }
+    merge_boundary(mut model,move tool,Operand { cells:[move partition],op })
+}
+
+// The external skin of overlapping instances must be regularized before
+// the intersection. Keep their membership tests independent of that skin.
+priv fn intersect_pattern(mut model:Model,move pattern:Model) -> u32 {
+    if model.faces.is_empty() { return 15 }
+    let cells:Vec<Partition>=[]
+    for op in move pattern.log {
+        if op.op!=0 { return 14 }
+        cells.append_move(move op.cells)
+    }
+    merge_boundary(mut model,move pattern.faces,Operand { cells:move cells,op:2 })
+}
+
+priv fn merge_boundary(mut model:Model,move tool:Vec<Polygon>,move body:Operand) -> u32 {
+    let op=body.op
     let old = std.mem.take(mut model.faces)
     let s = classify(move old,body,if op == 0 { 1 } else { -1 })
     model.faces = if op == 2 { move s.back } else { move s.front }

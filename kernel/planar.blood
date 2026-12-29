@@ -1,0 +1,75 @@
+namespace bloodform
+
+// Loop indices address the original read-only vertex buffer. Entry zero is
+// the outer loop. Holes traverse in the opposite direction. Normals always
+// point out of the material, including at the wall of an enclosed void.
+@derive(std.Json)
+priv struct PlanarFace { normal:Point, loops:Vec<Vec<u32>>=[] }
+@derive(std.Json)
+priv struct PlanarShell { instance:u32, parent:u64, volume:f64, faces:Vec<PlanarFace>=[] }
+@derive(std.Json)
+priv struct PlanarBody { shells:Vec<PlanarShell>=[] }
+
+// Remove internal half-edges by walking around each vertex fan to the next
+// use not paired inside the same plane. The boundary of a valid planar patch
+// consists of simple cycles and has exactly one positive signed area loop.
+priv fn trace_plane(v:[f64],ids:[u32],mesh:Incidence,patch:[u64],mut face:PlanarFace) -> bool {
+    let key=patch[0]+1
+    let seen:Set<u32>=Set.new()
+    let outer:Vec<u32>=[]
+    for i in patch {
+        for start in (3*i)..(3*i+3) {
+            if mesh.groups[mesh.twin[start]/3]==key || seen.contains(ids[start]) { continue }
+            let cycle:Vec<u32>=[]
+            let origin=at3(v,ids[start])
+            let twice:f64=0.0
+            let edge=start
+            while true {
+                let a=ids[edge]
+                if !seen.insert(a) { return false }
+                cycle.push(a)
+                let b=ids[next_use(edge)]
+                twice+=dot(face.normal,cross(sub(at3(v,a),origin),sub(at3(v,b),origin)))
+                edge=next_use(edge)
+                while mesh.groups[mesh.twin[edge]/3]==key { edge=next_use(mesh.twin[edge]) }
+                if edge==start { break }
+            }
+            if cycle.len()<3 || !twice.is_finite() || twice.abs()<=2.0*TOL*TOL { return false }
+            if twice<0.0 { face.loops.push(move cycle) }
+            else {
+                if !outer.is_empty() { return false }
+                outer=move cycle
+            }
+        }
+    }
+    if outer.is_empty() { return false }
+    let holes=std.mem.take(mut face.loops)
+    face.loops.push(move outer)
+    face.loops.append_move(move holes)
+    true
+}
+
+priv fn planar_body(v:[f64],ids:[u32],owners:[u32],mut body:PlanarBody) -> bool {
+    let mesh=Incidence {}
+    let shells:Vec<Shell>=[]
+    if !boundary_shells(v,ids,owners,mut mesh,mut shells) { return false }
+    for item in shells {
+        let shell=PlanarShell { instance:item.instance,parent:item.parent,volume:item.volume }
+        for patch in item.patches {
+            let face=PlanarFace { normal:mesh.normals[patch[0]] }
+            if !trace_plane(v,ids,mesh,patch,mut face) { return false }
+            shell.faces.push(move face)
+        }
+        body.shells.push(move shell)
+    }
+    true
+}
+
+@export("cad_boundary")
+pub fn boundary(v:[f64],ids:[u32],owners:[u32],mut out:[u8]) -> u32 {
+    let body=PlanarBody {}
+    if !planar_body(v,ids,owners,mut body) { return 0 }
+    let text=std.json.encode(body)
+    if text.len()>out.len() { return text.len().to_u32() }
+    std.slice.copy_from(mut out,std.bytes.of_str(text)).to_u32()
+}

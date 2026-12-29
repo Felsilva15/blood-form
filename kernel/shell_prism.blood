@@ -1,0 +1,88 @@
+namespace bloodform
+
+priv struct WallEdge { a:Point,b:Point,n:Point }
+
+// Recognize a straight prism by its boundary, independent of the feature
+// that made it. Keep one directed cycle of full-height vertical wall quads.
+// A second cycle would be a hole or a disjoint part.
+priv fn vertical_cycle(faces:[Polygon],b:Bounds) -> Vec<WallEdge> {
+    let edges:Vec<WallEdge>=[]
+    for face in faces {
+        let n=face.plane.n
+        if n.z.abs()>1.0-1e-12 {
+            let z=if n.z>0.0 { b.hi.z } else { b.lo.z }
+            for p in face.pts { if (p.z-z).abs()>TOL { return [] } }
+            continue
+        }
+        if face.pts.len()!=4 || n.z.abs()>1e-12 || edges.len()>=96 { return [] }
+        let first=for i in 0..4u64 {
+            if (face.pts[i].z-b.lo.z).abs()<TOL && (face.pts[(i+1)%4].z-b.lo.z).abs()<TOL {
+                break i
+            }
+        } else { return [] }
+        let a=face.pts[first]
+        let q=face.pts[(first+1)%4]
+        let rise=vec(0.0,0.0,b.hi.z-b.lo.z)
+        if norm(sub(add(a,rise),face.pts[(first+3)%4]))>TOL ||
+            norm(sub(add(q,rise),face.pts[(first+2)%4]))>TOL { return [] }
+        edges.push(WallEdge { a,b:q,n })
+    }
+    if edges.len()<3 { return [] }
+    for i in 1..edges.len() {
+        let p=edges[i-1].b
+        let j=for j in i..edges.len() { if norm(sub(edges[j].a,p))<TOL { break j } } else { return [] }
+        let tmp=edges[i].clone()
+        edges[i]=edges[j].clone()
+        edges[j]=tmp
+    }
+    if norm(sub(edges[edges.len()-1].b,edges[0].a))>TOL { return [] }
+    edges
+}
+
+// A local miter moves with both incident offset lines. Reject the result
+// when an edge would collapse, reverse or cross the original contour.
+priv fn shell_prism(faces:[Polygon],f:Feature,id:u32,mut tool:Vec<Polygon>) -> u32 {
+    let b=shell_box(faces)
+    let cycle=vertical_cycle(faces,b)
+    let n=cycle.len()
+    if n<3 { return 43 }
+    if f.open_face>2 { return 42 }
+    let d=if f.shell_kind==1 { f.thickness } else if f.shell_kind==3 { 0.0 } else { -f.thickness }
+    let cap=if f.shell_kind==3 { f.thickness } else { 0.0 }
+    let low=b.lo.z-if f.open_face==2 { cap } else { d }
+    let high=b.hi.z+if f.open_face==1 { cap } else { d }
+    if high-low<=TOL { return 41 }
+    let shifted_points:Vec<Point>=[]
+    let box=empty_box()
+    let path:Vec<XY>=[]
+    for i in 0..n {
+        let e:view WallEdge=cycle[i]
+        let prev:view WallEdge=cycle[(i+n-1)%n]
+        let w=1.0+dot(e.n,prev.n)
+        if w<=1e-10 { return 41 }
+        let p=add(e.a,times(add(e.n,prev.n),d/w))
+        shifted_points.push(p)
+        grow(mut box,p)
+        path.push(XY { x:p.x,y:p.y })
+    }
+    if !simple(normalized(path)) { return 41 }
+    for i in 0..n {
+        let p=shifted_points[i]
+        let q=shifted_points[(i+1)%n]
+        let e:view WallEdge=cycle[i]
+        if dot(sub(q,p),unit(sub(e.b,e.a)))<=TOL { return 41 }
+        if d==0.0 { continue }
+        for w in cycle {
+            if separated(p.x,q.x,w.a.x,w.b.x) || separated(p.y,q.y,w.a.y,w.b.y) { continue }
+            let u=XY { x:w.a.x,y:w.a.y }
+            let v=XY { x:w.b.x,y:w.b.y }
+            let a=path[i]
+            let c=path[(i+1)%n]
+            if !same_side(a,c,u,v) && !same_side(u,v,a,c) { return 41 }
+        }
+    }
+    let feature=Feature { shape:4,path:move path,width:box.hi.x-box.lo.x,length:box.hi.y-box.lo.y,
+        x:0.5*(box.hi.x+box.lo.x),y:0.5*(box.hi.y+box.lo.y),z:low,depth:high-low }
+    tool=make_tool(feature,id)
+    0
+}

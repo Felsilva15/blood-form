@@ -1,0 +1,108 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct GalleryCoons { bottom:Spline,top:Spline,left:Spline,right:Spline }
+
+@derive(std.Json)
+priv struct GalleryExtrusion { profile:Spline,direction:Point,offset:f64=0.0 }
+
+@derive(std.Json)
+priv struct GalleryTranslation { profile:Spline,rail:Spline }
+
+@derive(std.Json)
+priv struct GalleryRevolution { profile:Spline,axis:QueryLine,degrees:f64 }
+
+priv fn gallery_ruled(recipe:str,mut result:GallerySurface) -> bool {
+    let q=std.json.decode<GallerySections>(recipe) ?? { return false }
+    let s=shape_build(PatchBuild {op:"ruled",sections:move q.sections}) ?? { return false }
+    if s.u.degree!=2 || !shape_point(s,0.5,0.0,vec(0.0,-15.0,16.0)) ||
+        !shape_point(s,0.5,0.5,vec(0.0,0.0,8.0)) || !shape_point(s,0.5,1.0,vec(0.0,15.0,0.0)) { return false }
+    result.surface=move s
+    result.note="The middle generator descends 16 mm over a 30 mm span."
+    true
+}
+
+priv fn gallery_coons(recipe:str,mut result:GallerySurface) -> bool {
+    let q=std.json.decode<GalleryCoons>(recipe) ?? { return false }
+    let request=PatchBuild {op:"coons",sections:[move q.bottom,move q.top,move q.left,move q.right]}
+    let s=shape_build(request) ?? { return false }
+    for t in [0.2f64,0.5,0.8] {
+        for i in 0..4u64 {
+            let boundary:view Spline=request.sections[i]
+            if !in_domain(boundary.u,t) { return false }
+            let fixed=(i%2).to_f64()
+            let u=if i<2 { t } else { fixed }
+            let v=if i<2 { fixed } else { t }
+            if !shape_point(s,u,v,curve_sample(boundary,t).point) { return false }
+        }
+    }
+    if !shape_point(s,0.5,0.5,vec(0.0,0.0,1.0)) { return false }
+    result.surface=move s
+    result.note="All four boundaries agree. The center is 1 mm high."
+    true
+}
+
+priv fn gallery_extrusion(recipe:str,offset:bool,mut result:GallerySurface) -> bool {
+    let q=std.json.decode<GalleryExtrusion>(recipe) ?? { return false }
+    let request=PatchBuild {op:"extrude",sections:[move q.profile],direction:q.direction}
+    let s=shape_build(request) ?? { return false }
+    if offset {
+        if !in_domain(s.u,0.5) || !in_domain(s.v,0.5) || !q.offset.is_finite() || q.offset.abs()>1e8 { return false }
+        let point=offset_sample(s,0.5,0.5,q.offset)
+        let diagonal=18.0*0.5f64.sqrt()
+        if !regular_normal(point) || !shape_same(point.point,vec(diagonal,diagonal,15.0)) ||
+            !shape_same(point.dv,vec(0.0,0.0,30.0)) { return false }
+        result.offset=.Some(q.offset)
+        result.note="The displayed sheet has radius 18 mm and height 30 mm."
+    } else {
+        for t in [0.0f64,0.15,0.5,0.7,1.0] {
+            let hit=shape_at(s,t,0.75) ?? { return false }
+            if !shape_same(hit.dv,q.direction) { return false }
+        }
+        if !shape_point(s,1.0,1.0,vec(28.0,30.0,24.0)) { return false }
+        result.note="The section moves 8 mm across, 30 mm back and 12 mm up."
+    }
+    result.surface=move s
+    true
+}
+
+priv fn gallery_translation(recipe:str,mut result:GallerySurface) -> bool {
+    let q=std.json.decode<GalleryTranslation>(recipe) ?? { return false }
+    let request=PatchBuild {op:"translate",sections:[move q.profile,move q.rail]}
+    let s=shape_build(request) ?? { return false }
+    if !in_domain(request.sections[0].u,0.5) { return false }
+    let tangent=curve_sample(request.sections[0],0.5).du
+    for t in [0.0f64,0.2,0.5,0.8,1.0] {
+        let hit=shape_at(s,0.5,t) ?? { return false }
+        if !in_domain(request.sections[1].u,t) || !shape_same(hit.du,tangent) ||
+            !shape_same(hit.dv,curve_sample(request.sections[1],t).du) { return false }
+    }
+    if !shape_point(s,0.0,0.5,vec(12.75,0.0,20.0)) { return false }
+    result.surface=move s
+    result.note="The 15 mm arc follows the rail with its orientation fixed."
+    true
+}
+
+priv fn shape_revolve(move profile:Spline,axis:QueryLine,degrees:f64) -> Option<Spline> {
+    shape_build(PatchBuild {op:"revolve",sections:[move profile],origin:axis.origin,direction:axis.direction,degrees})
+}
+
+priv fn gallery_revolution(recipe:str,torus:bool,mut result:GallerySurface) -> bool {
+    let q=std.json.decode<GalleryRevolution>(recipe) ?? { return false }
+    let s=shape_revolve(move q.profile,q.axis,q.degrees) ?? { return false }
+    if torus {
+        if !shape_point(s,0.25,0.25,vec(0.0,18.0,5.0)) { return false }
+        for t in [0.13f64,0.5,0.92] {
+            let a=shape_at(s,t,0.0) ?? { return false }
+            let b=shape_at(s,0.0,t) ?? { return false }
+            if !shape_point(s,t,1.0,a.point) || !shape_point(s,1.0,t,b.point) { return false }
+        }
+        result.note="Both seams coincide and the crown sits 5 mm above the centerline."
+    } else {
+        if !shape_point(s,0.0,0.0,vec(12.0,0.0,0.0)) || !shape_point(s,1.0,1.0,vec(0.0,-10.0,40.0)) ||
+            !shape_point(s,0.0,1.0/3.0,vec(0.0,12.0,0.0)) { return false }
+        result.note="Three rational arcs leave a 90° opening."
+    }
+    result.surface=move s
+    true
+}

@@ -1,0 +1,151 @@
+namespace bloodform
+
+// Restrict a tensor-product net to a straight segment in its parameter
+// plane. On a single knot rectangle the restriction is a rational
+// Bernstein curve of degree p+q. Its poles follow from the blossom,
+// evaluated with left and right segment endpoints as the arguments.
+priv fn restricted_pole(k:KnotAxis,span:u64,a:f64,b:f64,index:u64,mut work:[Pole]) -> Pole {
+    let p=k.degree
+    for j in 1..(p+1) {
+        let t=if j<=p-index { a } else { b }
+        for i in 0..(p-j+1) {
+            let lo=k.knots[span-p+j+i]
+            let hi=k.knots[span+1+i]
+            work[i]=mix_poles(work[i],work[i+1],std.num.clamp((t-lo)/(hi-lo),0.0,1.0))
+        }
+    }
+    work[0]
+}
+
+priv fn lift_span(s:Spline,a:XY,b:XY,mut curve:Spline) -> bool {
+    let p=s.u.degree
+    let q=s.v.degree
+    let n=axis_count(s.u)
+    let u=spline_basis(s.u,(a.x+b.x)*0.5).first
+    let v=spline_basis(s.v,(a.y+b.y)*0.5).first
+    let rows:Vec<Pole>=[]
+    let work=Vec.filled<Pole>(p+q+1,pole_at(s,0))
+    for j in 0..(q+1) {
+        for i in 0..(p+1) {
+            for k in 0..(p+1) { work[k]=pole_at(s,(v+j)*n+u+k) }
+            rows.push(restricted_pole(s.u,u+p,a.x,b.x,i,mut work[..]))
+        }
+    }
+    let bp=binomial_row(p)
+    let bq=binomial_row(q)
+    let total=binomial_row(p+q)
+    let anchor=rows[0].p
+    for k in 0..(p+q+1) {
+        let point=vec(0.0,0.0,0.0)
+        let weight=0.0f64
+        for i in 0..(p+1) {
+            if i>k || k-i>q { continue }
+            let j=k-i
+            for m in 0..(q+1) { work[m]=rows[m*(p+1)+i] }
+            let h=restricted_pole(s.v,v+q,a.y,b.y,j,mut work[..])
+            let coeff=h.w*bp[i]*bq[j]/total[k]
+            point=add(point,times(sub(h.p,anchor),coeff))
+            weight+=coeff
+        }
+        if weight<=0.0 { return false }
+        let pole=Pole {p:add(anchor,times(point,1.0/weight)),w:weight}
+        if k==0 && !curve.points.is_empty() {
+            if norm(sub(curve.points[curve.points.len()-1],pole.p))>1e-8 { return false }
+        } else { add_pole(mut curve,pole,!s.weights.is_empty()) }
+    }
+    true
+}
+
+priv fn trim_breaks(k:KnotAxis,a:f64,b:f64,mut events:Vec<f64>) {
+    if a==b { return }
+    for knot in k.knots {
+        let t=(knot-a)/(b-a)
+        if t>0.0 && t<1.0 { events.push(t) }
+    }
+}
+
+priv fn trim_lerp(a:XY,b:XY,t:f64) -> XY {
+    if t==1.0 { return b }
+    XY {x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t}
+}
+
+priv fn lift_trim(s:Spline,first:XY,last:XY) -> Vec<Spline> {
+    let a=XY {x:trim_knot(s.u,first.x),y:trim_knot(s.v,first.y)}
+    let b=XY {x:trim_knot(s.u,last.x),y:trim_knot(s.v,last.y)}
+    let events:Vec<f64>=[0.0,1.0]
+    trim_breaks(s.u,a.x,b.x,mut events)
+    trim_breaks(s.v,a.y,b.y,mut events)
+    let cuts=trim_sorted(mut events)
+    let degree=s.u.degree+s.v.degree
+    if degree>12 || (cuts.len()-1)*degree>=256 || cuts[cuts.len()-1]!=1.0 { return [] }
+    let curve=Spline {u:KnotAxis {degree,knots:[0.0]},points:[]}
+    for i in 1..cuts.len() {
+        let start=cuts[i-1]
+        let end=cuts[i]
+        for _ in 0..degree { curve.u.knots.push(start) }
+        if !lift_span(s,trim_lerp(a,b,start),trim_lerp(a,b,end),mut curve) { return [] }
+    }
+    for _ in 0..(degree+1) { curve.u.knots.push(1.0) }
+    if !spline_valid(curve,false) { return [] }
+    for i in 1..cuts.len() {
+        for t in [cuts[i-1],(cuts[i-1]+cuts[i])*0.5,cuts[i]] {
+            let on_face=trim_point(s,trim_lerp(first,last,t))
+            if norm(sub(on_face.point,curve_sample(curve,t).point))>1e-8 { return [] }
+        }
+    }
+    [move curve]
+}
+
+priv fn step_controls(mut file:StepFile,s:Spline) -> Vec<u64> {
+    let ids:Vec<u64>=[]
+    for point in s.points { ids.push(step_entity(mut file,"CARTESIAN_POINT('',${step_xyz(point)})")) }
+    ids
+}
+
+priv fn trim_patch_step(mut file:StepFile,s:Spline,r:TrimRegion) -> bool {
+    let ids=step_controls(mut file,s)
+    let support=patch_geometry(mut file,s,ids,patch_knots(s.u),patch_knots(s.v))
+    let bounds=""
+    for i in 0..r.wires.len() {
+        let w=r.wires[i][..]
+        let verts:Vec<u64>=[]
+        let edges:Vec<u64>=[]
+        for pt in w { verts.push(rim_vertex(mut file,trim_point(s,pt).point)) }
+        for j in 0..w.len() {
+            let k=(j+1)%w.len()
+            let candidates=lift_trim(s,w[j],w[k])
+            let curve=candidates.pop() ?? { return false }
+            let controls=step_controls(mut file,curve)
+            let edge=patch_edge(mut file,curve,controls,patch_knots(curve.u),true,0,verts[j],verts[k])
+            edges.push(edge)
+        }
+        step_ref(mut bounds,trim_loop(mut file,edges,edges.len(),false,i!=0))
+    }
+    let face=step_entity(mut file,"ADVANCED_FACE('',($bounds),#$support,.T.)")
+    let shell=step_entity(mut file,"OPEN_SHELL('',(#$face))")
+    let model=step_entity(mut file,"SHELL_BASED_SURFACE_MODEL('',(#$shell))")
+    file.text.push("#16=MANIFOLD_SURFACE_SHAPE_REPRESENTATION('',(#$model),#13);\nENDSEC;\nEND-ISO-10303-21;\n")
+    true
+}
+
+priv fn trim_file(s:Spline,r:TrimRegion,stamp:str,mut file:StepFile) -> bool {
+    step_header(mut file,stamp)
+    file.text=file.text.replace("BloodForm solids","BloodForm trimmed surface")
+    if !trim_patch_step(mut file,s,r) { return false }
+    true
+}
+
+@export("cad_trim_step")
+pub fn trim_step(bytes:[u8],timestamp:[u8],mut out:[u8]) -> u32 {
+    if bytes.len()>1048576 { return 0 }
+    let stamp=timestamp.to_str() ?? { return 0 }
+    if stamp.len()!=24 || stamp.contains("'") { return 0 }
+    let raw=bytes.to_str() ?? { return 0 }
+    let data=std.json.decode<TrimInput>(raw) ?? { return 0 }
+    let result=make_region(data)
+    let r=result.pop() ?? { return 0 }
+    let file=StepFile {}
+    if !trim_file(data.surface,r,stamp,mut file) { return 0 }
+    if file.text.len()>out.len() { return file.text.len().to_u32() }
+    std.slice.copy_from(mut out,std.bytes.of_str(file.text)).to_u32()
+}

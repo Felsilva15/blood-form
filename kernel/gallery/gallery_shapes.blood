@@ -1,0 +1,114 @@
+namespace bloodform
+
+// The recipe supplies the control nets and operation parameters. Each
+// check runs on the same evaluated patch that the gallery will display.
+priv fn gallery_shape(key:str,recipe:str,mut result:GallerySurface) -> bool {
+    result=GallerySurface {}
+    if recipe.len()>1048576 { return false }
+    let passed=match key {
+        "Rational knot insertion"=>gallery_edit_patch(recipe,"insert",mut result)
+        "Knot removal"=>gallery_edit_patch(recipe,"remove",mut result)
+        "Elevation across a seam"=>gallery_edit_patch(recipe,"elevate",mut result)
+        "Shared split boundary"=>gallery_edit_patch(recipe,"split",mut result)
+        "Reverse the section"=>gallery_edit_patch(recipe,"reverse",mut result)
+        "Conical isocurve"=>gallery_edit_patch(recipe,"iso",mut result)
+        "Cylinder curvature"=>gallery_curvature(recipe,false,mut result)
+        "Twisted bilinear patch"=>gallery_curvature(recipe,true,mut result)
+        "Nearest point on an arch"=>gallery_arch(recipe,mut result)
+        "Normal projection"=>gallery_projection(recipe,mut result)
+        "Ruled transition"=>gallery_ruled(recipe,mut result)
+        "Four-sided Coons fill"=>gallery_coons(recipe,mut result)
+        "Oblique extrusion"=>gallery_extrusion(recipe,false,mut result)
+        "Sweep along a cubic rail"=>gallery_translation(recipe,mut result)
+        "Three-quarter revolution"=>gallery_revolution(recipe,false,mut result)
+        "Rational torus"=>gallery_revolution(recipe,true,mut result)
+        "Cylindrical normal offset"=>gallery_extrusion(recipe,true,mut result)
+        "Closed contours on a paraboloid"=>gallery_bowl_sections(recipe,mut result)
+        "Two branches on a saddle"=>gallery_saddle_sections(recipe,mut result)
+        "Oblique cylinder section"=>gallery_cylinder_section(recipe,mut result)
+        "Five-rib canopy"=>gallery_canopy(recipe,mut result)
+        "Quarter-circle throat"=>gallery_throat(recipe,mut result)
+        "Cubic wave strip"=>gallery_wave(recipe,mut result)
+        "Semicircular return bend"=>gallery_channel(recipe,true,mut result)
+        "Spatial channel sweep"=>gallery_channel(recipe,false,mut result)
+        _=>false
+    }
+    if !passed { result=GallerySurface {} }
+    passed
+}
+
+// Componentwise checks preserve the original tolerances of the gallery.
+priv fn shape_close(a:f64,b:f64) -> bool { (a-b).abs()<=1e-9 }
+
+priv fn shape_same(a:Point,b:Point) -> bool {
+    shape_close(a.x,b.x) && shape_close(a.y,b.y) && shape_close(a.z,b.z)
+}
+
+// Only use this helper after checking the control net and both axes.
+priv fn shape_at(s:Spline,u:f64,v:f64) -> Option<SplineSample> {
+    if !in_domain(s.u,u) || !in_domain(s.v,v) { return .None }
+    let hit=spline_sample(s,spline_basis(s.u,u),spline_basis(s.v,v))
+    if !regular_normal(hit) { return .None }
+    .Some(move hit)
+}
+
+priv fn shape_point(s:Spline,u:f64,v:f64,target:Point) -> bool {
+    let hit=shape_at(s,u,v) ?? { return false }
+    shape_same(hit.point,target)
+}
+
+@derive(std.Json)
+priv struct GallerySections {
+    sections:Vec<Spline>
+    stations:Vec<f64>=[]
+    degree:u64=0
+}
+
+priv fn shape_build(q:PatchBuild) -> Option<Spline> {
+    let patches=build_patch(q)
+    let s=patches.pop() ?? { return .None }
+    if !spline_valid(s,true) { return .None }
+    .Some(move s)
+}
+
+test "gallery shape recipes evaluate their control nets and traced overlays" {
+    let result=GallerySurface {}
+    let checked=0u64
+    for id in 0..GALLERY_COUNT {
+        let item=gallery_case(id)
+        if item.kind!=.Shape { continue }
+        assert gallery_shape(item.title,item.input,mut result)
+        assert spline_valid(result.surface,true) && !result.note.is_empty()
+        assert result.offset.is_some()==(item.title=="Cylindrical normal offset")
+        for line in result.lines {
+            assert line.len()>=2
+            for p in line { assert query_point(p) }
+        }
+        if item.title=="Spatial channel sweep" { assert result.lines.len()==17 }
+        if item.title=="Closed contours on a paraboloid" { assert result.lines.len()==3 }
+        checked+=1
+    }
+    assert checked>=25
+}
+
+test "gallery checks reject an altered saddle and a mismatched skin input" {
+    let result=GallerySurface {}
+    let changed=false
+    let mismatched=false
+    for id in 0..GALLERY_COUNT {
+        let item=gallery_case(id)
+        if item.title=="Twisted bilinear patch" {
+            let q=std.json.decode<GalleryCurvature>(item.input) ?? { assert false; return }
+            q.surface.points[0].z+=1.0
+            assert !gallery_shape(item.title,std.json.encode(q),mut result)
+            changed=true
+        }
+        if item.title=="Five-rib canopy" {
+            assert !gallery_shape("Cubic wave strip",item.input,mut result)
+            assert result.lines.is_empty() && result.note.is_empty()
+            mismatched=true
+        }
+    }
+    assert changed && mismatched
+    assert !gallery_shape("Unknown operation","{}",mut result)
+}

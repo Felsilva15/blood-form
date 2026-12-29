@@ -1,0 +1,159 @@
+namespace bloodform
+
+// 0 and 1 are exact tensor products. 2 interpolates transported sections.
+@derive(Copy)
+priv struct SweepInfo { mode:u64=2 }
+
+priv fn sweep_section(profile:Spline,r:Frame) -> Spline {
+    let row=profile.clone()
+    for i in 0..profile.points.len() { row.points[i]=world(r,profile.points[i]) }
+    row
+}
+
+priv fn straight_spine(rail:Spline,n:Point) -> bool {
+    for i in 1..rail.points.len() {
+        let delta=sub(rail.points[i],rail.points[i-1])
+        if dot(n,delta)<=TOL || norm(cross(n,delta))>1e-13*norm(delta) { return false }
+    }
+    true
+}
+
+// A quadratic circular arc has equal endpoint weights, equal tangent
+// lengths and a middle weight proportional to cos(half angle). Require
+// consecutive spans to follow the very same circle and direction.
+priv fn circular_sweep(profile:Spline,rail:Spline,r:Frame,mut info:SweepInfo) -> Vec<Spline> {
+    let count=rail.points.len()
+    if rail.u.degree!=2 || count%2!=1 { return [] }
+    let axis=vec(0.0,0.0,0.0)
+    let radius=0.0f64
+    let angle=0.0f64
+    let radials:Vec<Point>=[]
+    for j in 0..((count-1)/2) {
+        let i=2*j
+        if i>0 && rail.u.knots[i+1]!=rail.u.knots[i+2] { return [] }
+        let a=sub(rail.points[i+1],rail.points[i])
+        let b=sub(rail.points[i+2],rail.points[i+1])
+        let w0=spline_weight(rail,i)
+        let w=spline_weight(rail,i+1)/w0
+        let cosine=dot(unit(a),unit(b))
+        let turn=cross(unit(a),unit(b))
+        if norm(a)<=TOL || norm(b)<=TOL || (norm(a)-norm(b)).abs()>1e-13*norm(a) ||
+            spline_weight(rail,i+2)!=w0 || w<=1e-5 || w>=1.0 || norm(turn)<1e-5 ||
+            (w*w-0.5*(1.0+cosine)).abs()>1e-13 { return [] }
+        let current=norm(a)*w/(1.0-w*w).sqrt()
+        let first=cross(unit(a),unit(turn))
+        let last=cross(unit(b),unit(turn))
+        if i==0 {
+            axis=unit(turn)
+            radius=current
+            radials.push(first)
+        } else if norm(sub(axis,unit(turn)))>1e-12 || norm(sub(first,radials[i]))>1e-12 ||
+            (radius-current).abs()>1e-12*radius { return [] }
+        angle+=norm(turn).atan2(cosine)
+        radials.push(times(add(first,last),0.5/(w*w)))
+        radials.push(last)
+    }
+    info.mode=1
+    if angle>=2.0*PI || count*profile.points.len()>16384 { return [] }
+    // The radial offset follows the same rational arc. The axial part
+    // is constant. This constructs each pole directly without sampling.
+    let patch=patch_from(profile,rail.u.clone())
+    for j in 0..count {
+        for i in 0..profile.points.len() {
+            let delta=direction(r,profile.points[i])
+            let offset=dot(radials[0],delta)
+            if radius+offset<=TOL { return [] }
+            let motion=add(times(axis,dot(axis,delta)),times(radials[j],offset))
+            let p=add(rail.points[j],motion)
+            let weight=spline_weight(profile,i)*spline_weight(rail,j)
+            add_pole(mut patch,Pole {p,w:weight},true)
+        }
+    }
+    [move patch]
+}
+
+// Follow shortest rotations of consecutive unit tangents. Extra steps
+// reduce the roll error on spatial curves without adding section rows.
+priv fn follow_spine(rail:Spline,start:f64,end:f64,mut r:Frame) -> bool {
+    let initial=r.n
+    for j in 1..9u64 {
+        let t=if j==8 { end } else { start+(end-start)*j.to_f64()/8.0 }
+        let hit=curve_sample(rail,t)
+        if norm(hit.du)<1e-12 { return false }
+        let next=unit(hit.du)
+        if dot(r.n,next)<=0.0 || dot(initial,next)<=0.0 { return false }
+        let arm=transport(r.u,r.n,next)
+        r.n=next
+        r.v=unit(cross(next,arm))
+        r.u=cross(r.v,next)
+        r.origin=hit.point
+    }
+    true
+}
+
+priv fn sweep_patch(q:PatchBuild,mut info:SweepInfo) -> Vec<Spline> {
+    if q.sections.len()!=2 || !query_point(q.direction) || norm(q.direction)<1e-12 { return [] }
+    for section in q.sections {
+        if !spline_valid(section,false) || !clamped_axis(section.u) { return [] }
+    }
+    let profile:view Spline=q.sections[0]
+    let rail:view Spline=q.sections[1]
+    for p in profile.points { if p.z!=0.0 { return [] } }
+    let low=rail.u.knots[0]
+    let high=rail.u.knots[rail.points.len()]
+    let stations=q.stations.clone()
+    if stations.is_empty() {
+        for j in 0..17u64 { stations.push(grid_parameter(rail.u,j,16)) }
+    }
+    let n=stations.len()
+    if n<2 || n>64 || q.degree>12 || q.degree>=n ||
+        stations[0]!=low || stations[n-1]!=high { return [] }
+    for j in 1..n {
+        if !stations[j].is_finite() || stations[j]-stations[j-1]<1e-12 { return [] }
+    }
+    let start=curve_sample(rail,low)
+    if norm(start.du)<1e-12 || norm(sub(start.point,rail.points[rail.points.len()-1]))<TOL { return [] }
+    let tangent=unit(start.du)
+    let side=cross(tangent,unit(q.direction))
+    if norm(side)<1e-10 { return [] }
+    let r=Frame {origin:start.point,n:tangent,v:unit(side),u:cross(unit(side),tangent)}
+    if straight_spine(rail,tangent) {
+        info.mode=0
+        return translation_patch(sweep_section(profile,r),rail)
+    }
+    let arc=circular_sweep(profile,rail,r,mut info)
+    if info.mode==1 { return arc }
+    // A general C0 join needs an explicit corner treatment.
+    for j in (rail.u.degree+1)..rail.points.len() {
+        if knot_count(rail.u,rail.u.knots[j])>=rail.u.degree { return [] }
+    }
+    let sections:Vec<Spline>=[sweep_section(profile,r)]
+    for j in 1..n {
+        // Resolve every knot span even when the requested interpolation
+        // stations straddle a very short span of the rail.
+        let left=stations[j-1]
+        let previous=r.n
+        for t in rail.u.knots {
+            if t<=left || t>=stations[j] { continue }
+            if !follow_spine(rail,left,t,mut r) || dot(previous,r.n)<=0.0 { return [] }
+            left=t
+        }
+        if !follow_spine(rail,left,stations[j],mut r) || dot(previous,r.n)<=0.0 { return [] }
+        sections.push(sweep_section(profile,r))
+    }
+    skin_patch(sections,stations,q.degree)
+}
+
+
+test "rotation-minimizing section sweep follows a quadratic spine" {
+    let profile=Spline {u:unit_segment(),points:[vec(0.0,0.0,0.0),vec(2.0,0.0,0.0)]}
+    let rail=Spline {u:KnotAxis {degree:2,knots:[0.0,0.0,0.0,1.0,1.0,1.0]},
+        points:[vec(0.0,0.0,0.0),vec(0.0,4.0,0.0),vec(8.0,8.0,0.0)]}
+    let q=PatchBuild {op:"sweep",sections:[move profile,move rail],direction:vec(0.0,0.0,1.0)}
+    let info=SweepInfo {}
+    let result=sweep_patch(q,mut info)
+    assert result.len()==1 && info.mode==2
+    let s:view Spline=result[0]
+    let point=spline_sample(s,spline_basis(s.u,1.0),spline_basis(s.v,0.5)).point
+    assert norm(sub(point,vec(2.0,4.0,2.0)))<1e-10
+}

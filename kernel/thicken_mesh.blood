@@ -1,0 +1,57 @@
+namespace bloodform
+
+// Give every triangle a unique owner for the intersection checks, including
+// triangles on the same skin. Connectivity uses shared indices throughout.
+priv fn sheet_triangle(mut out:Output,a:u32,b:u32,c:u32,na:Point,nb:Point,nc:Point,reverse:bool) -> bool {
+    let p=at3(out.mesh.vertices,a)
+    let q=at3(out.mesh.vertices,b)
+    let r=at3(out.mesh.vertices,c)
+    let n=cross(sub(q,p),sub(r,p))
+    let size=norm(n)
+    if !size.is_finite() || size<=2.0*TOL*TOL || dot(n,na)<=1e-10*size ||
+        dot(n,nb)<=1e-10*size || dot(n,nc)<=1e-10*size { return false }
+    if reverse { triangle(mut out.mesh,a,c,b) }
+    else { triangle(mut out.mesh,a,b,c) }
+    out.area+=size*0.5
+    let id=out.owners.len().to_u32()
+    out.owners.push(id)
+    true
+}
+
+priv fn sheet_skin(mut out:Output,nodes:[SheetNode],width:u32,height:u32,base:u32,reverse:bool) -> bool {
+    for j in 1..height {
+        for i in 1..width {
+            let c=j*width+i
+            let a=c-width-1
+            let b=a+1
+            let d=c-1
+            if !sheet_triangle(mut out,a+base,b+base,c+base,nodes[a].n,nodes[b].n,nodes[c].n,reverse) ||
+                !sheet_triangle(mut out,a+base,c+base,d+base,nodes[a].n,nodes[c].n,nodes[d].n,reverse) {
+                return false
+            }
+        }
+    }
+    true
+}
+
+// Traverse the UV rectangle counterclockwise. At each boundary segment
+// tangent cross normal points out through the thickness wall.
+priv fn sheet_strip(mut out:Output,nodes:[SheetNode],a:u32,b:u32) -> bool {
+    let delta=nodes.len().to_u32()
+    let edge=sub(nodes[b].point,nodes[a].point)
+    let n=unit(cross(edge,add(nodes[a].n,nodes[b].n)))
+    sheet_triangle(mut out,a,b,b+delta,n,n,n,false) &&
+        sheet_triangle(mut out,a,b+delta,a+delta,n,n,n,false)
+}
+
+priv fn sheet_edges(mut out:Output,nodes:[SheetNode],width:u32,height:u32) -> bool {
+    let last=width*(height-1)
+    for i in 1..width {
+        if !sheet_strip(mut out,nodes,i-1,i) || !sheet_strip(mut out,nodes,last+i,last+i-1) { return false }
+    }
+    for j in 1..height {
+        let a=width*j
+        if !sheet_strip(mut out,nodes,a-1,a+width-1) || !sheet_strip(mut out,nodes,a,a-width) { return false }
+    }
+    true
+}

@@ -1,0 +1,153 @@
+namespace bloodform
+
+// A meridian is expressed in the (radius, height) half-plane of a local
+// frame. Each interval represents one closed annular or solid section.
+// Outer and inner boundaries may jump independently at a shoulder.
+@derive(Copy)
+priv struct Band { low:f64, high:f64, inner:f64, outer:f64, end:f64 }
+
+priv struct Meridian {
+    available:bool=true
+    axis:Frame=Frame {}
+    bands:Vec<Band>=[]
+    // A cavity uses [stock, removed band] for cylinders and two radii for spheres.
+    cavity:bool=false
+    reliefs:Vec<RoundRelief>=[]
+    ball:f64=0.0
+    inner_ball:f64=0.0
+    torus_major:f64=0.0
+    torus_minor:f64=0.0
+}
+
+priv fn interval(low:f64,high:f64,inner:f64,outer:f64) -> Band {
+    Band { low,high,inner,outer,end:outer }
+}
+
+// Sweep both sets of axial events. An operation that would need a second
+// disconnected radial interval, an internal cavity or a zero-width bridge
+// cannot be encoded by a single band at each height.
+priv fn combine_bands(old:[Band],tool:Band,op:u32) -> Vec<Band> {
+    let breaks:Vec<f64>=[tool.low,tool.high]
+    for row in old { breaks.push(row.low); breaks.push(row.high) }
+    breaks.sort_by_key { z => (z/TOL).round().to_i64() }
+    let result:Vec<Band>=[]
+    let i=0u64
+    for k in 1..breaks.len() {
+        let low=breaks[k-1]
+        let high=breaks[k]
+        if high==low { continue }
+        if high-low<TOL { return [] }
+        while i<old.len() && old[i].high<=low { i+=1 }
+        let stock=i<old.len() && old[i].low<=low
+        let active=low>=tool.low && high<=tool.high
+        if !stock && !(active && op==0) { continue }
+        if !active && op==2 { continue }
+        let a=tool.inner
+        let b=tool.outer
+        if stock {
+            let row=old[i]
+            if row.outer!=row.end { return [] }
+            a=row.inner
+            b=row.outer
+            if active {
+                if op==0 {
+                    if tool.inner>b || tool.outer<a { return [] }
+                    a=std.num.min(a,tool.inner)
+                    b=std.num.max(b,tool.outer)
+                } else if op==1 {
+                    if tool.inner>a && tool.outer<b { return [] }
+                    if tool.inner<=a { a=std.num.max(a,tool.outer) }
+                    else { b=std.num.min(b,tool.inner) }
+                } else {
+                    a=std.num.max(a,tool.inner)
+                    b=std.num.min(b,tool.outer)
+                }
+            }
+        }
+        if a>=b { continue }
+        if b-a<TOL { return [] }
+        if !result.is_empty() {
+            let j=result.len()-1
+            let prev=result[j]
+            if prev.high!=low || std.num.min(prev.outer,b)-std.num.max(prev.inner,a)<TOL { return [] }
+            if a==prev.inner && b==prev.outer { result[j].high=high; continue }
+        }
+        result.push(interval(low,high,a,b))
+    }
+    // A bore closed at both ends needs a separate void shell.
+    let blind=false
+    for k in 1..result.len() {
+        if result[k-1].inner==0.0 && result[k].inner>0.0 { blind=true }
+        if blind && result[k].inner==0.0 { return [] }
+    }
+    result
+}
+
+priv fn turn_operation(mut body:Meridian,f:Feature,h:Span,p:Pose,basis:Frame,op:u32) -> bool {
+    if body.cavity { return false }
+    if (f.shape<6 && !circular_profile(f)) || f.bevel!=0.0 || body.ball!=0.0 || body.torus_major!=0.0 { return false }
+    let center=world(basis,vec(p.x,p.y,0.0))
+    let r=f.width/2.0
+    let bore=if f.shape==8 { f.length/2.0 } else { 0.0 }
+    if body.bands.is_empty() {
+        if op!=0 { return false }
+        body.axis=basis.clone()
+        body.axis.origin=center
+        if f.shape==7 { body.ball=r; body.axis=shifted(body.axis,h.low+r); return true }
+        let row=interval(h.low,h.high,bore,r)
+        if f.shape==6 { row.end=f.length/2.0 }
+        if f.draft!=0.0 {
+            if f.reverse { row.outer-=draft_inset(f) } else { row.end-=draft_inset(f) }
+        }
+        body.bands.push(row)
+        return true
+    }
+    if f.shape==6 || f.shape==7 || f.draft!=0.0 || norm(sub(basis.n,body.axis.n))>1e-12 { return false }
+    let delta=unrotate(body.axis,sub(center,body.axis.origin))
+    if delta.x.abs()>1e-12 || delta.y.abs()>1e-12 { return false }
+    let row=interval(h.low+delta.z,h.high+delta.z,bore,r)
+    body.bands=combine_bands(body.bands,row,op)
+    !body.bands.is_empty()
+}
+
+priv fn disk_area(r:f64,b:f64) -> f64 { PI*(r-b)*(r+b) }
+
+// Integrate r(z)^2 on each frustum and subtract the inner cylinder.
+// At a change of section only the exposed annuli contribute surface area.
+priv fn analytic_stats(body:Meridian,mut stats:Vec<f64>) {
+    if !body.available { return }
+    if body.cavity { cavity_stats(body,mut stats); return }
+    if !body.reliefs.is_empty() { rim_stats(body,mut stats); return }
+    if body.torus_major>0.0 {
+        let r=body.torus_minor
+        let area=4.0*PI*PI*body.torus_major*r
+        let center=body.axis.origin
+        for value in [area*r*0.5,area,center.x,center.y,center.z] { stats.push(value) }
+        return
+    }
+    if body.bands.is_empty() && body.ball==0.0 { return }
+    let r=body.ball
+    let area=4.0*PI*r*r
+    let volume=area*r/3.0
+    let moment:f64=0.0
+    let prior:f64=0.0
+    let bore:f64=0.0
+    for row in body.bands {
+        let h=row.high-row.low
+        let a=row.outer
+        let b=row.end
+        let d=row.inner
+        let full=PI*h*(a*a+a*b+b*b)/3.0
+        let hole=PI*h*d*d
+        volume+=full-hole
+        moment+=row.low*(full-hole)+h*(PI*h*(a*a+2.0*a*b+3.0*b*b)/12.0-hole/2.0)
+        area+=PI*(a+b)*(h*h+(b-a)*(b-a)).sqrt()+2.0*PI*d*h
+        if prior==0.0 { area+=disk_area(a,d) }
+        else { area+=disk_area(a,prior).abs()+disk_area(d,bore).abs() }
+        prior=b
+        bore=d
+    }
+    area+=disk_area(prior,bore)
+    let center=shifted(body.axis,moment/volume).origin
+    for value in [volume,area,center.x,center.y,center.z] { stats.push(value) }
+}

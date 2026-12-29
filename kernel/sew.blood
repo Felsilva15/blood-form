@@ -1,0 +1,162 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct SewFace { points:Vec<Point> }
+@derive(std.Json)
+priv struct SewInput { faces:Vec<SewFace>,tolerance:f64=1e-8 }
+
+// Choose an observed endpoint nearest to the group mean. This minimizes the
+// squared displacement while preserving a corner supplied consistently by
+// several faces. Never move an endpoint by more than the user's tolerance.
+priv fn sew_representative(samples:[Point],tol:f64) -> Point {
+    let first=samples[0]
+    if samples.len()<3 { return first }
+    let delta=vec(0.0,0.0,0.0)
+    for q in samples { delta=add(delta,sub(q,first)) }
+    let center=add(first,times(delta,1.0/samples.len().to_f64()))
+    let best=first
+    let distance=norm(sub(best,center))
+    for q in samples {
+        let d=norm(sub(q,center))
+        if d<distance { best=q; distance=d }
+    }
+    for q in samples { if norm(sub(q,best))>tol { return first } }
+    best
+}
+
+// Anchor a cluster at its first point to avoid chaining near neighbors.
+// Refuse an ambiguous match instead of identifying two separate vertices.
+priv fn sew_index(req:SewInput,mut index:Indexed) -> u32 {
+    let tol=req.tolerance
+    if !tol.is_finite() || tol<TOL || tol>1.0 || req.faces.is_empty() { return 49 }
+    if req.faces.len()>2048 { return 49 }
+    let clusters:Vec<Vec<Point>>=[]
+    let count=0u64
+    for face in req.faces {
+        count+=face.points.len()
+        if count>8192 { return 49 }
+        if face.points.len()<3 || face.points.len()>97 { return 49 }
+        let loop_ids:Vec<u32>=[]
+        for p in face.points {
+            if !query_point(p) { return 49 }
+            let hit=index.points.len()
+            for i in 0..index.points.len() {
+                let d=sub(index.points[i],p)
+                if dot(d,d)>tol*tol { continue }
+                if hit!=index.points.len() { return 49 }
+                hit=i
+            }
+            if hit==index.points.len() { index.points.push(p); clusters.push([]) }
+            clusters[hit].push(p)
+            loop_ids.push(hit.to_u32())
+        }
+        if loop_ids[0]==loop_ids[loop_ids.len()-1] { let _=loop_ids.try_pop() }
+        if loop_ids.len()<3 || loop_ids.len()>96 { return 49 }
+        let seen:Set<u32>=Set.new()
+        for i in loop_ids { if !seen.insert(i) { return 49 } }
+        index.loops.push(move loop_ids)
+    }
+    for i in 0..clusters.len() {
+        let selected=sew_representative(clusters[i],tol)
+        for j in 0..i { if norm(sub(index.points[j],selected))<=tol { return 49 } }
+        index.points[i]=selected
+    }
+    0
+}
+
+// Project a planar ring to a right-handed local frame. Ear clipping works
+// with reflex corners and keeps collinear vertices that match another seam.
+priv fn sew_face(points:[Point],ring:[u32],owner:u32,mut out:Output) -> bool {
+    let a=points[ring[0]]
+    let area=vec(0.0,0.0,0.0)
+    for i in 2..ring.len() {
+        area=add(area,cross(sub(points[ring[i-1]],a),sub(points[ring[i]],a)))
+    }
+    if norm(area)<TOL*TOL { return false }
+    let n=unit(area)
+    let u=unit(sub(points[ring[1]],a))
+    let v=cross(n,u)
+    let local:Vec<XY>=[]
+    let left:Vec<u64>=[]
+    let scale=0.0
+    for i in 0..ring.len() {
+        let p=sub(points[ring[i]],a)
+        if dot(p,n).abs()>TOL { return false }
+        local.push(XY { x:dot(p,u),y:dot(p,v) })
+        scale=std.num.max(scale,norm(p))
+        left.push(i)
+    }
+    if scale<=TOL { return false }
+    for p in mut local { p.x/=scale; p.y/=scale }
+    let size=ring.len()
+    for i in 0..size {
+        let p=local[i]
+        let q=local[(i+1)%size]
+        let next=local[(i+2)%size]
+        if turn(p,q,next).abs()<=EPS && (q.x-p.x)*(next.x-q.x)+(q.y-p.y)*(next.y-q.y)<=0.0 { return false }
+        for j in (i+2)..size {
+            if i==0 && j+1==size { continue }
+            let b=local[j]
+            let c=local[(j+1)%size]
+            if separated(p.x,q.x,b.x,c.x) || separated(p.y,q.y,b.y,c.y) { continue }
+            if !same_side(p,q,b,c) && !same_side(b,c,p,q) { return false }
+        }
+    }
+    while left.len()>=3 {
+        let count=left.len()
+        for j in 0..count {
+            let i=left[(j+count-1)%count]
+            let k=left[(j+1)%count]
+            if !ear(local,left,i,left[j],k) { continue }
+            let before=out.owners.len()
+            triangulate(mut out,[ring[i],ring[left[j]],ring[k]],owner,0)
+            if out.owners.len()==before { return false }
+            let _=left.remove(j) ?? { return false }
+            break
+        }
+        if left.len()==count { return false }
+    }
+    true
+}
+
+priv fn sew_body(input:SewInput,mut out:Output) -> u32 {
+    let index=Indexed {}
+    let code=sew_index(input,mut index)
+    if code!=0 { return code }
+    for p in index.points { append_vertex(mut out,p) }
+    for i in 0..index.loops.len() {
+        let ring:Vec<u32>=[]
+        let ids:view Vec<u32>=index.loops[i]
+        // Split long edges even if their neighbor has the same orientation.
+        for j in 0..ids.len() {
+            stitch_edge(index,ids[j],ids[(j+1)%ids.len()],mut ring)
+            if ring.len()>192 { return 49 }
+        }
+        if !sew_face(index.points,ring,i.to_u32(),mut out) { return 49 }
+        if out.owners.len()>3072 { return 49 }
+    }
+    if !orient_seams(mut out.mesh) { return 50 }
+    if !sewn_clear(out) { return 50 }
+    0
+}
+
+@export("cad_sew")
+pub fn sew(data:[u8]) -> u32 needs { Display } {
+    let part=EvaluatedPart {}
+    let status=evaluate_sew(data,mut part)
+    if status==0 { display_part(part) }
+    status
+}
+
+priv fn evaluate_sew(data:[u8],mut part:EvaluatedPart) -> u32 {
+    if data.len()>2097152 { return 49 }
+    let raw=data.to_str() ?? { return 13 }
+    let req=std.json.decode<SewInput>(raw) ?? { return 13 }
+    let out=Output { box:empty_box() }
+    let code=sew_body(req,mut out)
+    if code!=0 { return code }
+    let stats=properties(out,false)
+    if stats.is_empty() { return 50 }
+    part=standalone_part(move out,move stats)
+    0
+}

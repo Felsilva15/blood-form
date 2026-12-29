@@ -1,0 +1,135 @@
+namespace bloodform
+
+// Open sheets and closed bodies have different STEP contracts. In a body
+// with voids, count CLOSED_SHELL records, not ORIENTED_CLOSED_SHELL uses.
+priv fn gallery_step_complete(text:str,shells:u64) -> bool {
+    if !text.starts_with("ISO-10303-21;") || !text.ends_with("END-ISO-10303-21;\n") { return false }
+    if text.split("=CLOSED_SHELL(").len()!=shells+1 { return false }
+    if shells==0 { return text.split("=OPEN_SHELL(").len()==2 }
+    !text.contains("=OPEN_SHELL(")
+}
+
+priv fn gallery_solid(c:GalleryCase,stamp:[u8],mut run:GalleryRun) -> str {
+    let code=gallery_evaluate(c,mut run.part)
+    if code!=c.error { return "Expected kernel status ${c.error}, got $code." }
+    if code!=0 {
+        run.row.preview=gallery_before(c,mut run.part)
+        run.row.status="refused"
+        return c.reason.clone()
+    }
+    let mismatch=gallery_measure(c,run.part,mut run.row)
+    if !mismatch.is_empty() { return mismatch }
+    let size=gallery_write_step(c,run.part,stamp,mut run.step)
+    if size==0 { return "STEP writer rejected the boundary." }
+    run.step=Vec.filled<u8>(size.to_u64(),0)
+    if gallery_write_step(c,run.part,stamp,mut run.step)!=size { return "Incomplete STEP file." }
+    let text=run.step.to_str() ?? { return "Invalid STEP text." }
+    if !gallery_step_complete(text,run.row.shells) { return "STEP shell count differs from the evaluated boundary." }
+    let bytes=84+50*run.row.triangles
+    run.stl=Vec.filled<u8>(bytes,0)
+    let mesh:view Mesh=run.part.body.mesh
+    if run.row.triangles==0 || encode_stl(mesh.vertices,mesh.indices,mut run.stl).to_u64()!=bytes {
+        return "STL export failed the facet check."
+    }
+    run.row.solid=true
+    run.row.preview=true
+    run.row.editable=c.kind==.Build || c.kind==.Assembly
+    run.row.status="pass"
+    "Closed boundary verified. STEP and STL written."
+}
+
+priv fn gallery_recipe(c:GalleryCase) -> str {
+    let raw=c.input.clone()
+    if c.kind==.Section { raw="{\"features\":$raw,\"section\":[${c.axis},${c.percent}]}" }
+    if c.kind==.Split {
+        let side=if c.positive { "positive" } else { "negative" }
+        raw="{\"split\":$raw,\"side\":\"$side\"}"
+    }
+    if c.probe is .Some(q) { raw="{\"features\":$raw,\"probe\":${std.json.encode(q)}}" }
+    let value=std.json.Value.parse(raw) ?? { return raw }
+    std.json.encode_pretty(value)
+}
+
+priv fn gallery_execute(c:GalleryCase,stamp:str) -> GalleryRun {
+    let run=GalleryRun { row:GalleryRow {
+        title:c.title.clone(),group:c.group.clone(),check:c.check.clone(),recipe:gallery_recipe(c),
+        reference_volume:c.volume,reference_euler:c.euler,azimuth:c.azimuth,elevation:c.elevation
+    } }
+    let note=match c.kind {
+        .Patch | .Shape | .Intersect=>gallery_surface(c,stamp,mut run)
+        _=>gallery_solid(c,std.bytes.of_str(stamp),mut run)
+    }
+    run.row.secondary=!run.second.indices.is_empty()
+    run.row.note=move note
+    run
+}
+
+@export("cad_gallery_count")
+pub fn gallery_count() -> u32 { GALLERY_COUNT }
+
+priv fn gallery_send(bytes:[u8],mut out:[u8]) -> u32 {
+    if bytes.len()>out.len() { return bytes.len().to_u32() }
+    std.slice.copy_from(mut out,bytes).to_u32()
+}
+
+// Kind 0 runs the checks and delivers a report plus read-only display buffers.
+// Downloads re-evaluate the same case, never a mesh supplied by the browser.
+// A short buffer returns the required size without publishing a partial view.
+@export("cad_gallery_run")
+pub fn gallery_run(id:u32,kind:u32,timestamp:[u8],mut out:[u8]) -> u32 needs { Display } {
+    if id>=GALLERY_COUNT || kind>3 || timestamp.len()!=24 { return 0 }
+    let stamp=timestamp.to_str() ?? { return 0 }
+    if stamp.contains("'") { return 0 }
+    let c=gallery_case(id)
+    let result=gallery_execute(c,stamp)
+    if kind!=0 {
+        if result.row.status!="pass" { return 0 }
+        if kind==1 { return gallery_send(result.step,mut out) }
+        if kind==2 { return gallery_send(result.stl,mut out) }
+        if !result.row.editable { return 0 }
+        let project=gallery_project(c)
+        return gallery_send(std.bytes.of_str(project),mut out)
+    }
+    let json=std.json.encode(result.row)
+    if json.len()<=out.len() && result.row.preview {
+        gallery_display(result.part,result.second)
+    }
+    gallery_send(std.bytes.of_str(json),mut out)
+}
+
+priv fn gallery_display(part:EvaluatedPart,second:Mesh) needs { Display } {
+    display_part(part)
+    if !second.indices.is_empty() {
+        Display.receive(second.vertices,second.indices,[],[],[],[],[],[],[],[])
+    }
+}
+
+@derive(std.Json)
+priv struct GalleryBatch { rows:Vec<GalleryRow>=[],next:u32=0 }
+
+priv struct GalleryView { part:EvaluatedPart,second:Mesh }
+
+// The browser can yield between batches. Blood walks the catalog and
+// determines which views to deliver. Discard export bytes after each check.
+@export("cad_gallery_batch")
+pub fn gallery_batch(start:u32,timestamp:[u8],mut out:[u8]) -> u32 needs { Display } {
+    if start>=GALLERY_COUNT || timestamp.len()!=24 { return 0 }
+    let stamp=timestamp.to_str() ?? { return 0 }
+    if stamp.contains("'") { return 0 }
+    let end=std.num.min(start+8,GALLERY_COUNT)
+    let batch=GalleryBatch {}
+    if end<GALLERY_COUNT { batch.next=end }
+    let views:Vec<GalleryView>=[]
+    for id in start..end {
+        let result=gallery_execute(gallery_case(id),stamp)
+        if result.row.preview {
+            views.push(GalleryView {part:move result.part,second:move result.second})
+        }
+        batch.rows.push(move result.row)
+    }
+    let json=std.json.encode(batch)
+    if json.len()<=out.len() {
+        for item in views { gallery_display(item.part,item.second) }
+    }
+    gallery_send(std.bytes.of_str(json),mut out)
+}

@@ -1,0 +1,98 @@
+namespace bloodform
+
+// Reuse the UV vertices from trim_tessellate_uv. At a knot both one-sided
+// normals must agree just as they do on an untrimmed grid.
+priv fn trim_sheet_station(axis:KnotAxis,fraction:f64) -> SheetProbe {
+    let t=trim_knot(axis,fraction)
+    let left=t
+    let n=axis_count(axis)
+    let scale=slice_extent(axis)
+    for i in (axis.degree+1)..n {
+        let knot=axis.knots[i]
+        if (t-knot).abs()<=scale*1e-12 {
+            left=knot-1e-8*(knot-axis.knots[i-1])
+            break
+        }
+    }
+    SheetProbe { t,left,vertex:true }
+}
+
+// Each oriented boundary half-edge has a single incident source triangle.
+// Interior segments have a reverse use and receive no wall. The triangles
+// automatically give opposite traversal on hole wires and the outer wire.
+priv fn trim_sheet_skins(mut out:Output,ids:[u32],nodes:[SheetNode],span:Span) -> u32 {
+    let uses:Set<u64>=Set.new()
+    let count=nodes.len().to_u32()
+    for d in [span.low,span.high] {
+        for p in nodes { append_vertex(mut out,add(p.point,times(p.n,d))) }
+    }
+    for k in 0..ids.len() {
+        if !uses.insert(edge_id(ids[k],ids[next_use(k)])) { return 54 }
+        if k%3!=0 { continue }
+        let a=ids[k]
+        let b=ids[k+1]
+        let c=ids[k+2]
+        let x=nodes[a].n
+        let y=nodes[b].n
+        let z=nodes[c].n
+        if !sheet_triangle(mut out,a,b,c,x,y,z,true) ||
+            !sheet_triangle(mut out,a+count,b+count,c+count,x,y,z,false) { return 53 }
+    }
+    for k in 0..ids.len() {
+        let a=ids[k]
+        let b=ids[next_use(k)]
+        if uses.contains(edge_id(b,a)) { continue }
+        if !sheet_strip(mut out,nodes,a,b) { return 53 }
+    }
+    if !sewn_clear(out) { return 54 }
+    0
+}
+
+priv fn trim_sheet_grid(s:Spline,r:TrimRegion,span:Span,nu:u64,nv:u64,mut out:Output) -> u32 {
+    let mesh=TrimMesh {}
+    if !trim_tessellate_uv(s,r,nu,nv,mut mesh) { return 51 }
+    let zero=vec(0.0,0.0,0.0)
+    let nodes:Vec<SheetNode>=[]
+    for p in mesh.uv {
+        let node=SheetNode {point:zero,n:zero}
+        let u=trim_sheet_station(s.u,p.x)
+        let v=trim_sheet_station(s.v,p.y)
+        let code=sheet_vertex(s,u,v,span,mut node)
+        if code!=0 { return code }
+        nodes.push(node)
+    }
+    // Probe each retained triangle, including its edges. Points inside a
+    // removed opening never participate in the offset curvature test.
+    let ids=mesh.body.mesh.indices[..]
+    for k in 0..ids.len() {
+        let a=ids[k]
+        let b=ids[next_use(k)]
+        let c=ids[next_use(next_use(k))]
+        let x=mesh.uv[a]
+        let y=mesh.uv[b]
+        let z=mesh.uv[c]
+        let sample=nodes[a]
+        let mid=XY {x:0.5*(x.x+y.x),y:0.5*(x.y+y.y)}
+        let code=sheet_probe(s,trim_knot(s.u,mid.x),trim_knot(s.v,mid.y),span,mut sample)
+        if code!=0 { return code }
+        if dot(sample.n,nodes[a].n)<=0.0 || dot(sample.n,nodes[b].n)<=0.0 { return 53 }
+        if k%3!=0 { continue }
+        let center=XY {x:(x.x+y.x+z.x)/3.0,y:(x.y+y.y+z.y)/3.0}
+        code=sheet_probe(s,trim_knot(s.u,center.x),trim_knot(s.v,center.y),span,mut sample)
+        if code!=0 { return code }
+        for i in [a,b,c] { if dot(sample.n,nodes[i].n)<=0.0 { return 53 } }
+    }
+    trim_sheet_skins(mut out,ids,nodes,span)
+}
+
+priv fn sheet_trimmed(data:TrimInput,span:Span,u:u64,v:u64,mut out:Output) -> u32 {
+    if u>40 || v>40 { return 51 }
+    let regions=make_region(data)
+    let r=regions.pop() ?? { return 51 }
+    if u<12 || v<12 {
+        let guard=Output {box:empty_box()}
+        let code=trim_sheet_grid(data.surface,r,span,if u<12 {12} else {u},if v<12 {12} else {v},mut guard)
+        if code!=0 { return code }
+    }
+    trim_sheet_grid(data.surface,r,span,u,v,mut out)
+}

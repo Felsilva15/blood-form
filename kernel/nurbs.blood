@@ -1,0 +1,251 @@
+namespace bloodform
+
+// Tensor-product rational B-splines. A curve has a single row and no V axis.
+// Control points are Euclidean, in rows with U varying fastest.
+@derive(std.Json)
+priv struct KnotAxis {
+    degree: u64
+    knots: Vec<f64>
+}
+
+@derive(std.Json)
+priv struct Spline {
+    u: KnotAxis
+    v: KnotAxis = KnotAxis { degree:0, knots:[] }
+    points: Vec<Point>
+    weights: Vec<f64> = []
+}
+
+priv fn query_point(p:Point) -> bool {
+    p.x.is_finite() && p.y.is_finite() && p.z.is_finite() &&
+        p.x.abs()<=1e8 && p.y.abs()<=1e8 && p.z.abs()<=1e8
+}
+
+priv fn axis_count(axis:KnotAxis) -> u64 {
+    let p=axis.degree
+    let k: view Vec<f64> = axis.knots
+    if p<1 || p>12 || k.len()<2*p+2 || k.len()>257+p { return 0 }
+    let n=k.len()-p-1
+    // Require nonempty first and last spans and a continuous spline.
+    if k[p]>=k[p+1] || k[n-1]>=k[n] { return 0 }
+    for i in 0..k.len() {
+        if !k[i].is_finite() || k[i].abs()>1e8 { return 0 }
+        if i>0 && k[i]!=k[i-1] && k[i]-k[i-1]<1e-12 { return 0 }
+        if i>p && i<n && k[i]==k[i-p] { return 0 }
+    }
+    n
+}
+
+priv fn spline_valid(s:Spline,patch:bool) -> bool {
+    let nu=axis_count(s.u)
+    let nv=if patch { axis_count(s.v) } else { 1u64 }
+    if !patch && (s.v.degree!=0 || !s.v.knots.is_empty()) { return false }
+    if nu==0 || nv==0 || nu*nv!=s.points.len() || s.points.len()>16384 { return false }
+    if !s.weights.is_empty() && s.weights.len()!=s.points.len() { return false }
+    for p in s.points { if !query_point(p) { return false } }
+    for w in s.weights { if !w.is_finite() || w<1e-8 || w>1e8 { return false } }
+    true
+}
+
+priv fn spline_weight(s:Spline,i:u64) -> f64 {
+    if s.weights.is_empty() { 1.0 } else { s.weights[i] }
+}
+
+priv fn in_domain(axis:KnotAxis,t:f64) -> bool {
+    t.is_finite() && t>=axis.knots[axis.degree] && t<=axis.knots[axis.knots.len()-axis.degree-1]
+}
+
+priv struct BasisRow {
+    first:u64
+    b:Vec<f64>
+    d:Vec<f64>
+}
+
+// Start with one nonzero constant on the active span. At each degree,
+// split each weight between the two basis functions it contributes to.
+// Differentiate the split in the same pass. An internal knot uses the
+// right-hand limit and the domain endpoint uses the left-hand limit.
+priv fn spline_basis(axis:KnotAxis,t:f64) -> BasisRow {
+    let p=axis.degree
+    let k: view Vec<f64> = axis.knots
+    let span=p
+    while span+1<k.len()-p-1 && t>=k[span+1] { span+=1 }
+    let b=Vec.filled<f64>(p+1,0.0)
+    let d=Vec.filled<f64>(p+1,0.0)
+    b[0]=1.0
+    for q in 1..(p+1) {
+        let carry=0.0f64
+        let slope=0.0f64
+        for j in 0..q {
+            let left=k[span+1-q+j]
+            let right=k[span+1+j]
+            let a=b[j]/(right-left)
+            let g=d[j]/(right-left)
+            b[j]=carry+(right-t)*a
+            d[j]=slope+(right-t)*g-a
+            carry=(t-left)*a
+            slope=(t-left)*g+a
+        }
+        b[q]=carry
+        d[q]=slope
+    }
+    BasisRow { first:span-p,b:move b,d:move d }
+}
+
+priv struct SplineSample { point:Point, du:Point, dv:Point, regular:bool }
+
+priv fn spline_sample(s:Spline,u:BasisRow,v:BasisRow) -> SplineSample {
+    let stride=s.u.knots.len()-s.u.degree-1
+    let origin=s.points[v.first*stride+u.first]
+    let a=vec(0.0,0.0,0.0)
+    let du=a
+    let dv=a
+    let w=0.0f64
+    let wu=0.0f64
+    let wv=0.0f64
+    let scale_u=0.0f64
+    let scale_v=0.0f64
+    // Center the homogeneous coordinates locally to reduce cancellation
+    // when a small feature has a large world translation.
+    for j in 0..v.b.len() {
+        for i in 0..u.b.len() {
+            let id=(v.first+j)*stride+u.first+i
+            let p=sub(s.points[id],origin)
+            let weight=spline_weight(s,id)
+            let h=weight*u.b[i]*v.b[j]
+            let hu=weight*u.d[i]*v.b[j]
+            let hv=weight*u.b[i]*v.d[j]
+            a=add(a,times(p,h))
+            du=add(du,times(p,hu))
+            dv=add(dv,times(p,hv))
+            w+=h
+            wu+=hu
+            wv+=hv
+            let length=norm(p)
+            scale_u+=length*hu.abs()
+            scale_v+=length*hv.abs()
+        }
+    }
+    let x=times(a,1.0/w)
+    // Refuse a normal formed from cancellation noise, such as a patch
+    // with repeated rows and irrational weights.
+    du=sub(du,times(x,wu))
+    dv=sub(dv,times(x,wv))
+    SplineSample {
+        point:add(x,origin)
+        du:times(du,1.0/w)
+        dv:times(dv,1.0/w)
+        regular:norm(du)>1e-13*scale_u && norm(dv)>1e-13*scale_v
+    }
+}
+
+priv fn curve_sample(s:Spline,t:f64) -> SplineSample {
+    spline_sample(s,spline_basis(s.u,t),BasisRow { first:0,b:[1.0],d:[0.0] })
+}
+
+priv fn write_xyz(mut out:[f64],offset:u64,p:Point) {
+    out[offset]=p.x
+    out[offset+1]=p.y
+    out[offset+2]=p.z
+}
+
+priv fn regular_normal(p:SplineSample) -> bool {
+    let n=norm(cross(p.du,p.dv))
+    p.regular && n>1e-30 && n>1e-12*norm(p.du)*norm(p.dv)
+}
+
+@export("cad_curve")
+pub fn curve_value(data:[u8],u:f64,mut out:[f64]) -> u32 {
+    if data.len()>1048576 || out.len()<6 { return 0 }
+    let raw=data.to_str() ?? { return 0 }
+    let s=std.json.decode<Spline>(raw) ?? { return 0 }
+    if !spline_valid(s,false) || !in_domain(s.u,u) { return 0 }
+    let sample=curve_sample(s,u)
+    write_xyz(mut out,0,sample.point)
+    write_xyz(mut out,3,sample.du)
+    6
+}
+
+@export("cad_surface")
+pub fn surface_value(data:[u8],u:f64,v:f64,mut out:[f64]) -> u32 {
+    if data.len()>1048576 || out.len()<12 { return 0 }
+    let raw=data.to_str() ?? { return 0 }
+    let s=std.json.decode<Spline>(raw) ?? { return 0 }
+    if !spline_valid(s,true) || !in_domain(s.u,u) || !in_domain(s.v,v) { return 0 }
+    let sample=spline_sample(s,spline_basis(s.u,u),spline_basis(s.v,v))
+    if !regular_normal(sample) { return 0 }
+    write_xyz(mut out,0,sample.point)
+    write_xyz(mut out,3,sample.du)
+    write_xyz(mut out,6,sample.dv)
+    write_xyz(mut out,9,unit(cross(sample.du,sample.dv)))
+    12
+}
+
+priv fn grid_parameter(axis:KnotAxis,i:u64,steps:u64) -> f64 {
+    let a=axis.knots[axis.degree]
+    let b=axis.knots[axis.knots.len()-axis.degree-1]
+    if i==steps { return b }
+    a+(b-a)*(i.to_f64()/steps.to_f64())
+}
+
+@export("cad_curve_mesh")
+pub fn curve_path(data:[u8],steps:u32,mut out:[f64]) -> u32 {
+    let count=steps.to_u64()
+    if data.len()>1048576 || count==0 || count>4096 || out.len()<3*(count+1) { return 0 }
+    let raw=data.to_str() ?? { return 0 }
+    let s=std.json.decode<Spline>(raw) ?? { return 0 }
+    if !spline_valid(s,false) { return 0 }
+    for i in 0..(count+1) {
+        let sample=curve_sample(s,grid_parameter(s.u,i,count))
+        if i>0 && norm(sub(sample.point,at3(out,i.to_u32()-1)))<1e-12 { return 0 }
+        write_xyz(mut out,3*i,sample.point)
+    }
+    3*(steps+1)
+}
+
+// The grid is a presentation of the patch, never input to evaluation.
+// Degenerate parameterizations and collapsed facets fail the entire request.
+@export("cad_surface_mesh")
+pub fn surface_grid(data:[u8],nu:u32,nv:u32,mut pts:[f64],mut ids:[u32]) -> u32 {
+    tessellate_grid(data,nu,nv,mut pts,mut ids)
+}
+
+priv fn tessellate_grid(data:[u8],nu:u32,nv:u32,mut pts:[f64],mut ids:[u32]) -> u32 {
+    let nx=nu.to_u64()
+    let ny=nv.to_u64()
+    if data.len()>1048576 || nx==0 || nx>256 || ny==0 || ny>256 { return 0 }
+    if pts.len()<3*(nx+1)*(ny+1) || ids.len()<6*nx*ny { return 0 }
+    let raw=data.to_str() ?? { return 0 }
+    let s=std.json.decode<Spline>(raw) ?? { return 0 }
+    if !spline_valid(s,true) { return 0 }
+    let columns:Vec<BasisRow>=[]
+    for i in 0..(nx+1) { columns.push(spline_basis(s.u,grid_parameter(s.u,i,nx))) }
+    for j in 0..(ny+1) {
+        let v=spline_basis(s.v,grid_parameter(s.v,j,ny))
+        for i in 0..(nx+1) {
+            let sample=spline_sample(s,columns[i],v)
+            if !regular_normal(sample) { return 0 }
+            write_xyz(mut pts,3*(j*(nx+1)+i),sample.point)
+        }
+    }
+    for j in 0..ny {
+        for i in 0..nx {
+            let a=(j*(nx+1)+i).to_u32()
+            let b=a+1
+            let c=b+nu+1
+            let d=c-1
+            let p=at3(pts,a)
+            let ac=sub(at3(pts,c),p)
+            if norm(cross(sub(at3(pts,b),p),ac))<1e-16 ||
+                norm(cross(ac,sub(at3(pts,d),p)))<1e-16 { return 0 }
+            let start=6*(j*nx+i)
+            ids[start]=a
+            ids[start+1]=b
+            ids[start+2]=c
+            ids[start+3]=a
+            ids[start+4]=c
+            ids[start+5]=d
+        }
+    }
+    6*nu*nv
+}

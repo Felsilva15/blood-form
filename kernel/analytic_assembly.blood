@@ -1,0 +1,55 @@
+namespace bloodform
+
+// Poses have already been composed through the fastened-mate chain. Both
+// measurement and STEP use the same right-handed transformation as the mesh.
+priv fn occurrence_frame(item:Instance) -> Frame {
+    let (s,c)=(item.angle*PI/180.0).sin_cos()
+    Frame { origin:vec(item.x,item.y,item.z),u:vec(c,s,0.0),v:vec(-s,c,0.0) }
+}
+
+priv fn placed_meridian(body:Meridian,item:Instance) -> Meridian {
+    let r=occurrence_frame(item)
+    let part=body.clone()
+    part.axis.origin=world(r,body.axis.origin)
+    part.axis.u=direction(r,body.axis.u)
+    part.axis.v=direction(r,body.axis.v)
+    part.axis.n=direction(r,body.axis.n)
+    part
+}
+
+// Each occurrence is a rigid copy of one source. Transform its centroid
+// before averaging, including overlapping occurrences with equal weight.
+priv fn assembly_measures(body:Meridian,poses:[Instance],mut stats:Vec<f64>) {
+    let part:Vec<f64>=[]
+    analytic_stats(body,mut part)
+    if part.is_empty() { return }
+    let center=vec(part[2],part[3],part[4])
+    placed_measures(part[0],part[1],center,poses,true,mut stats)
+}
+
+priv fn placed_measures(volume:f64,area:f64,point:Point,items:[Instance],assembly:bool,mut dst:Vec<f64>) {
+    let center=point
+    let n=1.0f64
+    if assembly {
+        n=0.0
+        let sum=vec(0.0,0.0,0.0)
+        for item in items {
+            if item.suppressed { continue }
+            sum=add(sum,world(occurrence_frame(item),center))
+            n+=1.0
+        }
+        if n==0.0 { return }
+        center=times(sum,1.0/n)
+    }
+    for value in [n*volume,n*area,center.x,center.y,center.z] { dst.push(value) }
+}
+
+test "analytic STEP refuses an assembly with no active instances or an invalid mate" {
+    let stamp=b"2026-01-01T00:00:00.000Z"
+    let data=b"{\"features\":[{\"shape\":1}],\"instances\":[{\"x\":1,\"y\":2,\"z\":3,\"angle\":0,\"suppressed\":true}]}"
+    let bytes:Vec<u8>=[7]
+    assert analytic_step(data,stamp,mut bytes)==0
+    let invalid=b"{\"features\":[{\"shape\":1}],\"instances\":[{\"x\":1,\"y\":2,\"z\":3,\"angle\":0,\"parent\":1}]}"
+    assert analytic_step(invalid,stamp,mut bytes)==0
+    assert bytes[0]==7
+}

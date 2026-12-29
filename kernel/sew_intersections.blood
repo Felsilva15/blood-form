@@ -1,0 +1,87 @@
+namespace bloodform
+
+// Paired edges alone do not rule out crossing or overlapping shells. Check
+// both sets of triangle edges against the opposite closed triangular region.
+// The only permissible contact is the actual shared vertex or shared edge.
+priv struct SewTriangle {
+    box:Bounds
+    a:u32,b:u32,c:u32
+    n:Point
+}
+
+priv fn sew_corner(f:SewTriangle,k:u32) -> bool {
+    k==f.a || k==f.b || k==f.c
+}
+
+priv fn seam_hits(v:[f64],i:u32,j:u32,face:SewTriangle) -> bool {
+    let p=at3(v,i)
+    let q=at3(v,j)
+    let a=at3(v,face.a)
+    let x=dot(face.n,sub(p,a))
+    let y=dot(face.n,sub(q,a))
+    if (x>TOL && y>TOL) || (x< -TOL && y< -TOL) { return false }
+    let first=sew_corner(face,i)
+    let last=sew_corner(face,j)
+    if first && last { return false }
+    let flat=x.abs()<=TOL && y.abs()<=TOL
+    if (first || last) && !flat { return false }
+    // Clip the coplanar segment or a single transverse intersection point
+    // by each inward half-plane. At a common corner, the departing segment
+    // must leave at least one of the two incident half-planes.
+    let low=0.0
+    let high=1.0
+    if !flat {
+        low=std.num.max(0.0,std.num.min(1.0,x/(x-y)))
+        high=low
+    }
+    let ids=[face.a,face.b,face.c]
+    for k in 0..3u64 {
+        let u=ids[k]
+        let w=ids[(k+1)%3]
+        let start=at3(v,u)
+        let n=cross(face.n,unit(sub(at3(v,w),start)))
+        let h=dot(n,sub(p,start))
+        let end=dot(n,sub(q,start))
+        if first || last {
+            if first && (i==u || i==w) && end< -TOL { return false }
+            if last && (j==u || j==w) && h< -TOL { return false }
+            continue
+        }
+        if h< -TOL && end< -TOL { return false }
+        if h< -TOL { low=std.num.max(low,(h+TOL)/(h-end)) }
+        if end< -TOL { high=std.num.min(high,(h+TOL)/(h-end)) }
+        if low>high { return false }
+    }
+    true
+}
+
+priv fn sewn_crossing(v:[f64],a:SewTriangle,b:SewTriangle) -> bool {
+    seam_hits(v,a.a,a.b,b) || seam_hits(v,a.b,a.c,b) || seam_hits(v,a.c,a.a,b)
+}
+
+priv fn sewn_clear(out:Output) -> bool {
+    let v=out.mesh.vertices[..]
+    let ids=out.mesh.indices[..]
+    let regions:Vec<SewTriangle>=[]
+    for i in 0..out.owners.len() {
+        let a=ids[i*3]
+        let b=ids[i*3+1]
+        let c=ids[i*3+2]
+        let p=at3(v,a)
+        let q=at3(v,b)
+        let r=at3(v,c)
+        let box=empty_box()
+        grow(mut box,p)
+        grow(mut box,q)
+        grow(mut box,r)
+        let n=unit(cross(sub(q,p),sub(r,p)))
+        let tri=SewTriangle { box,a,b,c,n }
+        for j in 0..i {
+            let other:view SewTriangle=regions[j]
+            if out.owners[i]==out.owners[j] || disjoint(box,other.box) { continue }
+            if sewn_crossing(v,tri,other) || sewn_crossing(v,other,tri) { return false }
+        }
+        regions.push(move tri)
+    }
+    true
+}

@@ -142,7 +142,15 @@ export async function ask(
     issues: [...(part?.frames ?? [])]
       .filter(([index, frame]) => index >= 0 && frame.error && !project.features[index]?.hidden)
       .map(([index, frame]) => ({ target: index + 1, message: errors[frame.error] })),
-    measurements: part ? { volume: part.volume, area: part.area, bounds: part.box } : null,
+    measurements: part
+      ? {
+          volume: (part.analytic ?? part).volume,
+          area: (part.analytic ?? part).area,
+          bounds: part.box,
+          analytic: !!part.analytic,
+          topology: part.topology,
+        }
+      : null,
     history: messages.slice(-8),
   }
   messages.push({ user: true, text: request })

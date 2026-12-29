@@ -1,0 +1,128 @@
+namespace bloodform
+
+// A positive-weight patch lies in the convex hull of its poles. A separating
+// plane can touch a pair of patches only along their declared common feature.
+// 0..3 name the four sides, 4..7 their initial corners and 8 means no contact.
+priv fn shared_boundary(shell:SheetShell,a:u64,b:u64) -> u64 {
+    for i in 0..4u64 {
+        if shell.twins[4*a+i]/4==b { return i }
+    }
+    for i in 0..4u64 {
+        for j in 0..4u64 {
+            if shell.corners[4*a+i]==shell.corners[4*b+j] { return i+4 }
+        }
+    }
+    8
+}
+
+priv fn incident_pole(feature:u64,i:u64,nx:u64,n:u64) -> bool {
+    match feature {
+        0=>i<nx,1=>i%nx==nx-1,2=>i>=n-nx,3=>i%nx==0,
+        4=>i==0,5=>i==nx-1,6=>i==n-1,7=>i==n-nx,_=>false,
+    }
+}
+
+@derive(Copy)
+priv struct ProjectionRange {
+    lo:f64=1e30,hi:f64= -1e30
+    interior_lo:f64=1e30,interior_hi:f64= -1e30
+}
+
+priv fn patch_range(s:Spline,feature:u64,axis:Point,origin:Point) -> ProjectionRange {
+    let r=ProjectionRange {}
+    let nx=axis_count(s.u)
+    for i in 0..s.points.len() {
+        let d=dot(sub(s.points[i],origin),axis)
+        r.lo=std.num.min(r.lo,d)
+        r.hi=std.num.max(r.hi,d)
+        if !incident_pole(feature,i,nx,s.points.len()) {
+            r.interior_lo=std.num.min(r.interior_lo,d)
+            r.interior_hi=std.num.max(r.interior_hi,d)
+        }
+    }
+    r
+}
+
+priv fn range_gap(a:ProjectionRange,b:ProjectionRange) -> bool {
+    if a.hi+TOL<b.lo { return true }
+    a.hi<=b.lo+1e-12 && (a.interior_hi+TOL<b.lo || a.hi+TOL<b.interior_lo)
+}
+
+priv fn clear_along(a:Spline,fa:u64,b:Spline,fb:u64,axis:Point) -> bool {
+    let n=unit(axis)
+    let x=patch_range(a,fa,n,a.points[0])
+    let y=patch_range(b,fb,n,a.points[0])
+    range_gap(x,y) || range_gap(y,x)
+}
+
+priv fn child_contact(side:u64,u:bool,second:bool) -> u64 {
+    if side==8 || (side<4 && (side%2==0)==u) { return side }
+    let high=if u { side==1 || side==5 || side==6 } else { side==2 || side==6 || side==7 }
+    if high==second { side } else { 8u64 }
+}
+
+// Prefer the direction of greatest departure from a linear control net.
+// Bilinear patches can also be twisted so keep a small span term.
+priv fn clearance_score(s:Spline,u:bool) -> f64 {
+    let nx=axis_count(s.u)
+    let stride=if u { 1u64 } else { nx }
+    let n=if u { nx } else { s.points.len()/nx }
+    let score=0.0f64
+    for i in 0..s.points.len() {
+        let k=(i/stride)%n
+        if k==0 { continue }
+        let d=sub(s.points[i],s.points[i-stride])
+        score=std.num.max(score,norm(d)*1e-4)
+        if k>=2 {
+            let prev=sub(s.points[i-stride],s.points[i-2*stride])
+            score=std.num.max(score,norm(sub(d,prev)))
+        }
+    }
+    score
+}
+
+priv fn clear_pair(a:Spline,fa:u64,b:Spline,fb:u64,depth:u64,mut budget:u64) -> bool {
+    if budget==0 { return false }
+    budget-=1
+    for n in [vec(1.0,0.0,0.0),vec(0.0,1.0,0.0),vec(0.0,0.0,1.0)] {
+        if clear_along(a,fa,b,fb,n) { return true }
+    }
+    let x=trim_point(a,XY {x:0.5,y:0.5})
+    let y=trim_point(b,XY {x:0.5,y:0.5})
+    let p=unit(cross(x.du,x.dv))
+    let q=unit(cross(y.du,y.dv))
+    for axis in [p,q,add(p,q),sub(p,q),sub(x.point,y.point)] {
+        if clear_along(a,fa,b,fb,axis) { return true }
+    }
+    if depth>=24 { return false }
+    let au=clearance_score(a,true)
+    let av=clearance_score(a,false)
+    let bu=clearance_score(b,true)
+    let bv=clearance_score(b,false)
+    let first=std.num.max(au,av)>=std.num.max(bu,bv)
+    let u=if first { au>=av } else { bu>=bv }
+    let s=if first { a.clone() } else { b.clone() }
+    let axis=if u { s.u.clone() } else { s.v.clone() }
+    let t=slice_mid(axis)
+    if t-axis.knots[0]<1e-12 || axis.knots[axis_count(axis)]-t<1e-12 { return false }
+    let children=if u { split_rows(s,t) } else { split_rows(transpose_net(s),t) }
+    for i in 0..2u64 {
+        let c=if u { children[i].clone() } else { transpose_net(children[i]) }
+        if first {
+            if !clear_pair(c,child_contact(fa,u,i==1),b,fb,depth+1,mut budget) { return false }
+        } else if !clear_pair(a,fa,c,child_contact(fb,u,i==1),depth+1,mut budget) { return false }
+    }
+    true
+}
+
+priv fn sheets_clear(sheets:[Spline],shell:SheetShell) -> bool {
+    let budget=8192u64
+    for i in 1..sheets.len() {
+        for j in 0..i {
+            let a=shared_boundary(shell,i,j)
+            let b=shared_boundary(shell,j,i)
+            if !clear_pair(sheets[i],a,sheets[j],b,0,mut budget) { return false }
+        }
+    }
+    true
+}

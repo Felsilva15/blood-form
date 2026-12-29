@@ -1,0 +1,79 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct GalleryBowl { surface:Spline,planes:Vec<AnalyticSupport> }
+
+@derive(std.Json)
+priv struct GallerySaddle { surface:Spline,plane:AnalyticSupport }
+
+@derive(std.Json)
+priv struct GalleryCylinder { profile:Spline,axis:QueryLine,plane:AnalyticSupport }
+
+// The section solver emits (closed, count) followed by UV and XYZ for
+// each point. Retain the actual traced samples, including seam closure.
+priv fn shape_section(q:PlaneSlice,count:u64,closed:bool,mut lines:Vec<Vec<Point>>) -> bool {
+    let samples=Vec.filled<f64>(1+12*4096,0.0)
+    let end=section_plane_data(q,mut samples).to_u64()
+    if end==0 || samples[0]!=count.to_f64() { return false }
+    let pos=1u64
+    for _ in 0..count {
+        if pos+2>end || (samples[pos]==1.0)!=closed { return false }
+        let n=samples[pos+1].to_u64()
+        pos+=2
+        if n<2 || pos+5*n>end { return false }
+        let line:Vec<Point>=[]
+        for _ in 0..n {
+            line.push(vec(samples[pos+2],samples[pos+3],samples[pos+4]))
+            pos+=5
+        }
+        lines.push(move line)
+    }
+    pos==end
+}
+
+priv fn gallery_bowl_sections(recipe:str,mut result:GallerySurface) -> bool {
+    let q=std.json.decode<GalleryBowl>(recipe) ?? { return false }
+    let heights=[1.5f64,6.0,12.0]
+    if q.planes.len()!=heights.len() { return false }
+    for j in 0..heights.len() {
+        let request=PlaneSlice {surface:q.surface.clone(),plane:q.planes[j].clone(),steps:48}
+        if !shape_section(request,1,true,mut result.lines) { return false }
+        for p in result.lines[j] {
+            if !shape_close(p.z,heights[j]) ||
+                !shape_close((p.x*p.x+p.y*p.y)*15.0/400.0,heights[j]) { return false }
+        }
+    }
+    result.surface=move q.surface
+    result.note="Three interior loops satisfy the paraboloid equation at every sample."
+    true
+}
+
+priv fn gallery_saddle_sections(recipe:str,mut result:GallerySurface) -> bool {
+    let q=std.json.decode<GallerySaddle>(recipe) ?? { return false }
+    let request=PlaneSlice {surface:move q.surface,plane:move q.plane,steps:48}
+    if !shape_section(request,2,false,mut result.lines) ||
+        result.lines[0][0].x*result.lines[1][0].x>=0.0 { return false }
+    for line in result.lines {
+        for p in line {
+            if !shape_close(p.z,5.0) || !shape_close(p.x*p.y,100.0) { return false }
+        }
+    }
+    result.surface=move request.surface
+    result.note="Both open curves satisfy XY = 100 mm² and Z = 5 mm."
+    true
+}
+
+priv fn gallery_cylinder_section(recipe:str,mut result:GallerySurface) -> bool {
+    let q=std.json.decode<GalleryCylinder>(recipe) ?? { return false }
+    let s=shape_revolve(move q.profile,q.axis,360.0) ?? { return false }
+    let request=PlaneSlice {surface:move s,plane:move q.plane,steps:64}
+    if !shape_section(request,1,true,mut result.lines) { return false }
+    let line=result.lines[0][..]
+    for p in line {
+        if !shape_close(p.x*p.x+p.y*p.y,324.0) || !shape_close(p.z+0.5*p.x,20.0) { return false }
+    }
+    if !shape_same(line[0],line[line.len()-1]) { return false }
+    result.surface=move request.surface
+    result.note="The seam closes and each point lies on both the plane and the cylinder."
+    true
+}

@@ -61,7 +61,9 @@ priv fn feature_kind(f:Row) -> str {
     if f.sketch { return "Sketch" }
     if f.dress==1 { return "Fillet" }
     if f.dress==2 { return "Chamfer" }
-    if f.profile!=0 { return "Extrude" }
+    if f.shell_kind!=0 { return body_label(f.shell_kind) }
+    if f.transform!=0 { return body_label(f.transform+4) }
+    if f.profile!=0 { return form_label(f.form) }
     if f.cut { return "Cut" }
     shape(f.shape)
 }

@@ -1,0 +1,29 @@
+namespace bloodform
+
+// A successful operation replaces this whole value. Errors leave the
+// destination untouched, including both sides of a split. Empty histories
+// can still have planes and frames for the next feature.
+priv struct EvaluatedPart {
+    body:Output=Output { box:empty_box() }
+    stats:Vec<f64>=[]
+    planes:Vec<f64>=[]
+    inactive:Vec<u32>=[]
+    edges:Vec<f64>=[]
+    frames:Vec<f64>=[]
+    face_frames:Vec<f64>=[]
+    assembly:bool=false
+}
+
+// Standalone results have no feature frames for selecting new supports.
+// Their owner IDs are still needed for the boundary and mesh exports.
+priv fn standalone_part(move body:Output,move stats:Vec<f64>) -> EvaluatedPart {
+    body.supports.clear()
+    EvaluatedPart { body:move body,stats:move stats }
+}
+
+// The host observes the same arrays as native callers. Only the final
+// delivery to the workbench needs a Display service.
+priv fn display_part(part:EvaluatedPart) needs { Display } {
+    Display.receive(part.body.mesh.vertices,part.body.mesh.indices,part.body.owners,
+        part.stats,part.planes,part.inactive,part.edges,part.frames,part.body.supports,part.face_frames)
+}

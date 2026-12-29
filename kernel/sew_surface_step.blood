@@ -1,0 +1,69 @@
+namespace bloodform
+
+// Cache by matched side pair. Both uses of an edge reference one STEP curve,
+// even when the two surfaces use different degrees or knot vectors.
+priv fn sheet_step(mut file:StepFile,sheets:[Spline],shell:SheetShell) -> u64 {
+    let verts=Vec.filled<u64>(shell.grid.mesh.vertices.len()/3,0)
+    let edges=Vec.filled<u64>(shell.twins.len(),0)
+    let starts=Vec.filled<u32>(shell.twins.len(),0)
+    for id in shell.corners {
+        if verts[id]==0 { verts[id]=rim_vertex(mut file,at3(shell.grid.mesh.vertices,id)) }
+    }
+    let faces=""
+    for i in 0..sheets.len() {
+        let s=sheets[i]
+        let nx=axis_count(s.u)
+        let ny=axis_count(s.v)
+        let ids=step_controls(mut file,s)
+        let support=patch_geometry(mut file,s,ids,patch_knots(s.u),patch_knots(s.v))
+        let reverse=shell.reversed[i]
+        let uses=""
+        for j in 0..4 {
+            let side=if reverse { 3-j } else { j }
+            let k=4*i+side
+            let a=shell.corners[k]
+            let b=shell.corners[sheet_next(k)]
+            if edges[k]==0 {
+                let origin=if side<2 { a } else { b }
+                let end=if side<2 { b } else { a }
+                let along_u=side%2==0
+                let first=if side==1 { nx-1 } else if side==2 { (ny-1)*nx } else { 0u64 }
+                let knots=if along_u { patch_knots(s.u) } else { patch_knots(s.v) }
+                let edge=patch_edge(mut file,s,ids,knots,along_u,first,verts[origin],verts[end])
+                let twin=shell.twins[k]
+                edges[k]=edge
+                edges[twin]=edge
+                starts[k]=origin
+                starts[twin]=origin
+            }
+            let from=if reverse { b } else { a }
+            step_ref(mut uses,arc_use(mut file,edges[k],from==starts[k]))
+        }
+        let wire=step_entity(mut file,"EDGE_LOOP('',($uses))")
+        let bound=step_entity(mut file,"FACE_OUTER_BOUND('',#$wire,.T.)")
+        step_ref(mut faces,step_entity(mut file,"ADVANCED_FACE('',(#$bound),#$support,${step_flag(!reverse)})"))
+    }
+    let closed=step_entity(mut file,"CLOSED_SHELL('',($faces))")
+    step_entity(mut file,"MANIFOLD_SOLID_BREP('Solid 1',#$closed)")
+}
+
+@export("cad_sewn_step")
+pub fn sewn_step(bytes:[u8],timestamp:[u8],mut out:[u8]) -> u32 {
+    encode_sewn_step(bytes,timestamp,mut out)
+}
+
+priv fn encode_sewn_step(bytes:[u8],timestamp:[u8],mut out:[u8]) -> u32 {
+    if bytes.len()>2097152 { return 0 }
+    let stamp=timestamp.to_str() ?? { return 0 }
+    if stamp.len()!=24 || stamp.contains("'") { return 0 }
+    let raw=bytes.to_str() ?? { return 0 }
+    let req=std.json.decode<SheetSet>(raw) ?? { return 0 }
+    let shell=SheetShell {}
+    if make_patch_shell(req,mut shell)!=0 { return 0 }
+    let file=StepFile {}
+    step_header(mut file,stamp)
+    let solid=sheet_step(mut file,req.surfaces,shell)
+    file.text.push("#16=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#$solid),#13);\nENDSEC;\nEND-ISO-10303-21;\n")
+    if file.text.len()>out.len() { return file.text.len().to_u32() }
+    std.slice.copy_from(mut out,std.bytes.of_str(file.text)).to_u32()
+}

@@ -1,0 +1,68 @@
+namespace bloodform
+
+// Orient a circle through the two tangent points so its positive, shorter
+// arc runs from the lower ring to the higher ring. The two opposite seams
+// share the same toroidal surface and the complete adjacent half-circles.
+priv fn rim_arc(mut file:StepFile,frame:Frame,lower:SectionRing,upper:SectionRing,
+    major:f64,z:f64,radius:f64,back:bool) -> u64 {
+    let sign=if back { -1.0f64 } else { 1.0f64 }
+    let a=if back { lower.b } else { lower.a }
+    let b=if back { upper.b } else { upper.a }
+    let origin=world(frame,vec(sign*major,0.0,z))
+    let u=unit(direction(frame,vec(sign*(lower.r-major),0.0,lower.z-z)))
+    let v=unit(direction(frame,vec(sign*(upper.r-major),0.0,upper.z-z)))
+    let local=Frame { origin,u,v,n:unit(cross(u,v)) }
+    let axis=step_axis(mut file,local,0.0,false)
+    let circle=step_entity(mut file,"CIRCLE('',#$axis,${step_real(radius)})")
+    step_entity(mut file,"EDGE_CURVE('',#$a,#$b,#$circle,.T.)")
+}
+
+priv fn toroidal_rim(mut file:StepFile,mut faces:str,frame:Frame,a:SectionRing,b:SectionRing,rim:RoundRelief) {
+    let major=if rim.upper { b.r } else { a.r }
+    let z=if rim.upper { a.z } else { b.z }
+    let axis=step_axis(mut file,frame,z,false)
+    let surface=step_entity(mut file,"TOROIDAL_SURFACE('',#$axis,${step_real(major)},${step_real(rim.size)})")
+    let right=rim_arc(mut file,frame,a,b,major,z,rim.size,false)
+    let left=rim_arc(mut file,frame,a,b,major,z,rim.size,true)
+    let front=trim_loop(mut file,[a.first,left,b.first,right],2,rim.inner,false)
+    let back=trim_loop(mut file,[a.second,right,b.second,left],2,rim.inner,false)
+    // On the bore the torus normal already points into the void.
+    for bound in [front,back] {
+        step_ref(mut faces,step_entity(mut file,"ADVANCED_FACE('',(#$bound),#$surface,.T.)"))
+    }
+}
+
+priv fn rim_side(mut file:StepFile,mut faces:str,body:Meridian,inner:bool) -> (SectionRing,SectionRing) {
+    let row=body.bands[0]
+    let frame=body.axis.clone()
+    let r=if inner { row.inner } else { row.outer }
+    if r==0.0 { return (SectionRing {},SectionRing {}) }
+    let sign=if inner { 1.0f64 } else { -1.0f64 }
+    let low=relief_at(body,inner,false)
+    let high=relief_at(body,inner,true)
+    let a=section_ring(mut file,frame,row.low+low.size,r)
+    let b=section_ring(mut file,frame,row.high-high.size,r)
+    round_wall(mut file,mut faces,frame,a,b,inner)
+    let start=a
+    let finish=b
+    if low.size>0.0 {
+        start=section_ring(mut file,frame,row.low,r+sign*low.size)
+        if low.fillet { toroidal_rim(mut file,mut faces,frame,start,a,low) }
+        else { round_wall(mut file,mut faces,frame,start,a,inner) }
+    }
+    if high.size>0.0 {
+        finish=section_ring(mut file,frame,row.high,r+sign*high.size)
+        if high.fillet { toroidal_rim(mut file,mut faces,frame,b,finish,high) }
+        else { round_wall(mut file,mut faces,frame,b,finish,inner) }
+    }
+    (start,finish)
+}
+
+priv fn rim_faces(mut file:StepFile,body:Meridian) -> str {
+    let faces=""
+    let (a,b)=rim_side(mut file,mut faces,body,false)
+    let (c,d)=rim_side(mut file,mut faces,body,true)
+    annulus(mut file,mut faces,body.axis,a,c,false)
+    annulus(mut file,mut faces,body.axis,b,d,true)
+    faces
+}

@@ -1,0 +1,118 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct SeamFinish {
+    kind:str
+    distance:f64
+    opposite:Option<f64> = .None
+}
+
+priv struct Junction {
+    a:Point,b:Point
+    center:Point=Point {x:0.0,y:0.0,z:0.0}
+    radius:f64=0.0
+}
+
+// Local X joins the two cylinder axes. Local Y points from the negative
+// generator to the positive one. Both end planes are perpendicular to Z.
+priv fn seam_corner(p:RoundPair,sign:f64,size:f64,fillet:bool,mut out:Junction) -> bool {
+    let right=vec(p.d,0.0,0.0)
+    let corner=vec(p.chord,sign*p.half,0.0)
+    if size==0.0 { out.a=corner;out.b=corner;return true }
+    if !size.is_finite() || size<0.001 || size>10000.0 { return false }
+    if fillet {
+        // The rolling center is outside both solids for union, inside both
+        // for intersection and inside only the stock for subtraction.
+        let a=if p.op==0 { p.a+size } else { p.a-size }
+        let b=if p.op==2 { p.b-size } else { p.b+size }
+        if a<=TOL || b<=TOL || (a-b).abs()+TOL>=p.d || a+b<=p.d+TOL { return false }
+        let x=0.5*(p.d+(a-b)*(a+b)/p.d)
+        let square=(a-x)*(a+x)
+        if square<=TOL*TOL { return false }
+        let center=vec(x,sign*square.sqrt(),0.0)
+        out.a=times(center,p.a/a)
+        out.b=add(right,times(sub(center,right),p.b/b))
+        out.center=center
+        out.radius=size
+    } else {
+        // A setback is a chord distance from the original generator.
+        if size>=2.0*std.num.min(p.a,p.b) { return false }
+        let da=2.0*(size/(2.0*p.a)).acos()
+        let db=2.0*(size/(2.0*p.b)).acos()
+        let alpha=p.half.atan2(p.chord)+if p.op==2 { da-PI } else { PI-da }
+        let beta=p.half.atan2(p.d-p.chord)+if p.op==0 { PI-db } else { db-PI }
+        if alpha<=0.0 || beta<=0.0 || alpha>=PI || beta>=PI { return false }
+        out.a=vec(p.a*alpha.cos(),sign*p.a*alpha.sin(),0.0)
+        out.b=vec(p.d-p.b*beta.cos(),sign*p.b*beta.sin(),0.0)
+        let line=sub(out.b,out.a)
+        // A bridge may not cut through a wall that must remain outside
+        // material, even if the chamfer endpoints are on the correct arcs.
+        if p.op==0 && dot(out.a,line)<=0.0 { return false }
+        if p.op!=2 && dot(sub(out.b,right),line)>=0.0 { return false }
+    }
+    if sign*out.a.y<=TOL || sign*out.b.y<=TOL || norm(sub(out.a,out.b))<=TOL { return false }
+    // Do not allow a finish to remove a whole arc or run past the opposite seam.
+    if (p.op==2)!=(out.a.x>p.chord) || (p.op==0)!=(out.b.x>p.chord) { return false }
+    true
+}
+
+priv fn seam_arc(a:Point,b:Point,c:Point,r:f64,reverse:bool) -> PrismEdge {
+    if r==0.0 { return PrismEdge {a,b} }
+    let x=sub(a,c)
+    let y=sub(b,c)
+    let angle=cross(x,y).z.atan2(dot(x,y))
+    if !reverse && angle<0.0 { angle+=2.0*PI }
+    if reverse && angle>0.0 { angle-=2.0*PI }
+    PrismEdge {a,b,center:c,radius:r,angle}
+}
+
+// Traverse the result with material on the left. The cut tool contributes
+// a clockwise cylinder arc. A union fillet also has an inward-facing wall.
+priv fn seam_bridge(j:Junction,from_a:bool,inward:bool,mut edges:Vec<PrismEdge>) -> bool {
+    if norm(sub(j.a,j.b))<=TOL { return j.radius==0.0 }
+    let a=if from_a { j.a } else { j.b }
+    let b=if from_a { j.b } else { j.a }
+    let edge=seam_arc(a,b,j.center,j.radius,inward)
+    if j.radius>0.0 && (edge.angle.abs()>=PI || edge.angle.abs()<1e-7) { return false }
+    edges.push(edge)
+    true
+}
+
+priv fn seam_profile(p:RoundPair,finish:SeamFinish,mut frame:Frame,mut height:f64,mut edges:Vec<PrismEdge>) -> u32 {
+    if p.d==0.0 || p.spherical { return 65 }
+    let fillet=finish.kind=="fillet"
+    if !fillet && finish.kind!="chamfer" { return 66 }
+    let other=finish.opposite ?? finish.distance
+    if other==0.0 && finish.distance==0.0 { return 66 }
+    let zero=vec(0.0,0.0,0.0)
+    let high=blank_junction()
+    let low=blank_junction()
+    if !seam_corner(p,1.0,finish.distance,fillet,mut high) ||
+        !seam_corner(p,-1.0,other,fillet,mut low) { return 66 }
+    let start=if p.op==2 { low.clone() } else { high.clone() }
+    let end=if p.op==2 { high } else { low }
+    edges.push(seam_arc(start.a,end.a,zero,p.a,false))
+    if !seam_bridge(end,true,p.op==0,mut edges) { return 66 }
+    edges.push(seam_arc(end.b,start.b,vec(p.d,0.0,0.0),p.b,p.op==1))
+    if !seam_bridge(start,false,p.op==0,mut edges) { return 66 }
+    frame=p.frame
+    height=p.height
+    0
+}
+
+priv fn seam_body(source:CompoundInput,finish:SeamFinish,mut part:EvaluatedPart) -> u32 {
+    let edges:Vec<PrismEdge>=[]
+    let frame=Frame {}
+    let height=0.0f64
+    let shape=combined_round(source.first.turned,source.second.turned,source.op)
+    if shape.pair.spherical { return ball_join_body(shape.pair,finish,mut part) }
+    let code=seam_profile(shape.pair,finish,mut frame,mut height,mut edges)
+    if code!=0 { return code }
+    let out=Output {box:empty_box()}
+    if !prism_wire_mesh(edges,height,frame,mut out) { return 66 }
+    let stats=properties(out,false)
+    if stats.is_empty() || stats[17]!=1.0 || stats[19]!=2.0 ||
+       !prism_wire_stats(edges,height,frame,mut stats) { return 66 }
+    part=standalone_part(move out,move stats)
+    0
+}

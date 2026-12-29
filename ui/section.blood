@@ -1,0 +1,38 @@
+namespace workbench
+
+priv fn section_files(s:State) -> str {
+    let step=control("data-act=\"section-step\"","Save STEP",Control { disabled:s.invalid })
+    let stl=control("data-act=\"section-stl\"","Save STL",Control { disabled:s.invalid })
+    "<div class=\"segments\">$step$stl</div>"
+}
+
+priv fn section_editor(s:State) -> str {
+    let out="<div class=\"editor-title\"><strong>Section view</strong>${button("discard","",Caption { icon:"close", help:"Exit section view (Esc)" })}</div><div id=\"error\" role=\"alert\"></div>"
+    let axis=value(s,"axis")
+    out.push("<div class=\"section\"><div class=\"segments\">${segment("slice0","X",axis=="0")}${segment("slice1","Y",axis=="1")}${segment("slice2","Z",axis=="2")}${segment("slice3","Custom",axis=="3")}</div>")
+    out.push("<div class=\"fields\">")
+    if axis=="3" {
+        for coord in ["X","Y","Z"] {
+            let key="normal$coord"
+            out.push(field(key,"Normal $coord",Quantity { value:value(s,key),unit:"" }))
+        }
+    }
+    out.push("${field("percent","Position",Quantity { value:value(s,"percent"), unit:"%" })}</div>")
+    if axis=="3" {
+        let positive=value(s,"side")=="1"
+        out.push("<div class=\"segments\">${segment("half0","Negative",!positive)}${segment("half1","Positive",positive)}</div>")
+        out.push("<p>Position runs from the minimum to the maximum along the plane normal. Choose a side to inspect it.</p>")
+    }
+    out.push("<div id=\"section-files\">${section_files(s)}</div><p>Measurements and exports use the visible section. Close to restore the complete part.</p></div>")
+    out
+}
+
+test "custom sections allow both sides and guard export after invalid edits" {
+    let s=State { region_name:"properties",mode:"Section" }
+    s.values.insert("axis","3")
+    assert inspector(s).contains("Normal Z")
+    assert inspector(s).contains("Positive")
+    assert !section_files(s).contains("disabled")
+    s.invalid=true
+    assert section_files(s).contains("disabled")
+}

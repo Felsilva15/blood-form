@@ -1,0 +1,61 @@
+namespace bloodform
+
+test "the last point may close an angle across the negative X axis" {
+    let path:Vec<XY>=[XY { x:3.0,y:4.0 },XY { x:0.0,y:4.05 }]
+    let rules=[
+        SketchConstraint { kind:5,a:0 },
+        SketchConstraint { kind:3,a:0,b:1,value:10.0 },
+        SketchConstraint { kind:4,a:0,b:1,value:-179.0 }
+    ]
+    assert solve_path(mut path,rules)==0
+    assert path[0].x==3.0 && path[0].y==4.0
+    assert (path[1].x+6.99847695156).abs()<TOL
+    assert (path[1].y-3.82547593563).abs()<TOL
+}
+
+test "an impossible angle does not move the editable points" {
+    let path:Vec<XY>=[XY { x:0.0,y:0.0 },XY { x:12.0,y:2.0 }]
+    let rules=[
+        SketchConstraint { kind:3,a:0,b:1,value:20.0 },
+        SketchConstraint { kind:1,a:0,b:1 },
+        SketchConstraint { kind:2,a:0,b:1 }
+    ]
+    assert solve_path(mut path,rules)==37
+    assert path[1].x==12.0 && path[1].y==2.0
+}
+
+test "a pair relation needs two different segments even if one is reversed" {
+    let path:Vec<XY>=[XY { x:0.0,y:0.0 },XY { x:1.0,y:1.0 }]
+    assert solve_path(mut path,[SketchConstraint { kind:7,a:0,b:1,c:0,d:1 }])==35
+    assert solve_path(mut path,[SketchConstraint { kind:9,a:0,b:1,c:1,d:0 }])==35
+}
+
+test "solved profiles must still reject crossing edges" {
+    let f=Feature {
+        shape:4, sketch:true,
+        path:[XY { x:0.0,y:0.0 },XY { x:10.0,y:0.0 },XY { x:10.0,y:10.0 },XY { x:0.0,y:10.0 }],
+        constraints:[
+            SketchConstraint { kind:5,a:0 },SketchConstraint { kind:5,a:1 },SketchConstraint { kind:5,a:2 },
+            SketchConstraint { kind:10,a:0,b:3,value:6.0 },SketchConstraint { kind:11,a:0,b:3,value:-4.0 }
+        ]
+    }
+    assert solve_profile(mut f)==0
+    assert issue(f,0)==17
+}
+
+test "the full 96 point and 192 constraint budget remains in bounds" {
+    let points:Vec<XY>=[]
+    let rules:Vec<SketchConstraint>=[]
+    for i in 0..96u64 {
+        points.push(XY { x:i.to_f64(),y:5.0 })
+        if i==0 {
+            rules.push(SketchConstraint { kind:5,a:0 })
+            rules.push(SketchConstraint { kind:5,a:0 })
+        } else {
+            rules.push(SketchConstraint { kind:10,a:0,b:i,value:i.to_f64()*2.0 })
+            rules.push(SketchConstraint { kind:11,a:0,b:i,value:i.to_f64() })
+        }
+    }
+    assert solve_path(mut points,rules)==0
+    assert (points[95].x-190.0).abs()<TOL && (points[95].y-100.0).abs()<TOL
+}

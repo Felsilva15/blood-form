@@ -1,0 +1,113 @@
+namespace bloodform
+
+// Read sparse feature objects separately from the evaluated model.
+// A sketch solver may change positions during replay. The editable file
+// must preserve the author's inputs and the optional fields on each row.
+@derive(std.Json)
+priv struct GalleryProjectAssembly {
+    features:Vec<std.json.Value>
+    instances:Vec<std.json.Value>
+}
+
+@derive(std.Json)
+priv struct GalleryDocument {
+    version:u32=1
+    name:str
+    material:str="Aluminum"
+    features:Vec<std.json.Value>=[]
+    instances:Vec<std.json.Value>=[]
+}
+
+priv fn gallery_document_feature(raw:std.json.Value,defaults:std.json.Value,mut doc:GalleryDocument) -> bool {
+    let .Some(label)=raw.get_view("name") else { return false }
+    let .Some(name)=label.as_str() else { return false }
+    if name.len()>64 || name.trim().is_empty() { return false }
+    let out=std.json.object()
+    out.push("name",label)
+    let authored=1u64
+    if raw.get_view("folder") is .Some(folder) {
+        let .Some(text)=folder.as_str() else { return false }
+        if text.len()>64 { return false }
+        out.push("folder",folder)
+        authored+=1
+    } else { out.push("folder",.Str {value:""}) }
+    if raw.get_view("inch") is .Some(inch) {
+        if !inch.is_bool() { return false }
+        out.push("inch",inch)
+        authored+=1
+    } else { out.push("inch",.Bool {value:false}) }
+    let .Object {keys,values}=defaults else { return false }
+    for i in 0..keys.len() {
+        let key=keys.get(i).clone()
+        if raw.get_view(key) is .Some(value) {
+            out.push(key,value)
+            authored+=1
+        } else if key!="extra_edges" && key!="constraints" {
+            out.push(key,values.get(i))
+        }
+    }
+    if raw.len()!=authored { return false }
+    doc.features.push(std.json.ObjectBuilder.finish(move out))
+    true
+}
+
+priv fn gallery_project(c:GalleryCase) -> str {
+    if c.error!=0 || (c.kind!=.Build && c.kind!=.Assembly) ||
+        c.title.trim().is_empty() || c.title.len()>64 || c.input.len()>1000000 { return "" }
+    let input=if c.kind==.Assembly {
+        std.json.decode<GalleryProjectAssembly>(c.input) ?? { return "" }
+    } else {
+        let rows=std.json.decode<Vec<std.json.Value>>(c.input) ?? { return "" }
+        GalleryProjectAssembly {features:move rows,instances:[]}
+    }
+    if input.features.is_empty() || input.features.len()>128 || input.instances.len()>32 { return "" }
+    let doc=GalleryDocument {name:c.title.clone(),instances:move input.instances}
+    let defaults=std.json.Value.parse(std.json.encode(Feature {})) ?? { return "" }
+    for row in input.features {
+        if !gallery_document_feature(row,defaults,mut doc) { return "" }
+    }
+    // Validate both the history and the instance links with the normal
+    // evaluator before offering a project download.
+    let bytes=std.bytes.of_str(c.input)
+    let part=EvaluatedPart {}
+    let status=if c.kind==.Assembly { evaluate_assembly(bytes,mut part) } else { evaluate_build(bytes,mut part) }
+    if status!=0 || part.stats.is_empty() { return "" }
+    let text=std.json.encode(doc)
+    if text.len()>1000000 { return "" }
+    text
+}
+
+test "gallery document expands the modeling defaults and preserves a quoted feature name" {
+    let text=gallery_project(GalleryCase {
+        title:"A plate"
+        input:r#"[{"name":"Stock \"A\"","length":34}]"#
+    })
+    assert text.contains(r#""version":1"#) && text.contains(r#""material":"Aluminum""#)
+    assert text.contains(r#""name":"Stock \"A\"""#) && text.contains(r#""name":"A plate""#)
+    assert text.contains(r#""width":20"#) && text.contains(r#""depth":5"#) && text.contains(r#""length":34"#)
+    assert text.contains(r#""folder":"""#) && text.contains(r#""inch":false"#)
+    assert text.contains(r#""instances":[]"#) && !text.contains("constraints") && !text.contains("extra_edges")
+}
+
+test "gallery assembly keeps implicit placement flags absent" {
+    let doc=gallery_project(GalleryCase {
+        title:"Pair",kind:.Assembly
+        input:r#"{"features":[{"name":"Body"}],"instances":[{"x":0,"y":0,"z":0,"angle":0},{"x":32,"y":0,"z":0,"angle":0,"parent":1}]}"#
+    })
+    assert doc.contains(r#""parent":1"#) && !doc.contains("fixed") && !doc.contains("suppressed")
+}
+
+test "gallery download excludes noneditable and invalid fixtures" {
+    let c=GalleryCase {title:"Invalid",input:r#"[{"name":"Body"}]"#,kind:.Split}
+    assert gallery_project(c).is_empty()
+    c.kind=.Build
+    c.error=3
+    assert gallery_project(c).is_empty()
+    c.error=0
+    c.input=r#"[{"name":"Invalid","width":-5}]"#
+    assert gallery_project(c).is_empty()
+    c.input="[]"
+    assert gallery_project(c).is_empty()
+    c.input="not-json"
+    assert gallery_project(c).is_empty()
+}

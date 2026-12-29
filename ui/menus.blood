@@ -23,6 +23,11 @@ priv fn display_toggles(s:State) -> str {
     }
     out
 }
+priv fn has_profile(s:State) -> bool {
+    if s.assembly || !selected(s) { return false }
+    let f:view Row=s.rows[s.selected.to_u64()]
+    f.datum==0 && f.dress==0 && f.shell_kind==0 && f.transform==0 && (f.profile!=0 || f.shape<=5 || f.shape==8)
+}
 priv fn file_menu(s:State) -> str {
     let out=item("new","New part","new")
     out.push(choice("open","Open project…",Caption { icon:"open",help:"⌘O" },false))
@@ -33,7 +38,7 @@ priv fn file_menu(s:State) -> str {
     let label=if s.assembly { "Assembly as STEP" } else { "Solid as STEP" }
     out.push(choice("step",label,Caption { icon:"box",help:".step" },!s.has_part))
     out.push(choice("stl","Solid as STL",Caption { icon:"box",help:".stl" },!s.has_part))
-    out.push(choice("dxf","Selected profile",Caption { icon:"sketch",help:".dxf" },!s.ready))
+    out.push(choice("dxf","Selected profile",Caption { icon:"sketch",help:".dxf" },!has_profile(s)))
     out.push(rule())
     out.push(choice("save","Project file",Caption { icon:"file",help:".bloodform" },false))
     out.push("</div>")
@@ -56,8 +61,8 @@ priv fn popup(s:State) -> str {
         "file"=>file_menu(s)
         "material"=> options("material",["Aluminum","Steel","Brass","Graphite"],value(s,"material"))
         "views"=> "${options("view",["Isometric","Top","Front","Right","Back","Left","Bottom","Dimetric","Trimetric"],value(s,"view"))}${rule()}${item("previous","Previous view","undo")}${item("fit","Zoom to fit","fit")}${item("named","Named views","camera")}"
-        "solids"=> solid
-        "add"=>"${item("sketch","Sketch","sketch")}${solid}${rule()}${choice("hole","Hole",Caption { icon:"hole", help:"D" },!s.has_part)}"
+        "solids"=> "$solid${rule()}${form_commands(false)}${rule()}${body_commands(false,s.has_part)}"
+        "add"=>"${item("sketch","Sketch","sketch")}${solid}${rule()}${form_commands(false)}${rule()}${body_commands(false,s.has_part)}${rule()}${choice("hole","Hole",Caption { icon:"hole", help:"D" },!s.has_part)}"
         "display"=>"${item("show-all","Show all","eye")}${item("center","Center of mass",check(s.center))}${rule()}${options("style",["Shaded + edges","Shaded","X-ray"],value(s,"style"))}${rule()}${display_toggles(s)}"
         "snap"=>options("snap",["Snap off","0.1 mm","0.5 mm","1 mm","5 mm","10 mm"],value(s,"snap"))
         _=>""
@@ -89,8 +94,9 @@ priv fn help() -> str {
     out.push("<p>Shift + right drag snaps the view. Ctrl or ⌘ + left drag orbits from empty space. Ctrl, ⌘ or Shift + click toggles a selection.</p>")
     out.push("<p>Select Top, start a sketch and choose Rectangle. Click to anchor the first corner, then click again to finish. With Snap on, click near the origin to start at zero. For a polyline, press Enter to close.</p>")
     out.push("<p>Accept the sketch, select its region and extrude. Double-click a feature to edit it. Select multiple edges for Fillet or Chamfer. While editing, click an edge to add or remove it.</p>")
+    out.push("<p>For a revolve, straight sweep or scaled loft, select the sketch region and choose the operation under Solid.</p>")
     out.push("<p>Pick a flat face and choose Sketch, or choose Pocket to sketch and cut in sequence. Accept the profile, then set the cut depth or choose Through all. You can select sharp opening edges and hole rims for a finish.</p>")
-    out.push("<p>Use File → Save project to keep editable features. File → Export downloads faceted STEP solids or STL meshes in millimeters. DXF contains the selected profile.</p><div class=\"group\">${push_button("class=\"primary\"","Done")}</div>")
+    out.push("<p>Use File → Save project to keep editable features. File → Export saves STEP solids or STL meshes in millimeters. Mass properties shows whether the STEP boundary is analytic or faceted. DXF saves the selected profile.</p><div class=\"group\">${push_button("class=\"primary\"","Done")}</div>")
     out
 }
 

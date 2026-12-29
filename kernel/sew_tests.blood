@@ -1,0 +1,37 @@
+namespace bloodform
+
+priv fn tetra_faces() -> Vec<SewFace> {
+    let a=vec(0.0,0.0,0.0)
+    let b=vec(8.0,0.0,0.0)
+    let c=vec(0.0,6.0,0.0)
+    let d=vec(0.0,0.0,5.0)
+    [SewFace { points:[a,b,c] }, SewFace { points:[d,c,a] },
+     SewFace { points:[d,b,c] }, SewFace { points:[a,d,b] }]
+}
+
+test "sew repairs inconsistent winding and retains the signed volume of a tetrahedron" {
+    let out=Output { box:empty_box() }
+    let req=SewInput { faces:tetra_faces(),tolerance:TOL }
+    assert sew_body(req,mut out)==0
+    let stats=properties(out,false)
+    assert !stats.is_empty()
+    assert (stats[0]-40.0).abs()<1e-9
+}
+
+test "sew needs a second use for every free edge" {
+    let faces=tetra_faces()
+    let _=faces.try_pop()
+    let out=Output { box:empty_box() }
+    assert sew_body(SewInput {faces:move faces},mut out)==50
+}
+
+test "sew rejects intersections between individually closed tetrahedra" {
+    let faces=tetra_faces()
+    let copy=tetra_faces()
+    for face in mut copy {
+        for p in mut face.points { p=add(p,vec(0.3,0.2,0.1)) }
+    }
+    faces.append_move(move copy)
+    let out=Output { box:empty_box() }
+    assert sew_body(SewInput {faces:move faces},mut out)==50
+}

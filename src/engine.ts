@@ -1,5 +1,7 @@
 import type { Feature, Instance } from './project.ts'
 
+export type SeamFinish = { kind: 'fillet' | 'chamfer'; distance: number; opposite?: number }
+type Vector = { x: number; y: number; z: number }
 export type ModelEdge = { owner: number; code: number; segments: number[] }
 export type FaceRef = { owner: number; code: number }
 export type Frame = {
@@ -19,8 +21,22 @@ export type Part = {
   centroid: [number, number, number]
   volume: number
   area: number
+  analytic: { volume: number; area: number; centroid: [number, number, number] } | null
+  /** Unit-density centroidal tensor in mm^5, xx yy zz xy xz yz. */
+  inertia: [number, number, number, number, number, number]
+  topology: { shells: number; voids: number; euler: number; patches: number }
   planes: number[]
   inactive: Set<number>
+}
+/** The planar boundary of the tessellation. Loop entries index Part.mesh.vertProperties.
+ * Shell parents are one-based. Zero means an outer shell. */
+export type PlanarBoundary = {
+  shells: {
+    instance: number
+    parent: number
+    volume: number
+    faces: { normal: { x: number; y: number; z: number }; loops: number[][] }[]
+  }[]
 }
 type Kernel = {
   memory: WebAssembly.Memory
@@ -28,15 +44,41 @@ type Kernel = {
   blood_alloc(n: number, alignment: number): number
   blood_free(p: number, n: number): void
   cad_build(p: number, len: number): number
+  cad_sew(p: number, n: number): number
+  cad_extrude_surface(p: number, n: number): number
+  cad_sew_surfaces(p: number, n: number): number
+  cad_thicken(p: number, n: number): number
+  cad_fillet_prism(p: number, n: number): number
+  cad_open_shell(p: number, n: number): number
+  cad_combine(p: number, n: number): number
+  cad_split(p: number, n: number): number
   cad_section(p: number, n: number, axis: number, percent: number): number
   cad_assembly(p: number, n: number): number
   cad_rebase(p: number, n: number, index: number, parent: number, out: number, size: number): number
   cad_mass(volume: number, density: number): number
   cad_units(v: number, toMM: number): number
+  cad_constraint_seed(p: number, n: number, out: number, size: number): number
+  cad_solve_sketch(p: number, n: number, out: number, size: number): number
+  cad_turn_axis(p: number, n: number): number
   cad_outline(p: number, n: number, z: number, out: number, len: number): number
   cad_draw(kind: number, p: number, n: number, out: number, len: number): number
   cad_dxf(p: number, len: number, out: number, size: number): number
   cad_stl(v: number, nv: number, t: number, nt: number, out: number, size: number): number
+  cad_prism_step(p: number, n: number, stamp: number, len: number, out: number, size: number): number
+  cad_sewn_step(p: number, n: number, stamp: number, len: number, out: number, size: number): number
+  cad_fillet_prism_step(p: number, n: number, stamp: number, len: number, out: number, size: number): number
+  cad_combine_step(p: number, n: number, stamp: number, len: number, out: number, size: number): number
+  cad_analytic_step(p: number, n: number, stamp: number, len: number, out: number, size: number): number
+  cad_boundary(
+    v: number,
+    nv: number,
+    t: number,
+    nt: number,
+    owners: number,
+    count: number,
+    out: number,
+    size: number,
+  ): number
   cad_step(
     v: number,
     nv: number,
@@ -84,9 +126,48 @@ export const errors = [
   'Draft needs one blind direction, no bevel and an angle that leaves a valid end profile.',
   'Choose an earlier instance and unfix the moving part first.',
   'Equal sides requires a rectangle sketch.',
+  'Revolve, Sweep and Loft require one sketch without draft, patterns, chamfers or extra depths.',
+  'Revolve needs 0.1–360° and a profile to the right of the axis. Only a straight edge may touch it.',
+  'Check the Sweep or Loft offsets and use a positive end scale that keeps the section in range.',
+  'The result is not a closed manifold. Check for touching edges, points or collapsed faces.',
+  'Unsupported analytic boundary.',
+  'Invalid sketch constraint.',
+  'Sketch constraint uses a degenerate segment.',
+  'Sketch constraints conflict or did not converge.',
+  'Choose either Cut or Intersect for one operation.',
+  'Choose a finite split plane with a nonzero normal.',
+  'The split plane must cross the interior of the part.',
+  'Invalid thickness or collapsed offset. Reduce the wall thickness.',
+  'Choose a supported face for the opening or thickening.',
+  'This shell or offset needs a supported solid and compatible settings.',
+  'Invalid path sweep or multi-section loft. Check the rail stations, scale and turns.',
+  'Invalid screw sweep. Check the axis, pitch, turns and clearance between sections.',
+  'Invalid body transform. Check the axis, scale, pivot and copy settings.',
+  'The Boolean operation needs two closed solids.',
+  'The Boolean result is empty.',
+  'Invalid sewing input, tolerance or planar polygon.',
+  'Sewing requires a closed manifold without open or overlapping faces.',
+  'Invalid surface, thickness or sampling grid.',
+  'The sheet has a singular tangent or a crease.',
+  'The offset folds or collapses. Reduce thickness or refine the grid.',
+  'The thickened sheet intersects itself or has an invalid boundary.',
+  'Invalid or singular surface patch, patch count or grid size.',
+  'Patch seams must form one closed, non-intersecting shell.',
+  'Surface integration failed to converge within the patch budget.',
+  'Invalid or unsupported trimmed surface, extrusion vector or grid.',
+  'The extrusion projection folds or does not define a regular prism.',
+  'Invalid prism outline, corner radii or height.',
+  'The fillets overlap or cannot fit the prism outline.',
+  'Invalid shell thickness or opening selection.',
+  'The shell needs a convex planar solid and unambiguous planar openings.',
+  'The shell collapses, disconnects or has an invalid boundary.',
+  'Seam finishing needs intersecting spheres or parallel cylinders with matching end planes.',
+  'The seam finish is invalid or exceeds the available wall.',
 ]
 
 export async function startEngine(wasm: BufferSource) {
+  const exactSources = new WeakMap<Part, { data: Uint8Array; writer: Kernel['cad_analytic_step'] }>()
+  let splitOutputs: Part[] | null = null
   let resultPart: Part | null = null
   let assembly = false
   let frames = new Map<number, Frame>()
@@ -146,7 +227,30 @@ export async function startEngine(wasm: BufferSource) {
         normal: triple(12),
       })
     }
-    const [volume, area, x, y, h, u, w, d, cx, cy, cz] = new Float64Array(data, s, ns)
+    const [
+      volume,
+      area,
+      x,
+      y,
+      h,
+      u,
+      w,
+      d,
+      cx,
+      cy,
+      cz,
+      xx,
+      yy,
+      zz,
+      xy,
+      xz,
+      yz,
+      shells,
+      voids,
+      euler,
+      patches,
+    ] = new Float64Array(data, s, ns)
+    const measures = new Float64Array(data, s, ns)
     const lines = new Float64Array(data, l, nl)
     const groups = new Map<string, ModelEdge>()
     for (let j = 0; j < nl; j += 8) {
@@ -173,10 +277,17 @@ export async function startEngine(wasm: BufferSource) {
       volume,
       area,
       centroid: [cx, cy, cz],
+      analytic:
+        ns === 26
+          ? { volume: measures[21], area: measures[22], centroid: [measures[23], measures[24], measures[25]] }
+          : null,
+      inertia: [xx, yy, zz, xy, xz, yz],
+      topology: { shells, voids, euler, patches },
       box: { min: [x, y, h], max: [u, w, d] },
       planes: Array.from(new Float64Array(data, z, nz)),
       inactive: new Set(new Uint32Array(data, a, na)),
     }
+    splitOutputs?.push(resultPart)
   }
 
   function buffer<T>(size: number, use: (addr: number) => T): T {
@@ -189,7 +300,9 @@ export async function startEngine(wasm: BufferSource) {
     }
   }
   function json<T>(value: unknown, use: (p: number, n: number) => T) {
-    const bytes = new TextEncoder().encode(JSON.stringify(value))
+    return sendBytes(new TextEncoder().encode(JSON.stringify(value)), use)
+  }
+  function sendBytes<T>(bytes: Uint8Array, use: (p: number, n: number) => T) {
     return buffer(bytes.length, (p) => {
       new Uint8Array(e.memory.buffer, p, bytes.length).set(bytes)
       return use(p, bytes.length)
@@ -202,28 +315,68 @@ export async function startEngine(wasm: BufferSource) {
       return new Uint8Array(e.memory.buffer, p, n).slice()
     })
   }
+  function pointQuery(data: Pick<Feature, 'path' | 'constraints'>, query: Kernel['cad_solve_sketch']) {
+    const length = data.path.length
+    if (!length || length > 96) throw new Error(errors[35])
+    return json(data, (p, n) =>
+      buffer(16 * length, (out) => {
+        const code = query(p, n, out, 2 * length)
+        if (code) throw new Error(errors[code])
+        const coords = new Float64Array(e.memory.buffer, out, 2 * length)
+        return Array.from({ length }, (_, i) => ({ x: coords[2 * i], y: coords[2 * i + 1] }))
+      }),
+    )
+  }
   function build(fs: Feature[], instances?: Instance[]): Part | null {
     resultPart = null
     assembly = !!instances
-    const status = instances ? json({ features: fs, instances }, e.cad_assembly) : json(fs, e.cad_build)
+    const source = instances ? { features: fs, instances } : fs
+    const data = new TextEncoder().encode(JSON.stringify(source))
+    const status = sendBytes(data, instances ? e.cad_assembly : e.cad_build)
     if (status) {
       const f = fs[Math.floor(status / 100) - 1]
       throw new Error((f ? f.name + ' — ' : '') + errors[status % 100])
     }
-    return resultPart
+    const built = resultPart as Part | null
+    if (built?.analytic) exactSources.set(built, { data, writer: e.cad_analytic_step })
+    return built
   }
-  function solidFile({ mesh, assembly }: Part, format: 'stl' | 'step') {
+  function step(part: Part) {
+    const source = exactSources.get(part)
+    if (!source && part.analytic)
+      throw new Error('Analytic STEP requires the original evaluated part. Rebuild from the source project.')
+    if (!source) return solidFile(part, 'step')
+    const { data, writer } = source
+    const stamp = new TextEncoder().encode(new Date().toISOString())
+    return buffer(data.byteLength + stamp.byteLength, (p) => {
+      const q = p + data.byteLength
+      new Uint8Array(e.memory.buffer, p, data.length).set(data)
+      new Uint8Array(e.memory.buffer, q, stamp.length).set(stamp)
+      const encode = (out: number, size: number) => writer(p, data.length, q, stamp.length, out, size)
+      const count = encode(0, 0)
+      if (!count) throw new Error('Unable to export this analytic STEP boundary.')
+      return result(count, encode)
+    })
+  }
+  function solidFile({ mesh, assembly }: Part, format: 'stl' | 'step' | 'boundary') {
     const { vertProperties: v, triVerts: t } = mesh
     const stamp = format === 'step' ? new TextEncoder().encode(new Date().toISOString()) : null
     // Only assembly source IDs identify occurrences. Studio IDs identify features.
-    const owners = stamp && assembly ? mesh.source : null
+    const owners = format !== 'stl' && assembly ? mesh.source : null
     return buffer(v.byteLength + t.byteLength + (owners?.byteLength ?? 0) + (stamp?.length ?? 0), (p) => {
       const q = p + v.byteLength
       new Float64Array(e.memory.buffer, p, v.length).set(v)
       new Uint32Array(e.memory.buffer, q, t.length).set(t)
+      const at = q + t.byteLength
+      if (owners) new Uint32Array(e.memory.buffer, at, owners.length).set(owners)
+      if (format === 'boundary') {
+        const write = (out: number, n: number) =>
+          e.cad_boundary(p, v.length, q, t.length, at, owners?.length ?? 0, out, n)
+        const count = write(0, 0)
+        if (!count) throw new Error('Invalid planar boundary.')
+        return result(count, write)
+      }
       if (stamp) {
-        const at = q + t.byteLength
-        if (owners) new Uint32Array(e.memory.buffer, at, owners.length).set(owners)
         const date = at + (owners?.byteLength ?? 0)
         new Uint8Array(e.memory.buffer, date, stamp.length).set(stamp)
         const write = (out: number, size: number) =>
@@ -241,11 +394,125 @@ export async function startEngine(wasm: BufferSource) {
       return result(84 + (50 * t.length) / 3, (out, size) => e.cad_stl(p, v.length, q, t.length, out, size))
     })
   }
+  function splitRequest(request: object) {
+    const halves: Part[] = []
+    assembly = false
+    resultPart = null
+    splitOutputs = halves
+    try {
+      const code = json(request, e.cad_split)
+      if (code) throw new Error(errors[code % 100])
+      if (halves.length !== 2) throw new Error('Missing split result.')
+      return { negative: halves[0], positive: halves[1] }
+    } finally {
+      splitOutputs = null
+    }
+  }
   return {
     build,
     get frames() {
       return frames
     },
+    thicken(
+      surface: import('./queries.ts').Surface,
+      thickness: number,
+      stepsU = 12,
+      stepsV = 12,
+      symmetric = false,
+      loops?: import('./queries.ts').TrimLoops,
+    ): Part {
+      resultPart = null
+      assembly = false
+      const code = json(
+        { surface, thickness, steps_u: stepsU, steps_v: stepsV, symmetric, loops },
+        e.cad_thicken,
+      )
+      if (code) throw new Error(errors[code])
+      if (!resultPart) throw new Error(errors[54])
+      return resultPart
+    },
+    sew(faces: { points: Vector[] }[], tolerance = 1e-8): Part {
+      resultPart = null
+      assembly = false
+      const code = json({ faces, tolerance }, e.cad_sew)
+      if (code) throw new Error(errors[code % 100])
+      if (!resultPart) throw new Error(errors[50])
+      return resultPart
+    },
+    extrudeSurface(
+      surface: import('./queries.ts').Surface,
+      loops: import('./queries.ts').TrimLoops,
+      vector: Vector,
+      steps = 12,
+    ): Part {
+      resultPart = null
+      assembly = false
+      const data = new TextEncoder().encode(JSON.stringify({ surface, loops, vector, steps }))
+      const code = sendBytes(data, e.cad_extrude_surface)
+      if (code) throw new Error(errors[code])
+      const part = resultPart as Part | null
+      if (!part?.analytic) throw new Error(errors[57])
+      exactSources.set(part, { data, writer: e.cad_prism_step })
+      return part
+    },
+    sewSurfaces(surfaces: import('./queries.ts').Surface[], steps = 8): Part {
+      resultPart = null
+      assembly = false
+      const data = new TextEncoder().encode(JSON.stringify({ surfaces, steps }))
+      const code = sendBytes(data, e.cad_sew_surfaces)
+      if (code) throw new Error(errors[code])
+      const part = resultPart as Part | null
+      if (!part?.analytic) throw new Error(errors[57])
+      exactSources.set(part, { data, writer: e.cad_sewn_step })
+      return part
+    },
+    filletPrism(points: { x: number; y: number }[], radii: number[], height: number): Part {
+      resultPart = null
+      assembly = false
+      const data = new TextEncoder().encode(JSON.stringify({ points, radii, height }))
+      const code = sendBytes(data, e.cad_fillet_prism)
+      if (code) throw new Error(errors[code])
+      const part = resultPart as Part | null
+      if (!part?.analytic) throw new Error(errors[61])
+      exactSources.set(part, { data, writer: e.cad_fillet_prism_step })
+      return part
+    },
+    openShell(features: Feature[], thickness: number, openings: number[]): Part {
+      resultPart = null
+      assembly = false
+      const code = json({ features, thickness, openings }, e.cad_open_shell)
+      if (code) throw new Error(errors[code % 100])
+      if (!resultPart) throw new Error(errors[64])
+      return resultPart
+    },
+    combine(
+      first: Feature[],
+      second: Feature[],
+      operation: 'union' | 'intersection' | 'cut',
+      finish?: SeamFinish,
+    ): Part {
+      resultPart = null
+      assembly = false
+      // JSON normally converts non-finite numbers to null. Null means an
+      // absent optional field to the decoder, which can change the request.
+      const data = new TextEncoder().encode(
+        JSON.stringify({ first, second, operation, finish }, (_key, value) => {
+          if (typeof value === 'number' && !Number.isFinite(value))
+            throw new Error('Cannot encode a non-finite parameter.')
+          return value
+        }),
+      )
+      const code = sendBytes(data, e.cad_combine)
+      if (code) throw new Error(errors[code % 100])
+      const part = resultPart as Part | null
+      if (!part) throw new Error(errors[47])
+      if (part.analytic) exactSources.set(part, { data, writer: e.cad_combine_step })
+      return part
+    },
+    split: (features: Feature[], origin: Vector, normal: Vector) =>
+      splitRequest({ features, origin, normal }),
+    splitAt: (features: Feature[], normal: Vector, percent: number) =>
+      splitRequest({ features, origin: { x: 0, y: 0, z: 0 }, normal, percent, relative: true }),
     section: (fs: Feature[], axis: number, percent: number): Part | null => {
       resultPart = null
       assembly = false
@@ -269,6 +536,10 @@ export async function startEngine(wasm: BufferSource) {
       ),
     mass: e.cad_mass,
     units: (v: number, toMM: boolean) => e.cad_units(v, Number(toMM)),
+    constraintSeed: (f: Feature) => pointQuery(f, e.cad_constraint_seed),
+    solveSketch: (path: Feature['path'], constraints: Feature['constraints'] = []) =>
+      pointQuery({ path, constraints }, e.cad_solve_sketch),
+    turnAxis: (f: Feature) => json(f, e.cad_turn_axis),
     outline: (f: Feature, z: number) =>
       json(f, (p, n) =>
         buffer(4096, (out) => {
@@ -295,7 +566,10 @@ export async function startEngine(wasm: BufferSource) {
         }),
       ),
     stl: (part: Part) => solidFile(part, 'stl'),
-    step: (part: Part) => solidFile(part, 'step'),
+    facetedStep: (part: Part) => solidFile(part, 'step'),
+    step,
+    boundary: (part: Part): PlanarBoundary =>
+      JSON.parse(new TextDecoder().decode(solidFile(part, 'boundary'))),
     snap: e.cad_snap,
     distance: e.cad_distance,
     dxf: (f: Feature) => json(f, (p, n) => result(1024 * 1024, (out, size) => e.cad_dxf(p, n, out, size))),

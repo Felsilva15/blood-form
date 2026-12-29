@@ -1,0 +1,99 @@
+namespace bloodform
+
+@derive(Copy)
+priv struct PrismCorner { base:u64,top:u64,riser:u64 }
+
+// One generator per wire vertex. Its adjacent walls use the same line
+// and topological vertices with opposite traversal directions.
+priv fn prism_corner(mut file:StepFile,p:Point,vector:Point,direction:u64) -> PrismCorner {
+    let point=step_entity(mut file,"CARTESIAN_POINT('',${step_xyz(p)})")
+    let base=step_entity(mut file,"VERTEX_POINT('',#$point)")
+    let top=rim_vertex(mut file,add(p,vector))
+    let line=step_entity(mut file,"LINE('',#$point,#$direction)")
+    let riser=step_entity(mut file,"EDGE_CURVE('',#$base,#$top,#$line,.T.)")
+    PrismCorner {base,top,riser}
+}
+
+priv fn prism_support(mut file:StepFile,s:Spline) -> u64 {
+    let ids=step_controls(mut file,s)
+    patch_geometry(mut file,s,ids,patch_knots(s.u),patch_knots(s.v))
+}
+
+// The trim validator orients every wire with material to its left.
+// For positive extrusion the base face is reversed. A wall in increasing
+// edge parameter followed by increasing translation faces out, including
+// on holes. A negative extrusion reverses all three face orientations.
+priv fn prism_step(mut file:StepFile,s:Spline,r:TrimRegion,vector:Point,positive:bool) -> u64 {
+    if r.wires.is_empty() || !query_point(vector) || norm(vector)<=1e-7 || !spline_valid(s,true) { return 0 }
+    let top=s.clone()
+    for i in 0..top.points.len() { top.points[i]=add(s.points[i],vector) }
+    if !spline_valid(top,true) { return 0 }
+    let base_support=prism_support(mut file,s)
+    let top_support=prism_support(mut file,top)
+    let axis=step_entity(mut file,"DIRECTION('',${step_xyz(unit(vector))})")
+    let direction=step_entity(mut file,"VECTOR('',#$axis,1.)")
+    let rail=Spline {u:unit_segment(),points:[vec(0.0,0.0,0.0),vector]}
+    let faces=""
+    let bottom_bounds=""
+    let top_bounds=""
+    for i in 0..r.wires.len() {
+        let wire=r.wires[i][..]
+        if wire.len()<3 { return 0 }
+        let corners:Vec<PrismCorner>=[]
+        let base_edges:Vec<u64>=[]
+        let top_edges:Vec<u64>=[]
+        for uv in wire {
+            let sample=trim_point(s,uv)
+            let normal=cross(sample.du,sample.dv)
+            let cosine=dot(unit(normal),unit(vector))
+            if !regular_normal(sample) || cosine.abs()<=1e-10 || (cosine>0.0)!=positive { return 0 }
+            corners.push(prism_corner(mut file,sample.point,vector,direction))
+        }
+        for j in 0..wire.len() {
+            let k=(j+1)%wire.len()
+            let a=corners[j]
+            let b=corners[k]
+            // Lift the entire UV segment across all knots. The first
+            // and last rows of the ruled net are its two exact edges.
+            let traces=lift_trim(s,wire[j],wire[k])
+            let curve=traces.pop() ?? { return 0 }
+            let walls=translation_patch(curve,rail)
+            let wall=walls.pop() ?? { return 0 }
+            if !spline_valid(wall,true) { return 0 }
+            let ids=step_controls(mut file,wall)
+            let knots=patch_knots(wall.u)
+            let support=patch_geometry(mut file,wall,ids,knots,patch_knots(wall.v))
+            let low=patch_edge(mut file,wall,ids,knots,true,0,a.base,b.base)
+            let high=patch_edge(mut file,wall,ids,knots,true,curve.points.len(),a.top,b.top)
+            base_edges.push(low)
+            top_edges.push(high)
+            let bound=trim_loop(mut file,[low,b.riser,high,a.riser],2,!positive,false)
+            let side=step_entity(mut file,"ADVANCED_FACE('',(#$bound),#$support,${step_flag(positive)})")
+            step_ref(mut faces,side)
+        }
+        let base_loop=trim_loop(mut file,base_edges,wire.len(),positive,i!=0)
+        let top_loop=trim_loop(mut file,top_edges,wire.len(),!positive,i!=0)
+        step_ref(mut bottom_bounds,base_loop)
+        step_ref(mut top_bounds,top_loop)
+    }
+    let base=step_entity(mut file,"ADVANCED_FACE('',($bottom_bounds),#$base_support,${step_flag(!positive)})")
+    let end=step_entity(mut file,"ADVANCED_FACE('',($top_bounds),#$top_support,${step_flag(positive)})")
+    step_ref(mut faces,base)
+    step_ref(mut faces,end)
+    let closed=step_entity(mut file,"CLOSED_SHELL('',($faces))")
+    step_entity(mut file,"MANIFOLD_SOLID_BREP('Solid 1',#$closed)")
+}
+
+test "a translated trimmed face shares four limits with its ruled walls" {
+    let raw=r#"{"surface":{"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":0,"y":0,"z":0},{"x":4,"y":0,"z":0},{"x":0,"y":4,"z":0},{"x":4,"y":4,"z":1}]},"loops":[[{"u":0,"v":0},{"u":1,"v":0},{"u":1,"v":1},{"u":0,"v":1}]]}"#
+    let req=std.json.decode<TrimInput>(raw) ?? { assert false; return }
+    let result=make_region(req)
+    let r=result.pop() ?? { assert false; return }
+    let file=StepFile {}
+    step_header(mut file,"2026-01-01T00:00:00.000Z")
+    assert prism_step(mut file,req.surface,r,vec(0.0,0.0,3.0),true)>0
+    assert file.text.split("=ADVANCED_FACE(").len()==7
+    assert file.text.split("=EDGE_CURVE(").len()==13
+    assert file.text.split("=ORIENTED_EDGE(").len()==25
+    assert file.text.split("=VERTEX_POINT(").len()==9
+}

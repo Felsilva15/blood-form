@@ -1,0 +1,233 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct CurveCut { curve:Spline, plane:AnalyticSupport }
+
+@derive(std.Json)
+priv struct CurveSupport { curve:Spline,surface:AnalyticSupport }
+
+// For a rational curve the plane equation's numerator is a polynomial
+// on each nonempty knot span. Its denominator is strictly positive.
+// Express the numerator in Bernstein form on the span's own [0,1].
+// Each de Boor interpolation multiplies the previous coefficients by
+// a linear function whose endpoint values are left and right.
+priv fn cut_polynomial(s:Spline,span:u64,origin:Point,n:Point) -> Vec<f64> {
+    let p=s.u.degree
+    let k: view Vec<f64> = s.u.knots
+    let stride=p+1
+    let net=Vec.filled<f64>(stride*stride,0.0)
+    for j in 0..stride {
+        let i=span-p+j
+        let h=if dot(n,n)==0.0 { 1.0 } else { dot(n,sub(s.points[i],origin)) }
+        net[j*stride]=h*spline_weight(s,i)
+    }
+    for r in 1..stride {
+        for m in 0..(stride-r) {
+            let j=p-m
+            let i=span-p+j
+            let den=k[span+j-r+1]-k[i]
+            let left=(k[span]-k[i])/den
+            let right=(k[span+1]-k[i])/den
+            for t in 0..(r+1) {
+                let a=r-t
+                let b=j*stride+a
+                let f=a.to_f64()/r.to_f64()
+                let coeff=0.0f64
+                if a<r { coeff+=(1.0-f)*((1.0-left)*net[b-stride]+left*net[b]) }
+                if a>0 { coeff+=f*((1.0-right)*net[b-stride-1]+right*net[b-1]) }
+                net[b]=coeff
+            }
+        }
+    }
+    net.slice(p*stride,stride*stride)
+}
+
+// Substitute the homogeneous coordinates into a sphere or cylinder
+// equation. A cylinder needs only the two axes of its normal plane.
+// Products of two degree-p Bernstein polynomials have degree 2p.
+priv fn binomial_row(n:u64) -> Vec<f64> {
+    let row:Vec<f64>=[1.0]
+    for i in 1..(n+1) { row.push(row[i-1]*(n+1-i).to_f64()/i.to_f64()) }
+    row
+}
+
+priv fn round_polynomial(s:Spline,span:u64,support:AnalyticSupport) -> Vec<f64> {
+    let p=s.u.degree
+    let bin=binomial_row(p)
+    let product=binomial_row(2*p)
+    let w=cut_polynomial(s,span,support.origin,vec(0.0,0.0,0.0))
+    let axes:Vec<Point>=[vec(1.0,0.0,0.0),vec(0.0,1.0,0.0),vec(0.0,0.0,1.0)]
+    if support.kind=="cylinder" {
+        let n=unit(support.axis)
+        let ref=if n.z.abs()<0.8 { axes[2] } else { axes[0] }
+        let side=unit(cross(n,ref))
+        axes=[side,cross(n,side)]
+    }
+    let xyz:Vec<Vec<f64>>=[]
+    for axis in axes { xyz.push(cut_polynomial(s,span,support.origin,axis)) }
+    let coeff=Vec.filled<f64>(2*p+1,0.0)
+    let weight=Vec.filled<f64>(2*p+1,0.0)
+    for i in 0..(p+1) {
+        for j in 0..(p+1) {
+            let factor=bin[i]*bin[j]/product[i+j]
+            let value= -support.radius*support.radius*w[i]*w[j]
+            for c in xyz { value+=c[i]*c[j] }
+            coeff[i+j]+=factor*value
+            weight[i+j]+=factor*w[i]*w[j]
+        }
+    }
+    for i in 0..coeff.len() {
+        if coeff[i].abs()>weight[i]*support.radius*TOL { return coeff }
+    }
+    // The entire span coincides with the support to model tolerance.
+    []
+}
+
+priv fn span_equation(s:Spline,span:u64,support:AnalyticSupport) -> Vec<f64> {
+    if support.kind!="plane" { return round_polynomial(s,span,support) }
+    let normal=unit(support.axis)
+    for j in (span-s.u.degree)..(span+1) {
+        if dot(normal,sub(s.points[j],support.origin)).abs()>TOL {
+            return cut_polynomial(s,span,support.origin,normal)
+        }
+    }
+    []
+}
+
+priv fn support_residual(p:Point,support:AnalyticSupport) -> f64 {
+    let v=sub(p,support.origin)
+    let n=unit(support.axis)
+    if support.kind=="plane" { return dot(v,n) }
+    if support.kind=="cylinder" { v=off_axis(v,n) }
+    norm(v)-support.radius
+}
+
+priv fn bernstein_value(coeff:[f64],t:f64,mut work:[f64]) -> f64 {
+    for i in 0..coeff.len() { work[i]=coeff[i] }
+    for q in 1..coeff.len() {
+        for j in 0..(coeff.len()-q) { work[j]=(1.0-t)*work[j]+t*work[j+1] }
+    }
+    work[0]
+}
+
+priv fn crossing(coeff:[f64],a:f64,b:f64,negative:bool,mut work:[f64]) -> f64 {
+    let left=a
+    let right=b
+    for _ in 0..60u64 {
+        let t=(left+right)*0.5
+        if t==left || t==right { break }
+        let value=bernstein_value(coeff,t,mut work)
+        if value==0.0 { return t }
+        if (value<0.0)==negative { left=t } else { right=t }
+    }
+    (left+right)*0.5
+}
+
+// Isolate critical points recursively. The resulting intervals are
+// monotone, so each bracket has at most one crossing. Test the critical
+// points themselves to retain even-multiplicity roots.
+priv fn polynomial_roots(coeff:[f64]) -> Vec<f64> {
+    let roots:Vec<f64>=[]
+    let scale=0.0f64
+    for c in coeff { scale=std.num.max(scale,c.abs()) }
+    if coeff.len()<2 || scale==0.0 { return roots }
+    let derivative:Vec<f64>=[]
+    for i in 1..coeff.len() { derivative.push(coeff[i]-coeff[i-1]) }
+    let stops=polynomial_roots(derivative)
+    stops.push(1.0)
+    let work=Vec.filled<f64>(coeff.len(),0.0)
+    // Scale by the local Bernstein envelope. A remote large control
+    // must not turn a nearby, nonzero endpoint into a false root.
+    let envelope:Vec<f64>=[]
+    for c in coeff { envelope.push(c.abs()) }
+    let a=0.0f64
+    let va=coeff[0]
+    if va==0.0 { roots.push(a) }
+    for b in stops {
+        if b<=a { continue }
+        let vb=bernstein_value(coeff,b,mut work)
+        let epsilon=5e-14*bernstein_value(envelope,b,mut work)
+        if vb.abs()<=epsilon { vb=0.0 }
+        if va!=0.0 && vb!=0.0 && (va<0.0)!=(vb<0.0) {
+            roots.push(crossing(coeff,a,b,va<0.0,mut work))
+        }
+        if vb==0.0 { roots.push(b) }
+        a=b
+        va=vb
+    }
+    roots
+}
+
+// Only the derivative's roots are needed to partition each span.
+// Evaluate the original geometry for the final brackets. Subtracting
+// squared distances in a polynomial can lose a small radius entirely.
+priv fn span_roots(s:Spline,support:AnalyticSupport,span:u64,coeff:[f64],mut roots:Vec<f64>) {
+    let derivative:Vec<f64>=[]
+    for i in 1..coeff.len() { derivative.push(coeff[i]-coeff[i-1]) }
+    let stops=polynomial_roots(derivative)
+    stops.push(1.0)
+    let start=s.u.knots[span]
+    let end=s.u.knots[span+1]
+    let a=start
+    let da=support_residual(curve_sample(s,a).point,support)
+    if da.abs()<=TOL && (roots.is_empty() || roots[roots.len()-1]!=a) { roots.push(a) }
+    for t in stops {
+        let b=if t==1.0 { end } else { start+t*(end-start) }
+        if b<=a { continue }
+        let db=support_residual(curve_sample(s,b).point,support)
+        if db.abs()<=TOL {
+            roots.push(b)
+        } else if da.abs()>TOL && (da<0.0)!=(db<0.0) {
+            let left=a
+            let right=b
+            for _ in 0..72u64 {
+                let u=(left+right)*0.5
+                if u==left || u==right { break }
+                let value=support_residual(curve_sample(s,u).point,support)
+                if value==0.0 { left=u; right=u; break }
+                if (value<0.0)==(da<0.0) { left=u } else { right=u }
+            }
+            roots.push((left+right)*0.5)
+        }
+        a=b
+        da=db
+    }
+}
+
+priv fn curve_hits(s:Spline,support:AnalyticSupport,mut out:[f64]) -> u32 {
+    if !spline_valid(s,false) || !valid_support(support) { return 0 }
+    let roots:Vec<f64>=[]
+    let k: view Vec<f64> = s.u.knots
+    for span in s.u.degree..s.points.len() {
+        if k[span]==k[span+1] { continue }
+        let coeff=span_equation(s,span,support)
+        if coeff.is_empty() { return no_hits(mut out,true) }
+        span_roots(s,support,span,coeff,mut roots)
+    }
+    if out.len()<1+4*roots.len() { return 0 }
+    for i in 0..roots.len() {
+        let p=curve_sample(s,roots[i]).point
+        if support_residual(p,support).abs()>TOL { return 0 }
+        out[1+4*i]=roots[i]
+        write_xyz(mut out,2+4*i,p)
+    }
+    out[0]=roots.len().to_f64()
+    (1+4*roots.len()).to_u32()
+}
+
+@export("cad_curve_plane")
+pub fn curve_plane(data:[u8],mut out:[f64]) -> u32 {
+    if data.len()>1048576 || out.is_empty() { return 0 }
+    let raw=data.to_str() ?? { return 0 }
+    let q=std.json.decode<CurveCut>(raw) ?? { return 0 }
+    if q.plane.kind!="plane" { return 0 }
+    curve_hits(q.curve,q.plane,mut out)
+}
+
+@export("cad_curve_surface")
+pub fn curve_surface(data:[u8],mut out:[f64]) -> u32 {
+    if data.len()>1048576 || out.is_empty() { return 0 }
+    let raw=data.to_str() ?? { return 0 }
+    let q=std.json.decode<CurveSupport>(raw) ?? { return 0 }
+    curve_hits(q.curve,q.surface,mut out)
+}

@@ -118,7 +118,8 @@ export function menu(btn: HTMLElement, v: Viewport, run: Run) {
     assembly: v.assembly,
     center: v.center,
     has_part: !!v.part,
-    ready: !!f && !v.assembly && !f.datum && !f.dress && f.shape < 5,
+    rows: f ? [f] : [],
+    selected: f ? 0 : -1,
     values: {
       material: v.project.material,
       view: v.view,

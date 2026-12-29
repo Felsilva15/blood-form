@@ -1,0 +1,205 @@
+namespace bloodform
+
+// A four-edge open face requires four distinct vertices and a regular
+// parameterization. Check derivative intervals first. The extra samples
+// test the tessellation and check for separated spans crossing.
+// This temporary grid is a rejection test only. No mesh coordinate is
+// used to encode the surface or its edges.
+priv fn patch_stations(k:KnotAxis) -> Vec<f64> {
+    let n=axis_count(k)
+    let spans=0u64
+    for i in k.degree..n { if k.knots[i]<k.knots[i+1] { spans+=1 } }
+    let count=if spans>=6 { 2u64 } else { (11+spans)/spans }
+    let values:Vec<f64>=[]
+    for i in k.degree..n {
+        let a=k.knots[i]
+        let b=k.knots[i+1]
+        if a==b { continue }
+        for j in 0..count { values.push(a+(b-a)*j.to_f64()/count.to_f64()) }
+    }
+    values.push(k.knots[n])
+    values
+}
+
+priv fn patch_exportable(s:Spline) -> bool {
+    if !spline_valid(s,true) || !clamped_axis(s.u) || !clamped_axis(s.v) { return false }
+    let n=axis_count(s.u)
+    let size=s.points.len()
+    let corners=[0u64,n-1,size-1,size-n]
+    for i in 1..4u64 {
+        for j in 0..i {
+            if norm(sub(s.points[corners[i]],s.points[corners[j]]))<=1e-7 { return false }
+        }
+    }
+    let us=patch_stations(s.u)
+    let vs=patch_stations(s.v)
+    if (us.len()-1)*(vs.len()-1)>2048 || !regular_rectangles(s) { return false }
+    let out=Output {box:empty_box()}
+    let cols:Vec<BasisRow>=[]
+    for u in us { cols.push(spline_basis(s.u,u)) }
+    for j in 0..vs.len() {
+        let row=spline_basis(s.v,vs[j])
+        for i in 0..us.len() {
+            let sample=spline_sample(s,cols[i],row)
+            if !regular_normal(sample) { return false }
+            let p=sample.point
+            out.mesh.vertices.push(p.x)
+            out.mesh.vertices.push(p.y)
+            out.mesh.vertices.push(p.z)
+            if i==0 || j==0 { continue }
+            let c=(j*us.len()+i).to_u32()
+            let a=c-us.len().to_u32()-1
+            let b=a+1
+            let d=c-1
+            let origin=at3(out.mesh.vertices,a)
+            let ac=sub(p,origin)
+            let ab=sub(at3(out.mesh.vertices,b),origin)
+            let ad=sub(at3(out.mesh.vertices,d),origin)
+            let center=spline_sample(s,spline_basis(s.u,(us[i-1]+us[i])*0.5),
+                spline_basis(s.v,(vs[j-1]+vs[j])*0.5))
+            if !regular_normal(center) { return false }
+            let axis=unit(cross(center.du,center.dv))
+            if dot(cross(ab,ac),axis)<1e-14 || dot(cross(ac,ad),axis)<1e-14 { return false }
+            for id in [a,b,c,a,c,d] { out.mesh.indices.push(id) }
+            out.owners.push(2*c)
+            out.owners.push(2*c+1)
+        }
+    }
+    sewn_clear(out)
+}
+
+priv struct StepKnots { multiplicities:str,values:str }
+
+priv fn patch_knots(k:KnotAxis) -> StepKnots {
+    let counts=""
+    let values=""
+    let i=0u64
+    while i<k.knots.len() {
+        let first=i
+        let t=k.knots[i]
+        while i<k.knots.len() && k.knots[i]==t { i+=1 }
+        if first>0 { counts.push(","); values.push(",") }
+        counts.push("${i-first}")
+        values.push(step_real(t))
+    }
+    StepKnots {multiplicities:"($counts)",values:"($values)"}
+}
+
+priv fn patch_weights(s:Spline,start:u64,stride:u64,count:u64) -> str {
+    let values=""
+    for i in 0..count {
+        if i>0 { values.push(",") }
+        values.push(step_real(spline_weight(s,start+i*stride)))
+    }
+    "($values)"
+}
+
+priv fn patch_controls(ids:[u64],start:u64,stride:u64,count:u64) -> str {
+    let values=""
+    for i in 0..count { step_ref(mut values,ids[start+i*stride]) }
+    "($values)"
+}
+
+// STEP arrays are indexed [u][v]. The public spline ABI stores rows
+// with U varying fastest, so each inner STEP list is a V column.
+priv fn patch_geometry(mut file:StepFile,s:Spline,ids:[u64],u:StepKnots,v:StepKnots) -> u64 {
+    let nx=axis_count(s.u)
+    let ny=axis_count(s.v)
+    let points=""
+    let weights=""
+    for i in 0..nx {
+        if i>0 { points.push(","); weights.push(",") }
+        points.push(patch_controls(ids,i,nx,ny))
+        if !s.weights.is_empty() { weights.push(patch_weights(s,i,nx,ny)) }
+    }
+    let net="${s.u.degree},${s.v.degree},($points),.UNSPECIFIED.,.F.,.F.,.U."
+    let knots="${u.multiplicities},${v.multiplicities},${u.values},${v.values},.UNSPECIFIED."
+    if s.weights.is_empty() {
+        return step_entity(mut file,"B_SPLINE_SURFACE_WITH_KNOTS('',$net,$knots)")
+    }
+    let entity="(BOUNDED_SURFACE() B_SPLINE_SURFACE($net) B_SPLINE_SURFACE_WITH_KNOTS($knots) "
+    entity.push("GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_SURFACE(($weights)) REPRESENTATION_ITEM('') SURFACE())")
+    step_entity(mut file,entity)
+}
+
+// Clamping makes the first and last rows and columns exact isocurves.
+// Reuse the surface's Cartesian controls and reference the same corner
+// vertex from both incident edges. The edge curves run in positive U/V.
+priv fn patch_edge(mut file:StepFile,s:Spline,ids:[u64],knots:StepKnots,along_u:bool,
+    first:u64,a:u64,b:u64) -> u64 {
+    let stride=if along_u { 1u64 } else { axis_count(s.u) }
+    let count=if along_u { axis_count(s.u) } else { axis_count(s.v) }
+    let degree=if along_u { s.u.degree } else { s.v.degree }
+    let controls=patch_controls(ids,first,stride,count)
+    let basis="$degree,$controls,.UNSPECIFIED.,.F.,.U."
+    let multiplicities="${knots.multiplicities},${knots.values},.UNSPECIFIED."
+    let curve=if s.weights.is_empty() {
+        step_entity(mut file,"B_SPLINE_CURVE_WITH_KNOTS('',$basis,$multiplicities)")
+    } else {
+        let weights=patch_weights(s,first,stride,count)
+        let entity="(BOUNDED_CURVE() B_SPLINE_CURVE($basis) B_SPLINE_CURVE_WITH_KNOTS($multiplicities) "
+        entity.push("CURVE() GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_CURVE($weights) REPRESENTATION_ITEM(''))")
+        step_entity(mut file,entity)
+    }
+    step_entity(mut file,"EDGE_CURVE('',#$a,#$b,#$curve,.T.)")
+}
+
+priv fn patch_shell(mut file:StepFile,s:Spline) {
+    let ids:Vec<u64>=[]
+    for point in s.points {
+        ids.push(step_entity(mut file,"CARTESIAN_POINT('',${step_xyz(point)})"))
+    }
+    let u=patch_knots(s.u)
+    let v=patch_knots(s.v)
+    let support=patch_geometry(mut file,s,ids,u,v)
+    let nx=axis_count(s.u)
+    let last=ids.len()-nx
+    let corners:Vec<u64>=[]
+    for i in [0u64,nx-1,ids.len()-1,last] {
+        corners.push(step_entity(mut file,"VERTEX_POINT('',#${ids[i]})"))
+    }
+    let bottom=patch_edge(mut file,s,ids,u,true,0,corners[0],corners[1])
+    let right=patch_edge(mut file,s,ids,v,false,nx-1,corners[1],corners[2])
+    let top=patch_edge(mut file,s,ids,u,true,last,corners[3],corners[2])
+    let left=patch_edge(mut file,s,ids,v,false,0,corners[0],corners[3])
+    let bound=trim_loop(mut file,[bottom,right,top,left],2,false,false)
+    let face=step_entity(mut file,"ADVANCED_FACE('',(#$bound),#$support,.T.)")
+    let shell=step_entity(mut file,"OPEN_SHELL('',(#$face))")
+    let model=step_entity(mut file,"SHELL_BASED_SURFACE_MODEL('',(#$shell))")
+    file.text.push("#16=MANIFOLD_SURFACE_SHAPE_REPRESENTATION('',(#$model),#13);\nENDSEC;\nEND-ISO-10303-21;\n")
+}
+
+priv fn patch_file(s:Spline,stamp:str,mut file:StepFile) -> bool {
+    if !patch_exportable(s) { return false }
+    step_header(mut file,stamp)
+    file.text=file.text.replace("BloodForm solids","BloodForm open surface")
+    patch_shell(mut file,s)
+    true
+}
+
+@export("cad_surface_step")
+pub fn surface_step(data:[u8],timestamp:[u8],mut out:[u8]) -> u32 {
+    if data.len()>1048576 { return 0 }
+    let stamp=timestamp.to_str() ?? { return 0 }
+    if stamp.len()!=24 || stamp.contains("'") { return 0 }
+    let raw=data.to_str() ?? { return 0 }
+    let s=std.json.decode<Spline>(raw) ?? { return 0 }
+    let file=StepFile {}
+    if !patch_file(s,stamp,mut file) { return 0 }
+    if file.text.len()>out.len() { return file.text.len().to_u32() }
+    std.slice.copy_from(mut out,std.bytes.of_str(file.text)).to_u32()
+}
+
+test "bounded patch STEP returns a full open shell and leaves undersized buffers unchanged" {
+    let raw=std.bytes.of_str(r#"{"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":0,"y":0,"z":0},{"x":2,"y":0,"z":0},{"x":0,"y":2,"z":0},{"x":2,"y":2,"z":1}]}"#)
+    let stamp=b"2026-01-01T00:00:00.000Z"
+    let small:Vec<u8>=[7]
+    let size=surface_step(raw,stamp,mut small)
+    assert size>1 && small[0]==7
+    let out=Vec.filled<u8>(size.to_u64(),0)
+    assert surface_step(raw,stamp,mut out)==size
+    let text=out.to_str() ?? ""
+    assert text.contains("=OPEN_SHELL(")
+    assert text.contains("B_SPLINE_SURFACE_WITH_KNOTS(")
+    assert text.split("=EDGE_CURVE(").len()==5
+}

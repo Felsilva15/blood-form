@@ -1,0 +1,131 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct TrimBoolean { surface:Spline,first:Vec<Vec<TrimUV>>,second:Vec<Vec<TrimUV>>,operation:str }
+
+priv fn cut_events(a:XY,b:XY,c:XY,d:XY,mut events:Vec<f64>) -> bool {
+    if separated(a.x,b.x,c.x,d.x) || separated(a.y,b.y,c.y,d.y) { return true }
+    let dx=b.x-a.x
+    let dy=b.y-a.y
+    let ex=d.x-c.x
+    let ey=d.y-c.y
+    let det=dx*ey-dy*ex
+    let length2=dx*dx+dy*dy
+    if det.abs()<=1e-13*(length2*(ex*ex+ey*ey)).sqrt() {
+        let gap=turn(a,b,c).abs()/length2.sqrt()
+        if gap>EPS { return true }
+        if gap>1e-13 || turn(a,b,d).abs()>1e-13*length2.sqrt() { return false }
+        // Collinear overlap can start or end in the interior of either edge.
+        for p in [c,d] {
+            let t=((p.x-a.x)*dx+(p.y-a.y)*dy)/length2
+            if t>0.0 && t<1.0 { events.push(t) }
+        }
+    } else {
+        let u=turn(c,d,a)/det
+        let v= -turn(a,b,c)/det
+        if v>= -1e-12 && v<=1.0+1e-12 && u>0.0 && u<1.0 { events.push(u) }
+    }
+    true
+}
+
+priv fn clip_node(s:Spline,p:XY,mut g:SliceGraph) -> u64 {
+    let uv=SliceUV {u:trim_knot(s.u,p.x),v:trim_knot(s.v,p.y)}
+    let sample=trim_point(s,p)
+    for i in 0..g.nodes.len() {
+        let node=g.nodes[i]
+        if (node.uv.u-uv.u).abs()<=1e-11*g.width && (node.uv.v-uv.v).abs()<=1e-11*g.height {
+            if norm(sub(node.p,sample.point))>TOL { return 4096 }
+            return i
+        }
+    }
+    let id=g.nodes.len()
+    if id>=4096 { return 4096 }
+    g.nodes.push(SliceVertex {uv,p:sample.point})
+    id
+}
+
+priv fn trim_truth(op:str,a:bool,b:bool) -> bool {
+    if op=="union" { a || b } else if op=="intersection" { a && b } else { a && !b }
+}
+
+// All wires have material on their left. After splitting at every crossing,
+// the other operand either contains the whole open interval, excludes it,
+// or follows the same segment. In the latter case determine the side of its
+// material from its orientation and emit at most one copy of the edge.
+priv fn clip_interval(s:Spline,a:XY,b:XY,r:TrimRegion,first:bool,op:str,mut graph:SliceGraph) -> bool {
+    let mid=trim_lerp(a,b,0.5)
+    let left=true
+    let right=true
+    for i in 0..r.wires.len() {
+        let wire=r.wires[i][..]
+        let location=trim_location(wire,mid)
+        if location==0 {
+            if !first { return true }
+            let same=for j in 0..wire.len() {
+                let c=wire[j]
+                let d=wire[(j+1)%wire.len()]
+                let dx=d.x-c.x
+                let dy=d.y-c.y
+                let scale=(dx*dx+dy*dy).sqrt()
+                if turn(c,d,mid).abs()>EPS*scale || separated(c.x,d.x,mid.x,mid.x) ||
+                    separated(c.y,d.y,mid.y,mid.y) { continue }
+                if turn(c,d,a).abs()>1e-12*scale || turn(c,d,b).abs()>1e-12*scale { return false }
+                break dx*(b.x-a.x)+dy*(b.y-a.y)>0.0
+            } else { return false }
+            left=same
+            right=!same
+            break
+        }
+        if (i==0)!=(location>0) { left=false;right=false;break }
+    }
+    let inside=if first { trim_truth(op,true,left) } else { trim_truth(op,left,true) }
+    let outside=if first { trim_truth(op,false,right) } else { trim_truth(op,right,false) }
+    if inside==outside { return true }
+    let u=clip_node(s,a,mut graph)
+    let v=clip_node(s,b,mut graph)
+    if u>=4096 || v>=4096 || u==v { return false }
+    add_neighbor(mut graph.nodes[u],v) && add_neighbor(mut graph.nodes[v],u)
+}
+
+priv fn clip_region(s:Spline,a:TrimRegion,b:TrimRegion,first:bool,op:str,mut graph:SliceGraph) -> bool {
+    for w in a.wires {
+        for i in 0..w.len() {
+            let x=w[i]
+            let y=w[(i+1)%w.len()]
+            let events:Vec<f64>=[0.0,1.0]
+            for r in b.wires {
+                for j in 0..r.len() {
+                    if !cut_events(x,y,r[j],r[(j+1)%r.len()],mut events) { return false }
+                }
+            }
+            let cuts=trim_sorted(mut events)
+            if cuts.len()<2 || cuts[cuts.len()-1]<1.0-1e-12 { return false }
+            cuts[cuts.len()-1]=1.0
+            for j in 1..cuts.len() {
+                let start=trim_lerp(x,y,cuts[j-1])
+                let end=trim_lerp(x,y,cuts[j])
+                if !clip_interval(s,start,end,b,first,op,mut graph) { return false }
+            }
+        }
+    }
+    true
+}
+
+@export("cad_trim_boolean")
+pub fn trim_boolean(bytes:[u8],mut out:[f64]) -> u32 {
+    if bytes.len()>1048576 || out.is_empty() { return 0 }
+    let raw=bytes.to_str() ?? { return 0 }
+    let req=std.json.decode<TrimBoolean>(raw) ?? { return 0 }
+    let op=req.operation
+    if op!="union" && op!="cut" && op!="intersection" { return 0 }
+    let s=move req.surface
+    let first=make_region(TrimInput {surface:s.clone(),loops:move req.first})
+    let a=first.pop() ?? { return 0 }
+    let second=make_region(TrimInput {surface:s.clone(),loops:move req.second})
+    let b=second.pop() ?? { return 0 }
+    let graph=SliceGraph {nodes:[],width:a.extent.x,height:a.extent.y}
+    if !clip_region(s,a,b,true,op,mut graph) || !clip_region(s,b,a,false,op,mut graph) { return 0 }
+    let rings:Vec<Vec<XY>>=[]
+    if !section_cycles(s,mut graph,mut rings) { return 0 }
+    section_regions(s,rings,mut out)
+}

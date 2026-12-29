@@ -1,0 +1,110 @@
+namespace bloodform
+
+// Distinguish the bore by its inward wall normal. This remains valid
+// after a Boolean subdivides a rim chord or clips away part of a cap.
+priv fn tube_code(set:EdgeSet,a:Point,b:Point,p:Point) -> u64 {
+    let cap=if a.z.abs()>b.z.abs() { a } else { b }
+    let wall=if a.z.abs()>b.z.abs() { b } else { a }
+    if cap.z.abs()<0.9999999 || wall.z.abs()>TOL { return 0 }
+    let inward=dot(wall,sub(p,set.tube_center))<0.0
+    let top:u64=if inward { 303 } else { 301 }
+    if cap.z>0.0 { top } else { top+1 }
+}
+
+// The same 128 azimuths are shared with the original tube and the swept
+// corner contours. Follow the outside wall upward, the bore downward.
+priv fn tube_strip(mut faces:Vec<Polygon>,p:Pose,a:XY,b:XY,owner:u32) {
+    for i in 0..128u64 {
+        let j=(i+1)%128
+        poly(mut faces,[radial(p,a,i,128),radial(p,a,j,128),radial(p,b,j,128),radial(p,b,i,128)],owner)
+    }
+}
+
+// Each chamfer leaves a circular edge on the wall and another on the cap.
+// The edge code is relative to its slot in the original selection.
+priv fn tube_keys(mut edges:EdgeSet,rim:Rim,p:Pose,wall:XY,cap:XY) {
+    if rim.primary.rounded || rim.primary.distance==0.0 { return }
+    let code=401+100*rim.slot
+    let center=XY { x:p.x,y:p.y }
+    if rim.wall.distance==0.0 {
+        edges.rims.push(RimKey {owner:rim.primary.owner,code,wall:true,z:wall.y,center,radius:wall.x})
+    }
+    if rim.cap.distance==0.0 {
+        edges.rims.push(RimKey {owner:rim.primary.owner,code:code+1,wall:false,z:cap.y,center,radius:cap.x})
+    }
+}
+
+priv fn dress_tube(mut faces:Vec<Polygon>,fs:[Feature],edits:[EdgeEdit],f:Feature,p:Pose,
+    h:Span,id:u32,mut edges:EdgeSet) -> u32 {
+    let thickness=(f.width-f.length)*0.5
+    let blank=Rim { primary:Finish { owner:id,distance:0.0,rounded:false } }
+    // Outer top, outer bottom, inner top, inner bottom.
+    let rims=[blank,blank,blank,blank]
+    for edit in edits {
+        let feature:view Feature=fs[edit.feature]
+        let prefix=(edit.feature.to_u32()+1)*100
+        let source=if edit.code>=401 { edge_ref(fs[edit.parent],(edit.code-401)/100).edge } else { edit.code }
+        if source<301 || source>304 { return prefix+21 }
+        let op=Finish {owner:edit.feature.to_u32(),distance:edge_size(feature),rounded:feature.dress==1}
+        let pick=edit
+        if pick.code==303 || pick.code==304 { pick.code-=2 }
+        let reason=rim_edit(mut rims[source-301],pick,op,thickness,1.0)
+        if reason!=0 { return prefix+reason }
+        for i in [0u64,1u64] {
+            if rim_inset(rims[i])+rim_inset(rims[i+2])>=thickness-TOL { return prefix+22 }
+            if rim_depth(rims[i*2])+rim_depth(rims[i*2+1])>=h.high-h.low-TOL { return prefix+22 }
+        }
+    }
+    faces.clear()
+    let circle=f.clone()
+    circle.shape=1
+    let caps:Vec<XY>=[]
+    for k in [0u64,2u64] {
+        let inner=k==2
+        let sign=if inner { -1.0f64 } else { 1.0f64 }
+        circle.width=if inner { f.length } else { f.width }
+        let radius=circle.width*0.5
+        let high=XY { x:radius,y:h.high-rim_depth(rims[k]) }
+        let low=XY { x:radius,y:h.low+rim_depth(rims[k+1]) }
+        let start=faces.len()
+        tube_strip(mut faces,p,low,high,id)
+        for j in k..(k+2) {
+            let upper=j==k
+            let z=if upper { h.high } else { h.low }
+            let cap=XY { x:radius-sign*rim_inset(rims[j]),y:z }
+            tube_keys(mut edges,rims[j],p,if upper { high } else { low },cap)
+            caps.push(cap)
+            rim_band(mut faces,circle,p,z,upper,rims[j],sign)
+        }
+        if inner {
+            for j in start..faces.len() {
+                faces[j].pts.reverse()
+                let plane=faces[j].plane
+                faces[j].plane=Plane { n:times(plane.n,-1.0),h: -plane.h }
+            }
+        }
+    }
+    tube_strip(mut faces,p,caps[0],caps[2],id)
+    tube_strip(mut faces,p,caps[3],caps[1],id)
+    0
+}
+
+// The mesh pass has already validated radial and axial clearances.
+// Secondary treatments and horn/spindle support surfaces remain faceted.
+priv fn finished_tube(mut body:Meridian,f:Feature,h:Span,p:Pose,basis:Frame,op:u32,
+    fs:[Feature],edits:[EdgeEdit]) -> bool {
+    if op!=0 || !body.bands.is_empty() || body.ball!=0.0 || body.torus_major!=0.0 { return false }
+    let radius=f.width*0.5
+    for edit in edits {
+        if edit.code<301 || edit.code>304 { return false }
+        let change:view Feature=fs[edit.feature]
+        let rim=RoundRelief {inner:edit.code>=303,upper:edit.code%2==1,
+            size:edge_size(change),fillet:change.dress==1}
+        if rim.fillet && !rim.inner && radius-rim.size<=rim.size+TOL { return false }
+        body.reliefs.push(rim)
+    }
+    body.axis=basis.clone()
+    body.axis.origin=world(basis,vec(p.x,p.y,0.0))
+    body.bands.push(interval(h.low,h.high,f.length*0.5,radius))
+    true
+}

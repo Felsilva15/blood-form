@@ -1,0 +1,82 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct TrimPrism {
+    surface:Spline
+    loops:Vec<Vec<TrimUV>>
+    vector:Point
+    steps:u64=12
+}
+
+priv fn prism_regular(p:SplineSample,axis:Point) -> bool {
+    if !regular_normal(p) { return false }
+    let n=cross(p.du,p.dv)
+    dot(n,axis)>1e-10*norm(n)
+}
+
+// The vector must be transverse to the retained sheet. Project each facet
+// into the plane normal to the vector and test the projected triangles for
+// overlap. Consistent local winding alone does not rule out a second layer.
+priv fn prism_grid(s:Spline,r:TrimRegion,v:Point,steps:u64,mut out:Output) -> bool {
+    let mesh=TrimMesh {}
+    if !trim_tessellate(s,r,steps,mut mesh) { return false }
+    let first=trim_point(s,mesh.uv[0])
+    let forward=dot(cross(first.du,first.dv),v)>0.0
+    let axis=unit(if forward { v } else { times(v,-1.0) })
+    let flat=Output {box:empty_box()}
+    let nodes:Vec<SheetNode>=[]
+    for t in mesh.uv {
+        let sample=trim_point(s,t)
+        if !prism_regular(sample,axis) || !query_point(add(sample.point,v)) { return false }
+        nodes.push(SheetNode {point:sample.point,n:axis})
+        append_vertex(mut flat,off_axis(sub(sample.point,first.point),axis))
+    }
+    let ids=mesh.body.mesh.indices[..]
+    for k in 0..ids.len() {
+        let a=ids[k]
+        let b=ids[next_use(k)]
+        let x=mesh.uv[a]
+        let y=mesh.uv[b]
+        let mid=XY {x:0.5*(x.x+y.x),y:0.5*(x.y+y.y)}
+        if !prism_regular(trim_point(s,mid),axis) { return false }
+        if k%3!=0 { continue }
+        let c=ids[k+2]
+        let z=mesh.uv[c]
+        let center=XY {x:(x.x+y.x+z.x)/3.0,y:(x.y+y.y+z.y)/3.0}
+        if !prism_regular(trim_point(s,center),axis) ||
+            !sheet_triangle(mut flat,a,b,c,axis,axis,axis,false) { return false }
+    }
+    if !sewn_clear(flat) { return false }
+    // A constant direction at every node produces a translated copy. For
+    // negative projection reverse which of the two skins faces outward.
+    let span=if forward { Span {low:0.0,high:norm(v)} } else { Span {low: -norm(v),high:0.0} }
+    trim_sheet_skins(mut out,ids,nodes,span)==0
+}
+
+priv fn prism_mesh(data:TrimPrism,r:TrimRegion,mut out:Output) -> bool {
+    if !query_point(data.vector) || norm(data.vector)<=1e-7 || data.steps==0 || data.steps>40 ||
+        !spline_valid(data.surface,true) || r.wires.is_empty() { return false }
+    if data.steps<12 {
+        let check=Output {box:empty_box()}
+        if !prism_grid(data.surface,r,data.vector,12,mut check) { return false }
+    }
+    if !prism_grid(data.surface,r,data.vector,data.steps,mut out) { return false }
+    let shell=PlanarBody {}
+    if !planar_body(out.mesh.vertices,out.mesh.indices,[],mut shell) || shell.shells.len()!=1 { return false }
+    let stats=properties(out,false)
+    !stats.is_empty() && stats[19]==2.0-2.0*(r.wires.len()-1).to_f64()
+}
+
+test "a vector extrusion of a triangular patch keeps its projected area" {
+    let sheet=Spline {u:unit_segment(),v:unit_segment(),points:[
+        vec(0.0,0.0,0.0),vec(12.0,0.0,0.0),vec(0.0,8.0,0.0),vec(12.0,8.0,0.0)
+    ]}
+    let ring:Vec<TrimUV>=[TrimUV {u:0.0,v:0.0},TrimUV {u:1.0,v:0.0},TrimUV {u:0.0,v:1.0}]
+    let data=TrimPrism {surface:move sheet,loops:[move ring],vector:vec(3.0,1.0,-5.0),steps:4}
+    let trim=TrimInput {surface:data.surface.clone(),loops:data.loops.clone()}
+    let result=make_region(trim)
+    let out=Output {box:empty_box()}
+    assert !result.is_empty() && prism_mesh(data,result[0],mut out)
+    let stats=properties(out,false)
+    assert (stats[0]-240.0).abs()<TOL && stats[19]==2.0
+}

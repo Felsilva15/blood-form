@@ -1,0 +1,223 @@
+namespace bloodform
+
+// All sections use the first section's U interval. Reparameterization
+// is affine and preserves knot multiplicity, including the end clamps.
+priv fn skin_interval(mut a:KnotAxis,lo:f64,hi:f64) -> bool {
+    let start=a.knots[0]
+    let end=a.knots[a.knots.len()-1]
+    if start==lo && end==hi { return true }
+    let last=start
+    for i in 0..a.knots.len() {
+        let t=a.knots[i]
+        let mapped=if t==end { hi } else { lo+(hi-lo)*((t-start)/(end-start)) }
+        if t!=last && mapped==a.knots[i-1] { return false }
+        a.knots[i]=mapped
+        last=t
+    }
+    axis_count(a)>0
+}
+
+// Raise each row first. Then grow one common knot vector by taking the
+// maximum multiplicity at every internal break, and refine all rows to it.
+priv fn skin_rows(sections:[Spline]) -> Vec<Spline> {
+    let degree=1u64
+    for section in sections {
+        if !clamped_axis(section.u) { return [] }
+        degree=std.num.max(degree,section.u.degree)
+    }
+    let lo=sections[0].u.knots[0]
+    let hi=sections[0].u.knots[sections[0].points.len()]
+    let rows:Vec<Spline>=[]
+    for section in sections {
+        let row=section.clone()
+        if !skin_interval(mut row.u,lo,hi) { return [] }
+        while row.u.degree<degree {
+            let elevated=elevate_rows(row)
+            row=elevated.pop() ?? { return [] }
+        }
+        rows.push(move row)
+    }
+    let common=rows[0].clone()
+    for row in rows {
+        if !refine_to(mut common,row.u) { return [] }
+    }
+    for row in mut rows {
+        if !refine_to(mut row,common.u) || row.points.len()!=common.points.len() { return [] }
+        // Multiplying one curve's weights by a constant must not change
+        // the surface in between stations. Fix that scale after refinement.
+        if !row.weights.is_empty() {
+            let peak=0.0f64
+            for w in row.weights { peak=std.num.max(peak,w) }
+            for i in 0..row.weights.len() { row.weights[i]/=peak }
+        }
+    }
+    for j in 1..rows.len() {
+        let distinct=for i in 0..common.points.len() {
+            if norm(sub(rows[j].points[i],rows[j-1].points[i]))>TOL { break true }
+        } else { false }
+        if !distinct { return [] }
+    }
+    rows
+}
+
+// A clamped V basis, with interior knots from consecutive averages of
+// the interpolation parameters. The supplied station units survive.
+priv fn skin_axis(t:[f64],p:u64) -> KnotAxis {
+    let k:Vec<f64>=[]
+    for _ in 0..(p+1) { k.push(t[0]) }
+    for i in 1..(t.len()-p) {
+        let anchor=if t[i]<0.0 && t[i+p-1]>0.0 { 0.0 } else { t[i] }
+        let sum=0.0f64
+        for j in i..(i+p) { sum+=t[j]-anchor }
+        k.push(anchor+sum/p.to_f64())
+    }
+    for _ in 0..(p+1) { k.push(t[t.len()-1]) }
+    KnotAxis {degree:p,knots:move k}
+}
+
+// One pivoted elimination solves all four homogeneous coordinates of
+// every U column against the same V interpolation matrix.
+priv fn skin_solve(mut a:[f64],n:u64,stride:u64) -> bool {
+    for c in 0..n {
+        let pivot=c
+        for i in (c+1)..n {
+            if a[i*stride+c].abs()>a[pivot*stride+c].abs() { pivot=i }
+        }
+        let d=a[pivot*stride+c]
+        if d.abs()<1e-11 { return false }
+        if pivot!=c {
+            for j in c..stride {
+                let save=a[pivot*stride+j]
+                a[pivot*stride+j]=a[c*stride+j]
+                a[c*stride+j]=save
+            }
+        }
+        for j in (c+1)..stride { a[c*stride+j]/=d }
+        for i in (c+1)..n {
+            let factor=a[i*stride+c]
+            if factor==0.0 { continue }
+            for j in (c+1)..stride {
+                let value=a[c*stride+j]*factor
+                a[i*stride+j]-=value
+            }
+        }
+    }
+    for step in 1..n {
+        let i=n-1-step
+        for c in (i+1)..n {
+            let factor=a[i*stride+c]
+            if factor==0.0 { continue }
+            for j in n..stride {
+                let value=a[c*stride+j]*factor
+                a[i*stride+j]-=value
+            }
+        }
+    }
+    true
+}
+
+// Verify the entire row in the common basis, including the denominator.
+// Equal homogeneous control nets imply equal curves at every parameter.
+priv fn skin_matches(s:Spline,rows:[Spline],t:[f64],scale:f64) -> bool {
+    let width=rows[0].points.len()
+    for j in 0..rows.len() {
+        let basis=spline_basis(s.v,t[j])
+        for i in 0..width {
+            let target=pole_at(rows[j],i)
+            let delta=vec(0.0,0.0,0.0)
+            let weight=0.0f64
+            for k in 0..basis.b.len() {
+                let h=pole_at(s,(basis.first+k)*width+i)
+                let w=basis.b[k]*h.w
+                weight+=w
+                delta=add(delta,times(sub(h.p,target.p),w))
+            }
+            let expected=target.w*scale
+            if (weight-expected).abs()>1e-10*expected ||
+                norm(delta)>expected*(1e-9+2e-15*norm(target.p)) { return false }
+        }
+        for i in 0..5u64 {
+            let u=spline_basis(s.u,grid_parameter(s.u,i,4))
+            if !regular_normal(spline_sample(s,u,basis)) { return false }
+        }
+    }
+    true
+}
+
+priv fn skin_patch(sections:[Spline],stations:[f64],degree:u64) -> Vec<Spline> {
+    let n=sections.len()
+    if n<2 || n>64 || (!stations.is_empty() && stations.len()!=n) { return [] }
+    let p=if degree==0 { std.num.min(3u64,n-1) } else { degree }
+    if p>=n || p>12 { return [] }
+    let t:Vec<f64>=[]
+    for i in 0..n {
+        let v=if stations.is_empty() { i.to_f64()/(n-1).to_f64() } else { stations[i] }
+        if !v.is_finite() || v.abs()>1e8 || (i>0 && v-t[i-1]<1e-12) { return [] }
+        t.push(v)
+    }
+    let axis=skin_axis(t,p)
+    if axis_count(axis)!=n { return [] }
+    for i in (p+1)..n { if axis.knots[i]==axis.knots[i-1] { return [] } }
+    let rows=skin_rows(sections)
+    if rows.is_empty() { return [] }
+    let width=rows[0].points.len()
+    let stride=n+4*width
+    let matrix=Vec.filled<f64>(stride*n,0.0)
+    let weighted=false
+    for j in 0..n {
+        let basis=spline_basis(axis,t[j])
+        for k in 0..basis.b.len() { matrix[j*stride+basis.first+k]=basis.b[k] }
+        if !rows[j].weights.is_empty() { weighted=true }
+        for i in 0..width {
+            let h=pole_at(rows[j],i)
+            let at=j*stride+n+4*i
+            // Center each column at the first section to preserve small
+            // displacements far from the world origin.
+            write_xyz(mut matrix,at,times(sub(h.p,rows[0].points[i]),h.w))
+            matrix[at+3]=h.w
+        }
+    }
+    if !skin_solve(mut matrix,n,stride) { return [] }
+    let result=patch_from(rows[0],move axis)
+    let low=1.0f64
+    let high=1.0f64
+    for j in 0..n {
+        for i in 0..width {
+            let at=j*stride+n+4*i
+            let w=matrix[at+3]
+            if !w.is_finite() || w<=0.0 { return [] }
+            low=std.num.min(low,w)
+            high=std.num.max(high,w)
+            let delta=vec(matrix[at],matrix[at+1],matrix[at+2])
+            let point=add(rows[0].points[i],times(delta,1.0/w))
+            add_pole(mut result,Pole {p:point,w},weighted)
+        }
+    }
+    // A single scale for the entire solved net preserves the image and
+    // parameterization. Center the range if normalization made a valid
+    // ratio exceed either absolute weight limit.
+    let scale=1.0f64
+    if weighted && (low<1e-8 || high>1e8) {
+        scale=1.0/(low*high).sqrt()
+        for i in 0..result.weights.len() { result.weights[i]*=scale }
+    }
+    if !spline_valid(result,true) || !skin_matches(result,rows,t,scale) { return [] }
+    [move result]
+}
+
+test "quadratic skin solves for an interior control outside the section envelope" {
+    let sections:Vec<Spline>=[]
+    for j in 0..3u64 {
+        let y=j.to_f64()
+        let z=if j==1 { 2.0 } else { 0.0 }
+        sections.push(Spline {u:unit_segment(),points:[vec(0.0,y,z),vec(4.0,y,z)]})
+    }
+    let patches=skin_patch(sections,[2.0,3.0,4.0],0)
+    assert patches.len()==1
+    let s:view Spline=patches[0]
+    assert s.v.degree==2 && s.points[2].z==4.0 && s.points[3].z==4.0
+    let hit=spline_sample(s,spline_basis(s.u,0.5),spline_basis(s.v,2.5))
+    assert norm(sub(hit.point,vec(2.0,0.5,1.5)))<1e-12
+    assert norm(sub(hit.dv,vec(0.0,1.0,2.0)))<1e-12
+    assert skin_patch(sections,[2.0,2.0,4.0],0).is_empty()
+}

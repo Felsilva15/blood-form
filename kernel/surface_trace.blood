@@ -1,0 +1,383 @@
+namespace bloodform
+
+// Continuation of a transverse intersection of two regular patches.
+// UV pairs stay in their own knot domains. A unit world tangent gives
+// four parameter rates, so step sizes can respect both parameter scales.
+@derive(Copy,std.Json)
+priv struct TraceSeed { a:ProjectionSeed,b:ProjectionSeed }
+
+@derive(std.Json)
+priv struct TraceRequest { a:Spline,b:Spline,seeds:Vec<TraceSeed>,steps:u64 }
+
+priv struct TraceNode { uv:TraceSeed, rate:TraceSeed, p:Point, tangent:Point }
+
+priv struct TracePath { vertices:Vec<TraceNode>,closed:bool=false }
+
+priv fn trace_guess(uv:TraceSeed) -> TraceNode {
+    let zero=vec(0.0,0.0,0.0)
+    TraceNode { uv,rate:uv,p:zero,tangent:zero }
+}
+
+priv fn trace_coord(uv:TraceSeed,i:u64) -> f64 {
+    if i==0 { uv.a.u } else if i==1 { uv.a.v } else if i==2 { uv.b.u } else { uv.b.v }
+}
+
+priv fn trace_set(mut uv:TraceSeed,i:u64,x:f64) {
+    if i==0 { uv.a.u=x } else if i==1 { uv.a.v=x } else if i==2 { uv.b.u=x } else { uv.b.v=x }
+}
+
+priv fn trace_low(s:Spline) -> ProjectionSeed {
+    ProjectionSeed {u:s.u.knots[s.u.degree],v:s.v.knots[s.v.degree]}
+}
+
+priv fn trace_high(s:Spline) -> ProjectionSeed {
+    ProjectionSeed {u:s.u.knots[axis_count(s.u)],v:s.v.knots[axis_count(s.v)]}
+}
+
+@derive(Copy)
+priv struct TraceRange { low:TraceSeed,high:TraceSeed }
+
+priv fn trace_width(domain:TraceRange,i:u64) -> f64 {
+    trace_coord(domain.high,i)-trace_coord(domain.low,i)
+}
+
+priv fn trace_distance(a:TraceSeed,b:TraceSeed,domain:TraceRange) -> f64 {
+    let size=0.0f64
+    for i in 0..4u64 {
+        size=std.num.max(size,(trace_coord(a,i)-trace_coord(b,i)).abs()/trace_width(domain,i))
+    }
+    size
+}
+
+priv fn trace_increment(uv:TraceSeed,dir:TraceSeed,scale:f64,domain:TraceRange) -> TraceSeed {
+    let result=uv
+    for i in 0..4u64 {
+        let x=trace_coord(uv,i)+scale*trace_coord(dir,i)
+        trace_set(mut result,i,std.num.clamp(x,trace_coord(domain.low,i),trace_coord(domain.high,i)))
+    }
+    result
+}
+
+priv fn trace_sample(s:Spline,uv:ProjectionSeed) -> SplineSample {
+    spline_sample(s,spline_basis(s.u,uv.u),spline_basis(s.v,uv.v))
+}
+
+priv fn trace_normal(s:SplineSample) -> Point { unit(cross(s.du,s.dv)) }
+
+// Invert the local tangent basis using the reciprocal in-plane axes.
+priv fn trace_rate(s:SplineSample,x:Point) -> ProjectionSeed {
+    let n=cross(s.du,s.dv)
+    let dual=times(n,1.0/dot(n,n))
+    ProjectionSeed {u:dot(cross(x,s.dv),dual),v:dot(cross(s.du,x),dual)}
+}
+
+// Correct a predictor by intersecting the two linearized tangent
+// planes with a transverse plane through the predictor. At a domain edge
+// replace the transverse plane with the constraint of constant U or V.
+// Status 1 is success, 2 is tangency, 3 is unresolved and 4 is singular.
+priv fn trace_correct(q:TraceRequest,domain:TraceRange,mut node:TraceNode,
+    anchor:Point,direction:Point,fixed:u64) -> u32 {
+    let uv=node.uv
+    for _ in 0..40u64 {
+        let a=trace_sample(q.a,uv.a)
+        let b=trace_sample(q.b,uv.b)
+        if !regular_normal(a) || !regular_normal(b) { return 4 }
+        let na=trace_normal(a)
+        let nb=trace_normal(b)
+        let axis=cross(na,nb)
+        if norm(axis)<1e-6 { return 2 }
+        let gap=sub(b.point,a.point)
+        let d=if fixed==0 { unit(cross(a.dv,na)) } else if fixed==1 { unit(cross(na,a.du)) }
+            else if fixed==2 { unit(cross(b.dv,nb)) } else if fixed==3 { unit(cross(nb,b.du)) }
+            else { direction }
+        let det=dot(axis,d)
+        if det.abs()<1e-10 { return 3 }
+        let phase=if fixed<2 { 0.0 } else if fixed<4 { dot(d,gap) } else { dot(d,sub(anchor,a.point)) }
+        // Solve for the common point relative to A to avoid subtracting
+        // large plane constants when a small patch is offset from zero.
+        let da=times(add(times(cross(d,na),dot(nb,gap)),times(axis,phase)),1.0/det)
+        let db=sub(da,gap)
+        if norm(gap)<=1e-10 && norm(da)<=1e-9 && norm(db)<=1e-9 {
+            let tangent=unit(axis)
+            node.uv=uv
+            node.p=add(a.point,times(gap,0.5))
+            node.tangent=tangent
+            node.rate=TraceSeed {a:trace_rate(a,tangent),b:trace_rate(b,tangent)}
+            return 1
+        }
+        let delta=TraceSeed {a:trace_rate(a,da),b:trace_rate(b,db)}
+        if fixed<4 { trace_set(mut delta,fixed,0.0) }
+        let error=norm(gap)+if fixed<4 { 0.0 } else { phase.abs() }
+        let scale=1.0f64
+        let accepted=for _ in 0..12u64 {
+            let next=trace_increment(uv,delta,scale,domain)
+            let p=trace_sample(q.a,next.a).point
+            let r=trace_sample(q.b,next.b).point
+            let residual=norm(sub(p,r))+if fixed<4 { 0.0 } else { dot(d,sub(anchor,p)).abs() }
+            if residual<error { uv=next; break true }
+            scale*=0.5
+        } else { false }
+        if !accepted { return 3 }
+    }
+    3
+}
+
+priv fn trace_seed(q:TraceRequest,domain:TraceRange,mut node:TraceNode) -> u32 {
+    let a=trace_sample(q.a,node.uv.a)
+    let b=trace_sample(q.b,node.uv.b)
+    if !regular_normal(a) || !regular_normal(b) { return 4 }
+    let axis=cross(trace_normal(a),trace_normal(b))
+    if norm(axis)<1e-6 { return 2 }
+    let center=add(a.point,times(sub(b.point,a.point),0.5))
+    trace_correct(q,domain,mut node,center,unit(axis),4)
+}
+
+priv fn trace_propose(q:TraceRequest,domain:TraceRange,current:TraceNode,sign:f64,speed:f64,
+    step:f64,limiting:u64,edge:f64,mut result:TraceNode) -> u32 {
+    let tangent=times(current.tangent,sign)
+    let predicted=trace_increment(current.uv,current.rate,sign*step,domain)
+    if limiting<4 { trace_set(mut predicted,limiting,edge) }
+    let target=add(current.p,times(tangent,step))
+    let candidate=trace_guess(predicted)
+    let status=trace_correct(q,domain,mut candidate,target,tangent,limiting)
+    if status!=1 { return status }
+    let motion=sub(candidate.p,current.p)
+    if dot(candidate.tangent,current.tangent)<=0.95 || dot(motion,tangent)<=0.25*step ||
+        norm(motion)>=1.5*step || trace_distance(predicted,candidate.uv,domain)>=0.3*step*speed {
+        return 3
+    }
+    result=move candidate
+    1
+}
+
+// The intersection can touch a chart boundary and turn back inside
+// without leaving either patch. Bracket the extremum of that parameter
+// along the corrected curve. An excursion outside the domain blocks the
+// intermediate solves and must be clipped to the edge instead.
+priv fn trace_turn(q:TraceRequest,domain:TraceRange,current:TraceNode,sign:f64,speed:f64,
+    step:f64,axis:u64,mut result:TraceNode) -> bool {
+    let candidate=trace_guess(current.uv)
+    if trace_propose(q,domain,current,sign,speed,step,4,0.0,mut candidate)!=1 { return false }
+    let rate=trace_coord(current.rate,axis)
+    if rate*trace_coord(candidate.rate,axis)>=0.0 { return false }
+    let low=0.0f64
+    let high=step
+    let direction=times(current.tangent,sign)
+    for _ in 0..30u64 {
+        let distance=(low+high)*0.5
+        let predicted=trace_increment(current.uv,current.rate,sign*distance,domain)
+        let point=trace_guess(predicted)
+        let target=add(current.p,times(direction,distance))
+        if trace_correct(q,domain,mut point,target,direction,4)!=1 { return false }
+        let slope=trace_coord(point.rate,axis)
+        if slope.abs()<1e-8*speed*trace_width(domain,axis) {
+            result=move candidate
+            return true
+        }
+        if slope*rate>0.0 { low=distance } else { high=distance }
+    }
+    false
+}
+
+// Return 0 for a boundary reached in this direction. Predict in both
+// charts, then demand small corrections in world space and in both UV
+// domains. Halving the step resolves local curvature and competing edges.
+priv fn trace_next(q:TraceRequest,domain:TraceRange,current:TraceNode,sign:f64,mut result:TraceNode) -> u32 {
+    let speed=0.0f64
+    for i in 0..4u64 {
+        speed=std.num.max(speed,trace_coord(current.rate,i).abs()/trace_width(domain,i))
+    }
+    if speed<=0.0 || !speed.is_finite() { return 3 }
+    let step=1.0/(speed*q.steps.to_f64())
+    let status=3u32
+    for _ in 0..24u64 {
+        let limit=step
+        let limiting=4u64
+        let edge=0.0f64
+        for i in 0..4u64 {
+            let rate=sign*trace_coord(current.rate,i)
+            if rate.abs()<1e-12*speed*trace_width(domain,i) { continue }
+            let end=trace_coord(if rate>0.0 { domain.high } else { domain.low },i)
+            let distance=(end-trace_coord(current.uv,i))/rate
+            if distance<=limit*(1.0+1e-12) {
+                limit=distance
+                limiting=i
+                edge=end
+            }
+        }
+        if limiting<4 && trace_turn(q,domain,current,sign,speed,step,limiting,mut result) { return 1 }
+        if limiting<4 && limit<=1e-10 { return 0 }
+        if limit<1e-11 { break }
+        status=trace_propose(q,domain,current,sign,speed,limit,limiting,edge,mut result)
+        if status==1 { return 1 }
+        step*=0.5
+    }
+    status
+}
+
+// To close a cycle or merge repeated seeds, a near pass in 3D alone is
+// insufficient. Re-solve the target's transverse plane from this segment
+// and require agreement in both parameter rectangles and in world space.
+priv fn trace_contains(q:TraceRequest,domain:TraceRange,a:TraceNode,b:TraceNode,target:TraceNode) -> bool {
+    if dot(a.tangent,target.tangent)<0.9 || dot(b.tangent,target.tangent)<0.9 { return false }
+    let pa=dot(sub(a.p,target.p),target.tangent)
+    let pb=dot(sub(b.p,target.p),target.tangent)
+    if pa>1e-10 || pb< -1e-10 || pb<=pa { return false }
+    if norm(sub(a.p,target.p))>1.5*norm(sub(a.p,b.p))+TOL ||
+        trace_distance(a.uv,target.uv,domain)>2.0/q.steps.to_f64() { return false }
+    let fraction=std.num.clamp(-pa/(pb-pa),0.0,1.0)
+    let uv=a.uv
+    for i in 0..4u64 {
+        let x=trace_coord(a.uv,i)
+        trace_set(mut uv,i,x+(trace_coord(b.uv,i)-x)*fraction)
+    }
+    let sample=trace_guess(uv)
+    if trace_correct(q,domain,mut sample,target.p,target.tangent,4)!=1 { return false }
+    norm(sub(sample.p,target.p))<=TOL && trace_distance(sample.uv,target.uv,domain)<=1e-8
+}
+
+priv fn trace_known(q:TraceRequest,domain:TraceRange,paths:[TracePath],node:TraceNode) -> bool {
+    for path in paths {
+        for i in 1..path.vertices.len() {
+            if trace_contains(q,domain,path.vertices[i-1],path.vertices[i],node) { return true }
+        }
+    }
+    false
+}
+
+priv fn trace_branch(q:TraceRequest,domain:TraceRange,start:TraceNode,mut path:TracePath) -> u32 {
+    let forward:Vec<TraceNode>=[start.clone()]
+    for sign in [1.0f64,-1.0f64] {
+        let current=start.clone()
+        while true {
+            if forward.len()+path.vertices.len()>=8192 { return 3 }
+            let next=trace_guess(current.uv)
+            let status=trace_next(q,domain,current,sign,mut next)
+            if status==0 { break }
+            if status!=1 { return status }
+            if sign>0.0 {
+                if forward.len()>=8 && trace_contains(q,domain,current,next,start) {
+                    if norm(sub(start.p,current.p))<=1e-10 {
+                        forward[forward.len()-1]=start.clone()
+                    } else { forward.push(start.clone()) }
+                    path.vertices=move forward
+                    path.closed=true
+                    return 1
+                }
+                forward.push(next.clone())
+            } else { path.vertices.push(next.clone()) }
+            current=move next
+        }
+    }
+    if forward.len()+path.vertices.len()<2 { return 3 }
+    let merged:Vec<TraceNode>=[]
+    for i in 0..path.vertices.len() { merged.push(path.vertices[path.vertices.len()-1-i].clone()) }
+    for node in forward { merged.push(node.clone()) }
+    let first:view TraceNode=merged[0]
+    let last:view TraceNode=merged[merged.len()-1]
+    path.closed=norm(sub(first.p,last.p))<=TOL && dot(first.tangent,last.tangent)>0.999999
+    path.vertices=move merged
+    1
+}
+
+priv fn pack_traces(paths:[TracePath],mut out:[f64]) -> u32 {
+    let offset=1u64
+    out[0]=paths.len().to_f64()
+    for path in paths {
+        if offset+2+10*path.vertices.len()>out.len() { return 0 }
+        out[offset]=if path.closed { 1.0 } else { 0.0 }
+        out[offset+1]=path.vertices.len().to_f64()
+        offset+=2
+        for node in path.vertices {
+            for i in 0..4u64 { out[offset+i]=trace_coord(node.uv,i) }
+            write_xyz(mut out,offset+4,node.p)
+            write_xyz(mut out,offset+7,node.tangent)
+            offset+=10
+        }
+    }
+    offset.to_u32()
+}
+
+priv fn trace_failure(mut out:[f64],status:u32) -> u32 {
+    out[0]= -status.to_f64()
+    1
+}
+
+// All rational weights are positive. A separating direction for the
+// control hulls therefore proves that the patches cannot intersect.
+priv fn trace_separated(q:TraceRequest,axis:Point) -> bool {
+    let origin=q.a.points[0]
+    let low_a=1e30f64
+    let high_a= -1e30f64
+    let low_b=1e30f64
+    let high_b= -1e30f64
+    for p in q.a.points {
+        let d=dot(sub(p,origin),axis)
+        low_a=std.num.min(low_a,d)
+        high_a=std.num.max(high_a,d)
+    }
+    for p in q.b.points {
+        let d=dot(sub(p,origin),axis)
+        low_b=std.num.min(low_b,d)
+        high_b=std.num.max(high_b,d)
+    }
+    high_a+TOL<low_b || high_b+TOL<low_a
+}
+
+@export("cad_surface_intersection")
+pub fn surface_intersection(data:[u8],mut out:[f64]) -> u32 {
+    if data.len()>1048576 || out.is_empty() { return 0 }
+    let raw=data.to_str() ?? { return 0 }
+    let q=std.json.decode<TraceRequest>(raw) ?? { return 0 }
+    if q.steps<4 || q.steps>256 || q.seeds.is_empty() || q.seeds.len()>16 ||
+        !spline_valid(q.a,true) || !spline_valid(q.b,true) { return 0 }
+    let domain=TraceRange {
+        low:TraceSeed {a:trace_low(q.a),b:trace_low(q.b)}
+        high:TraceSeed {a:trace_high(q.a),b:trace_high(q.b)}
+    }
+    for seed in q.seeds {
+        if !in_domain(q.a.u,seed.a.u) || !in_domain(q.a.v,seed.a.v) ||
+            !in_domain(q.b.u,seed.b.u) || !in_domain(q.b.v,seed.b.v) { return 0 }
+        if !regular_normal(trace_sample(q.a,seed.a)) || !regular_normal(trace_sample(q.b,seed.b)) {
+            return trace_failure(mut out,4)
+        }
+    }
+    let left=empty_box()
+    let right=empty_box()
+    for p in q.a.points { grow(mut left,p) }
+    for p in q.b.points { grow(mut right,p) }
+    if disjoint(left,right) { out[0]=0.0; return 1 }
+    for seed in q.seeds {
+        if trace_separated(q,trace_normal(trace_sample(q.a,seed.a))) ||
+            trace_separated(q,trace_normal(trace_sample(q.b,seed.b))) { out[0]=0.0; return 1 }
+    }
+    let paths:Vec<TracePath>=[]
+    let count=0u64
+    for seed in q.seeds {
+        let start=trace_guess(seed)
+        let state=trace_seed(q,domain,mut start)
+        if state!=1 { return trace_failure(mut out,state) }
+        if trace_known(q,domain,paths,start) { continue }
+        let path=TracePath { vertices:[] }
+        let status=trace_branch(q,domain,start,mut path)
+        if status!=1 { return trace_failure(mut out,status) }
+        // Endpoint proximity alone can also describe a tiny open arc.
+        // Require a resolved extent before treating it as a spatial path.
+        let resolved=for node in path.vertices {
+            if norm(sub(node.p,path.vertices[0].p))>TOL { break true }
+        } else { false }
+        if !resolved { return trace_failure(mut out,3) }
+        count+=path.vertices.len()
+        if count>8192 { return trace_failure(mut out,3) }
+        paths.push(move path)
+    }
+    pack_traces(paths,mut out)
+}
+
+test "a transverse pair of rectangular patches traces one open bounded curve" {
+    let raw=std.bytes.of_str(r#"{"a":{"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":-1,"y":-1,"z":0},{"x":1,"y":-1,"z":0},{"x":-1,"y":1,"z":0},{"x":1,"y":1,"z":0}]},"b":{"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":0,"y":-1,"z":-1},{"x":0,"y":1,"z":-1},{"x":0,"y":-1,"z":1},{"x":0,"y":1,"z":1}]},"seeds":[{"a":{"u":0.45,"v":0.52},"b":{"u":0.48,"v":0.55}}],"steps":16}"#)
+    let out=Vec.filled<f64>(512,0.0)
+    assert surface_intersection(raw,mut out)>0
+    assert out[0]==1.0 && out[1]==0.0 && out[2]>=16.0
+    assert out[7].abs()<1e-8 && out[9].abs()<1e-8
+}

@@ -1,0 +1,215 @@
+namespace bloodform
+
+// Face choices identify world directions, independent of the ordering of
+// boundary polygons. A direction must match a real planar support.
+priv fn shell_axis(code:u32) -> Point {
+    match code {
+        1=>vec(0.0,0.0,1.0)
+        2=>vec(0.0,0.0,-1.0)
+        3=>vec(1.0,0.0,0.0)
+        4=>vec(-1.0,0.0,0.0)
+        5=>vec(0.0,1.0,0.0)
+        6=>vec(0.0,-1.0,0.0)
+        _=>vec(0.0,0.0,0.0)
+    }
+}
+
+priv fn shell_box(faces:[Polygon]) -> Bounds {
+    let b=empty_box()
+    for face in faces { for p in face.pts { grow(mut b,p) } }
+    b
+}
+
+// The boundary of a convex body is the intersection of its inward half
+// spaces. Verify that premise on the full input before shifting any plane.
+// Parallel supporting polygons can result from a previous Boolean split.
+priv fn shell_planes(faces:[Polygon],f:Feature,mut planes:Vec<Plane>) -> u32 {
+    if faces.len()>2500 { return 43 }
+    let axis=shell_axis(f.open_face)
+    let matched=f.open_face==0
+    for face in faces {
+        let plane=face.plane
+        let selected=norm(sub(axis,plane.n))<1e-10
+        if selected { matched=true }
+        let d=match f.shell_kind {
+            1=>f.thickness
+            2 if selected=>0.0
+            3=>if selected { f.thickness } else { 0.0 }
+            _=>-f.thickness
+        }
+        let shifted_plane=Plane { n:plane.n,h:plane.h+d }
+        let duplicate=for prior in planes {
+            if (prior.h-shifted_plane.h).abs()<TOL && norm(sub(prior.n,plane.n))<1e-12 { break true }
+        } else { false }
+        if duplicate { continue }
+        if planes.len()>=512 { return 43 }
+        for other in faces {
+            for p in other.pts {
+                if dot(plane.n,p)-plane.h>TOL { return 43 }
+            }
+        }
+        planes.push(shifted_plane)
+    }
+    if !matched { return 42 }
+    0
+}
+
+// Clip a temporary enclosing box. If any of its faces survive, a miter
+// extended outside the construction bounds and cannot be represented here.
+priv fn shell_polyhedron(faces:[Polygon],f:Feature,id:u32,mut result:Vec<Polygon>) -> u32 {
+    let planes:Vec<Plane>=[]
+    let code=shell_planes(faces,f,mut planes)
+    if code!=0 { return code }
+    let bounds=shell_box(faces)
+    let center=times(add(bounds.lo,bounds.hi),0.5)
+    let margin=1.0+norm(sub(bounds.hi,bounds.lo))+16.0*f.thickness.abs()
+    let stock=Feature { x:center.x,y:center.y,z:center.z-margin,width:2.0*margin,length:2.0*margin,depth:2.0*margin }
+    result=make_tool(stock,999)
+    for plane in planes {
+        let positive=false
+        let negative=false
+        for face in result {
+            for p in face.pts {
+                let delta=dot(p,plane.n)-plane.h
+                if delta>TOL { positive=true }
+                if delta< -TOL { negative=true }
+            }
+            if positive && negative { break }
+        }
+        if !negative { return 41 }
+        if positive && !trim_corner(mut result,plane,id) { return 41 }
+    }
+    let assigned=f.open_face==0
+    let axis=shell_axis(f.open_face)
+    for face in result {
+        if face.owner!=id { return 41 }
+        if norm(sub(face.plane.n,axis))<1e-8 { assigned=true }
+    }
+    if !assigned { return 41 }
+    0
+}
+
+// Replace the membership tree after offset or face growth. Shells and closed
+// cavities subtract an inset solid and therefore retain the original log.
+priv fn install_shell(mut history:History,move tool:Vec<Polygon>,kind:u32,id:u32) -> u32 {
+    if tool.is_empty() || volume_of(tool)<=TOL*TOL { return 41 }
+    let cavity=kind==2 || kind==4
+    for face in mut tool {
+        for k in 1..7u32 {
+            let n=if cavity { times(face.plane.n,-1.0) } else { face.plane.n }
+            if norm(sub(n,shell_axis(k)))<1e-10 { face.support=support_key(id,k) }
+        }
+    }
+    if !cavity { history.model=Model {} }
+    let code=apply_solid(mut history.model,move tool,if cavity { 1 } else { 0 },id)
+    if code!=0 { return code }
+    0
+}
+
+// A circular cylinder uses true radial offsets. A cup's two axial bands
+// retain an exact analytic outer wall and a blind bore for measurements,
+// point queries, later coaxial features and STEP.
+priv fn round_shell(mut history:History,f:Feature,id:u32) -> u32 {
+    let frame=history.turned.axis.clone()
+    let radius=history.turned.ball
+    let t=f.thickness
+    let k=f.shell_kind
+    if radius>0.0 {
+        if f.open_face!=0 { return 42 }
+        let r=if k==1 { radius+t } else { radius-t }
+        if r<=TOL { return 41 }
+        let shape=Feature { shape:7,width:2.0*r,z: -r }
+        let tool=make_tool(shape,id)
+        orient_tool(mut tool,frame)
+        if k==1 { history.turned.ball=r }
+        else {
+            history.turned.cavity=true
+            history.turned.inner_ball=r
+        }
+        return install_shell(mut history,move tool,k,id)
+    }
+    let row=history.turned.bands[0]
+    let axis=shell_axis(f.open_face)
+    let top=norm(sub(axis,frame.n))<1e-10
+    let bottom=norm(add(axis,frame.n))<1e-10
+    if f.open_face!=0 && !top && !bottom { return 42 }
+    let growth=if k==1 { t } else if k==3 { 0.0 } else { -t }
+    if row.end==0.0 && top { return 42 }
+    if row.end!=row.outer && row.inner>0.0 { return 43 }
+    let bore=if row.inner==0.0 { 0.0 } else { row.inner-growth }
+    let low=row.low-if bottom { if k==3 { t } else { 0.0 } } else { growth }
+    let high=row.high+if top { if k==3 { t } else { 0.0 } } else { growth }
+    // r(z) - slope*z = constant. Translating this line perpendicular to
+    // itself adds d*sqrt(1+slope²) to the constant, before trimming the ends.
+    let slope=(row.end-row.outer)/(row.high-row.low)
+    let shift=growth*(1.0+slope*slope).sqrt()
+    let outer=row.outer+shift+slope*(low-row.low)
+    let end=row.end+shift+slope*(high-row.high)
+    if row.end==0.0 {
+        high=row.high-shift/slope
+        end=0.0
+    }
+    if high-low<=TOL || outer-bore<=TOL || (row.inner>0.0 && bore<=TOL) ||
+        (row.end>0.0 && end-bore<=TOL) { return 41 }
+    let shape=Feature { shape:if bore==0.0 { 1 } else { 8 },width:2.0*outer,length:2.0*bore,z:low,depth:high-low }
+    if slope!=0.0 { shape.shape=6; shape.length=2.0*end }
+    let tool=make_tool(shape,id)
+    orient_tool(mut tool,frame)
+    history.turned.bands.clear()
+    if k==2 && row.inner==0.0 && slope==0.0 {
+        if top { history.turned.bands.push(interval(row.low,low,0.0,row.outer)) }
+        history.turned.bands.push(interval(low,high,outer,row.outer))
+        if bottom { history.turned.bands.push(interval(high,row.high,0.0,row.outer)) }
+    } else if (k==2 || k==4) && row.outer>TOL && row.end>TOL {
+        history.turned.cavity=true
+        history.turned.bands.push(row)
+        history.turned.bands.push(Band { low,high,inner:bore,outer,end })
+    } else if k==2 || k==4 { history.turned.available=false }
+    else { history.turned.bands.push(Band { low,high,inner:bore,outer,end }) }
+    install_shell(mut history,move tool,k,id)
+}
+
+priv fn apply_shell(mut history:History,f:Feature,id:u32,fs:[Feature]) -> u32 {
+    let k=f.shell_kind
+    if k<1 || k>4 || f.transform!=0 || f.profile!=0 || f.form!=0 || f.sketch || f.dress!=0 || f.datum!=0 ||
+        f.through || f.cut || f.intersect || f.reverse || f.reference!=0 || f.nx!=1 || f.ny!=1 ||
+        f.polar || f.bevel!=0.0 || f.radius!=0.0 || f.shape!=0 || f.x!=0.0 || f.y!=0.0 || f.z!=0.0 ||
+        f.offset_x!=0.0 || f.offset_y!=0.0 || f.turn_degrees!=360.0 || f.end_scale!=1.0 || f.axis_x!=0.0 ||
+        f.angle!=0.0 || f.draft!=0.0 || f.symmetric || f.second!=0.0 || f.support!=0 { return 43 }
+    if !f.thickness.is_finite() || f.thickness.abs()<0.01 || f.thickness.abs()>10000.0 ||
+        (k!=1 && f.thickness<0.0) { return 41 }
+    if f.open_face>6 || (f.open_face!=0)!=(k==2 || k==3) { return 42 }
+    let edits=treatments(fs,id)
+    if !edits.is_empty() { return (edits[0].feature.to_u32()+1)*100+21 }
+    if f.hidden {
+        history.planes.push(history.high)
+        history.frames.push(Frame { error:25 })
+        return 0
+    }
+    if history.model.faces.is_empty() { return 43 }
+    if history.count>=512 { return 12 }
+    let before=volume_of(history.model.faces)
+    let round=history.turned.available && !history.turned.cavity && history.turned.reliefs.is_empty() &&
+        (history.turned.ball>0.0 || history.turned.bands.len()==1)
+    let code=0u32
+    if round { code=round_shell(mut history,f,id) }
+    else {
+        let tool:Vec<Polygon>=[]
+        code=shell_polyhedron(history.model.faces,f,id,mut tool)
+        if code==43 { code=shell_prism(history.model.faces,f,id,mut tool) }
+        if code!=0 { return code }
+        code=install_shell(mut history,move tool,k,id)
+        history.turned.available=false
+    }
+    if code!=0 { return code }
+    let after=volume_of(history.model.faces)
+    let grows=k==3 || (k==1 && f.thickness>0.0)
+    if !after.is_finite() || after<=0.0 || (if grows { after<=before } else { after>=before }) { return 41 }
+    let b=shell_box(history.model.faces)
+    history.low=b.lo.z
+    history.high=b.hi.z
+    history.count+=1
+    history.planes.push(b.hi.z)
+    history.frames.push(shifted(Frame {},b.hi.z))
+    0
+}

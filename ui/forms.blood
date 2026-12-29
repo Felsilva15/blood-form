@@ -1,0 +1,100 @@
+namespace workbench
+
+priv fn form_label(form:u32) -> str {
+    match form { 1=>"Revolve",2=>"Sweep",3=>"Loft",4=>"Path sweep",5=>"Multi-section loft",6=>"Screw sweep",_=>"Extrude" }
+}
+
+priv fn form_icon(form:u32) -> str {
+    match form { 1=>"orbit",2=>"move",3=>"layers",4=>"move",5=>"layers",6=>"orbit",_=>"extrude" }
+}
+
+// Keep menu actions and search results on the same command IDs.
+priv fn form_commands(searching:bool) -> str {
+    let out=""
+    for i in 1..7u32 {
+        let name=form_label(i)
+        let icon=form_icon(i)
+        if searching {
+            out.push(button("form$i",name,Caption { icon:move icon,help:"$name the selected sketch" }))
+        } else { out.push(item("form$i",name,icon)) }
+    }
+    out
+}
+
+@derive(std.Json)
+priv struct FormDraft {
+    name:str
+    form:u32
+    profile:u32
+    shape:u32
+    depth:f64=20.0
+    offset_x:f64=0.0
+    end_scale:f64=1.0
+    rail:Vec<Station>=[]
+    pitch:f64=0.0
+    turns:f64=0.0
+}
+
+priv fn form_draft(s:State) -> str {
+    if !selected(s) || s.tool_id<1 || s.tool_id>6 { return "{}" }
+    let form=s.tool_id.to_u32()
+    let n=1u32
+    for row in s.rows { if row.form==form { n+=1 } }
+    let profile=s.selected.to_u32()+1
+    let shape=s.rows[profile-1].shape
+    let draft=FormDraft { name:"${form_label(form)} $n",form,profile,shape }
+    if form==2 { draft.offset_x=10.0 }
+    if form==3 { draft.end_scale=0.5 }
+    if form==4 { draft.rail=[Station{z:40.0},Station{x:50.0,z:40.0}] }
+    if form==5 { draft.rail=[Station{x:6.0,z:16.0,scale:0.65,angle:15.0},Station{x:8.0,y:6.0,z:32.0,angle:30.0}] }
+    if form==6 { draft.pitch=30.0; draft.turns=2.0 }
+    std.json.encode(draft)
+}
+
+priv fn form_editor(s:State,f:Row) -> str {
+    let out="<div class=\"fields\">"
+    if f.form==4 || f.form==5 { out.push(rail_inputs(f)) }
+    else if f.form==6 {
+        out.push(mm(s,"axis_x","Axis X"))
+        out.push(mm(s,"pitch","Pitch"))
+        out.push(field("turns","Turns",Quantity {value:value(s,"turns"),unit:""}))
+    } else if f.form==1 {
+        out.push(mm(s,"axis_x","Axis X"))
+        out.push(field("turn_degrees","Turn angle",Quantity { value:value(s,"turn_degrees"),unit:"°" }))
+    } else {
+        out.push(mm(s,"depth","Depth"))
+        out.push(mm(s,"offset_x","End offset X"))
+        out.push(mm(s,"offset_y","End offset Y"))
+        if f.form==3 {
+            out.push(field("end_scale","End scale",Quantity { value:value(s,"end_scale"),unit:"×" }))
+        }
+    }
+    out.push(mm(s,"z","Starting offset"))
+    out.push("<div class=\"segments\">${segment("forward","Forward",!f.reverse)}${segment("reverse","Reverse",f.reverse)}</div></div>")
+    let note=match f.form {
+        1=>"The axis is parallel to sketch Y. Keep the profile to its right. A straight edge can lie on the axis."
+        2=>"The profile follows a straight line. Set the end offsets in sketch X and Y and the depth normal to the sketch."
+        4=>"Enter path points relative to the sketch. The profile turns with the path at each miter."
+        5=>"Stations are relative to the sketch center. Increase Z at each station. Set the size and rotation of each section."
+        6=>"The screw axis is parallel to sketch Y. Pitch is the signed rise per turn. Leave clearance between turns."
+        _=>"Loft to a parallel copy of this sketch. End scale sets its size. A scale of 0.5 halves both dimensions."
+    }
+    out.push("<p>$note</p></div>")
+    out
+}
+
+test "each solid form has an editable search command and its own dimensions" {
+    let sketch=Row { sketch:true,name:"Sketch 1",shape:0,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0 }
+    let s=State { region_name:"form-draft",tool_id:1,selected:0,rows:[sketch] }
+    assert panel(s).contains("Revolve 1")
+    assert form_commands(false).contains("Sweep")
+    assert form_commands(true).contains("Loft")
+    s.rows[0].form=1
+    s.rows[0].sketch=false
+    s.rows[0].profile=1
+    assert inspector(s).contains("Turn angle")
+    assert !inspector(s).contains("Chamfer")
+    s.rows[0].form=3
+    assert inspector(s).contains("End scale")
+    assert !inspector(s).contains("Through all")
+}

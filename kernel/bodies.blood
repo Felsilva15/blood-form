@@ -1,0 +1,215 @@
+namespace bloodform
+
+// Each body arrives as a complete editable history. Evaluate the two sides
+// independently, retaining their separate partition logs through classification.
+@derive(std.Json)
+priv struct BodyPair { first:Vec<Feature>, second:Vec<Feature>, operation:str, finish:Option<SeamFinish> = .None }
+
+priv fn reverse_surface(mut face:Polygon) {
+    face.pts.reverse()
+    face.plane=Plane { n:times(face.plane.n,-1.0), h: -face.plane.h }
+}
+
+priv fn combine_surfaces(mut a:Model,mut b:Model,op:u32) -> Vec<Polygon> {
+    // Prefer the first surface at a shared wall. Test both limits for the
+    // second surface, excluding walls already resolved by the first operand.
+    let result=filter_log(std.mem.take(mut a.faces),b.log,op==2,if op==0 { 1 } else { -1 })
+    let candidates=filter_log(std.mem.take(mut b.faces),a.log,op!=0,1)
+    let additions=filter_log(move candidates,a.log,op!=0,-1)
+    if op==1 { for face in mut additions { reverse_surface(mut face) } }
+    result.append_move(move additions)
+    result
+}
+
+priv struct CompoundInput { first:History=History {},second:History=History {},op:u32=0,finish:Option<SeamFinish> = .None }
+
+priv fn load_compound(data:[u8],mut source:CompoundInput) -> u32 {
+    if data.len()>2097152 { return 12 }
+    let raw=data.to_str() ?? { return 13 }
+    let pair=std.json.decode<BodyPair>(raw) ?? { return 13 }
+    source.op=match pair.operation {
+        "union"=>0, "cut"=>1, "intersection"=>2, _=>{ return 47 }
+    }
+    source.finish=move pair.finish
+    let first=replay(pair.first,mut source.first)
+    if first!=0 { return first }
+    let second=replay(pair.second,mut source.second)
+    if second!=0 { return second }
+    if source.first.model.faces.is_empty() || source.second.model.faces.is_empty() { return 47 }
+    if properties(tessellate(source.first.model.faces),false).is_empty() ||
+        properties(tessellate(source.second.model.faces),false).is_empty() { return 33 }
+    0
+}
+
+@export("cad_combine")
+pub fn combine(data:[u8]) -> u32 needs { Display } {
+    let part=EvaluatedPart {}
+    let status=evaluate_combine(data,mut part)
+    if status==0 { display_part(part) }
+    status
+}
+
+priv fn evaluate_combine(data:[u8],mut part:EvaluatedPart) -> u32 {
+    let source=CompoundInput {}
+    let status=load_compound(data,mut source)
+    if status!=0 { return status }
+    if source.finish is .Some(finish) { return seam_body(source,finish,mut part) }
+    let op=source.op
+    let a=move source.first
+    let b=move source.second
+    for f in mut a.model.faces { f.owner=0; f.support=0 }
+    for f in mut b.model.faces { f.owner=1; f.support=0 }
+    let faces=combine_surfaces(mut a.model,mut b.model,op)
+    if faces.is_empty() { return 48 }
+    if faces.len()>100000 { return 12 }
+    let out=tessellate(faces)
+    let stats=properties(out,false)
+    if stats.is_empty() { return 33 }
+    let shape=combined_round(a.turned,b.turned,op)
+    combined_stats(shape,mut stats)
+    part=standalone_part(move out,move stats)
+    0
+}
+
+// p' = offset + scale * R p. R is orthogonal, possibly a reflection.
+// The same map applies to every partition plane and the underlying meridian.
+priv struct BodyMap { basis:Frame,scale:f64,reflect:bool }
+
+priv fn map_point(m:BodyMap,p:Point) -> Point {
+    world(m.basis,times(p,m.scale))
+}
+
+priv fn map_plane(m:BodyMap,p:Plane) -> Plane {
+    let n=direction(m.basis,p.n)
+    Plane { n,h:p.h*m.scale+dot(n,m.basis.origin) }
+}
+
+priv fn map_bounds(m:BodyMap,box:Bounds) -> Bounds {
+    let result=empty_box()
+    for x in [box.lo.x,box.hi.x] {
+        for y in [box.lo.y,box.hi.y] {
+            for z in [box.lo.z,box.hi.z] { grow(mut result,map_point(m,vec(x,y,z))) }
+        }
+    }
+    result
+}
+
+priv fn transformed_direction(f:Feature,axis:Point,p:Point) -> Point {
+    if f.transform==2 { return sub(p,times(axis,2.0*dot(axis,p))) }
+    if f.transform==3 || f.angle==0.0 { return p }
+    let (s,c)=(f.angle*PI/180.0).sin_cos()
+    add(add(times(p,c),times(cross(axis,p),s)),times(axis,(1.0-c)*dot(axis,p)))
+}
+
+priv fn body_map(f:Feature) -> BodyMap {
+    let axis=unit(vec(f.dir_x,f.dir_y,f.dir_z))
+    let center=vec(f.pivot_x,f.pivot_y,f.pivot_z)
+    let frame=Frame {}
+    frame.u=transformed_direction(f,axis,frame.u)
+    frame.v=transformed_direction(f,axis,frame.v)
+    frame.n=transformed_direction(f,axis,frame.n)
+    frame.origin=add(vec(f.x,f.y,f.z),sub(center,times(direction(frame,center),f.factor)))
+    BodyMap {basis:frame,scale:f.factor,reflect:f.transform==2}
+}
+
+priv fn transform_meridian(mut m:Meridian,t:BodyMap) {
+    if !m.available { return }
+    m.axis.origin=map_point(t,m.axis.origin)
+    m.axis.n=direction(t.basis,m.axis.n)
+    m.axis.u=direction(t.basis,m.axis.u)
+    // Rotational symmetry permits reversal of the seam's angular parameter.
+    m.axis.v=cross(m.axis.n,m.axis.u)
+    m.ball*=t.scale
+    m.inner_ball*=t.scale
+    m.torus_major*=t.scale
+    m.torus_minor*=t.scale
+    for rim in mut m.reliefs { rim.size*=t.scale }
+    for row in mut m.bands {
+        row.low*=t.scale
+        row.high*=t.scale
+        row.inner*=t.scale
+        row.outer*=t.scale
+        row.end*=t.scale
+    }
+}
+
+priv fn transform_issue(f:Feature) -> u32 {
+    if f.transform>3 || f.shell_kind!=0 || f.profile!=0 || f.dress!=0 || f.form!=0 ||
+        f.datum!=0 || f.sketch || f.through || f.polar || f.nx!=1 || f.ny!=1 ||
+        f.reference!=0 || f.symmetric || f.reverse || f.second!=0.0 || f.draft!=0.0 ||
+        f.bevel!=0.0 || (!f.keep && (f.cut || f.intersect)) { return 46 }
+    if f.transform!=3 && f.factor!=1.0 { return 46 }
+    if f.transform!=1 && f.angle!=0.0 { return 46 }
+    if !f.factor.is_finite() || f.factor<0.000001 || f.factor>10000.0 { return 46 }
+    let n=vec(f.dir_x,f.dir_y,f.dir_z)
+    if !query_point(n) || !query_point(vec(f.pivot_x,f.pivot_y,f.pivot_z)) ||
+        ((f.transform==2 || f.angle!=0.0) && norm(n)<1e-12) { return 46 }
+    0
+}
+
+priv fn place_body(mut history:History,f:Feature,id:u32,fs:[Feature]) -> u32 {
+    if !treatments(fs,id).is_empty() { return 21 }
+    if f.hidden {
+        history.frames.push(Frame {error:25})
+        history.planes.push(0.0)
+        return 0
+    }
+    if history.model.faces.is_empty() { return 47 }
+    let m=body_map(f)
+    let faces=if f.keep { history.model.faces.clone() } else { std.mem.take(mut history.model.faces) }
+    let box=empty_box()
+    let support:Map<u32,u32>=Map.new()
+    let code=1u32
+    for face in mut faces {
+        face.plane=map_plane(m,face.plane)
+        if m.reflect { face.pts.reverse() }
+        for p in mut face.pts {
+            let moved=map_point(m,p)
+            if !query_point(moved) { return 46 }
+            p=moved
+            grow(mut box,moved)
+        }
+        if f.keep && face.support!=0 {
+            if support.lookup(face.support) is .Some(key) { face.support=key }
+            else {
+                if code>=64000 { return 12 }
+                let key=support_key(id,code)
+                support.insert(face.support,key)
+                face.support=key
+                code+=1
+            }
+        }
+        face.owner=id
+    }
+    let old=volume_of(history.model.faces)
+    if f.keep {
+        let op:u32=if f.cut { 1 } else if f.intersect { 2 } else { 0 }
+        let status=apply_solid(mut history.model,move faces,op,id)
+        if status!=0 { return status }
+        history.turned.available=false
+        if (volume_of(history.model.faces)-old).abs()<1e-9 { history.inactive.push(id) }
+    } else {
+        history.model.faces=move faces
+        for row in mut history.model.log {
+            for cell in mut row.cells {
+                cell.box=map_bounds(m,cell.box)
+                for branch in mut cell.nodes { branch.divider=map_plane(m,branch.divider) }
+            }
+        }
+        transform_meridian(mut history.turned,m)
+        if history.rounded.r>0.0 { move_ball_box(mut history.rounded,m) }
+    }
+    history.planes.push(box.hi.z)
+    history.frames.push(shifted(Frame {},box.hi.z))
+    0
+}
+
+test "reversing a reflected boundary preserves the sign of an enclosed void" {
+    let h=History {}
+    let a=Feature {width:10.0,length:8.0,depth:5.0}
+    let b=Feature {width:2.0,length:2.0,depth:2.0,z:3.0,cut:true}
+    let c=Feature {transform:2,dir_x:1.0,dir_z:1.0}
+    assert replay([a,b,c],mut h)==0
+    let stats=properties(tessellate(h.model.faces),false)
+    assert (stats[0]-392.0).abs()<TOL && stats[18]==1.0
+}

@@ -1,0 +1,71 @@
+namespace bloodform
+
+// Two caps bounded by the same circle. In this frame Z points from the
+// first sphere to the second, so the seam lies in the plane z = chord.
+priv fn cap_volume(r:f64,height:f64) -> f64 {
+    PI*height*height*(r-height/3.0)
+}
+
+priv fn spherical_pair_stats(p:RoundPair,poses:[Instance],assembly:bool,mut stats:Vec<f64>) {
+    let h=p.a-p.chord
+    let k=p.b-(p.d-p.chord)
+    let first=cap_volume(p.a,h)
+    let second=cap_volume(p.b,k)
+    // The first moments of the two caps about their own centers
+    // cancel because their common base has the same radius.
+    let volume=first+second
+    let moment=p.d*second
+    let area=2.0*PI*(p.a*h+p.b*k)
+    if p.op==0 {
+        let outer=cap_volume(p.b,2.0*p.b-k)
+        volume=cap_volume(p.a,2.0*p.a-h)+outer
+        moment=p.d*outer
+        area=2.0*PI*(p.a*(2.0*p.a-h)+p.b*(2.0*p.b-k))
+    }
+    if p.op==1 {
+        volume=cap_volume(p.a,2.0*p.a-h)-second
+        moment= -moment
+        area=2.0*PI*(p.a*(2.0*p.a-h)+p.b*k)
+    }
+    let center=shifted(p.frame,moment/volume).origin
+    placed_measures(volume,area,center,poses,assembly,mut stats)
+}
+
+priv fn spherical_pair_query(point:Point,p:RoundPair) -> NearestBoundary {
+    let q=unrotate(p.frame,sub(point,p.frame.origin))
+    let a=norm(q)<=p.a
+    let b=norm(sub(q,vec(0.0,0.0,p.d)))<=p.b
+    let inside=if p.op==0 { a || b } else if p.op==1 { a && !b } else { a && b }
+    let hit=NearestBoundary {inside}
+    let radial=vec(q.x,q.y,0.0)
+    let dir=if norm(radial)==0.0 { vec(1.0,0.0,0.0) } else { unit(radial) }
+    offer_boundary(mut hit,q,add(vec(0.0,0.0,p.chord),times(dir,p.half)))
+    for first in [true,false] {
+        let center=vec(0.0,0.0,if first { 0.0 } else { p.d })
+        let delta=sub(q,center)
+        if norm(delta)==0.0 { continue }
+        let pt=add(center,times(unit(delta),if first { p.a } else { p.b }))
+        let upper=if first { p.op==2 } else { p.op==0 }
+        if (pt.z>=p.chord)==upper { offer_boundary(mut hit,q,pt) }
+    }
+    hit.closest=world(p.frame,hit.closest)
+    hit
+}
+
+priv fn spherical_pair_faces(mut file:StepFile,p:RoundPair,item:Instance) -> str {
+    let pose=occurrence_frame(item)
+    let r=Frame {origin:world(pose,p.frame.origin),u:direction(pose,p.frame.u),
+        v:direction(pose,p.frame.v),n:direction(pose,p.frame.n)}
+    let rim=section_ring(mut file,r,p.chord,p.half)
+    let faces=""
+    for first in [true,false] {
+        let inward=!first && p.op==1
+        let radius=if first { p.a } else { p.b }
+        let z=if first { 0.0 } else { p.d }
+        let axis=step_axis(mut file,r,z,false)
+        let sphere=step_entity(mut file,"SPHERICAL_SURFACE('',#$axis,${step_real(radius)})")
+        let bound=trim_loop(mut file,[rim.first,rim.second],2,(p.op==2)!=first,false)
+        step_ref(mut faces,step_entity(mut file,"ADVANCED_FACE('',(#$bound),#$sphere,${step_flag(!inward)})"))
+    }
+    faces
+}

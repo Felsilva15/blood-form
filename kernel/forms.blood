@@ -1,0 +1,252 @@
+namespace bloodform
+
+// The path is expressed in the linked sketch's orthonormal frame.
+// An accepted feature always has one unambiguous interpretation.
+priv fn form_issue(f:Feature) -> u32 {
+    if f.form>6 || f.profile==0 || f.datum!=0 || f.sketch || f.dress!=0 || f.through ||
+        f.symmetric || f.second!=0.0 || f.draft!=0.0 || f.bevel!=0.0 || (f.cut && f.intersect) ||
+        f.nx!=1 || f.ny!=1 || f.polar { return 30 }
+    if f.form>=4 { return rail_issue(f) }
+    if f.form==1 {
+        if !f.turn_degrees.is_finite() || f.turn_degrees<0.1 || f.turn_degrees>360.0 ||
+            !f.axis_x.is_finite() || f.axis_x.abs()>10000.0 ||
+            f.offset_x!=0.0 || f.offset_y!=0.0 || f.end_scale!=1.0 { return 31 }
+        return 0
+    }
+    if f.axis_x!=0.0 || f.turn_degrees!=360.0 || (f.form==2 && f.end_scale!=1.0) ||
+        !f.end_scale.is_finite() || f.end_scale<=0.0 { return 32 }
+    for d in [f.offset_x,f.offset_y] {
+        if !d.is_finite() || d.abs()>10000.0 { return 32 }
+    }
+    for d in [f.width,f.length] {
+        if d*f.end_scale<0.01 || d*f.end_scale>10000.0 { return 32 }
+    }
+    0
+}
+
+// Corresponding edges of parallel, uniformly scaled sections stay parallel.
+// Their four endpoints are coplanar, even when the path is oblique. Preserve
+// the source cap decomposition so concave polylines remain valid BSP input.
+priv fn ruled_sections(f:Feature,id:u32,h:Span,mut tool:Vec<Polygon>) -> u32 {
+    let pose=placement(f,0)
+    let end=if f.cut!=f.reverse { h.low } else { h.high }
+    let base=prism(f,pose,h,id)
+    let side=0u32
+    for face in base {
+        let points:Vec<Point>=[]
+        for p in face.pts {
+            if p.z==end {
+                points.push(vec(pose.x+f.offset_x+(p.x-pose.x)*f.end_scale,
+                    pose.y+f.offset_y+(p.y-pose.y)*f.end_scale,p.z))
+            } else { points.push(p) }
+        }
+        let k=tool.len()
+        poly(mut tool,move points,id)
+        if tool.len()==k { return 32 }
+        let n=face.plane.n
+        if n.z.abs()>0.9999999 {
+            tool[k].support=support_key(id,if (n.z>0.0)!=f.cut { 1 } else { 2 })
+        } else {
+            side+=1
+            let wall=wall_number(f,pose,n,side)
+            if wall!=0 { tool[k].support=support_key(id,10+wall) }
+        }
+    }
+    0
+}
+
+// A positive turn sweeps the sketch's +X half-plane toward +Z about a
+// local line parallel to Y. The returned frame also serves as the end datum.
+priv fn turned_frame(basis:Frame,f:Feature,theta:f64) -> Frame {
+    let r=shifted(basis,f.z)
+    let (s,c)=theta.sin_cos()
+    let axis=add(r.origin,times(basis.u,f.axis_x))
+    r.u=add(times(basis.u,c),times(basis.n,s))
+    r.n=cross(r.u,basis.v)
+    r.origin=sub(axis,times(r.u,f.axis_x))
+    r
+}
+
+priv fn turned_sections(f:Feature,id:u32,angle:f64,mut tool:Vec<Polygon>) -> u32 {
+    let pose=placement(f,0)
+    let mesh=Mesh {}
+    ring(mut mesh,f,pose,0.0,0.0)
+    // The outermost arc point may lie between the sampled vertices.
+    // Reject intersections with the actual profile, including a horn torus.
+    let (s,c)=pose.angle.sin_cos()
+    let radius=pose.x-f.axis_x
+    if f.shape==1 || f.shape==5 {
+        let a=f.width*c
+        let b=if f.shape==5 { f.length*s } else { f.width*s }
+        if radius<=0.5*(a*a+b*b).sqrt()+TOL { return 31 }
+    }
+    if f.shape==0 || f.shape==2 {
+        let r=if f.shape==2 { 0.5*f.length } else { f.radius }
+        let extent=(0.5*f.width-r)*c.abs()+(0.5*f.length-r)*s.abs()+r
+        if radius<extent-TOL { return 31 }
+    }
+    let profile:Vec<Point>=[]
+    let count=mesh.vertices.len()/3
+    let min_radius=1e30
+    let on_axis=0u64
+    let edge=false
+    for i in 0..count {
+        let p=at3(mesh.vertices,i.to_u32())
+        if p.x<f.axis_x-TOL { return 31 }
+        if p.x<=f.axis_x+TOL {
+            on_axis+=1
+            p.x=f.axis_x
+        }
+        if p.x>f.axis_x { min_radius=std.num.min(min_radius,p.x-f.axis_x) }
+        profile.push(p)
+    }
+    if on_axis>0 {
+        for i in 0..count {
+            if profile[i].x==f.axis_x && profile[(i+1)%count].x==f.axis_x { edge=true }
+        }
+        // A lone point on the axis would pinch the surface. Multiple
+        // disconnected axial spans need separate validation.
+        if on_axis!=2 || !edge { return 31 }
+    }
+    let closed=f.turn_degrees==360.0
+    // Bound the number of wall patches for dense contours. Retain the
+    // exact sketch samples along both caps and the closing seam.
+    let resolution=if count>64 { 64.0 } else { 128.0 }
+    let segments=std.num.max(1u64,(resolution*f.turn_degrees/360.0).ceil().to_u64())
+    // Keep both radial ends distinguishable at the kernel weld tolerance.
+    let gap=std.num.min(angle.abs()/segments.to_f64(),2.0*PI-angle.abs())
+    if !closed && gap*min_radius<=TOL*10.0 { return 31 }
+    let forward=angle>0.0
+    let first=turned_frame(Frame {},f,0.0)
+    let prev=first.clone()
+    for step in 1..(segments+1) {
+        let next=if step==segments && closed { first.clone() }
+            else { turned_frame(Frame {},f,angle*step.to_f64()/segments.to_f64()) }
+        for i in 0..count {
+            let a=profile[i]
+            let b=profile[(i+1)%count]
+            if a.x==f.axis_x && b.x==f.axis_x { continue }
+            let wall:Vec<Point>=[world(prev,a),world(prev,b)]
+            if b.x!=f.axis_x { wall.push(world(next,b)) }
+            if a.x!=f.axis_x { wall.push(world(next,a)) }
+            if !forward { wall.reverse() }
+            let k=tool.len()
+            poly(mut tool,move wall,id)
+            if tool.len()==k { return 31 }
+        }
+        prev=move next
+    }
+    if !closed {
+        // Borrow only the source prism's cap contours, including its ear
+        // clipping for a non-convex profile, and place them on the end planes.
+        let caps=prism(f,pose,Span { low:0.0,high:1.0 },id)
+        for cap in caps {
+            if cap.plane.n.z.abs()<0.9999999 { continue }
+            let finish=(cap.plane.n.z>0.0)==forward
+            let points:Vec<Point>=[]
+            for q in cap.pts {
+                let p=q
+                p.z=0.0
+                if (p.x-f.axis_x).abs()<=TOL { p.x=f.axis_x }
+                points.push(if finish { world(prev,p) } else { world(first,p) })
+            }
+            let k=tool.len()
+            poly(mut tool,move points,id)
+            if tool.len()==k { return 31 }
+            tool[k].support=support_key(id,if finish { 1 } else { 2 })
+        }
+    }
+    0
+}
+
+priv fn apply_form(mut history:History,f:Feature,id:u32,fs:[Feature],basis:Frame) -> u32 {
+    let h=heights(f,0.0,0.0,0.0)
+    let down=f.cut!=f.reverse
+    let angle=f.turn_degrees*PI/180.0*if down { -1.0 } else { 1.0 }
+    let rows:Vec<Frame>=[]
+    if f.form>=4 {
+        let failure=rail_frames(f,mut rows)
+        if failure!=0 { return failure }
+    }
+    let end=if f.form>=4 { rail_end(basis,rows[rows.len()-1],f.form==6 && f.reverse) }
+        else if f.form==1 { turned_frame(basis,f,angle) }
+        else { shifted(basis,if down { h.low } else { h.high }) }
+    history.planes.push(end.origin.z)
+    history.frames.push(end)
+    if f.hidden { return 0 }
+    let edits=treatments(fs,id)
+    if !edits.is_empty() { return (edits[0].feature.to_u32()+1)*100+21 }
+    history.count+=1
+    if history.count>512 { return 12 }
+    let tool:Vec<Polygon>=[]
+    let offsets:Vec<u64>=[]
+    let code=if f.form>=4 { rail_sections(f,id,rows,mut tool,mut offsets) }
+        else if f.form==1 { turned_sections(f,id,angle,mut tool) }
+        else { ruled_sections(f,id,h,mut tool) }
+    if code!=0 { return code }
+    orient_tool(mut tool,basis)
+    let before=volume_of(history.model.faces)
+    let op:u32=if f.cut { 1 } else if f.intersect { 2 } else { 0 }
+    let exact=f.form<=3 && history.count==1 && op==0 && form_meridian(mut history.turned,f,basis,h)
+    history.turned.available=exact
+    let status=if f.form>=4 { apply_rail(mut history.model,move tool,op,f,id,basis,rows,offsets) }
+        else { apply_solid(mut history.model,move tool,op,id) }
+    if status!=0 { return status }
+    if (volume_of(history.model.faces)-before).abs()<1e-9 { history.inactive.push(id) }
+    0
+}
+
+// Pick a useful initial axis from the actual sketch in local coordinates.
+// Keep a gap when the Y axis intersects or touches the section. Once the
+// user accepts it, the proposed position becomes a fixed editable dimension.
+@export("cad_turn_axis")
+pub fn turn_axis(data:[u8]) -> f64 {
+    let raw=data.to_str() ?? { return 0.0 }
+    let f=std.json.decode<Feature>(raw) ?? { return 0.0 }
+    if solve_profile(mut f)!=0 { return 0.0 }
+    if f.equal { f.length=f.width }
+    if !f.sketch || issue(f,f.reference)!=0 { return 0.0 }
+    let m=Mesh {}
+    ring(mut m,f,placement(f,0),0.0,0.0)
+    let b=empty_box()
+    for i in 0..(m.vertices.len()/3) { grow(mut b,at3(m.vertices,i.to_u32())) }
+    if b.lo.x>0.01 { return 0.0 }
+    std.num.max(-10000.0,b.lo.x-(b.hi.x-b.lo.x)*0.5)
+}
+
+test "a partial turn rotates the end datum about the local offset axis" {
+    let f=Feature { form:1,profile:1,x:8.0,width:8.0,axis_x:2.0,z:3.0 }
+    let r=turned_frame(principal(1),f,PI*0.5)
+    assert norm(sub(world(r,vec(8.0,0.0,0.0)),vec(2.0,-9.0,0.0)))<TOL
+    assert dot(cross(r.u,r.v),r.n)>0.999999
+    assert norm(sub(r.n,vec(-1.0,0.0,0.0)))<TOL
+}
+
+// Only promote a complete first solid. A local Y-axis revolution has the
+// right-handed basis (+X, -Z, +Y), independent of its traversal direction.
+priv fn form_meridian(mut body:Meridian,f:Feature,basis:Frame,h:Span) -> bool {
+    let r=f.width*0.5
+    if f.form==1 {
+        if f.turn_degrees!=360.0 { return false }
+        let center=world(basis,vec(f.axis_x,f.y,f.z))
+        body.axis=Frame { origin:center,u:basis.u,v:times(basis.n,-1.0),n:basis.v }
+        let distance=f.x-f.axis_x
+        if f.shape==1 && distance>r+TOL {
+            body.torus_major=distance
+            body.torus_minor=r
+            return true
+        }
+        if f.shape!=0 || f.radius!=0.0 || f.angle!=0.0 || distance<r { return false }
+        let inner=distance-r
+        if inner>0.0 && inner<=TOL { return false }
+        body.bands.push(interval(-f.length*0.5,f.length*0.5,inner,distance+r))
+        return true
+    }
+    if f.shape!=1 || f.offset_x!=0.0 || f.offset_y!=0.0 { return false }
+    body.axis=basis.clone()
+    body.axis.origin=world(basis,vec(f.x,f.y,0.0))
+    let band=interval(h.low,h.high,0.0,r)
+    if f.reverse { band.outer=r*f.end_scale } else { band.end=r*f.end_scale }
+    body.bands.push(band)
+    true
+}

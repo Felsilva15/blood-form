@@ -1,0 +1,372 @@
+namespace workbench
+
+// The gallery is a separate, read-only client of the compiled kernel. Its
+// inputs are measurements, diagnostics and case names, never UI markup.
+@derive(std.Json)
+priv struct CaseRow {
+    title:str, group:str, status:str, note:str, check:str
+    preview:bool=false, solid:bool=false, editable:bool=false, analytic:bool=false, spline:bool=false
+    volume:f64=0.0,area:f64=0.0,shells:u64=0,triangles:u64=0,euler:i64=0
+    reference_volume:Option<f64> = .None,reference_euler:Option<i64> = .None
+    recipe:str="",sheet:bool=false,surface:bool=false
+    azimuth:f64=0.58,elevation:f64=0.58
+}
+@derive(std.Json)
+priv struct GalleryState {
+    running:bool=false,ready:bool=false,count:u64=0,elapsed:u64=0
+    group:str="",query:str="",status:str="",output:str=""
+    modal:bool=false,selected:u64=0,preview:bool=false,title:str="",category:str=""
+    azimuth:f64=0.58,elevation:f64=0.58
+}
+
+@derive(std.Json)
+priv struct GalleryInput {
+    state:GalleryState=GalleryState {}
+    cases:Vec<CaseRow>=[]
+    event:str,value:str="",dx:f64=0.0,dy:f64=0.0,elapsed:u64=0
+}
+
+@derive(std.Json)
+priv struct GalleryReply {
+    state:GalleryState
+    effect:str,html:str=""
+    selected:u64,azimuth:f64,elevation:f64
+    filename:str="",kind:u32=0
+}
+
+priv fn gallery_measure(value:f64) -> str {
+    if !value.is_finite() || value<0.0 { return "Unavailable" }
+    if value>=1e19 { return "$value" }
+    let whole=value.floor().to_u64()
+    let fraction=((value-whole.to_f64())*10000.0).round().to_u64()
+    if fraction==10000 { whole+=1; fraction=0 }
+    let digits="$whole"
+    let text=""
+    for i in 0..digits.len() {
+        if i>0 && (digits.len()-i)%3==0 { text.push(",") }
+        text.push(digits[i..i+1])
+    }
+    let decimal="${fraction+10000}"
+    text.push(".")
+    text.push(decimal[1..5])
+    text
+}
+
+// The same permission determines which controls appear and which download
+// requests can leave the dialog. A refused result can preview its input.
+priv fn gallery_file_kind(row:CaseRow,ext:str) -> u32 {
+    if row.status!="pass" { return 0 }
+    match ext {
+        "step" if row.solid || row.sheet=>1
+        "stl" if row.solid=>2
+        "bloodform" if row.solid && row.editable=>3
+        _=>0
+    }
+}
+
+priv fn gallery_filename(title:str,ext:str) -> str {
+    let stem=title.trim()
+    for bad in ["/","\\",":","*","?","\"","<",">","|","\n","\r","\t"] { stem=stem.replace(bad,"-") }
+    if stem.is_empty() || stem=="." || stem==".." { stem="Model" }
+    "$stem.$ext"
+}
+
+priv fn case_badge(status:str) -> str {
+    let text=match status { "pass"=>"Passed", "refused"=>"Rejected as expected", _=>"Failed" }
+    "<span class=\"result ${escape(status)}\">$text</span>"
+}
+priv fn case_matches(report:GalleryState,row:CaseRow) -> bool {
+    if report.group!="" && row.group!=report.group { return false }
+    if report.status!="" && row.status!=report.status { return false }
+    if report.output=="editable" && !row.editable { return false }
+    if report.output=="analytic" && (!row.analytic || row.spline) { return false }
+    if report.output=="spline" && !row.spline { return false }
+    if report.output=="faceted" && (!row.solid || row.analytic) { return false }
+    if report.output=="surface" && !row.surface { return false }
+    let q=report.query.trim().lower()
+    q=="" || row.title.lower().contains(q) || row.group.lower().contains(q) || row.check.lower().contains(q)
+}
+priv fn case_list(report:GalleryState,cases:[CaseRow]) -> str {
+    let tiles=""
+    let count=0u64
+    for i in 0..cases.len() {
+        let row:view CaseRow=cases[i]
+        if !case_matches(report,row) { continue }
+        count+=1
+        let number=if i<9 { "0${i+1}" } else { "${i+1}" }
+        let image=if row.preview { "<canvas data-view=\"$i\" aria-hidden=\"true\"></canvas>" }
+            else { "<span class=\"no-solid\">No solid</span>" }
+        let label=if row.preview && row.status=="refused" { "<small>Before operation</small>" } else { "" }
+        let head="<span class=\"model\"><span class=\"index\">$number</span>$image$label</span>"
+        let body="<span class=\"description\"><span class=\"kind\">${escape(row.group)}</span>${case_badge(row.status)}</span>"
+        tiles.push(control("class=\"tile\" data-key=\"case\" data-case=\"$i\"",row.title,Control { lead:head,tail:body,wrap:true }))
+    }
+    if count==0 { return empty_state("No cases match these filters.") }
+    "<div class=\"grid\">$tiles</div>"
+}
+priv fn case_detail(row:CaseRow) -> str {
+    let close=push_button("id=\"dismiss\" aria-label=\"Close case\"","×")
+    let image=if row.preview {
+        let label=if row.status=="refused" { "Before operation" } else { "Drag to rotate" }
+        "<canvas id=\"inspect\" tabindex=\"0\" aria-label=\"3D view. Use arrow keys to rotate.\"></canvas><small>$label</small>"
+    } else { "<span class=\"no-solid\">No solid</span>" }
+    let out="<div class=\"case-view\">$image$close</div><div class=\"info\">${case_badge(row.status)}${heading(row.title)}"
+    out.push("<p>${escape(row.check)}</p><p class=\"note\">${escape(row.note)}</p>")
+    if row.solid {
+        let basis=if row.spline { "Integrated NURBS" } else if row.analytic { "Analytic" } else { "Faceted" }
+        out.push("<dl><div><dt>Boundary</dt><dd>$basis</dd></div><div><dt>Volume · mm³</dt><dd>${gallery_measure(row.volume)}</dd></div>")
+        out.push("<div><dt>Area · mm²</dt><dd>${gallery_measure(row.area)}</dd></div><div><dt>Shells</dt><dd>${row.shells}</dd></div>")
+        out.push("<div><dt>Euler characteristic</dt><dd>${row.euler}</dd></div><div><dt>Triangles</dt><dd>${row.triangles}</dd></div></dl>")
+    }
+    if row.reference_volume is .Some(volume) {
+        out.push("<p class=\"reference\">Reference volume ${gallery_measure(volume)} mm³</p>")
+    } else if row.reference_euler is .Some(euler) {
+        out.push("<p class=\"reference\">Expected Euler characteristic $euler</p>")
+    }
+    if row.recipe!="" {
+        out.push(disclosure("class=\"recipe\"","Case input",false))
+        out.push("<pre>${escape(row.recipe)}</pre></details>")
+    }
+    if gallery_file_kind(row,"stl")!=0 {
+        out.push("<footer>")
+        if gallery_file_kind(row,"bloodform")!=0 { out.push(push_button("data-key=\"file\" data-file=\"bloodform\"","Save project")) }
+        out.push("${push_button("data-key=\"file\" data-file=\"step\"","Save STEP")}${push_button("data-key=\"file\" data-file=\"stl\"","Save STL")}</footer>")
+    }
+    if !row.solid && gallery_file_kind(row,"step")!=0 {
+        out.push("<p class=\"reference\">STEP contains the open surface. Section lines are shown for inspection only.</p>")
+        out.push("<footer>${push_button("data-key=\"file\" data-file=\"step\"","Save STEP")}</footer>")
+    } else if row.surface { out.push("<p class=\"reference\">STEP export is unavailable for this surface.</p>") }
+    out.push("</div>")
+    out
+}
+priv fn report_page(report:GalleryState,cases:[CaseRow]) -> str {
+    let running=report.running
+    let run=control("id=\"run\"",if running { "Running…" } else { "Run again" },Control { disabled:running })
+    let out="<header><div class=\"bar\"><img alt=\"BloodForm\" id=\"brand\"><span class=\"build\">Blood / WebAssembly</span>$run</div></header><main>"
+    out.push("<div class=\"intro\"><h1>Kernel gallery</h1>")
+    if running {
+        out.push("</div><p role=\"status\">Rebuilding test cases in Blood…</p></main>")
+        return out
+    }
+    let pass=0u64
+    let refused=0u64
+    let groups:Vec<str>=[]
+    for row in cases {
+        if row.status=="pass" { pass+=1 }
+        if row.status=="refused" { refused+=1 }
+        if !groups.contains(row.group) { groups.push(row.group.clone()) }
+    }
+    let failed=cases.len()-pass-refused
+    out.push("<span class=\"runtime\">${cases.len()} cases · ${report.elapsed} ms</span></div>")
+    out.push("<div class=\"summary\" role=\"status\"><span class=\"pass\"><b>$pass</b> passed</span><span class=\"refused\"><b>$refused</b> rejected as expected</span><span class=\"fail\"><b>$failed</b> failed</span></div>")
+    let search=entry("Find cases",Entry { attrs:"type=\"search\" id=\"find\" data-key=\"query\"",placeholder:"Find a case…",value:report.query.clone() })
+    let statuses=option("","All outcomes",report.status=="")
+    for s in ["pass","refused","fail"] {
+        let title=if s=="pass" { "Passed" } else if s=="refused" { "Rejected" } else { "Failed" }
+        statuses.push(option(s,title,s==report.status))
+    }
+    let outputs=option("","All results",report.output=="")
+    outputs.push(option("editable","Editable projects",report.output=="editable"))
+    outputs.push(option("analytic","Analytic solids",report.output=="analytic"))
+    outputs.push(option("faceted","Faceted solids",report.output=="faceted"))
+    outputs.push(option("spline","NURBS solids",report.output=="spline"))
+    outputs.push(option("surface","Surfaces",report.output=="surface"))
+    let types=select_field("output",SelectLabel {text:"",name:"Result type"},outputs)
+    let filter=select_field("status",SelectLabel {text:"",name:"Outcome"},statuses)
+    out.push("<div class=\"tools\"><nav aria-label=\"Test groups\">")
+    out.push(control("data-key=\"group\" data-group=\"\"","All cases",Control {kind:.Toggle,active:report.group==""}))
+    for group in groups {
+        out.push(control("data-key=\"group\" data-group=\"${escape(group)}\"",group,Control {kind:.Toggle,active:report.group==group}))
+    }
+    out.push("</nav><div class=\"filters\">$search$types$filter</div></div><section id=\"results\">${case_list(report,cases)}</section>")
+    out.push("</main><dialog aria-label=\"Test details\"></dialog>")
+    out
+}
+// Rotation and close events only need the current modal state. Keep the
+// full list and case recipes out of the per-frame event exchange.
+priv fn gallery_orbit(input:GalleryInput,mut s:GalleryState) -> str {
+    if !s.preview || s.selected>=s.count { return "none" }
+    let dx=input.dx*0.012
+    let dy=input.dy*0.012
+    if input.event=="key" {
+        dx=0.0
+        dy=0.0
+        match input.value {
+            "ArrowLeft"=>{ dx= -0.15 }
+            "ArrowRight"=>{ dx=0.15 }
+            "ArrowUp"=>{ dy=0.15 }
+            "ArrowDown"=>{ dy= -0.15 }
+            _=>{ return "none" }
+        }
+    }
+    if !dx.is_finite() || !dy.is_finite() || (dx==0.0 && dy==0.0) { return "none" }
+    s.azimuth-=dx
+    if s.azimuth.abs()>3.141592653589793 {
+        let (sin,cos)=s.azimuth.sin_cos()
+        s.azimuth=sin.atan2(cos)
+    }
+    s.elevation=std.num.clamp(s.elevation+dy,-1.55,1.55)
+    "draw"
+}
+
+priv fn gallery_group(cases:[CaseRow],group:str) -> bool {
+    if group.is_empty() { return true }
+    for row in cases { if row.group==group { return true } }
+    false
+}
+
+priv fn gallery_event(input:GalleryInput,mut s:GalleryState) -> str {
+    if input.event=="run" && !s.running {
+        s=GalleryState { running:true,group:s.group.clone(),query:s.query.clone(),
+            status:s.status.clone(),output:s.output.clone() }
+        return "run"
+    }
+    if s.running {
+        if input.event!="finish" { return "none" }
+        s.running=false
+        s.ready=true
+        s.elapsed=input.elapsed
+        s.count=input.cases.len()
+        if !gallery_group(input.cases,s.group) { s.group="" }
+        return "page"
+    }
+    if !s.ready { return "none" }
+    if s.modal {
+        if input.event=="dismiss" || (input.event=="key" && input.value=="Escape") {
+            s.modal=false
+            s.preview=false
+            s.title=""
+            s.category=""
+            return "close"
+        }
+        if input.event=="key" || input.event=="rotate" { return gallery_orbit(input,mut s) }
+        if input.event!="file" || s.count!=input.cases.len() || s.selected>=s.count { return "none" }
+        let row:view CaseRow=input.cases[s.selected]
+        if row.title!=s.title || row.group!=s.category || !case_matches(s,row) ||
+            gallery_file_kind(row,input.value)==0 { return "none" }
+        return "download"
+    }
+    if input.cases.len()!=s.count { return "none" }
+    match input.event {
+        "case"=>{
+            let index=std.num.parse_u64(input.value) ?? { return "none" }
+            if index>=s.count || "$index"!=input.value { return "none" }
+            let row:view CaseRow=input.cases[index]
+            if !case_matches(s,row) || !row.azimuth.is_finite() || !row.elevation.is_finite() { return "none" }
+            s.modal=true
+            s.selected=index
+            s.preview=row.preview
+            s.title=row.title.clone()
+            s.category=row.group.clone()
+            s.azimuth=row.azimuth
+            s.elevation=std.num.clamp(row.elevation,-1.55,1.55)
+            "inspect"
+        }
+        "group"=>{
+            if !gallery_group(input.cases,input.value) { return "none" }
+            s.group=input.value.clone()
+            "page"
+        }
+        "query"=>{ s.query=input.value.clone(); "list" }
+        "status"=>{
+            if input.value!="" && input.value!="pass" && input.value!="fail" && input.value!="refused" { return "none" }
+            s.status=input.value.clone()
+            "list"
+        }
+        "output"=>{
+            match input.value {
+                "" | "editable" | "analytic" | "spline" | "surface" | "faceted"=>{ s.output=input.value.clone(); "list" }
+                _=>"none"
+            }
+        }
+        _=>"none"
+    }
+}
+
+priv fn gallery_reply(input:GalleryInput) -> GalleryReply {
+    let s=input.state.clone()
+    let effect=gallery_event(input,mut s)
+    let reply=GalleryReply { selected:s.selected,azimuth:s.azimuth,elevation:s.elevation,state:move s,effect:move effect }
+    match reply.effect {
+        "run" | "page"=>{ reply.html=report_page(reply.state,input.cases) }
+        "list"=>{ reply.html=case_list(reply.state,input.cases) }
+        "inspect"=>{ reply.html=case_detail(input.cases[reply.selected]) }
+        "download"=>{
+            let row:view CaseRow=input.cases[reply.selected]
+            reply.kind=gallery_file_kind(row,input.value)
+            reply.filename=gallery_filename(row.title,input.value)
+        }
+        _=>{}
+    }
+    reply
+}
+
+@export("ui_gallery")
+pub fn render_gallery(input:[u8],mut out:[u8]) -> u32 {
+    let raw=input.to_str() ?? { return 0 }
+    let event=std.json.decode<GalleryInput>(raw) ?? { return 0 }
+    let reply=std.json.encode(gallery_reply(event))
+    if reply.len()>out.len() { return reply.len().to_u32() }
+    std.slice.copy_from(mut out,std.bytes.of_str(reply)).to_u32()
+}
+
+test "the gallery filters status and escapes case data" {
+    let row=CaseRow { title:"<Bore>",status:"pass",group:"Booleans",check:"",note:"" }
+    let r=GalleryState {query:"BORE"}
+    assert case_list(r,[row.clone()]).contains("&lt;Bore&gt;")
+    r.output="analytic"
+    assert !case_list(r,[row.clone()]).contains("data-case")
+    r.output=""
+    r.status="fail"
+    assert !case_list(r,[row.clone()]).contains("data-case")
+}
+
+test "the gallery runs once, preserves filters and replaces a stale selection on rerun" {
+    let begun=gallery_reply(GalleryInput {event:"run"})
+    assert begun.effect=="run" && begun.html.contains("Running")
+    assert gallery_reply(GalleryInput {state:begun.state.clone(),event:"run"}).effect=="none"
+    let row=CaseRow {title:"Hub",group:"Machined",status:"pass",check:"",note:"",preview:true,solid:true,editable:true,
+        volume:1234567.89126,area:999.99999,azimuth:0.4,elevation:0.25}
+    let done=gallery_reply(GalleryInput {state:move begun.state,event:"finish",elapsed:348,cases:[row.clone()]})
+    assert done.effect=="page" && done.html.contains("348 ms")
+    let search=gallery_reply(GalleryInput {state:move done.state,event:"query",value:"HUB",cases:[row.clone()]})
+    assert search.effect=="list" && search.html.contains("data-case")
+    let pick=gallery_reply(GalleryInput {state:move search.state,event:"case",value:"0",cases:[row.clone()]})
+    assert pick.effect=="inspect" && pick.state.modal && pick.azimuth==0.4 && pick.elevation==0.25
+    assert pick.html.contains("1,234,567.8913") && pick.html.contains("1,000.0000")
+    let save=gallery_reply(GalleryInput {state:pick.state.clone(),event:"file",value:"bloodform",cases:[row.clone()]})
+    assert save.effect=="download" && save.kind==3 && save.filename=="Hub.bloodform"
+    let next=gallery_reply(GalleryInput {state:move pick.state,event:"run"})
+    assert next.effect=="run" && !next.state.modal && next.state.query=="HUB"
+    assert gallery_reply(GalleryInput {state:move next.state,event:"file",value:"step",cases:[row]}).effect=="none"
+}
+
+test "rotation is confined to a live preview and Escape closes its modal" {
+    let s=GalleryState {ready:true,count:2,modal:true,selected:1,preview:true,azimuth:0.4,elevation:0.8}
+    let drag=gallery_reply(GalleryInput {state:move s,event:"rotate",dx:10.0,dy:500.0})
+    assert drag.effect=="draw" && drag.selected==1 && drag.elevation==1.55 && (drag.azimuth-0.28).abs()<1e-12
+    let left=gallery_reply(GalleryInput {state:move drag.state,event:"key",value:"ArrowLeft"})
+    assert left.effect=="draw" && (left.azimuth-0.43).abs()<1e-12
+    let close=gallery_reply(GalleryInput {state:move left.state,event:"key",value:"Escape"})
+    assert close.effect=="close" && !close.state.modal
+    assert gallery_reply(GalleryInput {state:move close.state,event:"key",value:"ArrowRight"}).effect=="none"
+}
+
+test "invalid and hidden selections cannot open cases or download stale results" {
+    let s=GalleryState {ready:true,count:1}
+    let row=CaseRow {title:"Sheet",group:"Patches",status:"pass",note:"",check:"",preview:true,surface:true,sheet:true}
+    for invalid in ["-1","2","x","1.5","9999999999999999999999999"] {
+        assert gallery_reply(GalleryInput {state:s.clone(),event:"case",value:invalid.clone(),cases:[row.clone()]}).effect=="none"
+    }
+    let pick=gallery_reply(GalleryInput {state:s.clone(),event:"case",value:"0",cases:[row.clone()]})
+    assert pick.html.contains("Save STEP") && !pick.html.contains("Save STL")
+    for ext in ["stl","bloodform","../step",""] {
+        assert gallery_reply(GalleryInput {state:pick.state.clone(),event:"file",value:ext.clone(),cases:[row.clone()]}).effect=="none"
+    }
+    let file=gallery_reply(GalleryInput {state:pick.state.clone(),event:"file",value:"step",cases:[row.clone()]})
+    assert file.kind==1 && file.filename=="Sheet.step"
+    row.title="Changed"
+    assert gallery_reply(GalleryInput {state:move pick.state,event:"file",value:"step",cases:[row.clone()]}).effect=="none"
+    s.status="refused"
+    assert gallery_reply(GalleryInput {state:move s,event:"case",value:"0",cases:[row]}).effect=="none"
+}

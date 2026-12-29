@@ -5,7 +5,7 @@ pub struct XY { x: f64, y: f64 }
 
 // Work in the unit bounding box. The user can change feature width and
 // length independently without losing the original sketch coordinates.
-priv fn normalized(path: [XY]) -> Vec<XY> {
+priv fn unit_path(path: [XY]) -> Vec<XY> {
     if path.len() < 3 || path.len() > 96 { return [] }
     let lo = path[0]
     let hi = path[0]
@@ -21,6 +21,13 @@ priv fn normalized(path: [XY]) -> Vec<XY> {
     for p in path {
         result.push(XY { x: (p.x - lo.x) / (hi.x - lo.x) - 0.5, y: (p.y - lo.y) / (hi.y - lo.y) - 0.5 })
     }
+    result
+}
+
+// Construct outward solid caps in counterclockwise order. The editor uses
+// unit_path directly to display point IDs in their original input order.
+priv fn normalized(path: [XY]) -> Vec<XY> {
+    let result=unit_path(path)
     let twice: f64 = 0.0
     let n = result.len()
     for i in 0..n {

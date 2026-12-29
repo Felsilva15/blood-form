@@ -1,0 +1,154 @@
+namespace bloodform
+
+// Each nonempty knot rectangle is a rational Bezier patch. Work relative
+// to its first participating pole so a large translation does not enlarge
+// the interval bounds. Positive weights keep the image in the pole hull.
+priv struct JacobianTile { nx:u64,ny:u64,net:Vec<Pole> }
+
+priv fn jacobian_tile(s:Spline,iu:u64,iv:u64) -> JacobianTile {
+    let nx=s.u.degree+1
+    let ny=s.v.degree+1
+    let stride=axis_count(s.u)
+    let start=(iv-s.v.degree)*stride+iu-s.u.degree
+    let anchor=s.points[start]
+    let work=Vec.filled<Pole>(std.num.max(nx,ny),pole_at(s,start))
+    let rows:Vec<Pole>=[]
+    for j in 0..ny {
+        for i in 0..nx {
+            for k in 0..nx {
+                let h=pole_at(s,start+j*stride+k)
+                work[k]=Pole {p:sub(h.p,anchor),w:h.w}
+            }
+            rows.push(restricted_pole(s.u,iu,s.u.knots[iu],s.u.knots[iu+1],i,mut work[..]))
+        }
+    }
+    let net:Vec<Pole>=[]
+    for j in 0..ny {
+        for i in 0..nx {
+            for k in 0..ny { work[k]=rows[k*nx+i] }
+            net.push(restricted_pole(s.v,iv,s.v.knots[iv],s.v.knots[iv+1],j,mut work[..]))
+        }
+    }
+    JacobianTile {nx,ny,net:move net}
+}
+
+// With homogeneous numerator H, denominator W and surface point S,
+// W S_u = H_u - S W_u. After dropping a positive degree factor, this
+// is a convex combination of the vectors below over adjacent U poles.
+// Substituting both hull extremes bounds every coordinate independently.
+// The same argument applies along V.
+priv fn tangent_hull(mut dst:Bounds,a:Pole,b:Pole,hull:Bounds) {
+    let edge=times(sub(b.p,a.p),b.w)
+    let dw=b.w-a.w
+    grow(mut dst,add(edge,times(sub(a.p,hull.lo),dw)))
+    grow(mut dst,add(edge,times(sub(a.p,hull.hi),dw)))
+}
+
+priv fn jacobian_product(a:f64,b:f64,c:f64,d:f64) -> XY {
+    let x=std.num.min(std.num.min(a*c,a*d),std.num.min(b*c,b*d))
+    let y=std.num.max(std.num.max(a*c,a*d),std.num.max(b*c,b*d))
+    XY {x,y}
+}
+
+priv fn minor_nonzero(a:XY,b:XY) -> bool { a.x>b.y || b.x>a.y }
+
+@derive(Copy)
+priv struct JacobianCheck { regular:bool,along_u:bool }
+
+// One cross-product component separated from zero proves rank two on
+// this whole tile. Pad the derivative bounds for floating-point error.
+priv fn inspect_jacobian(t:JacobianTile,error:f64,depth:u64,projected:bool) -> JacobianCheck {
+    let hull=empty_box()
+    let peak=0.0f64
+    for h in t.net {
+        grow(mut hull,h.p)
+        peak=std.num.max(peak,h.w)
+    }
+    let u=empty_box()
+    let v=empty_box()
+    for k in 0..t.net.len() {
+        if k%t.nx>0 { tangent_hull(mut u,t.net[k-1],t.net[k],hull) }
+        if k>=t.nx { tangent_hull(mut v,t.net[k-t.nx],t.net[k],hull) }
+    }
+    let eps=error*peak
+    let pad=vec(eps,eps,eps)
+    let a=sub(u.lo,pad)
+    let b=add(u.hi,pad)
+    let c=sub(v.lo,pad)
+    let d=add(v.hi,pad)
+    // In a projected chart, require both diagonal terms and the determinant
+    // to be positive throughout the tile. A regular 3D patch alone can
+    // project onto the same point more than once.
+    let regular=if projected {
+        a.x>0.0 && c.y>0.0 && a.x*c.y>jacobian_product(a.y,b.y,c.x,d.x).y
+    } else { minor_nonzero(jacobian_product(a.x,b.x,c.y,d.y),jacobian_product(a.y,b.y,c.x,d.x)) ||
+        minor_nonzero(jacobian_product(a.y,b.y,c.z,d.z),jacobian_product(a.z,b.z,c.y,d.y)) ||
+        minor_nonzero(jacobian_product(a.z,b.z,c.x,d.x),jacobian_product(a.x,b.x,c.z,d.z)) }
+    // A constant generator needs no refinement along its length.
+    // Otherwise alternate so that both bounds continue to contract.
+    let along_u=if norm(sub(v.hi,v.lo))<=eps { true }
+        else if norm(sub(u.hi,u.lo))<=eps { false }
+        else { depth%2==0 }
+    JacobianCheck {regular,along_u}
+}
+
+priv fn check_jacobian(t:JacobianTile,depth:u64,error:f64,projected:bool,mut budget:u64) -> bool {
+    if budget<t.net.len() { return false }
+    budget-=t.net.len()
+    let check=inspect_jacobian(t,error,depth,projected)
+    if check.regular { return true }
+    if depth>=32 { return false }
+    // Bisect the tile with rational de Casteljau.
+    // Every unresolved child rejects the entire face.
+    let along=check.along_u
+    let length=if along { t.nx } else { t.ny }
+    let count=if along { t.ny } else { t.nx }
+    let stride=if along { 1u64 } else { t.nx }
+    let left=t.clone()
+    let right=t.clone()
+    let work=Vec.filled<Pole>(length,t.net[0])
+    for j in 0..count {
+        let start=if along { j*t.nx } else { j }
+        for i in 0..length { work[i]=t.net[start+i*stride] }
+        for r in 1..length {
+            for i in 0..(length-r) { work[i]=mix_poles(work[i],work[i+1],0.5) }
+            left.net[start+r*stride]=work[0]
+            right.net[start+(length-r-1)*stride]=work[length-r-1]
+        }
+    }
+    check_jacobian(left,depth+1,error,projected,mut budget) && check_jacobian(right,depth+1,error,projected,mut budget)
+}
+
+priv fn regular_rectangles(s:Spline) -> bool { jacobian_bounds(s,false) }
+
+priv fn jacobian_bounds(s:Spline,projected:bool) -> bool {
+    let budget=524288u64
+    for j in s.v.degree..axis_count(s.v) {
+        if s.v.knots[j]==s.v.knots[j+1] { continue }
+        for i in s.u.degree..axis_count(s.u) {
+            if s.u.knots[i]==s.u.knots[i+1] { continue }
+            let t=jacobian_tile(s,i,j)
+            let scale=0.0f64
+            for h in t.net { scale=std.num.max(scale,norm(h.p)) }
+            if !check_jacobian(t,0,scale*1e-13,projected,mut budget) { return false }
+        }
+    }
+    true
+}
+
+test "a stationary cubic and its regular perturbation need different interval decisions" {
+    // x = (u - 1/3)^3 + k u. No dyadic subdivision point hits 1/3.
+    for k in [0.0f64,1e-5] {
+        let s=Spline {
+            u:KnotAxis {degree:3,knots:[0.0,0.0,0.0,0.0,1.0,1.0,1.0,1.0]}
+            v:unit_segment()
+            points:[]
+        }
+        for y in [0.0f64,1.0] {
+            for x in [-1.0f64/27.0,2.0/27.0+k/3.0,-4.0/27.0+2.0*k/3.0,8.0/27.0+k] {
+                s.points.push(vec(x,y,0.0))
+            }
+        }
+        assert regular_rectangles(s)==(k>0.0)
+    }
+}

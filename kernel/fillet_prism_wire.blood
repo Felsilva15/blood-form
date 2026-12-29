@@ -1,0 +1,181 @@
+namespace bloodform
+
+// A counterclockwise wire in the frame's XY plane. Lines have zero
+// radius and angle. Arcs carry a signed sweep in radians, including
+// clockwise concave boundaries and arcs longer than a semicircle.
+priv struct PrismEdge {
+    a:Point,b:Point
+    center:Point=Point {x:0.0,y:0.0,z:0.0}
+    radius:f64=0.0
+    angle:f64=0.0
+}
+
+priv fn prism_radial(e:PrismEdge,f:f64) -> Point {
+    let (s,c)=(f*e.angle).sin_cos()
+    let p=sub(e.a,e.center)
+    vec(c*p.x-s*p.y,s*p.x+c*p.y,0.0)
+}
+
+// Integrate the chord polygon about a nearby origin, then add each
+// oriented circular segment. Its first moment about the circle center
+// is 2r^3 sin^3(theta/2)/3 along the arc midpoint's radius.
+priv fn prism_wire_stats(edges:[PrismEdge],height:f64,frame:Frame,mut stats:Vec<f64>) -> bool {
+    if edges.len()<2 || height<=0.0 { return false }
+    let origin=edges[0].a
+    let area=0.0f64
+    let length=0.0f64
+    let moment=vec(0.0,0.0,0.0)
+    for e in edges {
+        let a=sub(e.a,origin)
+        let b=sub(e.b,origin)
+        let triangle_area=cross(a,b).z*0.5
+        area+=triangle_area
+        moment=add(moment,times(add(a,b),triangle_area/3.0))
+        if e.radius==0.0 {
+            length+=norm(sub(b,a))
+            continue
+        }
+        let t=e.angle
+        let r=e.radius
+        let h=r*(0.5*t).sin()
+        let delta=if t.abs()<0.001 { t*t*t*(1.0-t*t/20.0)/6.0 } else { t-t.sin() }
+        let segment=0.5*r*r*delta
+        let local=times(unit(prism_radial(e,0.5)),2.0*h*h*h/3.0)
+        moment=add(moment,add(local,times(sub(e.center,origin),segment)))
+        area+=segment
+        length+=r*t.abs()
+    }
+    if area<=1e-12 || !area.is_finite() || !length.is_finite() { return false }
+    let center=add(origin,times(moment,1.0/area))
+    let c=world(frame,vec(center.x,center.y,height*0.5))
+    if !query_point(c) { return false }
+    for x in [area*height,2.0*area+height*length,c.x,c.y,c.z] { stats.push(x) }
+    true
+}
+
+priv fn prism_arc_steps(angle:f64) -> u64 {
+    std.num.max(2u64,(angle.abs()*64.0/PI).ceil().to_u64())
+}
+
+// Tangent arcs with opposite curvature and equal angular sampling produce
+// two exactly collinear chords. Keep the shared vertex and refine the
+// concave side until the adjacent display chords are distinct.
+priv fn prism_sample_count(edges:[PrismEdge],i:u64) -> u64 {
+    let angle=edges[i].angle
+    let count=prism_arc_steps(angle)
+    if angle>=0.0 { return count }
+    for _ in 0..3 {
+        let match_step=false
+        for k in [(i+edges.len()-1)%edges.len(),(i+1)%edges.len()] {
+            let other=edges[k].angle
+            if other<=0.0 || !other.is_finite() || other>=2.0*PI { continue }
+            let delta=angle/count.to_f64()+other/prism_arc_steps(other).to_f64()
+            if delta.abs()<1e-6 { match_step=true }
+        }
+        if !match_step { break }
+        count+=1
+    }
+    count
+}
+
+priv fn prism_wire_mesh(edges:[PrismEdge],height:f64,frame:Frame,mut out:Output) -> bool {
+    if edges.len()<2 || !height.is_finite() || height<=0.0 { return false }
+    let path:Vec<XY>=[]
+    for i in 0..edges.len() {
+        let e:view PrismEdge=edges[i]
+        if norm(sub(e.b,edges[(i+1)%edges.len()].a))>TOL || norm(sub(e.a,e.b))<=1e-7 ||
+            !query_point(e.a) || !query_point(e.b) || e.radius<0.0 ||
+            !e.radius.is_finite() || !e.angle.is_finite() || e.angle.abs()>=2.0*PI { return false }
+        path.push(XY {x:e.a.x,y:e.a.y})
+        if e.radius==0.0 {
+            if e.angle!=0.0 { return false }
+            continue
+        }
+        if !query_point(e.center) || (norm(sub(e.a,e.center))-e.radius).abs()>TOL ||
+            norm(sub(add(e.center,prism_radial(e,1.0)),e.b))>TOL { return false }
+        let count=prism_sample_count(edges,i)
+        for j in 1..count {
+            let p=add(e.center,prism_radial(e,j.to_f64()/count.to_f64()))
+            path.push(XY {x:p.x,y:p.y})
+        }
+        if path.len()>2048 { return false }
+    }
+    if !simple(path) { return false }
+    for z in [0.0f64,height] {
+        for p in path { append_vertex(mut out,world(frame,vec(p.x,p.y,z))) }
+    }
+    if !cap_outline(mut out.mesh,path) { return false }
+    let n=path.len().to_u32()
+    stitch(mut out.mesh,n,n)
+    finish_wire_mesh(mut out)
+}
+
+priv fn finish_wire_mesh(mut out:Output) -> bool {
+    let v=out.mesh.vertices[..]
+    let ids=out.mesh.indices[..]
+    for i in 0..(ids.len()/3) {
+        let a=at3(v,ids[3*i])
+        let b=at3(v,ids[3*i+1])
+        let c=at3(v,ids[3*i+2])
+        let area=norm(cross(sub(b,a),sub(c,a)))*0.5
+        if area<1e-15 { return false }
+        out.area+=area
+        out.owners.push(0)
+    }
+    true
+}
+
+priv fn prism_wire_line(mut file:StepFile,o:Point,x:Point,a:u64,b:u64) -> u64 {
+    let p=step_entity(mut file,"CARTESIAN_POINT('',${step_xyz(o)})")
+    let d=step_entity(mut file,"DIRECTION('',${step_xyz(x)})")
+    let v=step_entity(mut file,"VECTOR('',#$d,1.)")
+    let line=step_entity(mut file,"LINE('',#$p,#$v)")
+    step_entity(mut file,"EDGE_CURVE('',#$a,#$b,#$line,.T.)")
+}
+
+priv fn prism_wire_step(mut file:StepFile,edges:[PrismEdge],height:f64,frame:Frame) -> u64 {
+    if edges.len()<2 || height<=0.0 { return 0 }
+    let axis=step_entity(mut file,"DIRECTION('',${step_xyz(frame.n)})")
+    let d=step_entity(mut file,"VECTOR('',#$axis,1.)")
+    let rise=times(frame.n,height)
+    let vertices:Vec<PrismCorner>=[]
+    for e in edges { vertices.push(prism_corner(mut file,world(frame,e.a),rise,d)) }
+    let base:Vec<u64>=[]
+    let top:Vec<u64>=[]
+    let faces=""
+    for i in 0..edges.len() {
+        let e:view PrismEdge=edges[i]
+        let a=vertices[i]
+        let b=vertices[(i+1)%edges.len()]
+        let inward=e.angle<0.0
+        let support=0u64
+        if e.radius==0.0 {
+            let x=unit(direction(frame,sub(e.b,e.a)))
+            let p=world(frame,e.a)
+            base.push(prism_wire_line(mut file,p,x,a.base,b.base))
+            top.push(prism_wire_line(mut file,add(p,rise),x,a.top,b.top))
+            let wall=Frame {origin:p,u:x,v:frame.n,n:cross(x,frame.n)}
+            let placement=step_axis(mut file,wall,0.0,false)
+            support=step_entity(mut file,"PLANE('',#$placement)")
+        } else {
+            // Place the cylindrical seam in the complementary arc.
+            let x=times(unit(direction(frame,prism_radial(e,0.5))),-1.0)
+            let r=Frame {origin:world(frame,e.center),u:x,v:cross(frame.n,x),n:frame.n}
+            base.push(pair_arc(mut file,r,0.0,e.radius,a.base,b.base,inward))
+            top.push(pair_arc(mut file,r,height,e.radius,a.top,b.top,inward))
+            let placement=step_axis(mut file,r,0.0,false)
+            support=step_entity(mut file,"CYLINDRICAL_SURFACE('',#$placement,${step_real(e.radius)})")
+        }
+        let wire=trim_loop(mut file,[base[i],b.riser,top[i],a.riser],2,false,false)
+        step_ref(mut faces,step_entity(mut file,"ADVANCED_FACE('',(#$wire),#$support,${step_flag(!inward)})"))
+    }
+    for up in [false,true] {
+        let axis_id=step_axis(mut file,frame,if up { height } else { 0.0 },!up)
+        let plane=step_entity(mut file,"PLANE('',#$axis_id)")
+        let wire=if up { trim_loop(mut file,top,edges.len(),false,false) }
+            else { trim_loop(mut file,base,edges.len(),true,false) }
+        step_ref(mut faces,step_entity(mut file,"ADVANCED_FACE('',(#$wire),#$plane,.T.)"))
+    }
+    let shell=step_entity(mut file,"CLOSED_SHELL('',($faces))")
+    step_entity(mut file,"MANIFOLD_SOLID_BREP('Solid 1',#$shell)")
+}

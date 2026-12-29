@@ -1,0 +1,59 @@
+namespace bloodform
+
+priv fn panel_input() -> ThickenRequest {
+    let patch=Spline {
+        u:unit_segment(),v:unit_segment(),
+        points:[vec(0.0,0.0,0.0),vec(12.0,0.0,0.0),vec(0.0,8.0,0.0),vec(12.0,8.0,0.0)]
+    }
+    ThickenRequest { surface:move patch,thickness:2.0,steps_u:3,steps_v:2 }
+}
+
+test "thickening a patch joins the two skins into a closed outward oriented boundary" {
+    let body=Output { box:empty_box() }
+    assert thickened_surface(panel_input(),mut body)==0
+    let stats=properties(body,false)
+    assert !stats.is_empty()
+    assert (stats[0]-192.0).abs()<TOL && (stats[1]-272.0).abs()<TOL
+    assert stats[17]==1.0 && stats[19]==2.0
+    assert body.mesh.indices.len()==132
+}
+
+test "centering the thickness splits a signed displacement between the two skins" {
+    let body=Output { box:empty_box() }
+    let q=panel_input()
+    q.symmetric=true
+    q.thickness= -4.0
+    assert thickened_surface(q,mut body)==0
+    assert (body.box.lo.z+2.0).abs()<TOL && (body.box.hi.z-2.0).abs()<TOL
+}
+
+test "a collapsed patch edge cannot define a thickening normal" {
+    let q=panel_input()
+    q.surface.points[1]=q.surface.points[0]
+    let body=Output { box:empty_box() }
+    assert thickened_surface(q,mut body)==52
+    assert body.mesh.vertices.is_empty()
+}
+
+test "an inverted normal offset fails before building a boundary" {
+    let patch=Spline {
+        u:KnotAxis {degree:2,knots:[0.0,0.0,0.0,1.0,1.0,1.0]},v:unit_segment(),
+        points:[vec(10.0,0.0,0.0),vec(10.0,10.0,0.0),vec(0.0,10.0,0.0),
+            vec(10.0,0.0,12.0),vec(10.0,10.0,12.0),vec(0.0,10.0,12.0)],
+        weights:[1.0,0.7071067811865476,1.0,1.0,0.7071067811865476,1.0]
+    }
+    let body=Output {box:empty_box()}
+    assert thickened_surface(ThickenRequest {surface:move patch,thickness: -11.0},mut body)==53
+    assert body.mesh.indices.is_empty()
+}
+
+test "a trimmed rectangular opening connects both skins through an inward perimeter wall" {
+    let raw=r#"{"surface":{"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":0,"y":0,"z":0},{"x":12,"y":0,"z":0},{"x":0,"y":8,"z":0},{"x":12,"y":8,"z":0}]},"thickness":2,"steps_u":4,"steps_v":4,"loops":[[{"u":0,"v":0},{"u":1,"v":0},{"u":1,"v":1},{"u":0,"v":1}],[{"u":0.25,"v":0.25},{"u":0.75,"v":0.25},{"u":0.75,"v":0.75},{"u":0.25,"v":0.75}]]}"#
+    let q=std.json.decode<ThickenRequest>(raw)?
+    let body=Output { box:empty_box() }
+    assert thickened_surface(q,mut body)==0
+    let stats=properties(body,false)
+    assert !stats.is_empty()
+    assert (stats[0]-144.0).abs()<TOL && (stats[1]-264.0).abs()<TOL
+    assert stats[17]==1.0 && stats[19]==0.0
+}

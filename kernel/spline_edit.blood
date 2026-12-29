@@ -1,0 +1,322 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct SplineEdit {
+    spline:Spline
+    axis:str
+    op:str
+    t:f64=0.0
+}
+
+@derive(Copy)
+priv struct Pole { p:Point,w:f64 }
+
+priv fn pole_at(s:Spline,i:u64) -> Pole {
+    Pole { p:s.points[i],w:spline_weight(s,i) }
+}
+
+// Euclidean storage of a projective interpolation. The fractional change
+// uses the new weight as denominator so non-unit rational weights survive.
+priv fn mix_poles(a:Pole,b:Pole,t:f64) -> Pole {
+    if t==0.0 { return a }
+    if t==1.0 { return b }
+    let w=(1.0-t)*a.w+t*b.w
+    if w<=0.0 { return Pole {p:a.p,w} }
+    Pole { p:add(a.p,times(sub(b.p,a.p),t*b.w/w)),w }
+}
+
+priv fn add_pole(mut dest:Spline,h:Pole,weighted:bool) {
+    dest.points.push(h.p)
+    if weighted { dest.weights.push(h.w) }
+}
+
+priv fn new_rows(s:Spline,move u:KnotAxis) -> Spline {
+    Spline { u:move u,v:s.v.clone(),points:[] }
+}
+
+priv fn transpose_net(s:Spline) -> Spline {
+    let d=Spline { u:s.v.clone(),v:s.u.clone(),points:[] }
+    let stride=axis_count(s.u)
+    let rows=s.points.len()/stride
+    for i in 0..stride {
+        for j in 0..rows { add_pole(mut d,pole_at(s,j*stride+i),!s.weights.is_empty()) }
+    }
+    d
+}
+
+priv fn knot_count(a:KnotAxis,t:f64) -> u64 {
+    let count=0u64
+    for k in a.knots { if k==t { count+=1 } }
+    count
+}
+
+// Insert a single knot by local affine combinations in homogeneous space.
+priv fn insert_once(s:Spline,t:f64) -> Spline {
+    let p=s.u.degree
+    let k: view Vec<f64> = s.u.knots
+    let n=k.len()-p-1
+    let span=p
+    while span+1<n && k[span+1]<=t { span+=1 }
+    let m=knot_count(s.u,t)
+    let axis=KnotAxis { degree:p,knots:[] }
+    for i in 0..k.len() {
+        axis.knots.push(k[i])
+        if i==span { axis.knots.push(t) }
+    }
+    let out=new_rows(s,move axis)
+    let weighted= !s.weights.is_empty()
+    for j in 0..(s.points.len()/n) {
+        for i in 0..(n+1) {
+            let id=j*n+i
+            let h=if i<=span-p { pole_at(s,id) }
+                else if i>span-m { pole_at(s,id-1) }
+                else { mix_poles(pole_at(s,id-1),pole_at(s,id),(t-k[i])/(k[i+p]-k[i])) }
+            add_pole(mut out,h,weighted)
+        }
+    }
+    out
+}
+
+// Recover the smaller net from both sides of the insertion. Invert
+// blends from the side whose factor is at least one half. Reinsert the
+// proposed knot and verify every control and weight before accepting.
+priv fn remove_rows(s:Spline,t:f64) -> Vec<Spline> {
+    let p=s.u.degree
+    let multiplicity=knot_count(s.u,t)
+    if multiplicity==0 { return [] }
+    let axis=KnotAxis { degree:p,knots:[] }
+    let span=0u64
+    let omitted=false
+    for k in s.u.knots {
+        if k==t && !omitted { omitted=true; continue }
+        if k<=t { span=axis.knots.len() }
+        axis.knots.push(k)
+    }
+    let n=axis_count(axis)
+    if n==0 { return [] }
+    let start=span-p
+    let end=span+1-multiplicity
+    let out=new_rows(s,move axis)
+    let k:view Vec<f64>=out.u.knots
+    for row in 0..(s.points.len()/(n+1)) {
+        let base=row*(n+1)
+        let poles:Vec<Pole>=[]
+        for i in 0..n {
+            poles.push(pole_at(s,base+i+if i>=end { 1 } else { 0 }))
+        }
+        let lo=start+1
+        let hi=end
+        while lo<hi {
+            let alpha=(t-k[lo])/(k[lo+p]-k[lo])
+            if alpha>=0.5 {
+                poles[lo]=mix_poles(poles[lo-1],pole_at(s,base+lo),1.0/alpha)
+                lo+=1
+            } else {
+                let beta=(k[hi+p]-t)/(k[hi+p]-k[hi])
+                poles[hi-1]=mix_poles(poles[hi],pole_at(s,base+hi),1.0/beta)
+                hi-=1
+            }
+        }
+        for pole in poles { add_pole(mut out,pole,!s.weights.is_empty()) }
+    }
+    if !spline_valid(out,s.v.degree!=0) { return [] }
+    let check=insert_once(out,t)
+    for i in 0..s.points.len() {
+        if norm(sub(check.points[i],s.points[i]))>1e-9 { return [] }
+        let weight=spline_weight(s,i)
+        if (spline_weight(check,i)-weight).abs()>1e-12*weight { return [] }
+    }
+    [move out]
+}
+
+priv fn split_rows(s:Spline,t:f64) -> Vec<Spline> {
+    let p=s.u.degree
+    let refined=s.clone()
+    for _ in knot_count(s.u,t)..p { refined=insert_once(refined,t) }
+    let k:view Vec<f64>=refined.u.knots
+    let n=k.len()-p-1
+    let first=p+1
+    while first<n && k[first]<t { first+=1 }
+    let left_knots=k.slice(0,first+p)
+    left_knots.push(t)
+    let right_knots:Vec<f64>=[t]
+    for i in first..k.len() { right_knots.push(k[i]) }
+    let left=new_rows(s,KnotAxis { degree:p,knots:move left_knots })
+    let right=new_rows(s,KnotAxis { degree:p,knots:move right_knots })
+    for j in 0..(refined.points.len()/n) {
+        for i in 0..n {
+            let h=pole_at(refined,j*n+i)
+            if i<first { add_pole(mut left,h,!s.weights.is_empty()) }
+            if i+1>=first { add_pole(mut right,h,!s.weights.is_empty()) }
+        }
+    }
+    [move left,move right]
+}
+
+priv fn reverse_rows(s:Spline) -> Spline {
+    let n=axis_count(s.u)
+    let p=s.u.degree
+    let k:view Vec<f64>=s.u.knots
+    let axis=KnotAxis { degree:p,knots:[] }
+    for i in 0..k.len() { axis.knots.push(k[p]+(k[n]-k[k.len()-1-i])) }
+    let out=new_rows(s,move axis)
+    for j in 0..(s.points.len()/n) {
+        for i in 0..n { add_pole(mut out,pole_at(s,j*n+n-1-i),!s.weights.is_empty()) }
+    }
+    out
+}
+
+// Evaluate a blossom on one nonempty span using r copies of the right
+// endpoint and p-r of the left. These p+1 values are precisely the
+// Bernstein control points on that span, including non-clamped domains.
+priv fn span_pole(s:Spline,offset:u64,span:u64,r:u64) -> Pole {
+    let p=s.u.degree
+    let k:view Vec<f64>=s.u.knots
+    let level:Vec<Pole>=[]
+    for i in 0..(p+1) { level.push(pole_at(s,offset+span-p+i)) }
+    for j in 1..(p+1) {
+        let t=if j<=p-r { k[span] } else { k[span+1] }
+        for i in 0..(p-j+1) {
+            let low=k[span-p+j+i]
+            let high=k[span+1+i]
+            level[i]=mix_poles(level[i],level[i+1],(t-low)/(high-low))
+        }
+    }
+    level[0]
+}
+
+// Elevate each Bernstein span in homogeneous space. Adjacent spans share
+// their endpoint control. A full-multiplicity interior knot preserves the
+// actual derivatives without requiring a fitted control net.
+priv fn elevate_rows(s:Spline) -> Vec<Spline> {
+    let p=s.u.degree
+    if p>=12 { return [] }
+    let k:view Vec<f64>=s.u.knots
+    let n=axis_count(s.u)
+    let rows=s.points.len()/n
+    let axis=KnotAxis {degree:p+1,knots:[k[p]]}
+    let spans:Vec<u64>=[]
+    for span in p..n {
+        if k[span+1]==k[span] { continue }
+        spans.push(span)
+        for _ in 0..(p+1) { axis.knots.push(k[span]) }
+    }
+    for _ in 0..(p+2) { axis.knots.push(k[n]) }
+    let width=spans.len()*(p+1)+1
+    if width>256 || rows*width>16384 { return [] }
+    let out=new_rows(s,move axis)
+    let weighted= !s.weights.is_empty()
+    for row in 0..rows {
+        for span in spans {
+            let prior=span_pole(s,row*n,span,0)
+            if span==p { add_pole(mut out,prior,weighted) }
+            for i in 1..(p+1) {
+                let current=span_pole(s,row*n,span,i)
+                add_pole(mut out,mix_poles(current,prior,i.to_f64()/(p+1).to_f64()),weighted)
+                prior=current
+            }
+            add_pole(mut out,prior,weighted)
+        }
+    }
+    // Remove exactly the knots introduced solely for Bernstein extraction.
+    // The degree rose by one, so multiplicity must also rise by one to
+    // preserve the original continuity class at each internal break.
+    // If an inverse becomes ill-conditioned retain the elevated
+    // Bernstein net. Its pole positions and actual derivatives are
+    // unchanged, even though interior knots then have higher multiplicity.
+    let expanded=out.clone()
+    for i in 1..spans.len() {
+        let t=k[spans[i]]
+        let wanted=knot_count(s.u,t)+1
+        for _ in wanted..(p+1) {
+            let result=remove_rows(out,t)
+            if result.is_empty() { return [move expanded] }
+            out=result.pop() ?? { return [] }
+        }
+    }
+    [move out]
+}
+
+priv fn fixed_axis(s:Spline,t:f64) -> Spline {
+    let basis=spline_basis(s.u,t)
+    let n=axis_count(s.u)
+    let out=Spline { u:s.v.clone(),points:[] }
+    for j in 0..(s.points.len()/n) {
+        let first=j*n+basis.first
+        let origin=s.points[first]
+        let a=vec(0.0,0.0,0.0)
+        let w=0.0f64
+        for i in 0..basis.b.len() {
+            let h=pole_at(s,first+i)
+            let k=h.w*basis.b[i]
+            a=add(a,times(sub(h.p,origin),k))
+            w+=k
+        }
+        add_pole(mut out,Pole {p:add(origin,times(a,1.0/w)),w},!s.weights.is_empty())
+    }
+    out
+}
+
+priv fn edit_rows(s:Spline,op:str,t:f64) -> Vec<Spline> {
+    if op=="elevate" { return elevate_rows(s) }
+    if op=="reverse" { return [reverse_rows(s)] }
+    if !in_domain(s.u,t) { return [] }
+    if op=="iso" && s.v.degree!=0 { return [fixed_axis(s,t)] }
+    let p=s.u.degree
+    if t==s.u.knots[p] || t==s.u.knots[axis_count(s.u)] { return [] }
+    if op=="insert" && knot_count(s.u,t)<p { return [insert_once(s,t)] }
+    if op=="remove" { return remove_rows(s,t) }
+    if op=="split" { return split_rows(s,t) }
+    []
+}
+
+priv fn pack_spline(s:Spline,mut out:[f64],start:u64) -> u64 {
+    let count=6+s.u.knots.len()+s.v.knots.len()+3*s.points.len()+s.weights.len()
+    if start+count>out.len() { return 0 }
+    let at=start
+    for n in [s.u.degree,s.u.knots.len(),s.v.degree,s.v.knots.len(),s.points.len(),s.weights.len()] {
+        out[at]=n.to_f64()
+        at+=1
+    }
+    for k in s.u.knots { out[at]=k; at+=1 }
+    for k in s.v.knots { out[at]=k; at+=1 }
+    for point in s.points { write_xyz(mut out,at,point); at+=3 }
+    for w in s.weights { out[at]=w; at+=1 }
+    at
+}
+
+@export("cad_spline_edit")
+pub fn spline_edit(data:[u8],mut out:[f64]) -> u32 {
+    if data.len()>1048576 || out.is_empty() { return 0 }
+    let raw=data.to_str() ?? { return 0 }
+    let q=std.json.decode<SplineEdit>(raw) ?? { return 0 }
+    let patch=q.spline.v.degree!=0
+    if !spline_valid(q.spline,patch) || (q.axis!="u" && (q.axis!="v" || !patch)) { return 0 }
+    let result=if q.axis=="u" { edit_rows(q.spline,q.op,q.t) }
+        else { edit_rows(transpose_net(q.spline),q.op,q.t) }
+    if result.is_empty() { return 0 }
+    let at=1u64
+    out[0]=result.len().to_f64()
+    for item in result {
+        if !spline_valid(item,patch && q.op!="iso") { return 0 }
+        if q.axis=="v" && q.op!="iso" { at=pack_spline(transpose_net(item),mut out,at) }
+        else { at=pack_spline(item,mut out,at) }
+        if at==0 { return 0 }
+    }
+    at.to_u32()
+}
+
+test "inserting a simple knot into a linear spline makes the expected control point" {
+    let raw=std.bytes.of_str(r#"{"spline":{"u":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":0,"y":0,"z":0},{"x":8,"y":4,"z":0}]},"axis":"u","op":"insert","t":0.25}"#)
+    let out=Vec.filled<f64>(64,0.0)
+    assert spline_edit(raw,mut out)>0
+    assert out[1]==1.0 && out[2]==5.0 && out[5]==3.0
+    assert out[15]==2.0 && out[16]==1.0
+}
+
+test "remove a redundant linear knot without changing an endpoint" {
+    let raw=std.bytes.of_str(r#"{"spline":{"u":{"degree":1,"knots":[0,0,0.25,1,1]},"points":[{"x":0,"y":0,"z":0},{"x":2,"y":1,"z":0},{"x":8,"y":4,"z":0}]},"axis":"u","op":"remove","t":0.25}"#)
+    let out=Vec.filled<f64>(64,0.0)
+    assert spline_edit(raw,mut out)>0
+    assert out[5]==2.0 && out[14]==8.0
+}

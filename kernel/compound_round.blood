@@ -1,0 +1,120 @@
+namespace bloodform
+
+// Recognize from the two independently replayed histories. The end planes
+// must match in world space, even if the two normals are opposite.
+priv struct CombinedRound {
+    pair:RoundPair=RoundPair {}
+    turned:Meridian=Meridian {}
+    drilled:Drilled=Drilled {}
+}
+
+priv fn solid_cylinder(body:Meridian) -> bool {
+    if !body.available || body.cavity || !body.reliefs.is_empty() || body.bands.len()!=1 { return false }
+    let row=body.bands[0]
+    row.inner==0.0 && row.outer==row.end && row.outer>TOL && row.high-row.low>TOL
+}
+
+priv fn combined_round(first:Meridian,second:Meridian,op:u32) -> CombinedRound {
+    let result=CombinedRound {}
+    if first.available && second.available && !first.cavity && !second.cavity && first.ball>0.0 && second.ball>0.0 {
+        let delta=sub(second.axis.origin,first.axis.origin)
+        let d=norm(delta)
+        let gap=(first.ball+second.ball)*(1.0-(PI/32.0).cos())+TOL
+        if d+gap<(first.ball-second.ball).abs() || (d==0.0 && first.ball==second.ball) {
+            if op!=1 {
+                result.turned=if (op==0)==(first.ball>=second.ball) { first.clone() } else { second.clone() }
+            } else if d==0.0 && first.ball>second.ball {
+                result.turned=first.clone()
+                result.turned.cavity=true
+                result.turned.inner_ball=second.ball
+            }
+        } else {
+            let pair=RoundPair {frame:first.axis.clone(),a:first.ball,spherical:true,op}
+            if common_chord(mut pair,delta,second.ball) { result.pair=move pair }
+        }
+        return result
+    }
+    if !solid_cylinder(first) || !solid_cylinder(second) { return result }
+    let a=first.bands[0]
+    let b=second.bands[0]
+    let base=shifted(first.axis,a.low)
+    let axis=second.axis.clone()
+    if norm(cross(base.n,axis.n))>1e-12 { return result }
+    let origin=shifted(axis,if dot(base.n,axis.n)<0.0 { b.high } else { b.low }).origin
+    let local=unrotate(base,sub(origin,base.origin))
+    let height=a.high-a.low
+    if local.z.abs()>1e-11 || (height-(b.high-b.low)).abs()>1e-11 { return result }
+    let d=norm(vec(local.x,local.y,0.0))
+    // Inscribed display chords must not invert a clearance or break an
+    // annulus into disconnected fragments.
+    let gap=(a.outer+b.outer)*(1.0-(PI/128.0).cos())+TOL
+    if d+gap<(a.outer-b.outer).abs() || (d==0.0 && a.outer==b.outer) {
+        if op!=1 {
+            result.turned=if (op==0)==(a.outer>=b.outer) { first.clone() } else { second.clone() }
+        } else if a.outer>b.outer {
+            if d==0.0 {
+                result.turned=first.clone()
+                result.turned.bands[0].inner=b.outer
+            } else {
+                let plate=Drilled {frame:base.clone(),a:a.outer,b:a.outer,height,round:true}
+                if add_pocket(mut plate,local.x,local.y,interval(0.0,height,0.0,b.outer)) {
+                    result.drilled=move plate
+                }
+            }
+        }
+        return result
+    }
+    let pair=RoundPair {frame:base.clone(),a:a.outer,height,op}
+    if common_chord(mut pair,direction(base,vec(local.x,local.y,0.0)),b.outer) { result.pair=move pair }
+    result
+}
+
+priv fn combined_stats(shape:CombinedRound,mut stats:Vec<f64>) {
+    if shape.pair.d>0.0 { pair_stats(shape.pair,[],false,mut stats) }
+    else if !shape.drilled.holes.is_empty() { drilled_stats(shape.drilled,[],false,mut stats) }
+    else if shape.turned.ball>0.0 || !shape.turned.bands.is_empty() { analytic_stats(shape.turned,mut stats) }
+}
+
+// A combined result is a Boolean over two full histories. Its STEP export
+// must replay the original pair rather than append tools to either history.
+@export("cad_combine_step")
+pub fn combine_step(data:[u8],timestamp:[u8],mut out:[u8]) -> u32 {
+    encode_combine_step(data,timestamp,mut out)
+}
+
+priv fn encode_combine_step(data:[u8],timestamp:[u8],mut out:[u8]) -> u32 {
+    let stamp=timestamp.to_str() ?? { return 0 }
+    if stamp.len()!=24 || stamp.contains("'") { return 0 }
+    let source=CompoundInput {}
+    if load_compound(data,mut source)!=0 { return 0 }
+    let shape=combined_round(source.first.turned,source.second.turned,source.op)
+    let identity=Instance { x:0.0,y:0.0,z:0.0,angle:0.0 }
+    let file=StepFile {}
+    step_header(mut file,stamp)
+    let solid=if source.finish is .Some(finish) {
+        let edges:Vec<PrismEdge>=[]
+        let frame=Frame {}
+        let height=0.0f64
+        let id=if shape.pair.spherical {
+            let j=blank_junction()
+            if !ball_sections(shape.pair,finish,mut j,mut edges) { return 0 }
+            ball_join_solid(mut file,shape.pair,j)
+        } else {
+            if seam_profile(shape.pair,finish,mut frame,mut height,mut edges)!=0 { return 0 }
+            prism_wire_step(mut file,edges,height,frame)
+        }
+        if id==0 { return 0 }
+        id
+    } else if shape.turned.cavity { cavity_step(mut file,shape.turned,1) } else {
+        let faces=if shape.pair.d>0.0 { pair_faces(mut file,shape.pair,identity) }
+            else if !shape.drilled.holes.is_empty() { drilled_faces(mut file,shape.drilled,identity) }
+            else if shape.turned.ball>0.0 || !shape.turned.bands.is_empty() { turned_faces(mut file,shape.turned) }
+            else { return 0 }
+        if faces.is_empty() { return 0 }
+        let shell=step_entity(mut file,"CLOSED_SHELL('',($faces))")
+        step_entity(mut file,"MANIFOLD_SOLID_BREP('Solid 1',#$shell)")
+    }
+    file.text.push("#16=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#$solid),#13);\nENDSEC;\nEND-ISO-10303-21;\n")
+    if file.text.len()>out.len() { return file.text.len().to_u32() }
+    std.slice.copy_from(mut out,std.bytes.of_str(file.text)).to_u32()
+}

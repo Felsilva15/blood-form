@@ -1,0 +1,123 @@
+namespace bloodform
+
+priv fn rail_issue(f:Feature) -> u32 {
+    if f.turn_degrees!=360.0 || f.offset_x!=0.0 || f.offset_y!=0.0 || f.end_scale!=1.0 { return 30 }
+    if f.form==6 {
+        if !f.axis_x.is_finite() || f.axis_x.abs()>10000.0 ||
+            !f.pitch.is_finite() || f.pitch.abs()<0.01 || f.pitch.abs()>10000.0 ||
+            !f.turns.is_finite() || f.turns<0.001 || f.turns>32.0 ||
+            (f.pitch*f.turns).abs()>10000.0 { return 45 }
+        return 0
+    }
+    if f.axis_x!=0.0 || f.rail.is_empty() || f.rail.len()>64 { return 44 }
+    let p=vec(0.0,0.0,0.0)
+    for s in f.rail {
+        for n in [s.x,s.y,s.z,s.angle,s.scale] {
+            if !n.is_finite() || n.abs()>10000.0 { return 44 }
+        }
+        let q=vec(s.x,s.y,s.z)
+        if f.form==4 {
+            if s.angle!=0.0 || s.scale!=1.0 || norm(sub(q,p))<0.01 { return 44 }
+        } else {
+            if s.z-p.z<0.01 || s.scale<=0.0 { return 44 }
+            for d in [f.width,f.length] {
+                if d*s.scale<0.01 || d*s.scale>10000.0 { return 44 }
+            }
+        }
+        p=q
+    }
+    0
+}
+
+// Parallel transport without roll. Project a section offset onto the
+// bisecting plane along the incoming tangent, then back onto the plane
+// perpendicular to the new tangent. Both segments share the miter vertex.
+priv fn transport(v:Point,a:Point,b:Point) -> Point {
+    sub(v,times(add(a,b),dot(v,b)/(1.0+dot(a,b))))
+}
+
+priv fn miter_vector(v:Point,a:Point,b:Point) -> Point {
+    sub(v,times(a,dot(v,b)/(1.0+dot(a,b))))
+}
+
+priv fn path_frames(f:Feature,start:Point,mut rows:Vec<Frame>) -> u32 {
+    let centers:Vec<Point>=[start]
+    for s in f.rail { centers.push(add(start,vec(s.x,s.y,s.z))) }
+    let r=Frame { origin:start }
+    let t=unit(sub(centers[1],start))
+    // A half-turn about X gives a deterministic frame at the south pole.
+    if t.z< -0.999999 {
+        r.n=vec(0.0,0.0,-1.0)
+        r.v=vec(0.0,-1.0,0.0)
+    }
+    let u=transport(r.u,r.n,t)
+    let v=transport(r.v,r.n,t)
+    rows.push(Frame { origin:start,u,v,n:t })
+    for i in 1..f.rail.len() {
+        let next=unit(sub(centers[i+1],centers[i]))
+        if dot(t,next)< -0.999999 { return 44 }
+        rows.push(Frame { origin:centers[i],u:miter_vector(u,t,next),v:miter_vector(v,t,next),n:t })
+        u=transport(u,t,next)
+        v=transport(v,t,next)
+        t=next
+    }
+    rows.push(Frame { origin:centers[f.rail.len()],u,v,n:t })
+    0
+}
+
+// Along a twisted interval, interpolate scale, center and rotation before
+// stitching. Reuse the exact station values at each interval's last slice.
+priv fn loft_frames(f:Feature,start:Point,mut rows:Vec<Frame>) -> u32 {
+    let a=RailSection { x:0.0,y:0.0,z:0.0 }
+    rows.push(Frame { origin:start })
+    for b in f.rail {
+        let count=std.num.max(1u64,((b.angle-a.angle).abs()/5.0).ceil().to_u64())
+        if rows.len()+count>2049 { return 44 }
+        for k in 1..(count+1) {
+            let t=k.to_f64()/count.to_f64()
+            let w=1.0-t
+            let (s,c)=((w*a.angle+t*b.angle)*PI/180.0).sin_cos()
+            let scale=w*a.scale+t*b.scale
+            let p=vec(w*a.x+t*b.x,w*a.y+t*b.y,w*a.z+t*b.z)
+            rows.push(Frame { origin:add(start,p),u:vec(c*scale,s*scale,0.0),v:vec(-s*scale,c*scale,0.0) })
+        }
+        a=b
+    }
+    0
+}
+
+priv fn rail_frames(f:Feature,mut rows:Vec<Frame>) -> u32 {
+    let start=vec(f.x,f.y,f.z)
+    if f.form==6 {
+        // Preserve matching phases on successive turns. The final slice can
+        // be shorter so that a fractional turn ends at its exact angle.
+        let resolution=if f.shape==1 || f.shape==5 || f.shape==2 || f.radius>0.0 { 32.0 } else { 64.0 }
+        let count=(resolution*f.turns).ceil().to_u64()
+        for k in 0..(count+1) {
+            let t=std.num.min(f.turns,k.to_f64()/resolution)
+            let angle=2.0*PI*t*if f.reverse { -1.0 } else { 1.0 }
+            let r=turned_frame(Frame {},f,angle)
+            r.origin=world(r,vec(f.x,f.y+f.pitch*t,0.0))
+            rows.push(move r)
+        }
+        return 0
+    }
+    let code=if f.form==4 { path_frames(f,start,mut rows) } else { loft_frames(f,start,mut rows) }
+    if code!=0 { return code }
+    if f.reverse {
+        for r in mut rows {
+            r.origin.z=2.0*f.z-r.origin.z
+            r.u.z= -r.u.z
+            r.v.z= -r.v.z
+            r.n.z= -r.n.z
+        }
+    }
+    0
+}
+
+priv fn rail_end(basis:Frame,tip:Frame,reverse:bool) -> Frame {
+    let u=unit(direction(basis,tip.u))
+    let n=direction(basis,tip.n)
+    let normal=if reverse { times(n,-1.0) } else { n }
+    Frame { origin:world(basis,tip.origin),u,v:cross(normal,u),n:normal }
+}

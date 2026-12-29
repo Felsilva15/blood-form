@@ -42,20 +42,5 @@ priv fn lathe(f:Feature,p:Pose,h:Span,owner:u32) -> Vec<Polygon> {
     dest
 }
 
-priv fn centroid(m:Mesh) -> Point {
-    let moment = vec(0.0,0.0,0.0)
-    let total:f64 = 0.0
-    for i in 0..(m.indices.len()/3) {
-        let a = at3(m.vertices,m.indices[3*i])
-        let b = at3(m.vertices,m.indices[3*i+1])
-        let c = at3(m.vertices,m.indices[3*i+2])
-        let weight = dot(a,cross(b,c))
-        moment = add(moment,times(add(add(a,b),c),weight))
-        total += weight
-    }
-    if total.abs()<1e-15 { return vec(0.0,0.0,0.0) }
-    times(moment,0.25/total)
-}
-
 @export("cad_mass")
 pub fn mass(volume:f64,density:f64) -> f64 { volume*density/1000.0 }

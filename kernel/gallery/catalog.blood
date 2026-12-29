@@ -1,0 +1,2666 @@
+namespace bloodform
+
+// Requests follow the kernel's public JSON schemas. Omitted feature parameters
+// use Feature defaults. Each case supplies its own independent checks.
+
+// Closed-form references use the dimensions in the corresponding recipes.
+priv fn reference_hub() -> f64 {
+    let stock=20.0*20.0*18.0+13.0*13.0*12.0
+    let bore=4.0*4.0*30.0+(9.0*9.0-4.0*4.0)*6.0
+    PI*(stock-bore)
+}
+
+priv fn reference_lens() -> f64 {
+    // Two radius-10 disks with centers 10 mm apart.
+    100.0*(2.0*PI/3.0-3.0f64.sqrt()/2.0)
+}
+
+priv fn reference_frustum(a:f64,b:f64,height:f64) -> f64 {
+    height*(a*a+a*b+b*b)/3.0
+}
+
+// Integrate the rim sections from the tangent circles. Each omits the
+// common factor of pi, applied once to the entire profile in each case.
+priv fn reference_round_end() -> f64 { 128.0+16.0*PI+16.0/3.0 }
+priv fn reference_bevel_end() -> f64 { reference_frustum(10.0,9.0,1.0) }
+priv fn reference_round_bore() -> f64 { 90.0+2.0*(16.0-2.0*PI+2.0/3.0) }
+
+priv fn corner_loss(radius:f64) -> f64 {
+    radius*radius*(1.0-PI/4.0)
+}
+
+priv fn gallery_group_0(id:u32) -> GalleryCase {
+    match id {
+        0=>GalleryCase {
+            title:"Bearing housing",group:"History",kind:.Build,
+            check:"Eight features retain the stepped hub, four mounting holes and center bore.",
+            input:r#"[{"name":"Base plate","width":120,"length":80,"depth":14,"radius":12,"bevel":1.5},
+                {"name":"Flange","shape":1,"width":66,"length":20,"depth":6,"bevel":1,"reference":1},
+                {"name":"Bearing hub","shape":1,"width":48,"length":20,"depth":15,"bevel":1.5,"reference":2},
+                {"name":"Center bore","shape":1,"cut":true,"through":true,"width":28,"length":20,"depth":8,"reference":3},
+                {"name":"Bearing seat","shape":1,"cut":true,"width":37,"length":20,"depth":6,"bevel":0.8,"reference":3},
+                {"name":"Bolt circle","shape":1,"cut":true,"width":4,"length":20,"depth":12,"bevel":0.45,"reference":2,"nx":8,"dx":28.5,"polar":true},
+                {"name":"Mounting holes","shape":1,"cut":true,"through":true,"width":9,"length":20,"depth":8,"reference":1,"nx":2,"ny":2,"dx":92,"dy":52},
+                {"name":"Counterbores","shape":1,"cut":true,"width":16,"length":20,"depth":6,"bevel":0.7,"reference":1,"nx":2,"ny":2,"dx":92,"dy":52}]"#,
+            volume:.Some(146741.136736806),euler:.Some(-8)
+        }
+        1=>GalleryCase {
+            title:"Counterbored hub",group:"Booleans",kind:.Build,
+            check:"Remove a through bore and an 18 mm seat from coaxial cylinders.",
+            input:r#"[{"name":"Drum","shape":1,"width":40,"length":20,"depth":18},
+                {"name":"Shoulder","shape":1,"width":26,"length":20,"depth":12,"reference":1},
+                {"name":"Bore","shape":1,"cut":true,"through":true,"width":8,"length":20,"depth":8,"reference":1},
+                {"name":"Seat","shape":1,"cut":true,"width":18,"length":20,"depth":6,"reference":2}]"#,
+            analytic:true,volume:.Some(reference_hub()),euler:.Some(0)
+        }
+        2=>GalleryCase {
+            title:"Partial revolve",group:"Features",kind:.Build,
+            check:"A 270° turn closes both radial end faces.",
+            input:r#"[{"name":"Sketch","sketch":true,"width":10,"length":14,"depth":8,"x":16},{"name":"Revolve","profile":1,"form":1,"turn_degrees":270,"width":30,"length":20,"depth":8}]"#,
+            euler:.Some(2)
+        }
+        3=>GalleryCase {
+            title:"Offset loft",group:"Features",kind:.Build,
+            check:"A square tapers to 45% of its size at an offset of 8 mm.",
+            input:r#"[{"name":"Section","sketch":true,"width":24,"length":24,"depth":8},{"name":"Loft","profile":1,"form":3,"offset_x":8,"end_scale":0.45,"width":30,"length":20,"depth":26}]"#,
+            volume:.Some(reference_frustum(24.0,24.0*0.45,26.0))
+        }
+        4=>GalleryCase {
+            title:"Bolt circle",group:"Booleans",kind:.Build,
+            check:"Eight through cuts surround a central bore without merging.",
+            input:r#"[{"name":"Drum","shape":1,"width":64,"length":20,"depth":9},
+                {"name":"Bore","shape":1,"cut":true,"through":true,"width":8,"length":20,"depth":8,"reference":1,"nx":8,"dx":24,"polar":true},
+                {"name":"Bore","shape":1,"cut":true,"through":true,"length":20,"depth":8,"reference":1}]"#,
+            analytic:true,volume:.Some(9.0 * PI * (32.0 * 32.0 - 8.0 * 4.0 * 4.0 - 10.0 * 10.0)),euler:.Some(-16)
+        }
+        5=>GalleryCase {
+            title:"Angled sweep",group:"Features",kind:.Build,
+            check:"Translating parallel sections preserves their normal cross-section.",
+            input:r#"[{"name":"Section","shape":3,"sketch":true,"width":24,"length":24,"depth":8},{"name":"Sweep","profile":1,"form":2,"offset_x":18,"offset_y":6,"width":30,"length":20,"depth":30}]"#,
+            volume:.Some(216.0 * 3.0f64.sqrt() * 30.0)
+        }
+        6=>GalleryCase {
+            title:"Rounded rail",group:"Features",kind:.Build,
+            check:"A single fillet feature rounds four vertical edges.",
+            input:r#"[{"name":"Plate","width":60,"length":36,"depth":10},
+                {"name":"Fillet","dress":1,"edge":201,"extra_edges":[{"edge":202,"reference":1},
+                {"edge":203,"reference":1},
+                {"edge":204,"reference":1}],
+                "width":30,"length":20,"depth":8,"radius":6,"reference":1}]"#,
+            euler:.Some(2)
+        }
+        7=>GalleryCase {
+            title:"Quarter cylinder",group:"Surfaces",kind:.Patch,
+            check:"The weighted quadratic patch passes through the 45° midpoint at half height.",
+            input:r#"{"u":{"degree":2,"knots":[0,0,0,1,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":15,"y":0,"z":0},
+                {"x":15,"y":15,"z":0},
+                {"x":0,"y":15,"z":0},
+                {"x":15,"y":0,"z":20},
+                {"x":15,"y":15,"z":20},
+                {"x":0,"y":15,"z":20}],
+                "weights":[1,0.7071067811865476,1,1,0.7071067811865476,1]}"#,
+            azimuth:-0.56,midpoint:vec(10.606601717798213,10.606601717798213,10.0)
+        }
+        8=>GalleryCase {
+            title:"Concave prism",group:"Features",kind:.Build,
+            check:"A six-vertex L profile encloses 600 mm² before extrusion.",
+            input:r#"[{"name":"Bracket","shape":4,"width":40,"length":30,"depth":12,"path":[{"x":0,"y":0},{"x":40,"y":0},{"x":40,"y":10},{"x":10,"y":10},{"x":10,"y":30},{"x":0,"y":30}]}]"#,
+            volume:.Some(7200.0)
+        }
+        9=>GalleryCase {
+            title:"Circular revolve",group:"Features",kind:.Build,
+            check:"Revolving a circle off axis leaves one continuous opening.",
+            input:r#"[{"name":"Sketch","shape":1,"sketch":true,"width":12,"length":14,"depth":8,"x":16},{"name":"Revolve","profile":1,"form":1,"width":30,"length":20,"depth":8}]"#,
+            analytic:true,volume:.Some(2.0 * PI * PI * 16.0 * 36.0),euler:.Some(0)
+        }
+        10=>GalleryCase {
+            title:"Plane section",group:"History",kind:.Section,
+            check:"An X section through the stock center retains exactly half its volume.",
+            input:r#"[{"name":"Plate","width":60,"length":36,"depth":10}]"#,
+            volume:.Some(10800.0),axis:0,percent:50.0
+        }
+        11=>GalleryCase {
+            title:"Biquadratic saddle",group:"Surfaces",kind:.Patch,
+            check:"The center of this biquadratic patch lies at the origin.",
+            input:r#"{"u":{"degree":2,"knots":[0,0,0,1,1,1]},"v":{"degree":2,"knots":[0,0,0,1,1,1]},"points":[{"x":-20,"y":-20,"z":0},
+                {"x":0,"y":-20,"z":24},
+                {"x":20,"y":-20,"z":0},
+                {"x":-20,"y":0,"z":-24},
+                {"x":0,"y":0,"z":0},
+                {"x":20,"y":0,"z":-24},
+                {"x":-20,"y":20,"z":0},
+                {"x":0,"y":20,"z":24},
+                {"x":20,"y":20,"z":0}]}"#,
+            azimuth:-0.56,midpoint:vec(0.0,0.0,0.0)
+        }
+        12=>GalleryCase {
+            title:"Grid of bosses",group:"Booleans",kind:.Build,
+            check:"Six pads join across coplanar end faces and create a single shell.",
+            input:r#"[{"name":"Plate","width":60,"length":36,"depth":10},{"name":"Array","width":12,"depth":8,"reference":1,"nx":3,"ny":2,"dx":18,"dy":18}]"#,
+            volume:.Some(27360.0),shells:1
+        }
+        13=>GalleryCase {
+            title:"Intersecting drums",group:"Booleans",kind:.Build,
+            check:"Two parallel cylinders share a chord with a length of 10√3 mm. Their outer arcs form a single wire on each cap.",
+            input:r#"[{"name":"Pin","shape":1,"length":20,"depth":30},{"name":"Second pin","shape":1,"length":20,"depth":30,"x":10}]"#,
+            analytic:true,volume:.Some(30.0 * (200.0 * PI - reference_lens())),euler:.Some(2),probe:.Some(GalleryProbe { point:vec(5.0,0.0,15.0),distance:-8.660254037844387 })
+        }
+        14=>GalleryCase {
+            title:"Cylindrical lens",group:"Booleans",kind:.Build,
+            check:"Intersect two equal cylinders. The two arc segments have a common chord through the midpoint.",
+            input:r#"[{"name":"Pin","shape":1,"length":20,"depth":30},{"name":"Second pin","shape":1,"intersect":true,"length":20,"depth":30,"x":10}]"#,
+            analytic:true,volume:.Some(30.0 * reference_lens()),euler:.Some(2),probe:.Some(GalleryProbe { point:vec(5.0,0.0,15.0),distance:-5.0 })
+        }
+        15=>GalleryCase {
+            title:"Crescent cut",group:"Booleans",kind:.Build,
+            check:"A through cutter reverses the sense of the concave cylinder. Each end retains a major arc and a minor arc.",
+            input:r#"[{"name":"Pin","shape":1,"length":20,"depth":30},{"name":"Second pin","shape":1,"cut":true,"through":true,"length":20,"depth":30,"x":10}]"#,
+            analytic:true,volume:.Some(30.0 * (100.0 * PI - reference_lens())),euler:.Some(2),probe:.Some(GalleryProbe { point:vec(5.0,0.0,15.0),distance:5.0 })
+        }
+        16=>GalleryCase {
+            title:"Tilted unequal lens",group:"Booleans",kind:.Build,
+            check:"Rotate an asymmetric lens about Y. A half disk of radius 3 meets a circular segment of radius 5.",
+            input:r#"[{"name":"Pin","shape":1,"width":10,"length":20,"depth":6},
+                {"name":"Clip","shape":1,"intersect":true,"width":6,"length":20,"depth":6,"y":4},
+                {"name":"Tilt","transform":1,"dir_y":1,"dir_z":0,"width":30,"length":20,"depth":8,"angle":58}]"#,
+            analytic:true,volume:.Some(6.0 * (25.0 * 3.0f64.atan2(4.0) - 12.0 + 4.5 * PI)),euler:.Some(2)
+        }
+        17=>GalleryCase {
+            title:"Eccentric through-hole",group:"Booleans",kind:.Build,
+            check:"An offset cylinder trims both stock faces. A point in the hole lies 3 mm from the wall.",
+            input:r#"[{"name":"Plate","width":60,"length":36,"depth":10},{"name":"Bore","shape":1,"cut":true,"through":true,"width":6,"length":20,"depth":8,"x":5,"y":2,"reference":1}]"#,
+            analytic:true,volume:.Some(10.0 * (2160.0 - PI * 9.0)),euler:.Some(0),probe:.Some(GalleryProbe { point:vec(5.0,2.0,5.0),distance:3.0 })
+        }
+        18=>GalleryCase {
+            title:"Drilled plate pair",group:"Booleans",kind:.Assembly,
+            check:"Two occurrences share a four-hole pattern. Each STEP solid has its own oriented wires.",
+            input:r#"{"features":[{"name":"Plate","width":60,"length":36,"depth":10},
+                {"name":"Bore","shape":1,"cut":true,"through":true,"width":8,"length":20,"depth":8,"reference":1,"nx":2,"ny":2,"dx":30,"dy":16}],
+                "instances":[{"x":0,"y":0,"z":0,"angle":0},
+                {"x":74,"y":6,"z":12,"angle":25}]}"#,
+            analytic:true,volume:.Some(20.0 * (2160.0 - PI * 64.0)),euler:.Some(-12),shells:2
+        }
+        19=>GalleryCase {
+            title:"Stepped offset bore",group:"Booleans",kind:.Build,
+            check:"The through bore widens at the top, exposing a 3 mm annular shelf below the rim.",
+            input:r#"[{"name":"Plate","width":60,"length":36,"depth":10},
+                {"name":"Bore","shape":1,"cut":true,"through":true,"width":6,"length":20,"depth":8,"x":5,"y":2,"reference":1},
+                {"name":"Socket","shape":1,"cut":true,"width":12,"length":20,"depth":3,"x":5,"y":2,"reference":1}]"#,
+            analytic:true,volume:.Some(21600.0 - PI * 171.0),euler:.Some(0),probe:.Some(GalleryProbe { point:vec(9.0,2.0,7.5),distance:0.5 })
+        }
+        _=>GalleryCase {}
+    }
+}
+
+priv fn gallery_group_1(id:u32) -> GalleryCase {
+    match id {
+        20=>GalleryCase {
+            title:"Reflected blind socket",group:"Transforms",kind:.Build,
+            check:"Rotate a drilled block onto its side and reflect its socket across a plane through the origin.",
+            input:r#"[{"name":"Plate","width":60,"length":36,"depth":10},
+                {"name":"Bore","shape":1,"cut":true,"width":6,"length":20,"depth":3,"x":5,"y":2,"reference":1},
+                {"name":"Reflect","transform":2,"dir_y":1,"dir_z":0,"width":30,"length":20,"depth":8},
+                {"name":"Turn","transform":1,"dir_x":1,"dir_z":0,"width":30,"length":20,"depth":8,"angle":90}]"#,
+            analytic:true,volume:.Some(21600.0 - PI * 27.0),euler:.Some(2),probe:.Some(GalleryProbe { point:vec(5.0,-8.0,-2.0),distance:1.0 })
+        }
+        21=>GalleryCase {
+            title:"Underside pockets",group:"Booleans",kind:.Build,
+            check:"A row of three blind holes enters from the bottom. The unbroken top face spans the full plate.",
+            input:r#"[{"name":"Plate","width":60,"length":36,"depth":10,"angle":10},
+                {"name":"Bore","shape":1,"reverse":true,"cut":true,"width":8,"length":20,"depth":6,"nx":3,"dx":16},
+                {"name":"Turn over","transform":1,"dir_x":1,"dir_z":0,"width":30,"length":20,"depth":8,"angle":155}]"#,
+            analytic:true,volume:.Some(21600.0 - 288.0 * PI),euler:.Some(2)
+        }
+        22=>GalleryCase {
+            title:"Spherical lens",group:"Booleans",kind:.Build,
+            check:"Intersect two spheres at half a diameter separation. Two spherical caps share one circle.",
+            input:r#"[{"name":"Globe","shape":7,"length":20,"depth":8,"z":-10},{"name":"Clip","shape":7,"intersect":true,"length":20,"depth":8,"x":10,"z":-10}]"#,
+            analytic:true,volume:.Some((1250.0 * PI) / 3.0),euler:.Some(2),probe:.Some(GalleryProbe { point:vec(5.0,0.0,0.0),distance:-5.0 })
+        }
+        23=>GalleryCase {
+            title:"Spherical recess",group:"Booleans",kind:.Build,
+            check:"The wall of the spherical cut faces inward. Its trimmed edge closes the other spherical face.",
+            input:r#"[{"name":"Globe","shape":7,"length":20,"depth":8,"z":-10},{"name":"Socket","shape":7,"cut":true,"length":20,"depth":8,"x":10,"z":10}]"#,
+            analytic:true,volume:.Some((2750.0 * PI) / 3.0),euler:.Some(2),probe:.Some(GalleryProbe { point:vec(5.0,0.0,0.0),distance:5.0 })
+        }
+        24=>GalleryCase {
+            title:"Fused spheres",group:"Booleans",kind:.Build,
+            check:"At the midpoint, the nearest exposed boundary lies on the intersection circle.",
+            input:r#"[{"name":"Globe","shape":7,"length":20,"depth":8,"z":-10},{"name":"Second globe","shape":7,"length":20,"depth":8,"x":10,"z":-10}]"#,
+            analytic:true,volume:.Some(2250.0 * PI),euler:.Some(2),probe:.Some(GalleryProbe { point:vec(5.0,0.0,0.0),distance:-8.660254037844387 })
+        }
+        25=>GalleryCase {
+            title:"Asymmetric spherical caps",group:"Booleans",kind:.Build,
+            check:"The intersection plane passes through the smaller sphere’s center. Scale the result about the origin.",
+            input:r#"[{"name":"Globe","shape":7,"width":10,"length":20,"depth":8,"z":-5},
+                {"name":"Tool","shape":7,"intersect":true,"width":6,"length":20,"depth":8,"x":2.4,"y":3.2,"z":-3},
+                {"name":"Enlarge","transform":3,"factor":2,"width":30,"length":20,"depth":8}]"#,
+            analytic:true,volume:.Some(8.0 * PI * (14.0 / 3.0 + 18.0)),euler:.Some(2)
+        }
+        26=>GalleryCase {
+            title:"Offset intersection",group:"Booleans",kind:.Build,
+            check:"Only the common 24 × 24 × 6 mm region remains.",
+            input:r#"[{"name":"Plate","width":60,"length":36,"depth":10},{"name":"Common","intersect":true,"width":36,"length":24,"depth":10,"x":24,"z":4}]"#,
+            volume:.Some(3456.0)
+        }
+        27=>GalleryCase {
+            title:"Oblong slots",group:"Booleans",kind:.Build,
+            check:"Two capsule cuts produce a closed shell with two handles.",
+            input:r#"[{"name":"Plate","width":60,"length":36,"depth":10},{"name":"Bore","shape":2,"cut":true,"through":true,"width":26,"length":8,"depth":8,"angle":90,"reference":1,"nx":2,"dx":30}]"#,
+            euler:.Some(-2)
+        }
+        28=>GalleryCase {
+            title:"Hollow tube",group:"Primitives",kind:.Build,
+            check:"The bore is removed from the volume and retained in the STEP boundary.",
+            input:r#"[{"name":"Drum","shape":8,"width":40,"length":28,"depth":18}]"#,
+            analytic:true,volume:.Some(PI * (20.0*20.0 - 14.0*14.0) * 18.0),euler:.Some(0)
+        }
+        29=>GalleryCase {
+            title:"Frustum",group:"Primitives",kind:.Build,
+            check:"An 18 mm tall frustum has end radii of 20 and 10 mm.",
+            input:r#"[{"name":"Drum","shape":6,"width":40,"length":20,"depth":18}]"#,
+            analytic:true,volume:.Some(PI * reference_frustum(20.0,10.0,18.0))
+        }
+        30=>GalleryCase {
+            title:"Sphere",group:"Primitives",kind:.Build,
+            check:"Two trimmed hemispheres enclose a ball of radius 20 mm.",
+            input:r#"[{"name":"Drum","shape":7,"width":40,"length":20,"depth":18}]"#,
+            analytic:true,volume:.Some(4.0 * PI * 20.0*20.0*20.0 / 3.0)
+        }
+        31=>GalleryCase {
+            title:"Apex cone",group:"Primitives",kind:.Build,
+            check:"The zero-radius end collapses to a single apex.",
+            input:r#"[{"name":"Drum","shape":6,"width":40,"length":0,"depth":18}]"#,
+            analytic:true,volume:.Some(PI * reference_frustum(20.0,0.0,18.0))
+        }
+        32=>GalleryCase {
+            title:"Drafted stock",group:"Features",kind:.Build,
+            check:"A 45° draft reduces a 24 mm square to a 12 mm square.",
+            input:r#"[{"name":"Section","sketch":true,"width":24,"length":24,"depth":8},{"name":"Draft","draft":45,"profile":1,"width":30,"length":20,"depth":6}]"#,
+            volume:.Some(reference_frustum(24.0,12.0,6.0))
+        }
+        33=>GalleryCase {
+            title:"Blind pocket",group:"Booleans",kind:.Build,
+            check:"A pocket removes 30 × 16 × 6 mm from the top of the plate.",
+            input:r#"[{"name":"Plate","width":60,"length":36,"depth":10},{"name":"Pocket","cut":true,"width":30,"length":16,"depth":6,"reference":1}]"#,
+            volume:.Some(18720.0),euler:.Some(2)
+        }
+        34=>GalleryCase {
+            title:"Sealed cavity",group:"Topology",kind:.Build,
+            check:"A negatively oriented inner shell is attached to its containing solid.",
+            input:r#"[{"name":"Plate","width":60,"length":36,"depth":10},{"name":"Internal cut","cut":true,"width":44,"length":24,"depth":6,"z":8}]"#,
+            volume:.Some(60.0*36.0*10.0 - 44.0*24.0*6.0),euler:.Some(4),shells:2
+        }
+        35=>GalleryCase {
+            title:"Fastened pair",group:"History",kind:.Assembly,
+            check:"A second occurrence inherits the first frame and remains a separate shell.",
+            input:r#"{"features":[{"name":"Bracket","shape":4,"width":40,"length":30,"depth":12,"path":[{"x":0,"y":0},
+                {"x":40,"y":0},
+                {"x":40,"y":10},
+                {"x":10,"y":10},
+                {"x":10,"y":30},
+                {"x":0,"y":30}]}],
+                "instances":[{"x":0,"y":0,"z":0,"angle":0},
+                {"x":40,"y":30,"z":14,"angle":180,"parent":1}]}"#,
+            volume:.Some(14400.0),shells:2
+        }
+        36=>GalleryCase {
+            title:"Face contact",group:"Topology",kind:.Build,
+            check:"Coincident faces cancel when two blocks meet on a plane.",
+            input:r#"[{"name":"Plate","width":60,"length":36,"depth":10},{"name":"Plate","width":16,"length":36,"depth":18,"z":10}]"#,
+            volume:.Some(31968.0),shells:1
+        }
+        37=>GalleryCase {
+            title:"Suppressed pocket",group:"History",kind:.Build,
+            check:"A hidden through cut leaves stock volume unchanged.",
+            input:r#"[{"name":"Plate","width":60,"length":36,"depth":10},{"name":"Bore","shape":1,"cut":true,"through":true,"hidden":true,"width":8,"length":20,"depth":8,"reference":1}]"#,
+            volume:.Some(21600.0)
+        }
+        38=>GalleryCase {
+            title:"Stepped shoulder",group:"Booleans",kind:.Build,
+            check:"A cylindrical boss adds material above the shared end plane.",
+            input:r#"[{"name":"Drum","shape":1,"width":40,"length":20,"depth":18},{"name":"Shoulder","shape":1,"width":26,"length":20,"depth":12,"reference":1}]"#,
+            analytic:true,volume:.Some(PI * (20.0*20.0*18.0 + 13.0*13.0*12.0))
+        }
+        39=>GalleryCase {
+            title:"Constrained profile",group:"History",kind:.Build,
+            check:"Seven constraints drive a skewed sketch to a 20 × 12 mm rectangle.",
+            input:r#"[{"name":"Constrained sketch","shape":4,"sketch":true,"width":30,"length":20,"depth":8,"path":[{"x":0,"y":0},
+                {"x":17,"y":1},
+                {"x":19,"y":13},
+                {"x":1,"y":11}],
+                "constraints":[{"kind":5,"a":0},
+                {"kind":1,"a":0,"b":1},
+                {"kind":2,"a":1,"b":2},
+                {"kind":1,"a":2,"b":3},
+                {"kind":2,"a":3,"b":0},
+                {"kind":3,"a":0,"b":1,"value":20},
+                {"kind":3,"a":1,"b":2,"value":12}]},
+                {"name":"Extrusion","profile":1,"width":30,"length":20}]"#,
+            volume:.Some(1200.0)
+        }
+        _=>GalleryCase {}
+    }
+}
+
+priv fn gallery_group_2(id:u32) -> GalleryCase {
+    match id {
+        40=>GalleryCase {
+            title:"Patterned intersection",group:"Booleans",kind:.Build,
+            check:"Retain two separate blocks, then cut a square hole through just one.",
+            input:r#"[{"name":"Plate","width":50,"length":20},
+                {"name":"Pair","intersect":true,"width":6,"length":6,"depth":8,"z":-1,"nx":2},
+                {"name":"Square hole","cut":true,"through":true,"width":2,"length":2,"depth":8,"x":10}]"#,
+            volume:.Some(340.0),euler:.Some(2),shells:2
+        }
+        41=>GalleryCase {
+            title:"Linked hubs",group:"History",kind:.Assembly,
+            check:"Two placed copies keep their cylindrical faces and separate boundaries.",
+            input:r#"{"features":[{"name":"Drum","shape":1,"width":40,"length":20,"depth":18},
+                {"name":"Shoulder","shape":1,"width":26,"length":20,"depth":12,"reference":1},
+                {"name":"Bore","shape":1,"cut":true,"through":true,"width":8,"length":20,"depth":8,"reference":1},
+                {"name":"Seat","shape":1,"cut":true,"width":18,"length":20,"depth":6,"reference":2}],
+                "instances":[{"x":0,"y":0,"z":0,"angle":0},
+                {"x":48,"y":0,"z":0,"angle":90,"parent":1}]}"#,
+            analytic:true,volume:.Some(2.0 * reference_hub()),euler:.Some(0),shells:2
+        }
+        42=>GalleryCase {
+            title:"Circular loft",group:"Features",kind:.Build,
+            check:"A 24 mm circle tapers to half its diameter over a 26 mm depth.",
+            input:r#"[{"name":"Section","shape":1,"sketch":true,"width":24,"length":24,"depth":8},{"name":"Loft","profile":1,"form":3,"end_scale":0.5,"width":30,"length":20,"depth":26}]"#,
+            analytic:true,volume:.Some(PI * reference_frustum(12.0,6.0,26.0)),euler:.Some(2)
+        }
+        43=>GalleryCase {
+            title:"Bore clearance",group:"Topology",kind:.Build,
+            check:"The center of the bore is outside the material, 4 mm from its nearest wall.",
+            input:r#"[{"name":"Drum","shape":1,"width":40,"length":20,"depth":18},{"name":"Bore","shape":1,"cut":true,"through":true,"width":8,"length":20,"depth":8,"reference":1}]"#,
+            analytic:true,volume:.Some(PI * (20.0*20.0 - 4.0*4.0) * 18.0),euler:.Some(0),probe:.Some(GalleryProbe { point:vec(0.0,0.0,9.0),distance:4.0 })
+        }
+        44=>GalleryCase {
+            title:"Inside a pocket wall",group:"Topology",kind:.Build,
+            check:"The probe sits in the stock, exactly 3 mm from the side of the pocket.",
+            input:r#"[{"name":"Plate","width":60,"length":36,"depth":10},{"name":"Pocket","cut":true,"width":30,"length":16,"depth":6,"reference":1}]"#,
+            volume:.Some(18720.0),euler:.Some(2),probe:.Some(GalleryProbe { point:vec(18.0,0.0,6.0),distance:-3.0 })
+        }
+        45=>GalleryCase {
+            title:"Oblique cavity split",group:"Topology",kind:.Split,
+            check:"An inclined plane through the center opens a hidden void. The lower half keeps half the material.",
+            input:r#"{"features":[{"name":"Plate","width":60,"length":36,"depth":10},
+                {"name":"Cavity","cut":true,"width":44,"length":24,"depth":6,"z":8}],
+                "origin":{"x":0,"y":0,"z":5},"normal":{"x":1,"y":2,"z":4}}"#,
+            volume:.Some(7632.0),euler:.Some(2),shells:1,positive:false
+        }
+        46=>GalleryCase {
+            title:"Split through a bore",group:"Topology",kind:.Split,
+            check:"Keep the upper 4 mm of a plate. Its new lower face must contain a hole.",
+            input:r#"{"features":[{"name":"Plate","width":60,"length":36,"depth":10},
+                {"name":"Square hole","cut":true,"through":true,"width":12,"length":12,"depth":8}],
+                "origin":{"x":0,"y":0,"z":6},"normal":{"x":0,"y":0,"z":1}}"#,
+            volume:.Some(8064.0),euler:.Some(0),positive:true
+        }
+        47=>GalleryCase {
+            title:"Diagonal split",group:"Topology",kind:.Split,
+            check:"A split through two opposite edges forms two equal triangular prisms.",
+            input:r#"{"features":[{"name":"Plate","width":36,"length":36,"depth":10}],"origin":{"x":0,"y":0,"z":0},"normal":{"x":1,"y":1,"z":0}}"#,
+            volume:.Some(6480.0),euler:.Some(2),positive:false
+        }
+        48=>GalleryCase {
+            title:"Tangent split",group:"Topology",kind:.Split,
+            check:"A split coincident with the top face cannot produce two solids.",
+            input:r#"{"features":[{"name":"Plate","width":60,"length":36,"depth":10}],"origin":{"x":0,"y":0,"z":10},"normal":{"x":0,"y":0,"z":1}}"#,
+            positive:false,error:40,reason:"The split plane must cross the interior of the part."
+        }
+        49=>GalleryCase {
+            title:"Rotated matching bore",group:"Booleans",kind:.Build,
+            check:"Rotating a matching circular tool by 1° still consumes the entire cylinder.",
+            input:r#"[{"name":"Drum","shape":1,"width":40,"length":20,"depth":18},{"name":"Bore","shape":1,"cut":true,"through":true,"width":40,"length":20,"depth":8,"angle":1,"reference":1}]"#,
+            error:216,reason:"Bore — This cut removes the entire part."
+        }
+        50=>GalleryCase {
+            title:"Conflicting lengths",group:"History",kind:.Build,
+            check:"One edge cannot have both a 20 mm and a 30 mm length.",
+            input:r#"[{"name":"Constrained sketch","shape":4,"sketch":true,"width":30,"length":20,"depth":8,"path":[{"x":0,"y":0},
+                {"x":17,"y":1},
+                {"x":19,"y":13},
+                {"x":1,"y":11}],
+                "constraints":[{"kind":5,"a":0},
+                {"kind":1,"a":0,"b":1},
+                {"kind":2,"a":1,"b":2},
+                {"kind":1,"a":2,"b":3},
+                {"kind":2,"a":3,"b":0},
+                {"kind":3,"a":0,"b":1,"value":20},
+                {"kind":3,"a":1,"b":2,"value":12},
+                {"kind":3,"a":0,"b":1,"value":30}]}]"#,
+            error:137,reason:"Constrained sketch — Sketch constraints conflict or did not converge."
+        }
+        51=>GalleryCase {
+            title:"Edge contact",group:"Topology",kind:.Build,
+            check:"Two blocks sharing just one edge would form a non-manifold boundary.",
+            input:r#"[{"name":"Plate","width":60,"length":36,"depth":10},{"name":"Plate","width":60,"length":36,"depth":10,"x":60,"y":36}]"#,
+            error:33,reason:"The result is not a closed manifold. Check for touching edges, points or collapsed faces."
+        }
+        52=>GalleryCase {
+            title:"Vertex contact",group:"Topology",kind:.Build,
+            check:"Two incident fans cannot meet at just one vertex.",
+            input:r#"[{"name":"Plate","width":60,"length":36,"depth":10},{"name":"Plate","width":60,"length":36,"depth":10,"x":60,"y":36,"z":10}]"#,
+            error:33,reason:"The result is not a closed manifold. Check for touching edges, points or collapsed faces."
+        }
+        53=>GalleryCase {
+            title:"Inverted bore",group:"Primitives",kind:.Build,
+            check:"The inner diameter must be less than the outside diameter.",
+            input:r#"[{"name":"Drum","shape":8,"width":40,"length":44,"depth":18}]"#,
+            error:119,reason:"Drum — Use an inner diameter smaller than the outer diameter."
+        }
+        54=>GalleryCase {
+            title:"Collapsed draft",group:"Features",kind:.Build,
+            check:"A 45° draft cannot consume the complete end section.",
+            input:r#"[{"name":"Section","sketch":true,"width":24,"length":24,"depth":8},{"name":"Extrusion","draft":45,"profile":1,"width":30,"length":20,"depth":14}]"#,
+            error:227,reason:"Extrusion — Draft needs one blind direction, no bevel and an angle that leaves a valid end profile."
+        }
+        55=>GalleryCase {
+            title:"Crossed profile",group:"Features",kind:.Build,
+            check:"A self-intersecting four-point sketch has no valid interior.",
+            input:r#"[{"name":"Bracket","shape":4,"width":40,"length":30,"depth":12,"path":[{"x":0,"y":0},{"x":5,"y":4},{"x":0,"y":4},{"x":5,"y":0}]}]"#,
+            error:117,reason:"Bracket — Use 3–96 distinct corners without crossings or collinear edges."
+        }
+        56=>GalleryCase {
+            title:"Consumed stock",group:"Booleans",kind:.Build,
+            check:"A through cut wider than the stock removes the entire body.",
+            input:r#"[{"name":"Plate","width":60,"length":36,"depth":10},{"name":"Bore","shape":1,"cut":true,"through":true,"width":100,"length":20,"depth":8,"reference":1}]"#,
+            error:216,reason:"Bore — This cut removes the entire part."
+        }
+        57=>GalleryCase {
+            title:"Three-way corner blends",group:"Fillets",kind:.Build,
+            check:"Quarter cylinders meet spherical octants at all eight corners of a block.",
+            input:r#"[{"name":"Blank","length":16,"depth":12},{"name":"Round block","dress":1,"edge":300,"width":30,"length":20,"depth":8,"radius":3,"reference":1}]"#,
+            analytic:true,volume:.Some(2544.0 + 306.0 * PI),euler:.Some(2),probe:.Some(GalleryProbe { point:vec(10.0,8.0,12.0),distance:2.196152422706632 })
+        }
+        58=>GalleryCase {
+            title:"Tapered fillet",group:"Fillets",kind:.Build,
+            check:"An upright edge radius grows from 2 to 4 mm between the lower and upper end planes.",
+            input:r#"[{"name":"Blank","length":16,"depth":12},{"name":"Fillet","dress":1,"end_radius":4,"edge":201,"width":30,"length":20,"depth":8,"radius":2,"reference":1}]"#,
+            volume:.Some(3840.0 - (12.0 * (1.0 - 16.0 * (PI / 64.0).sin()) * 28.0) / 3.0)
+        }
+        59=>GalleryCase {
+            title:"Two-distance chamfer",group:"Fillets",kind:.Build,
+            check:"Setbacks of 2 and 5 mm remove a triangular prism along the upper edge.",
+            input:r#"[{"name":"Blank","length":16,"depth":12},{"name":"Chamfer","dress":2,"second_bevel":5,"edge":1,"width":30,"length":20,"depth":8,"bevel":2,"reference":1}]"#,
+            volume:.Some(3740.0)
+        }
+        _=>GalleryCase {}
+    }
+}
+
+priv fn gallery_group_3(id:u32) -> GalleryCase {
+    match id {
+        60=>GalleryCase {
+            title:"Fillet overrun",group:"Fillets",kind:.Build,
+            check:"A 30 mm end radius runs off the support even though the other end fits.",
+            input:r#"[{"name":"Blank","length":16,"depth":12},{"name":"Fillet","dress":1,"end_radius":30,"edge":201,"width":30,"length":20,"depth":8,"radius":2,"reference":1}]"#,
+            error:222,reason:"Fillet — Use a positive size of at least 0.01 mm, smaller than the adjacent faces."
+        }
+        61=>GalleryCase {
+            title:"Variable rim request",group:"Fillets",kind:.Build,
+            check:"Reject a tapered finish on a curved rim without substituting a constant radius.",
+            input:r#"[{"name":"Blank","shape":1,"length":16,"depth":12},{"name":"Fillet","dress":1,"end_radius":4,"edge":301,"width":30,"length":20,"depth":8,"radius":2,"reference":1}]"#,
+            error:221,reason:"Fillet — This edge is unavailable. Choose a surviving sharp edge or rim."
+        }
+        62=>GalleryCase {
+            title:"Mirror with original",group:"Transforms",kind:.Build,
+            check:"Both the source and its reflection retain their through windows.",
+            input:r#"[{"name":"Rail","width":12,"length":8,"depth":4,"x":10},
+                {"name":"Window","cut":true,"through":true,"width":4,"length":2,"depth":8,"x":10},
+                {"name":"Mirror","transform":2,"keep":true,"dir_x":1,"dir_z":0,"width":30,"length":20,"depth":8}]"#,
+            volume:.Some(704.0),euler:.Some(0),shells:2
+        }
+        63=>GalleryCase {
+            title:"Rotate around a pivot",group:"Transforms",kind:.Build,
+            check:"Rotate around an offset axis then translate a prism and its window together.",
+            input:r#"[{"name":"Rail","width":12,"length":8,"depth":4,"x":10},
+                {"name":"Window","cut":true,"through":true,"width":4,"length":2,"depth":8,"x":10},
+                {"name":"Reposition","transform":1,"pivot_x":5,"width":30,"length":20,"depth":8,"x":10,"y":2,"z":1,"angle":90}]"#,
+            volume:.Some(352.0),euler:.Some(0)
+        }
+        64=>GalleryCase {
+            title:"Rotated and scaled tube",group:"Transforms",kind:.Build,
+            check:"The circular walls of a tilted tube remain analytic after scaling by half.",
+            input:r#"[{"name":"Tube","shape":8,"length":8,"depth":12},
+                {"name":"Tilt","transform":1,"dir_x":1,"dir_z":0,"width":30,"length":20,"depth":8,"angle":65},
+                {"name":"Scale","transform":3,"factor":0.5,"width":30,"length":20,"depth":8}]"#,
+            analytic:true,volume:.Some(126.0 * PI),euler:.Some(0)
+        }
+        65=>GalleryCase {
+            title:"Diagonal mirror",group:"Transforms",kind:.Build,
+            check:"Reflect an off-axis body in the plane x = y without inverting the volume.",
+            input:r#"[{"name":"Rail","width":12,"length":8,"depth":4,"x":10},
+                {"name":"Window","cut":true,"through":true,"width":4,"length":2,"depth":8,"x":10},
+                {"name":"Mirror","transform":2,"dir_x":1,"dir_y":-1,"dir_z":0,"width":30,"length":20,"depth":8}]"#,
+            volume:.Some(352.0),euler:.Some(0)
+        }
+        66=>GalleryCase {
+            title:"Zero scale",group:"Transforms",kind:.Build,
+            check:"A body cannot be projected to a single point by a scale command.",
+            input:r#"[{"name":"Blank","length":16,"depth":12},{"name":"Extrusion","transform":3,"factor":0,"width":30,"length":20,"depth":8}]"#,
+            error:246,reason:"Extrusion — Invalid body transform. Check the axis, scale, pivot and copy settings."
+        }
+        67=>GalleryCase {
+            title:"Union of part histories",group:"Booleans",kind:.Combine,
+            check:"The second body fills half the window of the first.",
+            input:r#"{"first":[{"name":"Rail","width":12,"length":8,"depth":4,"x":10},
+                {"name":"Window","cut":true,"through":true,"width":4,"length":2,"depth":8,"x":10}],
+                "second":[{"name":"Rail","width":12,"length":8,"depth":4,"x":16}],
+                "operation":"union"}"#,
+            volume:.Some(560.0),euler:.Some(0)
+        }
+        68=>GalleryCase {
+            title:"Cut with a hollow tool",group:"Booleans",kind:.Combine,
+            check:"The tool’s internal void leaves an island inside a sealed pocket.",
+            input:r#"{"first":[{"name":"Rail","width":12,"length":8,"depth":4,"x":10}],
+                "second":[{"name":"Rail","width":8,"length":6,"depth":3,"x":10,"z":0.5},
+                {"name":"Window","cut":true,"width":4,"length":2,"depth":2,"x":10,"z":3}],
+                "operation":"cut"}"#,
+            volume:.Some(256.0),euler:.Some(6),shells:3
+        }
+        69=>GalleryCase {
+            title:"Intersect two histories",group:"Booleans",kind:.Combine,
+            check:"Intersect the through-window part with the offset block to expose an open notch.",
+            input:r#"{"first":[{"name":"Rail","width":12,"length":8,"depth":4,"x":10},
+                {"name":"Window","cut":true,"through":true,"width":4,"length":2,"depth":8,"x":10}],
+                "second":[{"name":"Rail","width":12,"length":8,"depth":4,"x":16}],
+                "operation":"intersection"}"#,
+            volume:.Some(176.0),euler:.Some(2)
+        }
+        70=>GalleryCase {
+            title:"Subtract identical bodies",group:"Booleans",kind:.Combine,
+            check:"Two matching boundaries leave no material after subtraction.",
+            input:r#"{"first":[{"name":"Rail","width":12,"length":8,"depth":4,"x":10},
+                {"name":"Window","cut":true,"through":true,"width":4,"length":2,"depth":8,"x":10}],
+                "second":[{"name":"Rail","width":12,"length":8,"depth":4,"x":10},
+                {"name":"Window","cut":true,"through":true,"width":4,"length":2,"depth":8,"x":10}],
+                "operation":"cut"}"#,
+            error:48,reason:"The Boolean result is empty."
+        }
+        71=>GalleryCase {
+            title:"Independent cylinder union",group:"Booleans",kind:.Combine,
+            check:"The union of two histories retains both major circular arcs and their common generators.",
+            input:r#"{"first":[{"name":"Round stock","shape":1,"length":20,"depth":12,"x":3,"y":-4,"z":7}],
+                "second":[{"name":"Second cylinder","shape":1,"length":20,"depth":12,"x":9,"y":4,"z":7}],
+                "operation":"union"}"#,
+            analytic:true,volume:.Some(12.0 * (200.0 * PI - reference_lens())),euler:.Some(2)
+        }
+        72=>GalleryCase {
+            title:"Opposed cylinder cut",group:"Booleans",kind:.Combine,
+            check:"The tool starts from the opposite end plane. A quarter turn carries both axes into the front view.",
+            input:r#"{"first":[{"name":"Round stock","shape":1,"length":20,"depth":12,"x":3,"y":-4,"z":7},
+                {"name":"Rotate both axes","transform":1,"dir_x":1,"dir_z":0,"width":30,"length":20,"depth":8,"angle":90}],
+                "second":[{"name":"Second cylinder","shape":1,"length":20,"depth":12,"x":9,"y":4,"z":-19},
+                {"name":"Reverse tool","transform":2,"width":30,"length":20,"depth":8},
+                {"name":"Rotate both axes","transform":1,"dir_x":1,"dir_z":0,"width":30,"length":20,"depth":8,"angle":90}],
+                "operation":"cut"}"#,
+            analytic:true,volume:.Some(12.0 * (100.0 * PI - reference_lens())),euler:.Some(2)
+        }
+        73=>GalleryCase {
+            title:"Independent sphere union",group:"Booleans",kind:.Combine,
+            check:"Two complete part histories meet at a circle in a plane tilted from the XY plane.",
+            input:r#"{"first":[{"name":"Globe","shape":7,"length":20,"depth":8,"z":-10},
+                {"name":"Place","transform":1,"width":30,"length":20,"depth":8,"x":2,"y":3,"z":4}],
+                "second":[{"name":"Globe","shape":7,"length":20,"depth":8,"z":-10},
+                {"name":"Place","transform":1,"width":30,"length":20,"depth":8,"x":8,"y":3,"z":12}],
+                "operation":"union"}"#,
+            analytic:true,volume:.Some(2250.0 * PI),euler:.Some(2)
+        }
+        74=>GalleryCase {
+            title:"Concentric sphere cut",group:"Booleans",kind:.Combine,
+            check:"Subtract a second solid to enclose a spherical void. The STEP interior shell has reversed orientation.",
+            input:r#"{"first":[{"name":"Globe","shape":7,"length":20,"depth":8,"z":-10}],"second":[{"name":"Globe","shape":7,"width":6,"length":20,"depth":8,"z":-3}],"operation":"cut"}"#,
+            analytic:true,volume:.Some((4.0 * PI * (1000.0 - 27.0)) / 3.0),euler:.Some(4),shells:2
+        }
+        75=>GalleryCase {
+            title:"Cylinder allowance",group:"Shells",kind:.Build,
+            check:"Grow a 20 mm radius by 2 mm and extend both ends. The resulting height is 24 mm.",
+            input:r#"[{"name":"Cylinder","shape":1,"width":40,"length":30,"depth":20},{"name":"Offset","shell_kind":1,"thickness":2,"width":30,"length":20,"depth":8}]"#,
+            analytic:true,volume:.Some(11616.0 * PI),euler:.Some(2),probe:.Some(GalleryProbe { point:vec(15.0,20.0,10.0),distance:3.0 })
+        }
+        76=>GalleryCase {
+            title:"Sealed drum",group:"Shells",kind:.Build,
+            check:"Remove an 18 mm radius cylinder between two 2 mm caps. Its center lies in the enclosed void.",
+            input:r#"[{"name":"Cylinder","shape":1,"width":40,"length":30,"depth":20},{"name":"Hollow","shell_kind":4,"thickness":2,"width":30,"length":20,"depth":8}]"#,
+            analytic:true,volume:.Some(2816.0 * PI),euler:.Some(4),shells:2,probe:.Some(GalleryProbe { point:vec(0.0,0.0,10.0),distance:8.0 })
+        }
+        77=>GalleryCase {
+            title:"Annular channel",group:"Shells",kind:.Build,
+            check:"A 9 mm wide channel leaves two concentric lips. Its open end has no cap between the lips.",
+            input:r#"[{"name":"Tube","shape":8,"width":40,"length":14,"depth":20},{"name":"Shell","shell_kind":2,"thickness":2,"open_face":1,"width":30,"length":20,"depth":8}]"#,
+            analytic:true,volume:.Some(2646.0 * PI),euler:.Some(0),probe:.Some(GalleryProbe { point:vec(13.5,0.0,20.0),distance:4.5 })
+        }
+        78=>GalleryCase {
+            title:"Double wall tube",group:"Shells",kind:.Build,
+            check:"Keep the 14 mm through-bore and seal an annular void between radii 9 and 18 mm.",
+            input:r#"[{"name":"Tube","shape":8,"width":40,"length":14,"depth":20},{"name":"Hollow","shell_kind":4,"thickness":2,"width":30,"length":20,"depth":8}]"#,
+            analytic:true,volume:.Some(3132.0 * PI),euler:.Some(0),shells:2,probe:.Some(GalleryProbe { point:vec(9.6,12.8,10.0),distance:2.0 })
+        }
+        79=>GalleryCase {
+            title:"Offset frustum",group:"Shells",kind:.Build,
+            check:"A 2 mm normal offset moves the inclined wall to radii 22 and 7 mm at the new end planes.",
+            input:r#"[{"name":"Frustum","shape":6,"width":36,"length":12,"depth":16},{"name":"Offset","shell_kind":1,"thickness":2,"width":30,"length":20,"depth":8}]"#,
+            analytic:true,volume:.Some(4580.0 * PI),euler:.Some(2)
+        }
+        _=>GalleryCase {}
+    }
+}
+
+priv fn gallery_group_4(id:u32) -> GalleryCase {
+    match id {
+        80=>GalleryCase {
+            title:"Tapered cup",group:"Shells",kind:.Build,
+            check:"Measure the 2 mm wall perpendicular to the inclined side. The smaller end has a 7 mm opening.",
+            input:r#"[{"name":"Frustum","shape":6,"width":36,"length":12,"depth":16},{"name":"Shell","shell_kind":2,"thickness":2,"open_face":1,"width":30,"length":20,"depth":8}]"#,
+            analytic:true,volume:.Some((2591.0 * PI) / 2.0),euler:.Some(2),probe:.Some(GalleryProbe { point:vec(0.0,0.0,16.0),distance:3.5 })
+        }
+        81=>GalleryCase {
+            title:"Wide end opening",group:"Shells",kind:.Build,
+            check:"Removing the larger end leaves a 31 mm opening and a cavity floor at 14 mm.",
+            input:r#"[{"name":"Frustum","shape":6,"width":36,"length":12,"depth":16},{"name":"Shell","shell_kind":2,"thickness":2,"open_face":2,"width":30,"length":20,"depth":8}]"#,
+            analytic:true,volume:.Some((1793.0 * PI) / 2.0),euler:.Some(2),probe:.Some(GalleryProbe { point:vec(0.0,0.0,13.0),distance:1.0 })
+        }
+        82=>GalleryCase {
+            title:"Sealed frustum",group:"Shells",kind:.Build,
+            check:"Two circular caps close a tapered void with radii of 14 and 5 mm. Probe its conical wall.",
+            input:r#"[{"name":"Frustum","shape":6,"width":36,"length":12,"depth":16},{"name":"Hollow","shell_kind":4,"thickness":2,"width":30,"length":20,"depth":8}]"#,
+            analytic:true,volume:.Some(1332.0 * PI),euler:.Some(4),shells:2,probe:.Some(GalleryProbe { point:vec(8.25,0.0,8.0),distance:1.0 })
+        }
+        83=>GalleryCase {
+            title:"Open tray",group:"Shells",kind:.Build,
+            check:"A 2 mm floor and four walls leave a 36 × 26 × 18 mm cavity.",
+            input:r#"[{"name":"Stock","width":40,"length":30,"depth":20},{"name":"Shell","shell_kind":2,"thickness":2,"open_face":1,"width":30,"length":20,"depth":8}]"#,
+            volume:.Some(7152.0),euler:.Some(2)
+        }
+        84=>GalleryCase {
+            title:"Side opening",group:"Shells",kind:.Build,
+            check:"Opening the +X wall leaves an inner depth of 38 mm along X.",
+            input:r#"[{"name":"Stock","width":40,"length":30,"depth":20},{"name":"Shell","shell_kind":2,"thickness":2,"open_face":3,"width":30,"length":20,"depth":8}]"#,
+            volume:.Some(8192.0),euler:.Some(2)
+        }
+        85=>GalleryCase {
+            title:"Hollow prism",group:"Shells",kind:.Build,
+            check:"Two closed shells enclose one void of 14,976 mm³.",
+            input:r#"[{"name":"Stock","width":40,"length":30,"depth":20},{"name":"Hollow","shell_kind":4,"thickness":2,"width":30,"length":20,"depth":8}]"#,
+            volume:.Some(9024.0),euler:.Some(4),shells:2
+        }
+        86=>GalleryCase {
+            title:"Recessed bracket",group:"Shells",kind:.Build,
+            check:"The 2 mm inner miter follows the reflex corner and leaves a continuous floor.",
+            input:r#"[{"name":"Elbow","shape":4,"width":40,"length":30,"depth":12,"path":[{"x":0,"y":0},
+                {"x":40,"y":0},
+                {"x":40,"y":10},
+                {"x":10,"y":10},
+                {"x":10,"y":30},
+                {"x":0,"y":30}]},
+                {"name":"Shell","shell_kind":2,"thickness":2,"open_face":1,"width":30,"length":20,"depth":8}]"#,
+            volume:.Some(3840.0),euler:.Some(2)
+        }
+        87=>GalleryCase {
+            title:"Offset bracket",group:"Shells",kind:.Build,
+            check:"An outward miter expands both legs of the L to 14 mm and increases the depth to 16 mm.",
+            input:r#"[{"name":"Elbow","shape":4,"width":40,"length":30,"depth":12,"path":[{"x":0,"y":0},
+                {"x":40,"y":0},
+                {"x":40,"y":10},
+                {"x":10,"y":10},
+                {"x":10,"y":30},
+                {"x":0,"y":30}]},
+                {"name":"Offset","shell_kind":1,"thickness":2,"width":30,"length":20,"depth":8}]"#,
+            volume:.Some(14336.0),euler:.Some(2)
+        }
+        88=>GalleryCase {
+            title:"Rotated inset",group:"Shells",kind:.Build,
+            check:"Inset six supports by 2 mm in their own directions after rotating the stock.",
+            input:r#"[{"name":"Stock","width":40,"length":30,"depth":20,"angle":32},{"name":"Offset","shell_kind":1,"thickness":-2,"width":30,"length":20,"depth":8}]"#,
+            volume:.Some(14976.0),euler:.Some(2)
+        }
+        89=>GalleryCase {
+            title:"Thickened wall",group:"Shells",kind:.Build,
+            check:"Move only the +X face by 6 mm. The width becomes 46 mm.",
+            input:r#"[{"name":"Stock","width":40,"length":30,"depth":20},{"name":"Thicken","shell_kind":3,"thickness":6,"open_face":3,"width":30,"length":20,"depth":8}]"#,
+            volume:.Some(27600.0),euler:.Some(2)
+        }
+        90=>GalleryCase {
+            title:"Round cup",group:"Shells",kind:.Build,
+            check:"The 18 mm blind bore retains its circular boundary in STEP.",
+            input:r#"[{"name":"Cylinder","shape":1,"width":40,"length":30,"depth":20},{"name":"Shell","shell_kind":2,"thickness":2,"open_face":1,"width":30,"length":20,"depth":8}]"#,
+            analytic:true,volume:.Some(2168.0 * PI),euler:.Some(2)
+        }
+        91=>GalleryCase {
+            title:"Tube allowance",group:"Shells",kind:.Build,
+            check:"Increase the outer radius from 20 to 22 mm and decrease the bore radius from 7 to 5 mm.",
+            input:r#"[{"name":"Cylinder","shape":8,"width":40,"length":14,"depth":20},{"name":"Offset","shell_kind":1,"thickness":2,"width":30,"length":20,"depth":8}]"#,
+            analytic:true,volume:.Some(11016.0 * PI),euler:.Some(0)
+        }
+        92=>GalleryCase {
+            title:"Hollow sphere",group:"Shells",kind:.Build,
+            check:"Concentric radii of 15 and 12 mm leave the center 12 mm from the inner spherical wall.",
+            input:r#"[{"name":"Sphere","shape":7,"width":30,"length":20,"depth":8,"z":-15},{"name":"Hollow","shell_kind":4,"thickness":3,"width":30,"length":20,"depth":8}]"#,
+            analytic:true,volume:.Some(2196.0 * PI),euler:.Some(4),shells:2,probe:.Some(GalleryProbe { point:vec(0.0,0.0,0.0),distance:12.0 })
+        }
+        93=>GalleryCase {
+            title:"Sphere inset",group:"Shells",kind:.Build,
+            check:"Offset a 20 mm radius sphere inward by 5 mm while preserving its center.",
+            input:r#"[{"name":"Cylinder","shape":7,"width":40,"length":30,"depth":20},{"name":"Offset","shell_kind":1,"thickness":-5,"width":30,"length":20,"depth":8}]"#,
+            analytic:true,volume:.Some(4500.0 * PI),euler:.Some(2)
+        }
+        94=>GalleryCase {
+            title:"Collapsed hollow",group:"Shells",kind:.Build,
+            check:"Two 10 mm walls consume a 20 mm height. Refuse a void of zero volume.",
+            input:r#"[{"name":"Stock","width":40,"length":30,"depth":20},{"name":"Hollow","shell_kind":4,"thickness":10,"width":30,"length":20,"depth":8}]"#,
+            error:241,reason:"Hollow — Invalid thickness or collapsed offset. Reduce the wall thickness."
+        }
+        95=>GalleryCase {
+            title:"Missing cap",group:"Shells",kind:.Build,
+            check:"A cylinder has no +X planar face to remove.",
+            input:r#"[{"name":"Cylinder","shape":1,"width":40,"length":30,"depth":20},{"name":"Shell","shell_kind":2,"thickness":2,"open_face":3,"width":30,"length":20,"depth":8}]"#,
+            error:242,reason:"Shell — Choose a supported face for the opening or thickening."
+        }
+        96=>GalleryCase {
+            title:"Rectangular sleeve",group:"Shells",kind:.OpenShell,
+            check:"Open opposite ends to leave a 36 × 26 mm passage through 20 mm of stock.",
+            input:r#"{"features":[{"name":"Stock","width":40,"length":30,"depth":20}],"thickness":2,"openings":[1,2]}"#,
+            volume:.Some(5280.0),euler:.Some(0)
+        }
+        97=>GalleryCase {
+            title:"Three-sided channel",group:"Shells",kind:.OpenShell,
+            check:"Remove the end caps and the positive X wall. A 38 × 26 mm channel runs the full length.",
+            input:r#"{"features":[{"name":"Stock","width":40,"length":30,"depth":20}],"thickness":2,"openings":[1,2,3]}"#,
+            volume:.Some(4240.0),euler:.Some(2)
+        }
+        98=>GalleryCase {
+            title:"Open corner",group:"Shells",kind:.OpenShell,
+            check:"Open the three adjacent faces at one corner. The remaining walls meet along three miters.",
+            input:r#"{"features":[{"name":"Stock","width":40,"length":30,"depth":20}],"thickness":2,"openings":[1,3,5]}"#,
+            volume:.Some(4848.0),euler:.Some(2)
+        }
+        99=>GalleryCase {
+            title:"Drafted chute",group:"Shells",kind:.OpenShell,
+            check:"Pick the top and a sloping side. The remaining walls measure 2 mm perpendicular to their planes.",
+            input:r#"{"features":[{"name":"Stock","sketch":true,"width":40,"length":30,"depth":20},
+                {"name":"Taper","draft":10,"profile":1,"width":30,"length":20,"depth":20}],
+                "thickness":2,"openings":[1,64143]}"#,
+            volume:.Some(5798.15640454065),euler:.Some(2)
+        }
+        _=>GalleryCase {}
+    }
+}
+
+priv fn gallery_group_5(id:u32) -> GalleryCase {
+    match id {
+        100=>GalleryCase {
+            title:"Triangular duct",group:"Shells",kind:.OpenShell,
+            check:"The 30–40–50 triangle has a 10 mm inradius. A 2 mm inset leaves 64% of its area open.",
+            input:r#"{"features":[{"name":"Stock","shape":4,"width":40,"length":30,"depth":20,"path":[{"x":0,"y":0},{"x":40,"y":0},{"x":0,"y":30}]}],"thickness":2,"openings":[1,2]}"#,
+            volume:.Some(4320.0),euler:.Some(0)
+        }
+        101=>GalleryCase {
+            title:"Separated plates",group:"Shells",kind:.OpenShell,
+            check:"Opening both ends and two opposite sides would leave two disconnected plates.",
+            input:r#"{"features":[{"name":"Stock","width":40,"length":30,"depth":20}],"thickness":2,"openings":[1,2,3,4]}"#,
+            error:64,reason:"The shell collapses, disconnects or has an invalid boundary."
+        }
+        102=>GalleryCase {
+            title:"Three-axis miter",group:"Sweeps",kind:.Build,
+            check:"An 8 mm² section turns twice over a total path length of 36 mm.",
+            input:r#"[{"name":"Bar section","sketch":true,"width":4,"length":2,"depth":8},
+                {"name":"Mitered sweep","profile":1,"form":4,"rail":[{"x":0,"y":0,"z":12},
+                {"x":15,"y":0,"z":12},
+                {"x":15,"y":9,"z":12}],
+                "width":30,"length":20,"depth":8}]"#,
+            volume:.Some(4.0 * 2.0 * (12.0 + 15.0 + 9.0)),euler:.Some(2)
+        }
+        103=>GalleryCase {
+            title:"Bent passage",group:"Sweeps",kind:.Build,
+            check:"The first leg enters the bottom face and the next turns out through the side.",
+            input:r#"[{"name":"Stock","depth":20},
+                {"name":"Bar section","sketch":true,"width":4,"length":2,"depth":8,"z":-2},
+                {"name":"Mitered sweep","profile":2,"form":4,"rail":[{"x":0,"y":0,"z":12},
+                {"x":15,"y":0,"z":12},
+                {"x":15,"y":9,"z":12}],
+                "cut":true,"width":30,"length":20,"depth":8}]"#,
+            volume:.Some(4000.0 - 8.0 * 20.0),euler:.Some(0)
+        }
+        104=>GalleryCase {
+            title:"Offset reducer",group:"Lofts",kind:.Build,
+            check:"Two tapered intervals preserve the sum of both frustum volumes.",
+            input:r#"[{"name":"Bar section","sketch":true,"width":4,"length":2,"depth":8},
+                {"name":"Three sections","profile":1,"form":5,"rail":[{"x":3,"y":0,"z":10,"scale":2},
+                {"x":7,"y":2,"z":18,"scale":0.5}],
+                "width":30,"length":20,"depth":8}]"#,
+            volume:.Some(8.0 * (reference_frustum(1.0,2.0,10.0) + reference_frustum(2.0,0.5,8.0))),euler:.Some(2)
+        }
+        105=>GalleryCase {
+            title:"Twisted transition",group:"Lofts",kind:.Build,
+            check:"An offset rectangular profile expands, twists through 60° and contracts.",
+            input:r#"[{"name":"Bar section","sketch":true,"width":4,"length":2,"depth":8},
+                {"name":"Twist","profile":1,"form":5,"rail":[{"x":3,"y":0,"z":10,"scale":2,"angle":30},
+                {"x":7,"y":2,"z":18,"scale":0.5,"angle":60}],
+                "width":30,"length":20,"depth":8}]"#,
+            euler:.Some(2)
+        }
+        106=>GalleryCase {
+            title:"Square helix",group:"Sweeps",kind:.Build,
+            check:"A square profile advances 12 mm during two revolutions around the local Y axis.",
+            input:r#"[{"name":"Bar section","sketch":true,"width":2,"length":2,"depth":8,"x":10},{"name":"Thread","profile":1,"form":6,"pitch":6,"turns":2,"width":30,"length":20,"depth":8}]"#,
+            volume:.Some(128.0 * (PI / 32.0).sin() * 4.0 * 10.0),euler:.Some(2)
+        }
+        107=>GalleryCase {
+            title:"Raised thread",group:"Sweeps",kind:.Build,
+            check:"A triangular tooth follows two turns and joins the shaft.",
+            input:r#"[{"name":"Shaft","shape":1,"length":20,"depth":20},
+                {"name":"Tooth","shape":3,"support":1,"sketch":true,"width":4,"length":2,"depth":8,"sides":3,"x":10,"y":4},
+                {"name":"Thread","profile":2,"form":6,"pitch":6,"turns":2,"width":30,"length":20,"depth":8}]"#,
+            euler:.Some(2)
+        }
+        108=>GalleryCase {
+            title:"Helical groove",group:"Sweeps",kind:.Build,
+            check:"A helical cutter leaves one connected solid with a recessed thread.",
+            input:r#"[{"name":"Shaft","shape":1,"length":20,"depth":20},
+                {"name":"Tooth","shape":3,"support":1,"sketch":true,"width":4,"length":2,"depth":8,"sides":3,"x":10,"y":4},
+                {"name":"Thread","profile":2,"form":6,"pitch":6,"turns":2,"cut":true,"width":30,"length":20,"depth":8}]"#,
+            euler:.Some(2)
+        }
+        109=>GalleryCase {
+            title:"Overlapping turns",group:"Sweeps",kind:.Build,
+            check:"A pitch below the tooth height would intersect the preceding turn.",
+            input:r#"[{"name":"Shaft","shape":1,"length":20,"depth":20},
+                {"name":"Tooth","shape":3,"support":1,"sketch":true,"width":4,"length":2,"depth":8,"sides":3,"x":10,"y":4},
+                {"name":"Thread","profile":2,"form":6,"pitch":1,"turns":2,"width":30,"length":20,"depth":8}]"#,
+            error:345,reason:"Thread — Invalid screw sweep. Check the axis, pitch, turns and clearance between sections."
+        }
+        110=>GalleryCase {
+            title:"Toroidal fillet",group:"Rims",kind:.Build,
+            check:"A quarter torus meets the cylinder and top plane on tangent circles.",
+            input:r#"[{"name":"Cylinder","shape":1,"length":20,"depth":12},{"name":"Upper round","dress":1,"edge":301,"width":30,"length":20,"depth":8,"radius":2,"reference":1}]"#,
+            analytic:true,volume:.Some(PI * (1000.0 + reference_round_end())),euler:.Some(2),probe:.Some(GalleryProbe { point:vec(10.0,0.0,12.0),distance:0.8284271247461903 })
+        }
+        111=>GalleryCase {
+            title:"Mixed rim finishes",group:"Rims",kind:.Build,
+            check:"A conical bevel and a toroidal fillet bound the same cylindrical wall.",
+            input:r#"[{"name":"Cylinder","shape":1,"length":20,"depth":12},
+                {"name":"Upper round","dress":1,"edge":301,"width":30,"length":20,"depth":8,"radius":2,"reference":1},
+                {"name":"Lower bevel","dress":2,"edge":302,"width":30,"length":20,"depth":8,"bevel":1,"reference":1}]"#,
+            analytic:true,volume:.Some(PI * (900.0 + reference_round_end() + reference_bevel_end())),euler:.Some(2)
+        }
+        112=>GalleryCase {
+            title:"Rounded bore mouths",group:"Rims",kind:.Build,
+            check:"Both inward-facing toroidal patches of the through bore retain their trim circles.",
+            input:r#"[{"name":"Cylinder","shape":1,"length":20,"depth":12},
+                {"name":"Bore","shape":1,"cut":true,"through":true,"width":6,"length":20,"depth":8},
+                {"name":"Bore rounds","dress":1,"edge":301,"extra_edges":[{"reference":2,"edge":302}],
+                "width":30,"length":20,"depth":8,"radius":1,"reference":2}]"#,
+            analytic:true,volume:.Some(PI * (1200.0 - reference_round_bore())),euler:.Some(0),probe:.Some(GalleryProbe { point:vec(3.0,0.0,0.0),distance:0.41421356237309515 })
+        }
+        113=>GalleryCase {
+            title:"Four rounded rims",group:"Rims",kind:.Build,
+            check:"Concentric inner and outer rounds leave flat annular end faces.",
+            input:r#"[{"name":"Cylinder","shape":1,"length":20,"depth":12},
+                {"name":"Bore","shape":1,"cut":true,"through":true,"width":6,"length":20,"depth":8},
+                {"name":"Upper round","dress":1,"edge":301,"extra_edges":[{"reference":1,"edge":302}],
+                "width":30,"length":20,"depth":8,"radius":2,"reference":1},
+                {"name":"Bore rounds","dress":1,"edge":301,"extra_edges":[{"reference":2,"edge":302}],
+                "width":30,"length":20,"depth":8,"radius":1,"reference":2}]"#,
+            analytic:true,volume:.Some(PI * (800.0 + 2.0 * reference_round_end() - reference_round_bore())),euler:.Some(0)
+        }
+        114=>GalleryCase {
+            title:"Reflected bushing",group:"Rims",kind:.Build,
+            check:"Reflection and a scale factor of two preserve all four rim finishes.",
+            input:r#"[{"name":"Cylinder","shape":1,"length":20,"depth":12},
+                {"name":"Bore","shape":1,"cut":true,"through":true,"width":6,"length":20,"depth":8},
+                {"name":"Upper round","dress":1,"edge":301,"width":30,"length":20,"depth":8,"radius":2,"reference":1},
+                {"name":"Lower bevel","dress":2,"edge":302,"width":30,"length":20,"depth":8,"bevel":1,"reference":1},
+                {"name":"Bore rounds","dress":1,"edge":301,"extra_edges":[{"reference":2,"edge":302}],
+                "width":30,"length":20,"depth":8,"radius":1,"reference":2},
+                {"name":"Mirror","transform":2,"dir_x":1,"dir_y":2,"width":30,"length":20,"depth":8},
+                {"name":"Scale","transform":3,"factor":2,"width":30,"length":20,"depth":8}]"#,
+            analytic:true,volume:.Some(8.0 * PI * (900.0 + reference_round_end() + reference_bevel_end() - reference_round_bore())),euler:.Some(0)
+        }
+        115=>GalleryCase {
+            title:"Four direct tube rims",group:"Rims",kind:.Build,
+            check:"A single finish rounds both outer rims and both bore mouths of a tube.",
+            input:r#"[{"name":"Tube","shape":8,"length":6,"depth":12},
+                {"name":"Four fillets","dress":1,"edge":301,"extra_edges":[{"reference":1,"edge":302},
+                {"reference":1,"edge":303},
+                {"reference":1,"edge":304}],
+                "width":30,"length":20,"depth":8,"radius":1,"reference":1}]"#,
+            analytic:true,volume:.Some(PI * (12.0 * 91.0 - 52.0 * (1.0 - PI / 4.0))),euler:.Some(0)
+        }
+        116=>GalleryCase {
+            title:"Direct bushing",group:"Rims",kind:.Build,
+            check:"Independent outer and inner finishes reproduce the machined bushing on a tube primitive.",
+            input:r#"[{"name":"Tube","shape":8,"length":6,"depth":12},
+                {"name":"Upper round","dress":1,"edge":301,"width":30,"length":20,"depth":8,"radius":2,"reference":1},
+                {"name":"Lower bevel","dress":2,"edge":302,"width":30,"length":20,"depth":8,"bevel":1,"reference":1},
+                {"name":"Bore rounds","dress":1,"edge":303,"extra_edges":[{"reference":1,"edge":304}],
+                "width":30,"length":20,"depth":8,"radius":1,"reference":1}]"#,
+            analytic:true,volume:.Some(PI * (900.0 + reference_round_end() + reference_bevel_end() - reference_round_bore())),euler:.Some(0),probe:.Some(GalleryProbe { point:vec(3.0,0.0,12.0),distance:0.41421356237309515 })
+        }
+        117=>GalleryCase {
+            title:"Secondary bore blend",group:"Rims",kind:.Build,
+            check:"A new fillet follows the chamfer edge where the bore meets the top face.",
+            input:r#"[{"name":"Tube","shape":8,"length":6,"depth":12},
+                {"name":"Bore chamfer","dress":2,"edge":303,"width":30,"length":20,"depth":8,"bevel":2,"reference":1},
+                {"name":"Blend","dress":1,"edge":402,"width":30,"length":20,"depth":8,"radius":0.5,"reference":2}]"#,
+            euler:.Some(0)
+        }
+        118=>GalleryCase {
+            title:"Opposing rim contact",group:"Rims",kind:.Build,
+            check:"A top bevel and outside round must leave material between their tangencies.",
+            input:r#"[{"name":"Tube","shape":8,"length":6,"depth":12},
+                {"name":"Bore chamfer","dress":2,"edge":303,"width":30,"length":20,"depth":8,"bevel":3,"reference":1},
+                {"name":"Upper round","dress":1,"edge":301,"width":30,"length":20,"depth":8,"radius":4,"reference":1}]"#,
+            error:322,reason:"Upper round — Use a positive size of at least 0.01 mm, smaller than the adjacent faces."
+        }
+        119=>GalleryCase {
+            title:"Rolling fillet between drums",group:"Fillets",kind:.Combine,
+            check:"Bridge the two recessed seams of a union with constant-radius tangent cylinders.",
+            input:r#"{"first":[{"name":"First drum","shape":1,"length":20,"depth":12}],
+                "second":[{"name":"Second drum","shape":1,"length":20,"depth":12,"x":10}],
+                "operation":"union","finish":{"kind":"fillet","distance":5}}"#,
+            analytic:true,euler:.Some(2)
+        }
+        _=>GalleryCase {}
+    }
+}
+
+priv fn gallery_group_6(id:u32) -> GalleryCase {
+    match id {
+        120=>GalleryCase {
+            title:"Rounded lens",group:"Fillets",kind:.Combine,
+            check:"Round the two sharp ends of a cylindrical intersection with a 2.5 mm radius.",
+            input:r#"{"first":[{"name":"First drum","shape":1,"length":20,"depth":12}],
+                "second":[{"name":"Second drum","shape":1,"length":20,"depth":12,"x":10}],
+                "operation":"intersection","finish":{"kind":"fillet","distance":2.5}}"#,
+            analytic:true,euler:.Some(2)
+        }
+        121=>GalleryCase {
+            title:"Unequal crescent tips",group:"Fillets",kind:.Combine,
+            check:"Round the two ends of a crescent cut with different radii. The inner wall retains its reversed normal.",
+            input:r#"{"first":[{"name":"First drum","shape":1,"length":20,"depth":12}],
+                "second":[{"name":"Second drum","shape":1,"width":16,"length":20,"depth":12,"x":10}],
+                "operation":"cut","finish":{"kind":"fillet","distance":0.5,"opposite":1.5}}"#,
+            analytic:true,euler:.Some(2)
+        }
+        122=>GalleryCase {
+            title:"One rounded junction",group:"Fillets",kind:.Combine,
+            check:"Roll a 4 mm radius at one common generator and leave the opposite junction sharp.",
+            input:r#"{"first":[{"name":"First drum","shape":1,"length":20,"depth":12}],
+                "second":[{"name":"Second drum","shape":1,"length":20,"depth":12,"x":10}],
+                "operation":"union","finish":{"kind":"fillet","distance":4,"opposite":0}}"#,
+            analytic:true,euler:.Some(2)
+        }
+        123=>GalleryCase {
+            title:"Chamfered lens",group:"Fillets",kind:.Combine,
+            check:"Measure each 2 mm setback as a chord on the original cylindrical wall.",
+            input:r#"{"first":[{"name":"First drum","shape":1,"length":20,"depth":12}],
+                "second":[{"name":"Second drum","shape":1,"length":20,"depth":12,"x":10}],
+                "operation":"intersection","finish":{"kind":"chamfer","distance":2}}"#,
+            analytic:true,euler:.Some(2)
+        }
+        124=>GalleryCase {
+            title:"Angled drum bridges",group:"Fillets",kind:.Combine,
+            check:"Rotate both axes and bridge the concave seams with two planar chamfers.",
+            input:r#"{"first":[{"name":"First drum","shape":1,"length":20,"depth":12},
+                {"name":"Turn both axes","transform":1,"dir_x":1,"dir_z":0,"width":30,"length":20,"depth":8,"angle":90}],
+                "second":[{"name":"Second drum","shape":1,"length":20,"depth":12,"x":10},
+                {"name":"Turn both axes","transform":1,"dir_x":1,"dir_z":0,"width":30,"length":20,"depth":8,"angle":90}],
+                "operation":"union","finish":{"kind":"chamfer","distance":3}}"#,
+            analytic:true,euler:.Some(2)
+        }
+        125=>GalleryCase {
+            title:"Cut with one bevel",group:"Fillets",kind:.Combine,
+            check:"Relieve one tip of a crescent and retain the circular cut on the opposite side.",
+            input:r#"{"first":[{"name":"First drum","shape":1,"length":20,"depth":12}],
+                "second":[{"name":"Second drum","shape":1,"width":16,"length":20,"depth":12,"x":10}],
+                "operation":"cut","finish":{"kind":"chamfer","distance":2,"opposite":0}}"#,
+            analytic:true,euler:.Some(2)
+        }
+        126=>GalleryCase {
+            title:"Vanishing lens walls",group:"Fillets",kind:.Combine,
+            check:"Refuse a radius that consumes the two circular walls of a lens.",
+            input:r#"{"first":[{"name":"First drum","shape":1,"length":20,"depth":12}],
+                "second":[{"name":"Second drum","shape":1,"length":20,"depth":12,"x":10}],
+                "operation":"intersection","finish":{"kind":"fillet","distance":5}}"#,
+            analytic:true,euler:.Some(2),error:66,reason:"The seam finish is invalid or exceeds the available wall."
+        }
+        127=>GalleryCase {
+            title:"Unmatched drum caps",group:"Fillets",kind:.Combine,
+            check:"Require coincident end planes before finishing a pair of common generators.",
+            input:r#"{"first":[{"name":"First drum","shape":1,"length":20,"depth":12}],
+                "second":[{"name":"Second drum","shape":1,"length":20,"depth":14,"x":10}],
+                "operation":"union","finish":{"kind":"fillet","distance":2}}"#,
+            analytic:true,euler:.Some(2),error:65,reason:"Seam finishing needs intersecting spheres or parallel cylinders with matching end planes."
+        }
+        128=>GalleryCase {
+            title:"Blended spheres",group:"Fillets",kind:.Combine,
+            check:"Join two overlapping spheres with a concave toroidal band tangent to both caps.",
+            input:r#"{"first":[{"name":"Ball","shape":7,"length":20,"depth":8,"z":-10}],
+                "second":[{"name":"Adjacent ball","shape":7,"length":20,"depth":8,"x":10,"z":-10}],
+                "operation":"union","finish":{"kind":"fillet","distance":4}}"#,
+            analytic:true,euler:.Some(2)
+        }
+        129=>GalleryCase {
+            title:"Soft lens edge",group:"Fillets",kind:.Combine,
+            check:"Roll a 2 mm fillet around the equator of a spherical intersection.",
+            input:r#"{"first":[{"name":"Ball","shape":7,"length":20,"depth":8,"z":-10}],
+                "second":[{"name":"Adjacent ball","shape":7,"length":20,"depth":8,"x":10,"z":-10}],
+                "operation":"intersection","finish":{"kind":"fillet","distance":2}}"#,
+            analytic:true,euler:.Some(2)
+        }
+        130=>GalleryCase {
+            title:"Rounded spherical scoop",group:"Fillets",kind:.Combine,
+            check:"Blend a spherical cavity into the outer sphere. Keep the spherical tool surface facing inward.",
+            input:r#"{"first":[{"name":"Ball","shape":7,"length":20,"depth":8,"z":-10}],
+                "second":[{"name":"Adjacent ball","shape":7,"width":16,"length":20,"depth":8,"x":10,"z":-8}],
+                "operation":"cut","finish":{"kind":"fillet","distance":1.4}}"#,
+            analytic:true,euler:.Some(2),azimuth:1.01,elevation:0.44
+        }
+        131=>GalleryCase {
+            title:"Cylindrical lens band",group:"Fillets",kind:.Combine,
+            check:"Chamfer two equal spherical caps. Both contact circles have the same radius.",
+            input:r#"{"first":[{"name":"Ball","shape":7,"length":20,"depth":8,"z":-10}],
+                "second":[{"name":"Adjacent ball","shape":7,"length":20,"depth":8,"x":10,"z":-10}],
+                "operation":"intersection","finish":{"kind":"chamfer","distance":2}}"#,
+            analytic:true,euler:.Some(2)
+        }
+        132=>GalleryCase {
+            title:"Tapered sphere bridge",group:"Fillets",kind:.Combine,
+            check:"Pair unequal spherical caps with a cone passing through the two setback circles.",
+            input:r#"{"first":[{"name":"Ball","shape":7,"length":20,"depth":8,"z":-10}],
+                "second":[{"name":"Adjacent ball","shape":7,"width":16,"length":20,"depth":8,"x":10,"z":-8}],
+                "operation":"union","finish":{"kind":"chamfer","distance":2}}"#,
+            analytic:true,euler:.Some(2)
+        }
+        133=>GalleryCase {
+            title:"Beveled spherical cavity",group:"Fillets",kind:.Combine,
+            check:"Cut a spherical seat and trim its circular rim with a 1.5 mm chord setback.",
+            input:r#"{"first":[{"name":"Ball","shape":7,"length":20,"depth":8,"z":-10}],
+                "second":[{"name":"Adjacent ball","shape":7,"width":16,"length":20,"depth":8,"x":10,"z":-8}],
+                "operation":"cut","finish":{"kind":"chamfer","distance":1.5}}"#,
+            analytic:true,euler:.Some(2),azimuth:1.05,elevation:0.42
+        }
+        134=>GalleryCase {
+            title:"Spindle blend limit",group:"Fillets",kind:.Combine,
+            check:"Refuse a fillet when the rolling radius reaches the axis of revolution.",
+            input:r#"{"first":[{"name":"Ball","shape":7,"length":20,"depth":8,"z":-10}],
+                "second":[{"name":"Adjacent ball","shape":7,"length":20,"depth":8,"x":10,"z":-10}],
+                "operation":"intersection","finish":{"kind":"fillet","distance":4}}"#,
+            analytic:true,euler:.Some(2),error:66,reason:"The seam finish is invalid or exceeds the available wall."
+        }
+        135=>GalleryCase {
+            title:"Four corner radii",group:"Fillets",kind:.FilletPrism,
+            check:"Round a rectangular plate with independent 2, 4, 6 and 8 mm radii. Check the material removed at each corner.",
+            input:r#"{"points":[{"x":0,"y":0},{"x":40,"y":0},{"x":40,"y":24},{"x":0,"y":24}],"radii":[2,4,6,8],"height":7}"#,
+            analytic:true,volume:.Some(7.0 * (40.0 * 24.0 - corner_loss(2.0) - corner_loss(4.0) - corner_loss(6.0) - corner_loss(8.0))),euler:.Some(2)
+        }
+        136=>GalleryCase {
+            title:"Inside elbow fillet",group:"Fillets",kind:.FilletPrism,
+            check:"A 6 mm concave fillet adds material at the inside of an L while the five outside corners stay sharp.",
+            input:r#"{"points":[{"x":0,"y":0},{"x":32,"y":0},{"x":32,"y":12},{"x":12,"y":12},{"x":12,"y":28},{"x":0,"y":28}],"radii":[0,0,0,6,0,0],"height":9}"#,
+            analytic:true,volume:.Some(9.0 * (32.0 * 12.0 + 12.0 * 16.0 + corner_loss(6.0))),euler:.Some(2)
+        }
+        137=>GalleryCase {
+            title:"Rounded L bracket",group:"Fillets",kind:.FilletPrism,
+            check:"Apply inside and outside fillets together to a clockwise outline. The inside wall must face the opening.",
+            input:r#"{"points":[{"x":0,"y":28},{"x":12,"y":28},{"x":12,"y":12},{"x":32,"y":12},{"x":32,"y":0},{"x":0,"y":0}],"radii":[4,4,6,4,4,4],"height":8}"#,
+            analytic:true,volume:.Some(8.0 * (32.0 * 12.0 + 12.0 * 16.0 + corner_loss(6.0) - 5.0 * corner_loss(4.0))),euler:.Some(2)
+        }
+        138=>GalleryCase {
+            title:"Rounded hexagonal stock",group:"Fillets",kind:.FilletPrism,
+            check:"The 60° corner arcs shorten each side by twice the tangent setback. Check the resulting prism volume.",
+            input:r#"{"points":[{"x":18,"y":0},
+                {"x":9.000000000000002,"y":15.588457268119894},
+                {"x":-8.999999999999996,"y":15.588457268119896},
+                {"x":-18,"y":2.204364238465236e-15},
+                {"x":-9.000000000000007,"y":-15.588457268119893},
+                {"x":9.000000000000002,"y":-15.588457268119894}],
+                "radii":[3,3,3,3,3,3],
+                "height":15}"#,
+            analytic:true,volume:.Some(15.0 * (486.0 * 3.0f64.sqrt() - 54.0 * (1.0 / 3.0f64.sqrt() - PI / 6.0))),euler:.Some(2)
+        }
+        139=>GalleryCase {
+            title:"Colliding corner arcs",group:"Fillets",kind:.FilletPrism,
+            check:"Two nonadjacent arcs cross even though every tangent point fits on its original side.",
+            input:r#"{"points":[{"x":0,"y":0},{"x":15,"y":0},{"x":15,"y":1},{"x":1,"y":1},{"x":1,"y":15},{"x":0,"y":15}],"radii":[5,0,0,1.4,0,0],"height":3}"#,
+            analytic:true,error:61,reason:"The fillets overlap or cannot fit the prism outline."
+        }
+        _=>GalleryCase {}
+    }
+}
+
+priv fn gallery_group_7(id:u32) -> GalleryCase {
+    match id {
+        140=>GalleryCase {
+            title:"Exhausted straight edge",group:"Fillets",kind:.FilletPrism,
+            check:"Reject two neighboring fillets whose tangent setbacks consume the entire side.",
+            input:r#"{"points":[{"x":0,"y":0},{"x":40,"y":0},{"x":40,"y":24},{"x":0,"y":24}],"radii":[0,12,12,0],"height":5}"#,
+            analytic:true,error:61,reason:"The fillets overlap or cannot fit the prism outline."
+        }
+        141=>GalleryCase {
+            title:"Reversed panels",group:"Sewing",kind:.Sew,
+            check:"Repair winding on four triangular panels. Their enclosed volume is 1,440 mm³.",
+            input:r#"{"faces":[{"points":[{"x":0,"y":0,"z":0},
+                {"x":20,"y":0,"z":0},
+                {"x":0,"y":18,"z":0}]},
+                {"points":[{"x":0,"y":0,"z":24},
+                {"x":0,"y":18,"z":0},
+                {"x":0,"y":0,"z":0}]},
+                {"points":[{"x":0,"y":0,"z":24},
+                {"x":20,"y":0,"z":0},
+                {"x":0,"y":18,"z":0}]},
+                {"points":[{"x":0,"y":0,"z":0},
+                {"x":0,"y":0,"z":24},
+                {"x":20,"y":0,"z":0}]}],
+                "tolerance":1e-08}"#,
+            volume:.Some(1440.0),euler:.Some(2)
+        }
+        142=>GalleryCase {
+            title:"Skew prism",group:"Sewing",kind:.Sew,
+            check:"Five panels enclose a triangle of area 192 mm² carried through 20 mm of height.",
+            input:r#"{"faces":[{"points":[{"x":0,"y":0,"z":0},
+                {"x":24,"y":0,"z":0},
+                {"x":0,"y":16,"z":0}]},
+                {"points":[{"x":5,"y":4,"z":20},
+                {"x":29,"y":4,"z":20},
+                {"x":5,"y":20,"z":20}]},
+                {"points":[{"x":0,"y":0,"z":0},
+                {"x":5,"y":4,"z":20},
+                {"x":29,"y":4,"z":20},
+                {"x":24,"y":0,"z":0}]},
+                {"points":[{"x":24,"y":0,"z":0},
+                {"x":0,"y":16,"z":0},
+                {"x":5,"y":20,"z":20},
+                {"x":29,"y":4,"z":20}]},
+                {"points":[{"x":0,"y":16,"z":0},
+                {"x":0,"y":0,"z":0},
+                {"x":5,"y":4,"z":20},
+                {"x":5,"y":20,"z":20}]}],
+                "tolerance":1e-08}"#,
+            volume:.Some(3840.0),euler:.Some(2)
+        }
+        143=>GalleryCase {
+            title:"Split seam",group:"Sewing",kind:.Sew,
+            check:"A subdivided side meets the two long edges of the caps without a crack.",
+            input:r#"{"faces":[{"points":[{"x":0,"y":0,"z":0},
+                {"x":30,"y":0,"z":0},
+                {"x":30,"y":15,"z":0},
+                {"x":0,"y":15,"z":0}]},
+                {"points":[{"x":0,"y":0,"z":18},
+                {"x":30,"y":0,"z":18},
+                {"x":30,"y":15,"z":18},
+                {"x":0,"y":15,"z":18}]},
+                {"points":[{"x":0,"y":0,"z":0},
+                {"x":0,"y":0,"z":18},
+                {"x":9,"y":0,"z":18},
+                {"x":9,"y":0,"z":0}]},
+                {"points":[{"x":9,"y":0,"z":0},
+                {"x":9,"y":0,"z":18},
+                {"x":30,"y":0,"z":18},
+                {"x":30,"y":0,"z":0}]},
+                {"points":[{"x":30,"y":0,"z":0},
+                {"x":30,"y":15,"z":0},
+                {"x":30,"y":15,"z":18},
+                {"x":30,"y":0,"z":18}]},
+                {"points":[{"x":30,"y":15,"z":0},
+                {"x":0,"y":15,"z":0},
+                {"x":0,"y":15,"z":18},
+                {"x":30,"y":15,"z":18}]},
+                {"points":[{"x":0,"y":15,"z":0},
+                {"x":0,"y":0,"z":0},
+                {"x":0,"y":0,"z":18},
+                {"x":0,"y":15,"z":18}]}],
+                "tolerance":1e-08}"#,
+            volume:.Some(8100.0),euler:.Some(2)
+        }
+        144=>GalleryCase {
+            title:"Repaired gap",group:"Sewing",kind:.Sew,
+            check:"A 0.004 mm gap falls within the 0.005 mm weld tolerance.",
+            input:r#"{"faces":[{"points":[{"x":0,"y":0,"z":0},
+                {"x":20,"y":0,"z":0},
+                {"x":20,"y":20,"z":0},
+                {"x":0,"y":20,"z":0}]},
+                {"points":[{"x":0,"y":0,"z":20},
+                {"x":20,"y":0,"z":20},
+                {"x":20,"y":20,"z":20},
+                {"x":0,"y":20,"z":20}]},
+                {"points":[{"x":0,"y":0,"z":0},
+                {"x":0,"y":0,"z":20},
+                {"x":20,"y":0,"z":20},
+                {"x":20,"y":0,"z":0}]},
+                {"points":[{"x":20,"y":0,"z":0},
+                {"x":20,"y":20,"z":0},
+                {"x":20,"y":20,"z":20},
+                {"x":20,"y":0,"z":20}]},
+                {"points":[{"x":20.004,"y":20,"z":0},
+                {"x":0,"y":20,"z":0},
+                {"x":0,"y":20,"z":20},
+                {"x":20,"y":20,"z":20}]},
+                {"points":[{"x":0,"y":20,"z":0},
+                {"x":0,"y":0,"z":0},
+                {"x":0,"y":0,"z":20},
+                {"x":0,"y":20,"z":20}]}],
+                "tolerance":0.005}"#,
+            volume:.Some(8000.0),euler:.Some(2)
+        }
+        145=>GalleryCase {
+            title:"Concave lids",group:"Sewing",kind:.Sew,
+            check:"Two concave caps and six rectangular walls keep the inside corner of the L.",
+            input:r#"{"faces":[{"points":[{"x":0,"y":0,"z":0},
+                {"x":30,"y":0,"z":0},
+                {"x":30,"y":10,"z":0},
+                {"x":10,"y":10,"z":0},
+                {"x":10,"y":25,"z":0},
+                {"x":0,"y":25,"z":0}]},
+                {"points":[{"x":0,"y":0,"z":15},
+                {"x":30,"y":0,"z":15},
+                {"x":30,"y":10,"z":15},
+                {"x":10,"y":10,"z":15},
+                {"x":10,"y":25,"z":15},
+                {"x":0,"y":25,"z":15}]},
+                {"points":[{"x":0,"y":0,"z":0},
+                {"x":30,"y":0,"z":0},
+                {"x":30,"y":0,"z":15},
+                {"x":0,"y":0,"z":15}]},
+                {"points":[{"x":30,"y":0,"z":0},
+                {"x":30,"y":10,"z":0},
+                {"x":30,"y":10,"z":15},
+                {"x":30,"y":0,"z":15}]},
+                {"points":[{"x":30,"y":10,"z":0},
+                {"x":10,"y":10,"z":0},
+                {"x":10,"y":10,"z":15},
+                {"x":30,"y":10,"z":15}]},
+                {"points":[{"x":10,"y":10,"z":0},
+                {"x":10,"y":25,"z":0},
+                {"x":10,"y":25,"z":15},
+                {"x":10,"y":10,"z":15}]},
+                {"points":[{"x":10,"y":25,"z":0},
+                {"x":0,"y":25,"z":0},
+                {"x":0,"y":25,"z":15},
+                {"x":10,"y":25,"z":15}]},
+                {"points":[{"x":0,"y":25,"z":0},
+                {"x":0,"y":0,"z":0},
+                {"x":0,"y":0,"z":15},
+                {"x":0,"y":25,"z":15}]}],
+                "tolerance":1e-08}"#,
+            volume:.Some(6750.0),euler:.Some(2)
+        }
+        146=>GalleryCase {
+            title:"Nested panels",group:"Sewing",kind:.Sew,
+            check:"Containment reverses the inner shell to subtract a 12 mm cubic void.",
+            input:r#"{"faces":[{"points":[{"x":4,"y":4,"z":4},
+                {"x":16,"y":4,"z":4},
+                {"x":16,"y":16,"z":4},
+                {"x":4,"y":16,"z":4}]},
+                {"points":[{"x":4,"y":4,"z":16},
+                {"x":16,"y":4,"z":16},
+                {"x":16,"y":16,"z":16},
+                {"x":4,"y":16,"z":16}]},
+                {"points":[{"x":4,"y":4,"z":4},
+                {"x":4,"y":4,"z":16},
+                {"x":16,"y":4,"z":16},
+                {"x":16,"y":4,"z":4}]},
+                {"points":[{"x":16,"y":4,"z":4},
+                {"x":16,"y":16,"z":4},
+                {"x":16,"y":16,"z":16},
+                {"x":16,"y":4,"z":16}]},
+                {"points":[{"x":16,"y":16,"z":4},
+                {"x":4,"y":16,"z":4},
+                {"x":4,"y":16,"z":16},
+                {"x":16,"y":16,"z":16}]},
+                {"points":[{"x":4,"y":16,"z":4},
+                {"x":4,"y":4,"z":4},
+                {"x":4,"y":4,"z":16},
+                {"x":4,"y":16,"z":16}]},
+                {"points":[{"x":0,"y":0,"z":0},
+                {"x":20,"y":0,"z":0},
+                {"x":20,"y":20,"z":0},
+                {"x":0,"y":20,"z":0}]},
+                {"points":[{"x":0,"y":0,"z":20},
+                {"x":20,"y":0,"z":20},
+                {"x":20,"y":20,"z":20},
+                {"x":0,"y":20,"z":20}]},
+                {"points":[{"x":0,"y":0,"z":0},
+                {"x":0,"y":0,"z":20},
+                {"x":20,"y":0,"z":20},
+                {"x":20,"y":0,"z":0}]},
+                {"points":[{"x":20,"y":0,"z":0},
+                {"x":20,"y":20,"z":0},
+                {"x":20,"y":20,"z":20},
+                {"x":20,"y":0,"z":20}]},
+                {"points":[{"x":20,"y":20,"z":0},
+                {"x":0,"y":20,"z":0},
+                {"x":0,"y":20,"z":20},
+                {"x":20,"y":20,"z":20}]},
+                {"points":[{"x":0,"y":20,"z":0},
+                {"x":0,"y":0,"z":0},
+                {"x":0,"y":0,"z":20},
+                {"x":0,"y":20,"z":20}]}],
+                "tolerance":1e-08}"#,
+            volume:.Some(6272.0),euler:.Some(4),shells:2
+        }
+        147=>GalleryCase {
+            title:"Island in a cavity",group:"Sewing",kind:.Sew,
+            check:"Three nested surfaces alternate outer solid, enclosed void and inner solid.",
+            input:r#"{"faces":[{"points":[{"x":4,"y":4,"z":4},
+                {"x":16,"y":4,"z":4},
+                {"x":16,"y":16,"z":4},
+                {"x":4,"y":16,"z":4}]},
+                {"points":[{"x":4,"y":4,"z":16},
+                {"x":16,"y":4,"z":16},
+                {"x":16,"y":16,"z":16},
+                {"x":4,"y":16,"z":16}]},
+                {"points":[{"x":4,"y":4,"z":4},
+                {"x":4,"y":4,"z":16},
+                {"x":16,"y":4,"z":16},
+                {"x":16,"y":4,"z":4}]},
+                {"points":[{"x":16,"y":4,"z":4},
+                {"x":16,"y":16,"z":4},
+                {"x":16,"y":16,"z":16},
+                {"x":16,"y":4,"z":16}]},
+                {"points":[{"x":16,"y":16,"z":4},
+                {"x":4,"y":16,"z":4},
+                {"x":4,"y":16,"z":16},
+                {"x":16,"y":16,"z":16}]},
+                {"points":[{"x":4,"y":16,"z":4},
+                {"x":4,"y":4,"z":4},
+                {"x":4,"y":4,"z":16},
+                {"x":4,"y":16,"z":16}]},
+                {"points":[{"x":7,"y":7,"z":7},
+                {"x":13,"y":7,"z":7},
+                {"x":13,"y":13,"z":7},
+                {"x":7,"y":13,"z":7}]},
+                {"points":[{"x":7,"y":7,"z":13},
+                {"x":13,"y":7,"z":13},
+                {"x":13,"y":13,"z":13},
+                {"x":7,"y":13,"z":13}]},
+                {"points":[{"x":7,"y":7,"z":7},
+                {"x":7,"y":7,"z":13},
+                {"x":13,"y":7,"z":13},
+                {"x":13,"y":7,"z":7}]},
+                {"points":[{"x":13,"y":7,"z":7},
+                {"x":13,"y":13,"z":7},
+                {"x":13,"y":13,"z":13},
+                {"x":13,"y":7,"z":13}]},
+                {"points":[{"x":13,"y":13,"z":7},
+                {"x":7,"y":13,"z":7},
+                {"x":7,"y":13,"z":13},
+                {"x":13,"y":13,"z":13}]},
+                {"points":[{"x":7,"y":13,"z":7},
+                {"x":7,"y":7,"z":7},
+                {"x":7,"y":7,"z":13},
+                {"x":7,"y":13,"z":13}]},
+                {"points":[{"x":0,"y":0,"z":0},
+                {"x":20,"y":0,"z":0},
+                {"x":20,"y":20,"z":0},
+                {"x":0,"y":20,"z":0}]},
+                {"points":[{"x":0,"y":0,"z":20},
+                {"x":20,"y":0,"z":20},
+                {"x":20,"y":20,"z":20},
+                {"x":0,"y":20,"z":20}]},
+                {"points":[{"x":0,"y":0,"z":0},
+                {"x":0,"y":0,"z":20},
+                {"x":20,"y":0,"z":20},
+                {"x":20,"y":0,"z":0}]},
+                {"points":[{"x":20,"y":0,"z":0},
+                {"x":20,"y":20,"z":0},
+                {"x":20,"y":20,"z":20},
+                {"x":20,"y":0,"z":20}]},
+                {"points":[{"x":20,"y":20,"z":0},
+                {"x":0,"y":20,"z":0},
+                {"x":0,"y":20,"z":20},
+                {"x":20,"y":20,"z":20}]},
+                {"points":[{"x":0,"y":20,"z":0},
+                {"x":0,"y":0,"z":0},
+                {"x":0,"y":0,"z":20},
+                {"x":0,"y":20,"z":20}]}],
+                "tolerance":1e-08}"#,
+            volume:.Some(6488.0),euler:.Some(6),shells:3
+        }
+        148=>GalleryCase {
+            title:"Two closed sets",group:"Sewing",kind:.Sew,
+            check:"The disconnected enclosures retain their separate outward normals.",
+            input:r#"{"faces":[{"points":[{"x":0,"y":0,"z":0},
+                {"x":16,"y":0,"z":0},
+                {"x":16,"y":16,"z":0},
+                {"x":0,"y":16,"z":0}]},
+                {"points":[{"x":0,"y":0,"z":16},
+                {"x":16,"y":0,"z":16},
+                {"x":16,"y":16,"z":16},
+                {"x":0,"y":16,"z":16}]},
+                {"points":[{"x":0,"y":0,"z":0},
+                {"x":0,"y":0,"z":16},
+                {"x":16,"y":0,"z":16},
+                {"x":16,"y":0,"z":0}]},
+                {"points":[{"x":16,"y":0,"z":0},
+                {"x":16,"y":16,"z":0},
+                {"x":16,"y":16,"z":16},
+                {"x":16,"y":0,"z":16}]},
+                {"points":[{"x":16,"y":16,"z":0},
+                {"x":0,"y":16,"z":0},
+                {"x":0,"y":16,"z":16},
+                {"x":16,"y":16,"z":16}]},
+                {"points":[{"x":0,"y":16,"z":0},
+                {"x":0,"y":0,"z":0},
+                {"x":0,"y":0,"z":16},
+                {"x":0,"y":16,"z":16}]},
+                {"points":[{"x":18,"y":18,"z":18},
+                {"x":30,"y":18,"z":18},
+                {"x":30,"y":30,"z":18},
+                {"x":18,"y":30,"z":18}]},
+                {"points":[{"x":18,"y":18,"z":30},
+                {"x":30,"y":18,"z":30},
+                {"x":30,"y":30,"z":30},
+                {"x":18,"y":30,"z":30}]},
+                {"points":[{"x":18,"y":18,"z":18},
+                {"x":18,"y":18,"z":30},
+                {"x":30,"y":18,"z":30},
+                {"x":30,"y":18,"z":18}]},
+                {"points":[{"x":30,"y":18,"z":18},
+                {"x":30,"y":30,"z":18},
+                {"x":30,"y":30,"z":30},
+                {"x":30,"y":18,"z":30}]},
+                {"points":[{"x":30,"y":30,"z":18},
+                {"x":18,"y":30,"z":18},
+                {"x":18,"y":30,"z":30},
+                {"x":30,"y":30,"z":30}]},
+                {"points":[{"x":18,"y":30,"z":18},
+                {"x":18,"y":18,"z":18},
+                {"x":18,"y":18,"z":30},
+                {"x":18,"y":30,"z":30}]}],
+                "tolerance":1e-08}"#,
+            volume:.Some(5824.0),euler:.Some(4),shells:2
+        }
+        149=>GalleryCase {
+            title:"Unpaired edges",group:"Sewing",kind:.Sew,
+            check:"Three panels cannot close the tetrahedron.",
+            input:r#"{"faces":[{"points":[{"x":0,"y":0,"z":0},
+                {"x":20,"y":0,"z":0},
+                {"x":0,"y":18,"z":0}]},
+                {"points":[{"x":0,"y":0,"z":24},
+                {"x":0,"y":18,"z":0},
+                {"x":0,"y":0,"z":0}]},
+                {"points":[{"x":0,"y":0,"z":24},
+                {"x":20,"y":0,"z":0},
+                {"x":0,"y":18,"z":0}]}],
+                "tolerance":1e-08}"#,
+            error:50,reason:"Sewing requires a closed manifold without open or overlapping faces."
+        }
+        150=>GalleryCase {
+            title:"Crossed shells",group:"Sewing",kind:.Sew,
+            check:"Reject interpenetrating surfaces even though each cube is closed.",
+            input:r#"{"faces":[{"points":[{"x":0,"y":0,"z":0},
+                {"x":16,"y":0,"z":0},
+                {"x":16,"y":16,"z":0},
+                {"x":0,"y":16,"z":0}]},
+                {"points":[{"x":0,"y":0,"z":16},
+                {"x":16,"y":0,"z":16},
+                {"x":16,"y":16,"z":16},
+                {"x":0,"y":16,"z":16}]},
+                {"points":[{"x":0,"y":0,"z":0},
+                {"x":0,"y":0,"z":16},
+                {"x":16,"y":0,"z":16},
+                {"x":16,"y":0,"z":0}]},
+                {"points":[{"x":16,"y":0,"z":0},
+                {"x":16,"y":16,"z":0},
+                {"x":16,"y":16,"z":16},
+                {"x":16,"y":0,"z":16}]},
+                {"points":[{"x":16,"y":16,"z":0},
+                {"x":0,"y":16,"z":0},
+                {"x":0,"y":16,"z":16},
+                {"x":16,"y":16,"z":16}]},
+                {"points":[{"x":0,"y":16,"z":0},
+                {"x":0,"y":0,"z":0},
+                {"x":0,"y":0,"z":16},
+                {"x":0,"y":16,"z":16}]},
+                {"points":[{"x":8,"y":8,"z":8},
+                {"x":20,"y":8,"z":8},
+                {"x":20,"y":20,"z":8},
+                {"x":8,"y":20,"z":8}]},
+                {"points":[{"x":8,"y":8,"z":20},
+                {"x":20,"y":8,"z":20},
+                {"x":20,"y":20,"z":20},
+                {"x":8,"y":20,"z":20}]},
+                {"points":[{"x":8,"y":8,"z":8},
+                {"x":8,"y":8,"z":20},
+                {"x":20,"y":8,"z":20},
+                {"x":20,"y":8,"z":8}]},
+                {"points":[{"x":20,"y":8,"z":8},
+                {"x":20,"y":20,"z":8},
+                {"x":20,"y":20,"z":20},
+                {"x":20,"y":8,"z":20}]},
+                {"points":[{"x":20,"y":20,"z":8},
+                {"x":8,"y":20,"z":8},
+                {"x":8,"y":20,"z":20},
+                {"x":20,"y":20,"z":20}]},
+                {"points":[{"x":8,"y":20,"z":8},
+                {"x":8,"y":8,"z":8},
+                {"x":8,"y":8,"z":20},
+                {"x":8,"y":20,"z":20}]}],
+                "tolerance":1e-08}"#,
+            error:50,reason:"Sewing requires a closed manifold without open or overlapping faces."
+        }
+        151=>GalleryCase {
+            title:"Rational knot insertion",group:"NURBS",kind:.Shape,
+            check:"Refine the curved hood at U = 0.5. The crest and side tangents must stay fixed.",
+            input:r#"{"surface":{"u":{"degree":2,"knots":[0,0,0,1,1,1]},"v":{"degree":2,"knots":[0,0,0,1,1,1]},"points":[{"x":24,"y":0,"z":0},
+                {"x":24,"y":24,"z":0},
+                {"x":0,"y":24,"z":0},
+                {"x":24,"y":0,"z":22},
+                {"x":24,"y":24,"z":22},
+                {"x":0,"y":24,"z":22},
+                {"x":6,"y":0,"z":22},
+                {"x":6,"y":6,"z":22},
+                {"x":0,"y":6,"z":22}],
+                "weights":[1,0.7071067811865476,1,1,0.7071067811865476,1,1,0.7071067811865476,1]},"axis":"u","t":0.5}"#
+        }
+        152=>GalleryCase {
+            title:"Knot removal",group:"NURBS",kind:.Shape,
+            check:"Insert and remove a V knot on a wave. Recover all twelve original poles.",
+            input:r#"{"surface":{"u":{"degree":3,"knots":[0,0,0,0,1,1,1,1]},"v":{"degree":2,"knots":[0,0,0,1,1,1]},"points":[{"x":-30,"y":-18,"z":5},
+                {"x":-10,"y":-18,"z":30},
+                {"x":10,"y":-18,"z":-30},
+                {"x":30,"y":-18,"z":5},
+                {"x":-30,"y":0,"z":-11},
+                {"x":-10,"y":0,"z":14},
+                {"x":10,"y":0,"z":9},
+                {"x":30,"y":0,"z":-14},
+                {"x":-30,"y":18,"z":0},
+                {"x":-10,"y":18,"z":-27},
+                {"x":10,"y":18,"z":35},
+                {"x":30,"y":18,"z":0}]},"axis":"v","t":0.375}"#
+        }
+        153=>GalleryCase {
+            title:"Elevation across a seam",group:"NURBS",kind:.Shape,
+            check:"Raise a two-span canopy to cubic degree and retain the original first derivative.",
+            input:r#"{"surface":{"u":{"degree":2,"knots":[0,0,0,0.5,1,1,1]},"v":{"degree":2,"knots":[0,0,0,1,1,1]},"points":[{"x":-25,"y":-16,"z":0},
+                {"x":-12,"y":-16,"z":24},
+                {"x":12,"y":-16,"z":24},
+                {"x":25,"y":-16,"z":0},
+                {"x":-25,"y":0,"z":0},
+                {"x":-12,"y":0,"z":6},
+                {"x":12,"y":0,"z":6},
+                {"x":25,"y":0,"z":0},
+                {"x":-25,"y":16,"z":0},
+                {"x":-12,"y":16,"z":24},
+                {"x":12,"y":16,"z":24},
+                {"x":25,"y":16,"z":0}]},"axis":"u"}"#
+        }
+        154=>GalleryCase {
+            title:"Shared split boundary",group:"NURBS",kind:.Shape,
+            check:"Split the wave at U = 0.4. Compare both boundaries and their normals. The larger patch is shown.",
+            input:r#"{"surface":{"u":{"degree":3,"knots":[0,0,0,0,1,1,1,1]},"v":{"degree":2,"knots":[0,0,0,1,1,1]},"points":[{"x":-30,"y":-18,"z":5},
+                {"x":-10,"y":-18,"z":30},
+                {"x":10,"y":-18,"z":-30},
+                {"x":30,"y":-18,"z":5},
+                {"x":-30,"y":0,"z":-11},
+                {"x":-10,"y":0,"z":14},
+                {"x":10,"y":0,"z":9},
+                {"x":30,"y":0,"z":-14},
+                {"x":-30,"y":18,"z":0},
+                {"x":-10,"y":18,"z":-27},
+                {"x":10,"y":18,"z":35},
+                {"x":30,"y":18,"z":0}]},"axis":"u","t":0.4}"#
+        }
+        155=>GalleryCase {
+            title:"Reverse the section",group:"NURBS",kind:.Shape,
+            check:"Reverse the arch parameter. The first point becomes the last and the normal changes sign.",
+            input:r#"{"surface":{"u":{"degree":2,"knots":[0,0,0,0.5,0.5,1,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":20,"y":0,"z":0},
+                {"x":20,"y":0,"z":20},
+                {"x":0,"y":0,"z":20},
+                {"x":-20,"y":0,"z":20},
+                {"x":-20,"y":0,"z":0},
+                {"x":20,"y":25,"z":0},
+                {"x":20,"y":25,"z":20},
+                {"x":0,"y":25,"z":20},
+                {"x":-20,"y":25,"z":20},
+                {"x":-20,"y":25,"z":0}],
+                "weights":[1,0.7071067811865476,1,0.7071067811865476,1,1,0.7071067811865476,1,0.7071067811865476,1]},"axis":"u"}"#
+        }
+        156=>GalleryCase {
+            title:"Conical isocurve",group:"NURBS",kind:.Shape,
+            check:"Extract a circular section halfway up a frustum and verify its 16 mm radius.",
+            input:r#"{"surface":{"u":{"degree":2,"knots":[0,0,0,1,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":24,"y":0,"z":0},
+                {"x":24,"y":24,"z":0},
+                {"x":0,"y":24,"z":0},
+                {"x":8,"y":0,"z":30},
+                {"x":8,"y":8,"z":30},
+                {"x":0,"y":8,"z":30}],
+                "weights":[1,0.7071067811865476,1,1,0.7071067811865476,1]},"axis":"v","t":0.5}"#,
+            azimuth:-0.39,elevation:0.48
+        }
+        157=>GalleryCase {
+            title:"Cylinder curvature",group:"NURBS",kind:.Shape,
+            check:"Check the signed mean and Gaussian curvature of a 20 mm radius cylinder.",
+            input:r#"{"surface":{"u":{"degree":2,"knots":[0,0,0,1,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":20,"y":0,"z":0},
+                {"x":20,"y":20,"z":0},
+                {"x":0,"y":20,"z":0},
+                {"x":20,"y":0,"z":24},
+                {"x":20,"y":20,"z":24},
+                {"x":0,"y":20,"z":24}],
+                "weights":[1,0.7071067811865476,1,1,0.7071067811865476,1]},"u":0.25,"v":0.5}"#,
+            azimuth:-0.39,elevation:0.48
+        }
+        158=>GalleryCase {
+            title:"Twisted bilinear patch",group:"NURBS",kind:.Shape,
+            check:"Evaluate the mixed derivative and negative Gaussian curvature at the saddle point.",
+            input:r#"{"surface":{"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":-20,"y":-20,"z":20},
+                {"x":20,"y":-20,"z":-20},
+                {"x":-20,"y":20,"z":-20},
+                {"x":20,"y":20,"z":20}]},"u":0.5,"v":0.5}"#,
+            azimuth:0.24,elevation:0.99
+        }
+        159=>GalleryCase {
+            title:"Nearest point on an arch",group:"NURBS",kind:.Shape,
+            check:"Project an offset point onto the center section. The closest point lies in the second span.",
+            input:r#"{"surface":{"u":{"degree":2,"knots":[0,0,0,0.5,0.5,1,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":20,"y":0,"z":0},
+                {"x":20,"y":0,"z":20},
+                {"x":0,"y":0,"z":20},
+                {"x":-20,"y":0,"z":20},
+                {"x":-20,"y":0,"z":0},
+                {"x":20,"y":25,"z":0},
+                {"x":20,"y":25,"z":20},
+                {"x":0,"y":25,"z":20},
+                {"x":-20,"y":25,"z":20},
+                {"x":-20,"y":25,"z":0}],
+                "weights":[1,0.7071067811865476,1,0.7071067811865476,1,1,0.7071067811865476,1,0.7071067811865476,1]},"v":0.5,"point":{"x":-15,"y":12.5,"z":20}}"#
+        }
+        _=>GalleryCase {}
+    }
+}
+
+priv fn gallery_group_8(id:u32) -> GalleryCase {
+    match id {
+        160=>GalleryCase {
+            title:"Normal projection",group:"NURBS",kind:.Shape,
+            check:"Project the probe onto the curved hood from an off-center starting point.",
+            input:r#"{"surface":{"u":{"degree":2,"knots":[0,0,0,1,1,1]},"v":{"degree":2,"knots":[0,0,0,1,1,1]},"points":[{"x":24,"y":0,"z":0},
+                {"x":24,"y":24,"z":0},
+                {"x":0,"y":24,"z":0},
+                {"x":24,"y":0,"z":22},
+                {"x":24,"y":24,"z":22},
+                {"x":0,"y":24,"z":22},
+                {"x":6,"y":0,"z":22},
+                {"x":6,"y":6,"z":22},
+                {"x":0,"y":6,"z":22}],
+                "weights":[1,0.7071067811865476,1,1,0.7071067811865476,1,1,0.7071067811865476,1]},"point":{"x":30,"y":30,"z":6},"seed":{"u":0.35,"v":0.4}}"#
+        }
+        161=>GalleryCase {
+            title:"Ruled transition",group:"NURBS",kind:.Shape,
+            check:"Span a quadratic arch and a tilted straight edge. The middle generator must stay straight.",
+            input:r#"{"sections":[{"u":{"degree":2,"knots":[0,0,0,1,1,1]},"points":[{"x":-25,"y":-15,"z":0},
+                {"x":0,"y":-15,"z":32},
+                {"x":25,"y":-15,"z":0}]},
+                {"u":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":-15,"y":15,"z":14},
+                {"x":15,"y":15,"z":-14}]}]}"#
+        }
+        162=>GalleryCase {
+            title:"Four-sided Coons fill",group:"NURBS",kind:.Shape,
+            check:"Interpolate two opposing arches and two dipped edges. The center should sit 1 mm above the corners.",
+            input:r#"{"bottom":{"u":{"degree":2,"knots":[0,0,0,1,1,1]},"points":[{"x":-20,"y":-16,"z":0},
+                {"x":0,"y":-16,"z":18},
+                {"x":20,"y":-16,"z":0}]},"top":{"u":{"degree":2,"knots":[0,0,0,1,1,1]},"points":[{"x":-20,"y":16,"z":0},
+                {"x":0,"y":16,"z":18},
+                {"x":20,"y":16,"z":0}]},"left":{"u":{"degree":2,"knots":[0,0,0,1,1,1]},"points":[{"x":-20,"y":-16,"z":0},
+                {"x":-20,"y":0,"z":-16},
+                {"x":-20,"y":16,"z":0}]},"right":{"u":{"degree":2,"knots":[0,0,0,1,1,1]},"points":[{"x":20,"y":-16,"z":0},
+                {"x":20,"y":0,"z":-16},
+                {"x":20,"y":16,"z":0}]}}"#
+        }
+        163=>GalleryCase {
+            title:"Oblique extrusion",group:"NURBS",kind:.Shape,
+            check:"Push an S-shaped section along an inclined vector. The displacement must stay constant.",
+            input:r#"{"profile":{"u":{"degree":3,"knots":[0,0,0,0,1,1,1,1]},"points":[{"x":-20,"y":0,"z":0},
+                {"x":-12,"y":0,"z":32},
+                {"x":12,"y":0,"z":-18},
+                {"x":20,"y":0,"z":12}]},"direction":{"x":8,"y":30,"z":12}}"#
+        }
+        164=>GalleryCase {
+            title:"Sweep along a cubic rail",group:"NURBS",kind:.Shape,
+            check:"Translate a circular section without rotation. The rail determines the tangent in V.",
+            input:r#"{"profile":{"u":{"degree":2,"knots":[0,0,0,1,1,1]},"points":[{"x":15,"y":0,"z":0},
+                {"x":15,"y":15,"z":0},
+                {"x":0,"y":15,"z":0}],
+                "weights":[1,0.7071067811865476,1]},"rail":{"u":{"degree":3,"knots":[0,0,0,0,1,1,1,1]},"points":[{"x":0,"y":0,"z":0},
+                {"x":-28,"y":4,"z":14},
+                {"x":22,"y":-4,"z":26},
+                {"x":0,"y":0,"z":40}]}}"#
+        }
+        165=>GalleryCase {
+            title:"Three-quarter revolution",group:"NURBS",kind:.Shape,
+            check:"Revolve a vase profile by 270°. The open edges should meet the XZ and YZ planes.",
+            input:r#"{"profile":{"u":{"degree":3,"knots":[0,0,0,0,1,1,1,1]},"points":[{"x":12,"y":0,"z":0},
+                {"x":32,"y":0,"z":20},
+                {"x":1,"y":0,"z":29},
+                {"x":10,"y":0,"z":40}]},"axis":{"origin":{"x":0,"y":0,"z":0},"direction":{"x":0,"y":0,"z":1}},"degrees":270}"#
+        }
+        166=>GalleryCase {
+            title:"Rational torus",group:"NURBS",kind:.Shape,
+            check:"Turn a 5 mm circle around an axis 18 mm away. Check both periodic seams and the crown.",
+            input:r#"{"profile":{"u":{"degree":2,"knots":[0,0,0,0.25,0.25,0.5,0.5,0.75,0.75,1,1,1]},"points":[{"x":23,"y":0,"z":0},
+                {"x":23,"y":0,"z":5},
+                {"x":18,"y":0,"z":5},
+                {"x":13,"y":0,"z":5},
+                {"x":13,"y":0,"z":0},
+                {"x":13,"y":0,"z":-5},
+                {"x":18,"y":0,"z":-5},
+                {"x":23,"y":0,"z":-5},
+                {"x":23,"y":0,"z":0}],
+                "weights":[1,0.7071067811865476,1,0.7071067811865476,1,0.7071067811865476,1,0.7071067811865476,1]},"axis":{"origin":{"x":0,"y":0,"z":0},"direction":{"x":0,"y":0,"z":1}},"degrees":360}"#,
+            inspect_only:true
+        }
+        167=>GalleryCase {
+            title:"Cylindrical normal offset",group:"NURBS",kind:.Shape,
+            check:"Expand a quarter cylinder by 3 mm along its normal. Keep its height and axis fixed.",
+            input:r#"{"profile":{"u":{"degree":2,"knots":[0,0,0,1,1,1]},"points":[{"x":15,"y":0,"z":0},
+                {"x":15,"y":15,"z":0},
+                {"x":0,"y":15,"z":0}],
+                "weights":[1,0.7071067811865476,1]},"direction":{"x":0,"y":0,"z":30},"offset":3}"#,
+            azimuth:-0.39,elevation:0.48,inspect_only:true
+        }
+        168=>GalleryCase {
+            title:"Closed contours on a paraboloid",group:"NURBS",kind:.Shape,
+            check:"Cut the bowl at three heights. Each slice must make a closed circle wholly inside the patch.",
+            input:r#"{"surface":{"u":{"degree":2,"knots":[0,0,0,1,1,1]},"v":{"degree":2,"knots":[0,0,0,1,1,1]},"points":[{"x":-20,"y":-20,"z":30},
+                {"x":0,"y":-20,"z":0},
+                {"x":20,"y":-20,"z":30},
+                {"x":-20,"y":0,"z":0},
+                {"x":0,"y":0,"z":-30},
+                {"x":20,"y":0,"z":0},
+                {"x":-20,"y":20,"z":30},
+                {"x":0,"y":20,"z":0},
+                {"x":20,"y":20,"z":30}]},"planes":[{"kind":"plane","origin":{"x":0,"y":0,"z":1.5},"axis":{"x":0,"y":0,"z":1}},
+                {"kind":"plane","origin":{"x":0,"y":0,"z":6},"axis":{"x":0,"y":0,"z":1}},
+                {"kind":"plane","origin":{"x":0,"y":0,"z":12},"axis":{"x":0,"y":0,"z":1}}]}"#
+        }
+        169=>GalleryCase {
+            title:"Two branches on a saddle",group:"NURBS",kind:.Shape,
+            check:"A horizontal plane at Z = 5 mm must yield two open hyperbola branches.",
+            input:r#"{"surface":{"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":-20,"y":-20,"z":20},
+                {"x":20,"y":-20,"z":-20},
+                {"x":-20,"y":20,"z":-20},
+                {"x":20,"y":20,"z":20}]},"plane":{"kind":"plane","origin":{"x":0,"y":0,"z":5},"axis":{"x":0,"y":0,"z":1}}}"#,
+            azimuth:0.24,elevation:0.99
+        }
+        170=>GalleryCase {
+            title:"Oblique cylinder section",group:"NURBS",kind:.Shape,
+            check:"Cut an 18 mm radius cylinder by a tilted plane. The ellipse must close across the seam.",
+            input:r#"{"profile":{"u":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":18,"y":0,"z":0},
+                {"x":18,"y":0,"z":40}]},"axis":{"origin":{"x":0,"y":0,"z":0},"direction":{"x":0,"y":0,"z":1}},"plane":{"kind":"plane","origin":{"x":0,"y":0,"z":20},"axis":{"x":0.5,"y":0,"z":1}}}"#,
+            azimuth:-0.39,elevation:0.48,inspect_only:true
+        }
+        171=>GalleryCase {
+            title:"Domed block",group:"Patch solids",kind:.SewSurfaces,
+            check:"Sew a biquadratic roof to five flat faces. Integrate the original surfaces and verify 300 mm³.",
+            input:r#"{"surfaces":[{"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":0,"y":0,"z":0},
+                {"x":10,"y":0,"z":0},
+                {"x":0,"y":6,"z":0},
+                {"x":10,"y":6,"z":0}]},
+                {"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":0,"y":0,"z":0},
+                {"x":0,"y":6,"z":0},
+                {"x":0,"y":0,"z":4},
+                {"x":0,"y":6,"z":4}]},
+                {"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":10,"y":0,"z":0},
+                {"x":10,"y":6,"z":0},
+                {"x":10,"y":0,"z":4},
+                {"x":10,"y":6,"z":4}]},
+                {"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":0,"y":6,"z":4},
+                {"x":10,"y":6,"z":4},
+                {"x":0,"y":6,"z":0},
+                {"x":10,"y":6,"z":0}]},
+                {"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":0,"y":0,"z":4},
+                {"x":0,"y":0,"z":0},
+                {"x":10,"y":0,"z":4},
+                {"x":10,"y":0,"z":0}]},
+                {"u":{"degree":2,"knots":[0,0,0,1,1,1]},"v":{"degree":2,"knots":[0,0,0,1,1,1]},"points":[{"x":0,"y":0,"z":4},
+                {"x":5,"y":0,"z":4},
+                {"x":10,"y":0,"z":4},
+                {"x":0,"y":3,"z":4},
+                {"x":5,"y":3,"z":13},
+                {"x":10,"y":3,"z":4},
+                {"x":0,"y":6,"z":4},
+                {"x":5,"y":6,"z":4},
+                {"x":10,"y":6,"z":4}]}],
+                "steps":20}"#,
+            analytic:true,volume:.Some(300.0),euler:.Some(2)
+        }
+        172=>GalleryCase {
+            title:"Recessed die",group:"Patch solids",kind:.SewSurfaces,
+            check:"Orient the inward dip of the top face and integrate its negative contribution to the volume.",
+            input:r#"{"surfaces":[{"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":0,"y":0,"z":0},
+                {"x":10,"y":0,"z":0},
+                {"x":0,"y":6,"z":0},
+                {"x":10,"y":6,"z":0}]},
+                {"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":0,"y":0,"z":0},
+                {"x":0,"y":6,"z":0},
+                {"x":0,"y":0,"z":4},
+                {"x":0,"y":6,"z":4}]},
+                {"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":10,"y":0,"z":0},
+                {"x":10,"y":6,"z":0},
+                {"x":10,"y":0,"z":4},
+                {"x":10,"y":6,"z":4}]},
+                {"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":0,"y":6,"z":4},
+                {"x":10,"y":6,"z":4},
+                {"x":0,"y":6,"z":0},
+                {"x":10,"y":6,"z":0}]},
+                {"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":0,"y":0,"z":4},
+                {"x":0,"y":0,"z":0},
+                {"x":10,"y":0,"z":4},
+                {"x":10,"y":0,"z":0}]},
+                {"u":{"degree":2,"knots":[0,0,0,1,1,1]},"v":{"degree":2,"knots":[0,0,0,1,1,1]},"points":[{"x":0,"y":0,"z":4},
+                {"x":5,"y":0,"z":4},
+                {"x":10,"y":0,"z":4},
+                {"x":0,"y":3,"z":4},
+                {"x":5,"y":3,"z":-5},
+                {"x":10,"y":3,"z":4},
+                {"x":0,"y":6,"z":4},
+                {"x":5,"y":6,"z":4},
+                {"x":10,"y":6,"z":4}]}],
+                "steps":20}"#,
+            analytic:true,volume:.Some(180.0),euler:.Some(2)
+        }
+        173=>GalleryCase {
+            title:"Hollow quadrant",group:"Patch solids",kind:.SewSurfaces,
+            check:"Pair four rational patches with two end walls. Keep the inner and outer cylinder walls curved in STEP.",
+            input:r#"{"surfaces":[{"u":{"degree":2,"knots":[0,0,0,1,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":4,"y":0,"z":0},
+                {"x":4,"y":4,"z":0},
+                {"x":0,"y":4,"z":0},
+                {"x":8,"y":0,"z":0},
+                {"x":8,"y":8,"z":0},
+                {"x":0,"y":8,"z":0}],
+                "weights":[1,0.7071067811865476,1,1,0.7071067811865476,1]},
+                {"u":{"degree":2,"knots":[0,0,0,1,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":4,"y":0,"z":10},
+                {"x":4,"y":4,"z":10},
+                {"x":0,"y":4,"z":10},
+                {"x":8,"y":0,"z":10},
+                {"x":8,"y":8,"z":10},
+                {"x":0,"y":8,"z":10}],
+                "weights":[1,0.7071067811865476,1,1,0.7071067811865476,1]},
+                {"u":{"degree":2,"knots":[0,0,0,1,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":4,"y":0,"z":0},
+                {"x":4,"y":4,"z":0},
+                {"x":0,"y":4,"z":0},
+                {"x":4,"y":0,"z":10},
+                {"x":4,"y":4,"z":10},
+                {"x":0,"y":4,"z":10}],
+                "weights":[1,0.7071067811865476,1,1,0.7071067811865476,1]},
+                {"u":{"degree":2,"knots":[0,0,0,1,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":8,"y":0,"z":0},
+                {"x":8,"y":8,"z":0},
+                {"x":0,"y":8,"z":0},
+                {"x":8,"y":0,"z":10},
+                {"x":8,"y":8,"z":10},
+                {"x":0,"y":8,"z":10}],
+                "weights":[1,0.7071067811865476,1,1,0.7071067811865476,1]},
+                {"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":4,"y":0,"z":0},
+                {"x":8,"y":0,"z":0},
+                {"x":4,"y":0,"z":10},
+                {"x":8,"y":0,"z":10}]},
+                {"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":0,"y":4,"z":0},
+                {"x":0,"y":8,"z":0},
+                {"x":0,"y":4,"z":10},
+                {"x":0,"y":8,"z":10}]}],
+                "steps":10}"#,
+            analytic:true,volume:.Some(120.0 * PI),euler:.Some(2),azimuth:-0.39,elevation:0.48
+        }
+        174=>GalleryCase {
+            title:"Arched window frame",group:"Patch solids",kind:.ExtrudeSurface,
+            check:"Extrude a perforated parabolic sheet downward. Verify the two curved faces, four outer walls and four inner walls.",
+            input:r#"{"surface":{"u":{"degree":2,"knots":[0,0,0,1,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":0,"y":0,"z":0},
+                {"x":5,"y":0,"z":8},
+                {"x":10,"y":0,"z":0},
+                {"x":0,"y":6,"z":0},
+                {"x":5,"y":6,"z":8},
+                {"x":10,"y":6,"z":0}]},"loops":[[{"u":0,"v":0},
+                {"u":1,"v":0},
+                {"u":1,"v":1},
+                {"u":0,"v":1}],[{"u":0.25,"v":0.25},
+                {"u":0.75,"v":0.25},
+                {"u":0.75,"v":0.75},
+                {"u":0.25,"v":0.75}]],
+                "vector":{"x":0,"y":0,"z":-3},"steps":12}"#,
+            analytic:true,volume:.Some(135.0),euler:.Some(0)
+        }
+        175=>GalleryCase {
+            title:"Diamond in a twisted panel",group:"Patch solids",kind:.ExtrudeSurface,
+            check:"Translate a trimmed bilinear sheet, preserving the curved boundary of the diamond in both skins.",
+            input:r#"{"surface":{"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":0,"y":0,"z":0},
+                {"x":10,"y":0,"z":5},
+                {"x":0,"y":10,"z":5},
+                {"x":10,"y":10,"z":0}]},"loops":[[{"u":0,"v":0},
+                {"u":1,"v":0},
+                {"u":1,"v":1},
+                {"u":0,"v":1}],[{"u":0.15,"v":0.5},
+                {"u":0.5,"v":0.2},
+                {"u":0.85,"v":0.5},
+                {"u":0.5,"v":0.8}]],
+                "vector":{"x":0,"y":0,"z":2},"steps":12}"#,
+            analytic:true,volume:.Some(158.0),euler:.Some(0),azimuth:0.24,elevation:0.99
+        }
+        176=>GalleryCase {
+            title:"Translated circular arc",group:"Patch solids",kind:.ExtrudeSurface,
+            check:"Translate a rational cylindrical patch along a diagonal vector. Integrate the resulting projected volume.",
+            input:r#"{"surface":{"u":{"degree":2,"knots":[0,0,0,1,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":10,"y":0,"z":0},
+                {"x":10,"y":10,"z":0},
+                {"x":0,"y":10,"z":0},
+                {"x":10,"y":0,"z":6},
+                {"x":10,"y":10,"z":6},
+                {"x":0,"y":10,"z":6}],
+                "weights":[1,0.7071067811865476,1,1,0.7071067811865476,1]},"loops":[[{"u":0,"v":0},
+                {"u":1,"v":0},
+                {"u":1,"v":1},
+                {"u":0,"v":1}]],
+                "vector":{"x":2,"y":2,"z":0},"steps":12}"#,
+            analytic:true,volume:.Some(240.0),euler:.Some(2),azimuth:-0.39,elevation:0.48
+        }
+        177=>GalleryCase {
+            title:"Folded extrusion",group:"Patch solids",kind:.ExtrudeSurface,
+            check:"Reject a direction tangent to the cylinder in the middle of the patch.",
+            input:r#"{"surface":{"u":{"degree":2,"knots":[0,0,0,1,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":10,"y":0,"z":0},
+                {"x":10,"y":10,"z":0},
+                {"x":0,"y":10,"z":0},
+                {"x":10,"y":0,"z":6},
+                {"x":10,"y":10,"z":6},
+                {"x":0,"y":10,"z":6}],
+                "weights":[1,0.7071067811865476,1,1,0.7071067811865476,1]},"loops":[[{"u":0,"v":0},
+                {"u":1,"v":0},
+                {"u":1,"v":1},
+                {"u":0,"v":1}]],
+                "vector":{"x":1,"y":-1,"z":0},"steps":12}"#,
+            analytic:true,euler:.Some(2),error:59,reason:"The extrusion projection folds or does not define a regular prism."
+        }
+        178=>GalleryCase {
+            title:"Hidden roof collision",group:"Patch solids",kind:.SewSurfaces,
+            check:"Reject a roof that crosses its floor between grid samples.",
+            input:r#"{"surfaces":[{"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":0,"y":0,"z":0},
+                {"x":10,"y":0,"z":0},
+                {"x":0,"y":6,"z":0},
+                {"x":10,"y":6,"z":0}]},
+                {"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":0,"y":0,"z":0},
+                {"x":0,"y":6,"z":0},
+                {"x":0,"y":0,"z":4},
+                {"x":0,"y":6,"z":4}]},
+                {"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":10,"y":0,"z":0},
+                {"x":10,"y":6,"z":0},
+                {"x":10,"y":0,"z":4},
+                {"x":10,"y":6,"z":4}]},
+                {"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":0,"y":6,"z":4},
+                {"x":10,"y":6,"z":4},
+                {"x":0,"y":6,"z":0},
+                {"x":10,"y":6,"z":0}]},
+                {"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":0,"y":0,"z":4},
+                {"x":0,"y":0,"z":0},
+                {"x":10,"y":0,"z":4},
+                {"x":10,"y":0,"z":0}]},
+                {"u":{"degree":3,"knots":[0,0,0,0,1,1,1,1]},"v":{"degree":2,"knots":[0,0,0,1,1,1]},"points":[{"x":0,"y":0,"z":4},
+                {"x":3.3333333333333335,"y":0,"z":4},
+                {"x":6.666666666666667,"y":0,"z":4},
+                {"x":10,"y":0,"z":4},
+                {"x":0,"y":3,"z":4},
+                {"x":3.3333333333333335,"y":3,"z":-14.1},
+                {"x":6.666666666666667,"y":3,"z":4},
+                {"x":10,"y":3,"z":4},
+                {"x":0,"y":6,"z":4},
+                {"x":3.3333333333333335,"y":6,"z":4},
+                {"x":6.666666666666667,"y":6,"z":4},
+                {"x":10,"y":6,"z":4}]}],
+                "steps":8}"#,
+            analytic:true,euler:.Some(2),error:56,reason:"Patch seams must form one closed, non-intersecting shell."
+        }
+        179=>GalleryCase {
+            title:"Bowed seam",group:"Patch solids",kind:.SewSurfaces,
+            check:"Refuse faces that share corner positions but disagree between the endpoints.",
+            input:r#"{"surfaces":[{"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":0,"y":0,"z":0},
+                {"x":10,"y":0,"z":0},
+                {"x":0,"y":6,"z":0},
+                {"x":10,"y":6,"z":0}]},
+                {"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":0,"y":0,"z":0},
+                {"x":0,"y":6,"z":0},
+                {"x":0,"y":0,"z":4},
+                {"x":0,"y":6,"z":4}]},
+                {"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":10,"y":0,"z":0},
+                {"x":10,"y":6,"z":0},
+                {"x":10,"y":0,"z":4},
+                {"x":10,"y":6,"z":4}]},
+                {"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":0,"y":6,"z":4},
+                {"x":10,"y":6,"z":4},
+                {"x":0,"y":6,"z":0},
+                {"x":10,"y":6,"z":0}]},
+                {"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":0,"y":0,"z":4},
+                {"x":0,"y":0,"z":0},
+                {"x":10,"y":0,"z":4},
+                {"x":10,"y":0,"z":0}]},
+                {"u":{"degree":2,"knots":[0,0,0,1,1,1]},"v":{"degree":2,"knots":[0,0,0,1,1,1]},"points":[{"x":0,"y":0,"z":4},
+                {"x":5,"y":0,"z":5},
+                {"x":10,"y":0,"z":4},
+                {"x":0,"y":3,"z":4},
+                {"x":5,"y":3,"z":13},
+                {"x":10,"y":3,"z":4},
+                {"x":0,"y":6,"z":4},
+                {"x":5,"y":6,"z":4},
+                {"x":10,"y":6,"z":4}]}],
+                "steps":8}"#,
+            analytic:true,euler:.Some(2),error:56,reason:"Patch seams must form one closed, non-intersecting shell."
+        }
+        _=>GalleryCase {}
+    }
+}
+
+priv fn gallery_group_9(id:u32) -> GalleryCase {
+    match id {
+        180=>GalleryCase {
+            title:"Missing roof",group:"Patch solids",kind:.SewSurfaces,
+            check:"Reject a patch network with an open perimeter.",
+            input:r#"{"surfaces":[{"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":0,"y":0,"z":0},
+                {"x":10,"y":0,"z":0},
+                {"x":0,"y":6,"z":0},
+                {"x":10,"y":6,"z":0}]},
+                {"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":0,"y":0,"z":0},
+                {"x":0,"y":6,"z":0},
+                {"x":0,"y":0,"z":4},
+                {"x":0,"y":6,"z":4}]},
+                {"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":10,"y":0,"z":0},
+                {"x":10,"y":6,"z":0},
+                {"x":10,"y":0,"z":4},
+                {"x":10,"y":6,"z":4}]},
+                {"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":0,"y":6,"z":4},
+                {"x":10,"y":6,"z":4},
+                {"x":0,"y":6,"z":0},
+                {"x":10,"y":6,"z":0}]},
+                {"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":0,"y":0,"z":4},
+                {"x":0,"y":0,"z":0},
+                {"x":10,"y":0,"z":4},
+                {"x":10,"y":0,"z":0}]}],
+                "steps":8}"#,
+            analytic:true,euler:.Some(2),error:56,reason:"Patch seams must form one closed, non-intersecting shell."
+        }
+        181=>GalleryCase {
+            title:"Two windows in a sheet",group:"Trim",kind:.Intersect,
+            check:"Remove a slot and a diamond. Test the material, both voids and the rim.",
+            input:r#"{"surface":{"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":0,"y":0,"z":0},
+                {"x":20,"y":0,"z":0},
+                {"x":0,"y":10,"z":0},
+                {"x":20,"y":10,"z":0}]},"loops":[[{"u":0,"v":0},
+                {"u":1,"v":0},
+                {"u":1,"v":1},
+                {"u":0,"v":1}],[{"u":0.2,"v":0.25},
+                {"u":0.4,"v":0.25},
+                {"u":0.4,"v":0.75},
+                {"u":0.2,"v":0.75}],[{"u":0.55,"v":0.55},
+                {"u":0.75,"v":0.15},
+                {"u":0.95,"v":0.55},
+                {"u":0.75,"v":0.95}]]}"#
+        }
+        182=>GalleryCase {
+            title:"Triangular port in a curved sheet",group:"Trim",kind:.Intersect,
+            check:"Trim a rational cylinder across a knot. Follow the exact curved edge of the port in STEP.",
+            input:r#"{"surface":{"u":{"degree":2,"knots":[0,0,0,1,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":10,"y":0,"z":0},
+                {"x":10,"y":10,"z":0},
+                {"x":0,"y":10,"z":0},
+                {"x":10,"y":0,"z":12},
+                {"x":10,"y":10,"z":12},
+                {"x":0,"y":10,"z":12}],
+                "weights":[1,0.7071067811865476,1,1,0.7071067811865476,1]},"insertU":0.4,"loops":[[{"u":0,"v":0},
+                {"u":1,"v":0},
+                {"u":1,"v":1},
+                {"u":0,"v":1}],[{"u":0.1,"v":0.1},
+                {"u":0.9,"v":0.1},
+                {"u":0.5,"v":0.85}]]}"#,
+            azimuth:-0.39,elevation:0.48
+        }
+        183=>GalleryCase {
+            title:"Notched saddle",group:"Trim",kind:.Intersect,
+            check:"Fit a re-entrant slot and an oblique corner cut to a twisted face.",
+            input:r#"{"surface":{"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":0,"y":0,"z":10},
+                {"x":20,"y":0,"z":-10},
+                {"x":0,"y":20,"z":-10},
+                {"x":20,"y":20,"z":10}]},"loops":[[{"u":0,"v":0},
+                {"u":1,"v":0},
+                {"u":1,"v":0.75},
+                {"u":0.75,"v":1},
+                {"u":0.6,"v":1},
+                {"u":0.6,"v":0.42},
+                {"u":0.35,"v":0.42},
+                {"u":0.35,"v":1},
+                {"u":0,"v":1}]]}"#,
+            azimuth:0.24,elevation:0.99
+        }
+        184=>GalleryCase {
+            title:"Hole touching the rim",group:"Trim",kind:.Intersect,
+            check:"Refuse an inner wire that shares a side with the outer boundary.",
+            input:r#"{"surface":{"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":0,"y":0,"z":0},
+                {"x":20,"y":0,"z":0},
+                {"x":0,"y":10,"z":0},
+                {"x":20,"y":10,"z":0}]},"loops":[[{"u":0,"v":0},
+                {"u":1,"v":0},
+                {"u":1,"v":1},
+                {"u":0,"v":1}],[{"u":0,"v":0.2},
+                {"u":0.3,"v":0.2},
+                {"u":0.3,"v":0.5},
+                {"u":0,"v":0.5}]]}"#,
+            reject_trim:true
+        }
+        185=>GalleryCase {
+            title:"Crossed trim wire",group:"Trim",kind:.Intersect,
+            check:"Refuse a self-intersecting boundary before writing STEP.",
+            input:r#"{"surface":{"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":0,"y":0,"z":0},
+                {"x":20,"y":0,"z":0},
+                {"x":0,"y":10,"z":0},
+                {"x":20,"y":10,"z":0}]},"loops":[[{"u":0,"v":0},
+                {"u":1,"v":1},
+                {"u":1,"v":0},
+                {"u":0,"v":1}]]}"#,
+            reject_trim:true
+        }
+        186=>GalleryCase {
+            title:"Cross on a saddle",group:"Trim",kind:.Intersect,
+            check:"Unite two overlapping strips on a single curved support.",
+            input:r#"{"surface":{"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":0,"y":0,"z":10},
+                {"x":20,"y":0,"z":-10},
+                {"x":0,"y":20,"z":-10},
+                {"x":20,"y":20,"z":10}]},"first":[[{"u":0,"v":0.25},
+                {"u":1,"v":0.25},
+                {"u":1,"v":0.75},
+                {"u":0,"v":0.75}]],
+                "second":[[{"u":0.25,"v":0},
+                {"u":0.75,"v":0},
+                {"u":0.75,"v":1},
+                {"u":0.25,"v":1}]],
+                "operation":"union"}"#,
+            azimuth:0.24,elevation:0.99
+        }
+        187=>GalleryCase {
+            title:"Clipped diamond",group:"Trim",kind:.Intersect,
+            check:"Intersect a diamond with a horizontal band on the cylindrical sheet.",
+            input:r#"{"surface":{"u":{"degree":2,"knots":[0,0,0,1,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":10,"y":0,"z":0},
+                {"x":10,"y":10,"z":0},
+                {"x":0,"y":10,"z":0},
+                {"x":10,"y":0,"z":12},
+                {"x":10,"y":10,"z":12},
+                {"x":0,"y":10,"z":12}],
+                "weights":[1,0.7071067811865476,1,1,0.7071067811865476,1]},"first":[[{"u":0,"v":0.5},
+                {"u":0.5,"v":0},
+                {"u":1,"v":0.5},
+                {"u":0.5,"v":1}]],
+                "second":[[{"u":0,"v":0.25},
+                {"u":1,"v":0.25},
+                {"u":1,"v":0.75},
+                {"u":0,"v":0.75}]],
+                "operation":"intersection"}"#,
+            azimuth:-0.39,elevation:0.48
+        }
+        188=>GalleryCase {
+            title:"Window subtraction",group:"Trim",kind:.Intersect,
+            check:"Remove a triangular opening from a twisted patch.",
+            input:r#"{"surface":{"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":0,"y":0,"z":10},
+                {"x":20,"y":0,"z":-10},
+                {"x":0,"y":20,"z":-10},
+                {"x":20,"y":20,"z":10}]},"first":[[{"u":0,"v":0},
+                {"u":1,"v":0},
+                {"u":1,"v":1},
+                {"u":0,"v":1}]],
+                "second":[[{"u":0.1,"v":0.1},
+                {"u":0.9,"v":0.1},
+                {"u":0.5,"v":0.85}]],
+                "operation":"cut"}"#,
+            azimuth:0.24,elevation:0.99
+        }
+        189=>GalleryCase {
+            title:"Point contact between trims",group:"Trim",kind:.Intersect,
+            check:"Reject a union that only connects two regions at a single vertex.",
+            input:r#"{"surface":{"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":0,"y":0,"z":0},
+                {"x":20,"y":0,"z":0},
+                {"x":0,"y":10,"z":0},
+                {"x":20,"y":10,"z":0}]},"first":[[{"u":0,"v":0},
+                {"u":1,"v":0},
+                {"u":1,"v":1}]],
+                "second":[[{"u":0,"v":0},
+                {"u":0,"v":0.5},
+                {"u":0.25,"v":0.5}]]}"#,
+            reject_trim:true
+        }
+        190=>GalleryCase {
+            title:"Loop between opposed bowls",group:"NURBS",kind:.Intersect,
+            check:"Trace a nonplanar closed curve inside both sheets. Two starting points should find the same loop.",
+            input:r#"{"a":{"u":{"degree":2,"knots":[0,0,0,1,1,1]},"v":{"degree":2,"knots":[0,0,0,1,1,1]},"points":[{"x":-20,"y":-20,"z":24},
+                {"x":0,"y":-20,"z":0},
+                {"x":20,"y":-20,"z":24},
+                {"x":-20,"y":0,"z":0},
+                {"x":0,"y":0,"z":-24},
+                {"x":20,"y":0,"z":0},
+                {"x":-20,"y":20,"z":24},
+                {"x":0,"y":20,"z":0},
+                {"x":20,"y":20,"z":24}]},"b":{"u":{"degree":2,"knots":[0,0,0,1,1,1]},"v":{"degree":2,"knots":[0,0,0,1,1,1]},"points":[{"x":-20,"y":-20,"z":-6},
+                {"x":0,"y":-20,"z":18},
+                {"x":20,"y":-20,"z":-6},
+                {"x":-20,"y":0,"z":6},
+                {"x":0,"y":0,"z":30},
+                {"x":20,"y":0,"z":6},
+                {"x":-20,"y":20,"z":-6},
+                {"x":0,"y":20,"z":18},
+                {"x":20,"y":20,"z":-6}]},"seeds":[{"a":{"u":0.84,"v":0.48},"b":{"u":0.86,"v":0.51}},
+                {"a":{"u":0.5,"v":0.9},"b":{"u":0.5,"v":0.9}}]}"#,
+            inspect_only:true
+        }
+        191=>GalleryCase {
+            title:"Intersecting parabolic troughs",group:"NURBS",kind:.Intersect,
+            check:"Start once on each side. Trace both open branches until a sheet boundary stops each end.",
+            input:r#"{"a":{"u":{"degree":2,"knots":[0,0,0,1,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":-20,"y":-20,"z":20},
+                {"x":0,"y":-20,"z":-20},
+                {"x":20,"y":-20,"z":20},
+                {"x":-20,"y":20,"z":20},
+                {"x":0,"y":20,"z":-20},
+                {"x":20,"y":20,"z":20}]},"b":{"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":2,"knots":[0,0,0,1,1,1]},"points":[{"x":-20,"y":-20,"z":25},
+                {"x":20,"y":-20,"z":25},
+                {"x":-20,"y":0,"z":-15},
+                {"x":20,"y":0,"z":-15},
+                {"x":-20,"y":20,"z":25},
+                {"x":20,"y":20,"z":25}]},"seeds":[{"a":{"u":0.24,"v":0.5},"b":{"u":0.24,"v":0.5}},
+                {"a":{"u":0.76,"v":0.5},"b":{"u":0.76,"v":0.5}}]}"#,
+            inspect_only:true
+        }
+        192=>GalleryCase {
+            title:"A saddle through a curved wall",group:"NURBS",kind:.Intersect,
+            check:"Follow the cubic intersection in both directions from the center of the wall.",
+            input:r#"{"a":{"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":-20,"y":-20,"z":20},
+                {"x":20,"y":-20,"z":-20},
+                {"x":-20,"y":20,"z":-20},
+                {"x":20,"y":20,"z":20}]},"b":{"u":{"degree":2,"knots":[0,0,0,1,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":-20,"y":8,"z":-14},
+                {"x":0,"y":-24,"z":-14},
+                {"x":20,"y":8,"z":-14},
+                {"x":-20,"y":8,"z":14},
+                {"x":0,"y":-24,"z":14},
+                {"x":20,"y":8,"z":14}]},"seeds":[{"a":{"u":0.5,"v":0.3},"b":{"u":0.5,"v":0.5}}]}"#,
+            inspect_only:true
+        }
+        193=>GalleryCase {
+            title:"Cylinder through a curved roof",group:"NURBS",kind:.Intersect,
+            check:"Follow the roof curve around the rational cylinder. Its two ends must coincide at the seam.",
+            input:r#"{"profile":{"u":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":14,"y":0,"z":0},
+                {"x":14,"y":0,"z":24}]},"axis":{"origin":{"x":0,"y":0,"z":0},"direction":{"x":0,"y":0,"z":1}},"b":{"u":{"degree":2,"knots":[0,0,0,1,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":-18,"y":-18,"z":18.5},
+                {"x":0,"y":-18,"z":-8.5},
+                {"x":18,"y":-18,"z":18.5},
+                {"x":-18,"y":18,"z":18.5},
+                {"x":0,"y":18,"z":-8.5},
+                {"x":18,"y":18,"z":18.5}]},"seeds":[{"a":{"u":0.20833333333333334,"v":0.25},"b":{"u":0.5,"v":0.8888888888888888}}]}"#,
+            azimuth:-0.39,elevation:0.48,inspect_only:true
+        }
+        194=>GalleryCase {
+            title:"Plane-cut aperture",group:"NURBS",kind:.Intersect,
+            check:"Trim away the low center of the bowl. The circular section becomes an inner boundary.",
+            input:r#"{"surface":{"u":{"degree":2,"knots":[0,0,0,1,1,1]},"v":{"degree":2,"knots":[0,0,0,1,1,1]},"points":[{"x":-20,"y":-20,"z":24},
+                {"x":0,"y":-20,"z":0},
+                {"x":20,"y":-20,"z":24},
+                {"x":-20,"y":0,"z":0},
+                {"x":0,"y":0,"z":-24},
+                {"x":20,"y":0,"z":0},
+                {"x":-20,"y":20,"z":24},
+                {"x":0,"y":20,"z":0},
+                {"x":20,"y":20,"z":24}]},"plane":{"kind":"plane","origin":{"x":0,"y":0,"z":3},"axis":{"x":0,"y":0,"z":1}},"keep":"positive","steps":24}"#
+        }
+        195=>GalleryCase {
+            title:"Oblique trim on a barrel",group:"NURBS",kind:.Intersect,
+            check:"Keep the low side of a tilted section across a rational quarter cylinder.",
+            input:r#"{"surface":{"u":{"degree":2,"knots":[0,0,0,1,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":20,"y":0,"z":0},
+                {"x":20,"y":20,"z":0},
+                {"x":0,"y":20,"z":0},
+                {"x":20,"y":0,"z":30},
+                {"x":20,"y":20,"z":30},
+                {"x":0,"y":20,"z":30}],
+                "weights":[1,0.7071067811865476,1,1,0.7071067811865476,1]},"plane":{"kind":"plane","origin":{"x":0,"y":0,"z":5},"axis":{"x":-0.7,"y":0,"z":1}},"keep":"negative","steps":16}"#,
+            azimuth:-0.39,elevation:0.48
+        }
+        196=>GalleryCase {
+            title:"Two cuts on a saddle",group:"NURBS",kind:.Intersect,
+            check:"Remove both raised corners. Join the two section branches along the outer edges into one loop.",
+            input:r#"{"surface":{"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":-20,"y":-20,"z":20},
+                {"x":20,"y":-20,"z":-20},
+                {"x":-20,"y":20,"z":-20},
+                {"x":20,"y":20,"z":20}]},"plane":{"kind":"plane","origin":{"x":0,"y":0,"z":5},"axis":{"x":0,"y":0,"z":1}},"keep":"negative","steps":16}"#,
+            azimuth:0.24,elevation:0.99
+        }
+        197=>GalleryCase {
+            title:"Find two enclosed valleys",group:"NURBS",kind:.Intersect,
+            check:"Search the full pair of patches for interior loops. Neither valley crosses the outer edges.",
+            input:r#"{"a":{"u":{"degree":4,"knots":[0,0,0,0,0,1,1,1,1,1]},"v":{"degree":2,"knots":[0,0,0,1,1,1]},"points":[{"x":-30,"y":-20,"z":17.6775},
+                {"x":-15,"y":-20,"z":-14.3225},
+                {"x":0,"y":-20,"z":41.6775},
+                {"x":15,"y":-20,"z":-14.3225},
+                {"x":30,"y":-20,"z":17.6775},
+                {"x":-30,"y":0,"z":-0.3225},
+                {"x":-15,"y":0,"z":-32.3225},
+                {"x":0,"y":0,"z":23.6775},
+                {"x":15,"y":0,"z":-32.3225},
+                {"x":30,"y":0,"z":-0.3225},
+                {"x":-30,"y":20,"z":17.6775},
+                {"x":-15,"y":20,"z":-14.3225},
+                {"x":0,"y":20,"z":41.6775},
+                {"x":15,"y":20,"z":-14.3225},
+                {"x":30,"y":20,"z":17.6775}]},"b":{"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":-30,"y":-20,"z":0},
+                {"x":30,"y":-20,"z":0},
+                {"x":-30,"y":20,"z":0},
+                {"x":30,"y":20,"z":0}]}}"#,
+            inspect_only:true
+        }
+        198=>GalleryCase {
+            title:"Three crossings of a wave",group:"NURBS",kind:.Intersect,
+            check:"Find all three branches where a cubic wave crosses an arched sheet without supplying starting points.",
+            input:r#"{"a":{"u":{"degree":3,"knots":[0,0,0,0,1,1,1,1]},"v":{"degree":2,"knots":[0,0,0,1,1,1]},"points":[{"x":-24,"y":-15,"z":-16},
+                {"x":-8,"y":-15,"z":28},
+                {"x":8,"y":-15,"z":-28},
+                {"x":24,"y":-15,"z":16},
+                {"x":-24,"y":0,"z":0},
+                {"x":-8,"y":0,"z":44},
+                {"x":8,"y":0,"z":-12},
+                {"x":24,"y":0,"z":32},
+                {"x":-24,"y":15,"z":-16},
+                {"x":-8,"y":15,"z":28},
+                {"x":8,"y":15,"z":-28},
+                {"x":24,"y":15,"z":16}]},"b":{"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":2,"knots":[0,0,0,1,1,1]},"points":[{"x":-24,"y":-15,"z":0},
+                {"x":24,"y":-15,"z":0},
+                {"x":-24,"y":0,"z":16},
+                {"x":24,"y":0,"z":16},
+                {"x":-24,"y":15,"z":0},
+                {"x":24,"y":15,"z":0}]}}"#,
+            inspect_only:true
+        }
+        199=>GalleryCase {
+            title:"Two rings through a torus",group:"NURBS",kind:.Intersect,
+            check:"Discover both section rings across the rational knot spans and verify their radii at Z = 3 mm.",
+            input:r#"{"profile":{"u":{"degree":2,"knots":[0,0,0,0.25,0.25,0.5,0.5,0.75,0.75,1,1,1]},"points":[{"x":23,"y":0,"z":0},
+                {"x":23,"y":0,"z":5},
+                {"x":18,"y":0,"z":5},
+                {"x":13,"y":0,"z":5},
+                {"x":13,"y":0,"z":0},
+                {"x":13,"y":0,"z":-5},
+                {"x":18,"y":0,"z":-5},
+                {"x":23,"y":0,"z":-5},
+                {"x":23,"y":0,"z":0}],
+                "weights":[1,0.7071067811865476,1,0.7071067811865476,1,0.7071067811865476,1,0.7071067811865476,1]},"axis":{"origin":{"x":0,"y":0,"z":0},"direction":{"x":0,"y":0,"z":1}},"b":{"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":-25,"y":-25,"z":3},
+                {"x":25,"y":-25,"z":3},
+                {"x":-25,"y":25,"z":3},
+                {"x":25,"y":25,"z":3}]}}"#,
+            inspect_only:true
+        }
+        _=>GalleryCase {}
+    }
+}
+
+priv fn gallery_group_10(id:u32) -> GalleryCase {
+    match id {
+        200=>GalleryCase {
+            title:"Five-rib canopy",group:"NURBS",kind:.Shape,
+            check:"Join straight, quadratic and cubic ribs with different knot vectors in a single surface.",
+            input:r#"{"sections":[{"u":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":-21,"y":-24,"z":0},
+                {"x":21,"y":-24,"z":0}]},
+                {"u":{"degree":2,"knots":[0,0,0,0.4,1,1,1]},"points":[{"x":-20,"y":-12,"z":0},
+                {"x":-12,"y":-12,"z":11},
+                {"x":8,"y":-12,"z":12},
+                {"x":20,"y":-12,"z":0}]},
+                {"u":{"degree":3,"knots":[0,0,0,0,0.6,1,1,1,1]},"points":[{"x":-18,"y":0,"z":0},
+                {"x":-10.8,"y":0,"z":17},
+                {"x":1.2,"y":0,"z":23},
+                {"x":13.2,"y":0,"z":15},
+                {"x":18,"y":0,"z":0}]},
+                {"u":{"degree":2,"knots":[0,0,0,1,1,1]},"points":[{"x":-16,"y":12,"z":0},
+                {"x":0,"y":12,"z":21},
+                {"x":16,"y":12,"z":0}]},
+                {"u":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":-14,"y":24,"z":4},
+                {"x":14,"y":24,"z":-4}]}],
+                "stations":[-24,-12,0,12,24]}"#
+        }
+        201=>GalleryCase {
+            title:"Quarter-circle throat",group:"NURBS",kind:.Shape,
+            check:"Interpolate five circular profiles with independently scaled weights. The narrowest arc lies between stations.",
+            input:r#"{"sections":[{"u":{"degree":2,"knots":[0,0,0,1,1,1]},"points":[{"x":21.5,"y":0,"z":-20},
+                {"x":21.5,"y":21.5,"z":-20},
+                {"x":0,"y":21.5,"z":-20}],
+                "weights":[1,0.7071067811865476,1]},
+                {"u":{"degree":2,"knots":[0,0,0,1,1,1]},"points":[{"x":14.28125,"y":0,"z":-13},
+                {"x":14.28125,"y":14.28125,"z":-13},
+                {"x":0,"y":14.28125,"z":-13}],
+                "weights":[4,2.8284271247461903,4]},
+                {"u":{"degree":2,"knots":[0,0,0,1,1,1]},"points":[{"x":9.5,"y":0,"z":-4},
+                {"x":9.5,"y":9.5,"z":-4},
+                {"x":0,"y":9.5,"z":-4}],
+                "weights":[0.5,0.3535533905932738,0.5]},
+                {"u":{"degree":2,"knots":[0,0,0,1,1,1]},"points":[{"x":11,"y":0,"z":8},
+                {"x":11,"y":11,"z":8},
+                {"x":0,"y":11,"z":8}],
+                "weights":[2,1.4142135623730951,2]},
+                {"u":{"degree":2,"knots":[0,0,0,1,1,1]},"points":[{"x":21.5,"y":0,"z":20},
+                {"x":21.5,"y":21.5,"z":20},
+                {"x":0,"y":21.5,"z":20}],
+                "weights":[1,0.7071067811865476,1]}],
+                "stations":[-20,-13,-4,8,20],
+                "degree":2}"#,
+            azimuth:-0.39,elevation:0.48
+        }
+        202=>GalleryCase {
+            title:"Cubic wave strip",group:"NURBS",kind:.Shape,
+            check:"Pass through six unequally spaced lines. Check the height, slope and second derivative between them.",
+            input:r#"{"sections":[{"u":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":-15,"y":-20,"z":-7.6923076923076925},
+                {"x":15,"y":-20,"z":-7.6923076923076925}]},
+                {"u":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":-15,"y":-12,"z":7.2},
+                {"x":15,"y":-12,"z":7.2}]},
+                {"u":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":-15,"y":-7,"z":6.757692307692308},
+                {"x":15,"y":-7,"z":6.757692307692308}]},
+                {"u":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":-15,"y":4,"z":-4.369230769230769},
+                {"x":15,"y":4,"z":-4.369230769230769}]},
+                {"u":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":-15,"y":13,"z":-6.55},
+                {"x":15,"y":13,"z":-6.55}]},
+                {"u":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":-15,"y":20,"z":7.6923076923076925},
+                {"x":15,"y":20,"z":7.6923076923076925}]}],
+                "stations":[-20,-12,-7,4,13,20]}"#
+        }
+        203=>GalleryCase {
+            title:"Semicircular return bend",group:"NURBS",kind:.Shape,
+            check:"Sweep a 4 mm half circle around a 16 mm bend. Both rational spans must preserve the bore radius.",
+            input:r#"{"profile":{"u":{"degree":2,"knots":[0,0,0,0.5,0.5,1,1,1]},"points":[{"x":4,"y":0,"z":0},
+                {"x":4,"y":-4,"z":0},
+                {"x":0,"y":-4,"z":0},
+                {"x":-4,"y":-4,"z":0},
+                {"x":-4,"y":0,"z":0}],
+                "weights":[1,0.7071067811865476,1,0.7071067811865476,1]},"spine":{"u":{"degree":2,"knots":[0,0,0,0.5,0.5,1,1,1]},"points":[{"x":16,"y":0,"z":0},
+                {"x":16,"y":16,"z":0},
+                {"x":0,"y":16,"z":0},
+                {"x":-16,"y":16,"z":0},
+                {"x":-16,"y":0,"z":0}],
+                "weights":[1,0.7071067811865476,1,0.7071067811865476,1]},"xAxis":{"x":1,"y":0,"z":0}}"#
+        }
+        204=>GalleryCase {
+            title:"Spatial channel sweep",group:"NURBS",kind:.Shape,
+            check:"Check the 4 mm section radius and tangent plane at 17 stations on a spatial cubic spine.",
+            input:r#"{"profile":{"u":{"degree":2,"knots":[0,0,0,0.5,0.5,1,1,1]},"points":[{"x":4,"y":0,"z":0},
+                {"x":4,"y":-4,"z":0},
+                {"x":0,"y":-4,"z":0},
+                {"x":-4,"y":-4,"z":0},
+                {"x":-4,"y":0,"z":0}],
+                "weights":[1,0.7071067811865476,1,0.7071067811865476,1]},"spine":{"u":{"degree":3,"knots":[0,0,0,0,1,1,1,1]},"points":[{"x":-14,"y":-8,"z":0},
+                {"x":-14,"y":-8,"z":18},
+                {"x":12,"y":-11,"z":21},
+                {"x":12,"y":14,"z":36}]},"xAxis":{"x":1,"y":0,"z":0},"stations":[0,0.0625,0.125,0.1875,0.25,0.3125,0.375,0.4375,0.5,0.5625,0.625,0.6875,0.75,0.8125,0.875,0.9375,1]}"#
+        }
+        205=>GalleryCase {
+            title:"Inclined plate",group:"Thicken",kind:.Thicken,
+            check:"Add 4 mm normal to a 40 × 30 mm inclined panel. The material volume is 4,800 mm³.",
+            input:r#"{"surface":{"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":-20,"y":-12,"z":0},
+                {"x":20,"y":-12,"z":0},
+                {"x":-20,"y":12,"z":18},
+                {"x":20,"y":12,"z":18}]},"thickness":4,"steps_u":2,"steps_v":2,"symmetric":false}"#,
+            volume:.Some(4800.0),euler:.Some(2)
+        }
+        206=>GalleryCase {
+            title:"Cylinder liner",group:"Thicken",kind:.Thicken,
+            check:"A negative 3 mm thickness moves the inner skin to radius 13 mm. Check the volume of 16 inscribed chords.",
+            input:r#"{"surface":{"u":{"degree":2,"knots":[0,0,0,1,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"weights":[1,0.7071067811865476,1,1,0.7071067811865476,1],
+                "points":[{"x":16,"y":0,"z":0},
+                {"x":16,"y":16,"z":0},
+                {"x":0,"y":16,"z":0},
+                {"x":16,"y":0,"z":24},
+                {"x":16,"y":16,"z":24},
+                {"x":0,"y":16,"z":24}]},"thickness":-3,"steps_u":16,"steps_v":3,"symmetric":false}"#,
+            volume:.Some(1637.2612889775226),euler:.Some(2),azimuth:-0.39,elevation:0.48
+        }
+        207=>GalleryCase {
+            title:"Symmetric saddle",group:"Thicken",kind:.Thicken,
+            check:"Displace each skin 1.5 mm from the saddle. Four boundary strips close the solid.",
+            input:r#"{"surface":{"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":-20,"y":-20,"z":12},
+                {"x":20,"y":-20,"z":-12},
+                {"x":-20,"y":20,"z":-12},
+                {"x":20,"y":20,"z":12}]},"thickness":3,"steps_u":12,"steps_v":12,"symmetric":true}"#,
+            euler:.Some(2),azimuth:0.24,elevation:0.99
+        }
+        208=>GalleryCase {
+            title:"Arch cover",group:"Thicken",kind:.Thicken,
+            check:"Follow the changing normal of a quadratic arch with a 3 mm outer wall.",
+            input:r#"{"surface":{"u":{"degree":2,"knots":[0,0,0,1,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":-24,"y":-12,"z":0},
+                {"x":0,"y":-12,"z":42},
+                {"x":24,"y":-12,"z":0},
+                {"x":-24,"y":12,"z":0},
+                {"x":0,"y":12,"z":42},
+                {"x":24,"y":12,"z":0}]},"thickness":3,"steps_u":24,"steps_v":3,"symmetric":false}"#,
+            euler:.Some(2)
+        }
+        209=>GalleryCase {
+            title:"Domed canopy",group:"Thicken",kind:.Thicken,
+            check:"Thicken a curved quadratic panel 2 mm on each side. Verify one closed boundary.",
+            input:r#"{"surface":{"u":{"degree":2,"knots":[0,0,0,1,1,1]},"v":{"degree":2,"knots":[0,0,0,1,1,1]},"points":[{"x":-25,"y":-20,"z":0},
+                {"x":0,"y":-20,"z":15},
+                {"x":25,"y":-20,"z":0},
+                {"x":-25,"y":0,"z":18},
+                {"x":0,"y":0,"z":45},
+                {"x":25,"y":0,"z":18},
+                {"x":-25,"y":20,"z":0},
+                {"x":0,"y":20,"z":15},
+                {"x":25,"y":20,"z":0}]},"thickness":4,"steps_u":14,"steps_v":14,"symmetric":true}"#,
+            euler:.Some(2)
+        }
+        210=>GalleryCase {
+            title:"Wave panel",group:"Thicken",kind:.Thicken,
+            check:"A cubic profile changes curvature across the 2 mm panel. Keep one continuous skin on each side.",
+            input:r#"{"surface":{"u":{"degree":3,"knots":[0,0,0,0,1,1,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":-22,"y":-14,"z":0},
+                {"x":-15,"y":-14,"z":28},
+                {"x":15,"y":-14,"z":-22},
+                {"x":22,"y":-14,"z":5},
+                {"x":-22,"y":14,"z":0},
+                {"x":-15,"y":14,"z":28},
+                {"x":15,"y":14,"z":-22},
+                {"x":22,"y":14,"z":5}]},"thickness":2,"steps_u":28,"steps_v":3,"symmetric":false}"#,
+            euler:.Some(2)
+        }
+        211=>GalleryCase {
+            title:"Twin openings",group:"Thicken",kind:.Thicken,
+            check:"Two 12 × 18 mm rectangular openings cut through an inclined panel. Check both perimeter walls and 2,304 mm³ of material.",
+            input:r#"{"surface":{"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":-20,"y":-12,"z":0},
+                {"x":20,"y":-12,"z":0},
+                {"x":-20,"y":12,"z":18},
+                {"x":20,"y":12,"z":18}]},"thickness":3,"steps_u":10,"steps_v":5,"symmetric":true,"loops":[[{"u":0,"v":0},
+                {"u":1,"v":0},
+                {"u":1,"v":1},
+                {"u":0,"v":1}],[{"u":0.1,"v":0.2},
+                {"u":0.4,"v":0.2},
+                {"u":0.4,"v":0.8},
+                {"u":0.1,"v":0.8}],[{"u":0.6,"v":0.2},
+                {"u":0.9,"v":0.2},
+                {"u":0.9,"v":0.8},
+                {"u":0.6,"v":0.8}]]}"#,
+            volume:.Some(2304.0),euler:.Some(-2)
+        }
+        212=>GalleryCase {
+            title:"Windowed liner",group:"Thicken",kind:.Thicken,
+            check:"A through opening in a quarter cylinder connects the 16 mm outer surface to the 13 mm inner surface.",
+            input:r#"{"surface":{"u":{"degree":2,"knots":[0,0,0,1,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"weights":[1,0.7071067811865476,1,1,0.7071067811865476,1],
+                "points":[{"x":16,"y":0,"z":0},
+                {"x":16,"y":16,"z":0},
+                {"x":0,"y":16,"z":0},
+                {"x":16,"y":0,"z":24},
+                {"x":16,"y":16,"z":24},
+                {"x":0,"y":16,"z":24}]},"thickness":-3,"steps_u":16,"steps_v":5,"symmetric":false,"loops":[[{"u":0,"v":0},
+                {"u":1,"v":0},
+                {"u":1,"v":1},
+                {"u":0,"v":1}],[{"u":0.25,"v":0.2},
+                {"u":0.75,"v":0.2},
+                {"u":0.75,"v":0.8},
+                {"u":0.25,"v":0.8}]]}"#,
+            euler:.Some(0),azimuth:-0.39,elevation:0.48
+        }
+        213=>GalleryCase {
+            title:"Trimmed bracket",group:"Thicken",kind:.Thicken,
+            check:"An L perimeter and a triangular opening retain 62 percent of the 40 × 30 mm inclined sheet.",
+            input:r#"{"surface":{"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":-20,"y":-12,"z":0},
+                {"x":20,"y":-12,"z":0},
+                {"x":-20,"y":12,"z":18},
+                {"x":20,"y":12,"z":18}]},"thickness":3,"steps_u":10,"steps_v":10,"symmetric":false,"loops":[[{"u":0,"v":0},
+                {"u":1,"v":0},
+                {"u":1,"v":0.4},
+                {"u":0.4,"v":0.4},
+                {"u":0.4,"v":1},
+                {"u":0,"v":1}],[{"u":0.1,"v":0.1},
+                {"u":0.3,"v":0.1},
+                {"u":0.1,"v":0.3}]]}"#,
+            volume:.Some(2232.0),euler:.Some(0)
+        }
+        214=>GalleryCase {
+            title:"Saddle cutout",group:"Thicken",kind:.Thicken,
+            check:"Connect both sides of a saddle around a four-sided opening in parameter space. Keep one connected solid.",
+            input:r#"{"surface":{"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":-20,"y":-20,"z":12},
+                {"x":20,"y":-20,"z":-12},
+                {"x":-20,"y":20,"z":-12},
+                {"x":20,"y":20,"z":12}]},"thickness":3,"steps_u":14,"steps_v":14,"symmetric":true,"loops":[[{"u":0,"v":0},
+                {"u":1,"v":0},
+                {"u":1,"v":1},
+                {"u":0,"v":1}],[{"u":0.5,"v":0.15},
+                {"u":0.8,"v":0.5},
+                {"u":0.5,"v":0.85},
+                {"u":0.2,"v":0.5}]]}"#,
+            euler:.Some(0),azimuth:0.24,elevation:0.99
+        }
+        215=>GalleryCase {
+            title:"Collapsed liner",group:"Thicken",kind:.Thicken,
+            check:"An inward offset equal to the cylinder radius collapses every arc onto the axis.",
+            input:r#"{"surface":{"u":{"degree":2,"knots":[0,0,0,1,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"weights":[1,0.7071067811865476,1,1,0.7071067811865476,1],
+                "points":[{"x":16,"y":0,"z":0},
+                {"x":16,"y":16,"z":0},
+                {"x":0,"y":16,"z":0},
+                {"x":16,"y":0,"z":24},
+                {"x":16,"y":16,"z":24},
+                {"x":0,"y":16,"z":24}]},"thickness":-16,"steps_u":12,"steps_v":12,"symmetric":false}"#,
+            error:53,reason:"The offset folds or collapses. Reduce thickness or refine the grid."
+        }
+        216=>GalleryCase {
+            title:"Crossing lips",group:"Thicken",kind:.Thicken,
+            check:"A 2 mm inward offset makes the lips of the channel overlap. Reject the self-intersection.",
+            input:r#"{"surface":{"u":{"degree":3,"knots":[0,0,0,0,1,1,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":-1,"y":0,"z":0},
+                {"x":-30,"y":25,"z":0},
+                {"x":30,"y":25,"z":0},
+                {"x":1,"y":0,"z":0},
+                {"x":-1,"y":0,"z":8},
+                {"x":-30,"y":25,"z":8},
+                {"x":30,"y":25,"z":8},
+                {"x":1,"y":0,"z":8}]},"thickness":2,"steps_u":32,"steps_v":3,"symmetric":false}"#,
+            error:54,reason:"The thickened sheet intersects itself or has an invalid boundary."
+        }
+        _=>GalleryCase {}
+    }
+}
+
+priv const GALLERY_COUNT:u32=217
+
+priv fn gallery_case(id:u32) -> GalleryCase {
+    match id/20 {
+        0=>gallery_group_0(id)
+        1=>gallery_group_1(id)
+        2=>gallery_group_2(id)
+        3=>gallery_group_3(id)
+        4=>gallery_group_4(id)
+        5=>gallery_group_5(id)
+        6=>gallery_group_6(id)
+        7=>gallery_group_7(id)
+        8=>gallery_group_8(id)
+        9=>gallery_group_9(id)
+        10=>gallery_group_10(id)
+        _=>GalleryCase {}
+    }
+}

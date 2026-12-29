@@ -5,13 +5,14 @@
   "scripts": {
     "dev": "pnpm kernel && pnpm ui:build && vite --host 127.0.0.1",
     "kernel": "sh scripts/kernel.sh",
-    "build": "pnpm kernel && pnpm ui:build && tsc --noEmit && vite build",
+    "build": "pnpm kernel && pnpm ui:build && tsc --noEmit && vite build && node scripts/gallery.mjs",
     "test": "node --experimental-strip-types --test tests/*.test.ts",
     "ui": "playwright test",
     "artwork": "node --experimental-strip-types scripts/release-images.ts",
     "verify": "pnpm build && pnpm test && pnpm ui",
     "ui:build": "sh scripts/ui.sh",
-    "start": "pnpm dev"
+    "start": "pnpm dev",
+    "gallery": "pnpm kernel && pnpm ui:build && node scripts/gallery.mjs"
   },
   "dependencies": {
     "lucide": "^1.96.0",

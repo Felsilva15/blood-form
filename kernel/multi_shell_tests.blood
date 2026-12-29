@@ -1,0 +1,11 @@
+namespace bloodform
+
+test "opposite shell openings produce a continuous four-wall sleeve" {
+    let request=ShellOpenings { features:[Feature { width:40.0,length:30.0,depth:20.0 }],thickness:2.0,openings:[1,2] }
+    let out=Output { box:empty_box() }
+    assert open_walls(request,mut out)==0
+    let info=properties(out,false)
+    assert !info.is_empty() && info[19]==0.0
+    assert (info[0]-5280.0).abs()<TOL
+    assert (info[1]-5808.0).abs()<TOL
+}

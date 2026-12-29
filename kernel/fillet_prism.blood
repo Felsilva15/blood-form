@@ -1,0 +1,223 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct FilletPrism {
+    points:Vec<XY>
+    radii:Vec<f64>
+    height:f64
+}
+
+priv struct FilletCorner { arc:PrismEdge,trim:f64 }
+
+priv fn fillet_left(v:Point) -> Point { vec(-v.y,v.x,0.0) }
+
+// Set back both tangents by r tan(|turn|/2). Use the complementary
+// half-angle identity for turns near pi. A right turn offsets the
+// center to the right and produces a clockwise cylindrical boundary.
+priv fn fillet_corners(data:FilletPrism) -> Vec<FilletCorner> {
+    let points=data.points.clone()
+    let radii=data.radii.clone()
+    let n=points.len()
+    let area=0.0f64
+    for i in 1..(n-1) { area+=turn(points[0],points[i],points[i+1]) }
+    if area.abs()<=EPS || !simple(points) { return [] }
+    if area<0.0 { points.reverse(); radii.reverse() }
+    let path:Vec<Point>=[]
+    for p in points { path.push(vec(p.x,p.y,0.0)) }
+    let corners:Vec<FilletCorner>=[]
+    for i in 0..n {
+        let p=path[i]
+        let incoming=sub(p,path[(i+n-1)%n])
+        let outgoing=sub(path[(i+1)%n],p)
+        if norm(incoming)<=1e-6 || norm(outgoing)<=1e-6 { return [] }
+        let r=radii[i]
+        if r==0.0 {
+            corners.push(FilletCorner {arc:PrismEdge {a:p,b:p},trim:0.0})
+            continue
+        }
+        let u=unit(incoming)
+        let v=unit(outgoing)
+        let sn=cross(u,v).z
+        let cs=dot(u,v)
+        if sn.abs()<1e-10 { return [] }
+        let trim=r*if cs>=0.0 { sn.abs()/(1.0+cs) } else { (1.0-cs)/sn.abs() }
+        if trim<=1e-7 || trim>=norm(incoming) || trim>=norm(outgoing) { return [] }
+        let a=sub(p,times(u,trim))
+        let b=add(p,times(v,trim))
+        let center=add(a,times(fillet_left(u),if sn>0.0 { r } else { -r }))
+        let arc=PrismEdge {a,b,center,radius:r,angle:sn.atan2(cs)}
+        corners.push(FilletCorner {arc:move arc,trim})
+    }
+    for i in 0..n {
+        let j=(i+1)%n
+        let available=norm(sub(path[i],path[j]))
+        if available-corners[i].trim-corners[j].trim<=1e-6 { return [] }
+    }
+    corners
+}
+
+// A fillet arc is shorter than a half turn. Two radial half planes
+// therefore select the trimmed part of its supporting circle.
+priv fn on_fillet(e:PrismEdge,p:Point) -> bool {
+    let radial=sub(p,e.center)
+    let start=sub(e.a,e.center)
+    let end=sub(e.b,e.center)
+    let tol=e.radius*1e-7
+    let a=cross(start,radial).z
+    let b=cross(radial,end).z
+    if e.angle>0.0 { a>= -tol && b>= -tol } else { a<=tol && b<=tol }
+}
+
+priv fn fillet_line_hit(e:PrismEdge,line:PrismEdge) -> bool {
+    let delta=sub(line.b,line.a)
+    let length=norm(delta)
+    let tangent=unit(delta)
+    let distance=dot(sub(e.center,line.a),tangent)
+    let closest=add(line.a,times(tangent,distance))
+    let d=norm(sub(closest,e.center))
+    if d>e.radius+1e-7 { return false }
+    let half=std.num.max(0.0,(e.radius-d)*(e.radius+d)).sqrt()
+    for s in [distance-half,distance+half] {
+        if s>= -1e-7 && s<=length+1e-7 && on_fillet(e,add(line.a,times(tangent,s))) { return true }
+    }
+    false
+}
+
+priv fn fillet_arc_hit(a:PrismEdge,b:PrismEdge) -> bool {
+    let delta=sub(b.center,a.center)
+    let d=norm(delta)
+    let r=a.radius
+    let s=b.radius
+    if d>r+s+1e-7 || d<(r-s).abs()-1e-7 { return false }
+    if d<=1e-7 { return on_fillet(a,b.a) || on_fillet(a,b.b) || on_fillet(b,a.a) || on_fillet(b,a.b) }
+    let along=unit(delta)
+    let x=0.5*(d+(r-s)*(r+s)/d)
+    let y=std.num.max(0.0,(r-x)*(r+x)).sqrt()
+    let chord=add(a.center,times(along,x))
+    for h in [-y,y] {
+        let p=add(chord,times(fillet_left(along),h))
+        if on_fillet(a,p) && on_fillet(b,p) { return true }
+    }
+    false
+}
+
+priv fn fillet_wire(data:FilletPrism) -> Vec<PrismEdge> {
+    let corners=fillet_corners(data)
+    let edges:Vec<PrismEdge>=[]
+    for i in 0..corners.len() {
+        let arc=corners[i].arc.clone()
+        let a=arc.b
+        let b=corners[(i+1)%corners.len()].arc.a
+        if arc.radius>0.0 { edges.push(move arc) }
+        edges.push(PrismEdge {a,b})
+    }
+    // Straight portions are disjoint subsets of the validated polygon.
+    // Adjacent arc and line share precisely one tangency. Check every
+    // other arc against all remaining segments before sampling the mesh.
+    let n=edges.len()
+    for i in 0..n {
+        let arc:view PrismEdge=edges[i]
+        if arc.radius==0.0 { continue }
+        for j in 0..n {
+            if i==j || (i+1)%n==j || (j+1)%n==i { continue }
+            let e:view PrismEdge=edges[j]
+            if e.radius==0.0 {
+                if fillet_line_hit(arc,e) { return [] }
+            } else if i<j && fillet_arc_hit(arc,e) { return [] }
+        }
+    }
+    edges
+}
+
+priv struct FilletBody {
+    edges:Vec<PrismEdge>=[]
+    out:Output=Output {box:empty_box()}
+    stats:Vec<f64>=[]
+    height:f64=0.0
+}
+
+priv fn build_fillet_prism(bytes:[u8],mut body:FilletBody) -> u32 {
+    if bytes.len()>1048576 { return 60 }
+    let raw=bytes.to_str() ?? { return 60 }
+    let data=std.json.decode<FilletPrism>(raw) ?? { return 60 }
+    let n=data.points.len()
+    if n<3 || n>96 || n!=data.radii.len() || !data.height.is_finite() ||
+        data.height<0.001 || data.height>20000.0 { return 60 }
+    for p in data.points {
+        if !p.x.is_finite() || !p.y.is_finite() || p.x.abs()>20000.0 || p.y.abs()>20000.0 { return 60 }
+    }
+    for r in data.radii {
+        if !r.is_finite() || (r!=0.0 && r<0.001) || r>20000.0 { return 60 }
+    }
+    body.height=data.height
+    body.edges=fillet_wire(data)
+    if !prism_wire_mesh(body.edges,data.height,Frame {},mut body.out) { return 61 }
+    let stats=properties(body.out,false)
+    if stats.is_empty() || stats[17]!=1.0 || stats[19]!=2.0 ||
+        !prism_wire_stats(body.edges,data.height,Frame {},mut stats) { return 61 }
+    body.stats=move stats
+    0
+}
+
+@export("cad_fillet_prism")
+pub fn fillet_prism(bytes:[u8]) -> u32 needs { Display } {
+    let part=EvaluatedPart {}
+    let status=evaluate_fillet_prism(bytes,mut part)
+    if status==0 { display_part(part) }
+    status
+}
+
+priv fn evaluate_fillet_prism(bytes:[u8],mut part:EvaluatedPart) -> u32 {
+    let body=FilletBody {}
+    let code=build_fillet_prism(bytes,mut body)
+    if code!=0 { return code }
+    part=standalone_part(move body.out,move body.stats)
+    0
+}
+
+@export("cad_fillet_prism_step")
+pub fn fillet_prism_step(bytes:[u8],timestamp:[u8],mut out:[u8]) -> u32 {
+    encode_fillet_prism_step(bytes,timestamp,mut out)
+}
+
+priv fn encode_fillet_prism_step(bytes:[u8],timestamp:[u8],mut out:[u8]) -> u32 {
+    let stamp=timestamp.to_str() ?? { return 0 }
+    if stamp.len()!=24 || stamp.contains("'") { return 0 }
+    let body=FilletBody {}
+    if build_fillet_prism(bytes,mut body)!=0 { return 0 }
+    let file=StepFile {}
+    step_header(mut file,stamp)
+    let solid=prism_wire_step(mut file,body.edges,body.height,Frame {})
+    if solid==0 { return 0 }
+    file.text.push("#16=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#$solid),#13);\nENDSEC;\nEND-ISO-10303-21;\n")
+    if file.text.len()>out.len() { return file.text.len().to_u32() }
+    std.slice.copy_from(mut out,std.bytes.of_str(file.text)).to_u32()
+}
+
+test "inside fillet adds a square less its quarter disk and emits one concave wall" {
+    let raw=std.bytes.of_str(r#"{"points":[{"x":0,"y":0},{"x":20,"y":0},{"x":20,"y":8},{"x":8,"y":8},{"x":8,"y":18},{"x":0,"y":18}],"radii":[0,0,0,3,0,0],"height":6}"#)
+    let body=FilletBody {}
+    assert build_fillet_prism(raw,mut body)==0
+    assert body.edges.len()==7 && body.edges[3].angle<0.0
+    let expected=6.0*(240.0+9.0*(1.0-PI/4.0))
+    assert (body.stats[21]-expected).abs()<1e-9
+    let stamp=b"2026-01-01T00:00:00.000Z"
+    let small:Vec<u8>=[53]
+    let size=fillet_prism_step(raw,stamp,mut small)
+    assert size>1 && small[0]==53
+    let bytes=Vec.filled<u8>(size.to_u64(),0)
+    assert fillet_prism_step(raw,stamp,mut bytes)==size
+    let text=bytes.to_str() ?? ""
+    assert text.split("=CYLINDRICAL_SURFACE(").len()==2
+    assert text.split("=ADVANCED_FACE(").len()==10
+    assert text.split("=EDGE_CURVE(").len()==22
+}
+
+test "adjacent setbacks cannot delete the original straight run" {
+    let raw=std.bytes.of_str(r#"{"points":[{"x":0,"y":0},{"x":8,"y":0},{"x":8,"y":4},{"x":0,"y":4}],"radii":[0,2,2,0],"height":5}"#)
+    let body=FilletBody {}
+    assert build_fillet_prism(raw,mut body)==61
+    let out:Vec<u8>=[41]
+    assert fillet_prism_step(raw,b"2026-01-01T00:00:00.000Z",mut out)==0 && out[0]==41
+    assert build_fillet_prism(b"{}",mut body)==60
+}

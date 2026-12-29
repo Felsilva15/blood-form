@@ -1,0 +1,140 @@
+namespace bloodform
+
+// A rounded block is the set of points within radius r of a closed
+// rectangular core. Use its half sizes and local axes for all queries.
+priv struct BallBox {
+    r:f64=0.0
+    core:Point=Point { x:0.0,y:0.0,z:0.0 }
+    frame:Frame=Frame {}
+}
+
+priv fn blended_box(f:Feature,h:Span,p:Pose,basis:Frame,r:f64) -> BallBox {
+    let (s,c)=p.angle.sin_cos()
+    let frame=Frame {origin:world(basis,vec(p.x,p.y,(h.low+h.high)*0.5)),
+        u:direction(basis,vec(c,s,0.0)),v:direction(basis,vec(-s,c,0.0)),n:basis.n}
+    BallBox {r,frame,core:vec(f.width*0.5-r,f.length*0.5-r,(h.high-h.low)*0.5-r)}
+}
+
+priv fn move_ball_box(mut b:BallBox,t:BodyMap) {
+    b.frame.origin=map_point(t,b.frame.origin)
+    b.frame.n=direction(t.basis,b.frame.n)
+    b.frame.u=direction(t.basis,b.frame.u)
+    b.frame.v=cross(b.frame.n,b.frame.u)
+    b.core=times(b.core,t.scale)
+    b.r*=t.scale
+}
+
+priv fn box_stats(b:BallBox,poses:[Instance],assembly:bool,mut stats:Vec<f64>) {
+    let d=times(b.core,2.0)
+    let perimeter=d.x+d.y+d.z
+    let sides=2.0*(d.x*d.y+d.y*d.z+d.z*d.x)
+    let disk=PI*b.r*b.r
+    let volume=d.x*d.y*d.z+sides*b.r+disk*(perimeter+4.0*b.r/3.0)
+    let area=sides+2.0*PI*b.r*perimeter+4.0*disk
+    placed_measures(volume,area,b.frame.origin,poses,assembly,mut stats)
+}
+
+priv fn box_query(point:Point,b:BallBox) -> NearestBoundary {
+    let p=unrotate(b.frame,sub(point,b.frame.origin))
+    let d=b.core
+    let q=vec(std.num.clamp(p.x,-d.x,d.x),std.num.clamp(p.y,-d.y,d.y),std.num.clamp(p.z,-d.z,d.z))
+    let hit=NearestBoundary {inside:norm(sub(p,q))<=b.r}
+    if p.x==q.x && p.y==q.y && p.z==q.z {
+        for sign in [-1.0f64,1.0] {
+            offer_boundary(mut hit,p,vec(sign*(d.x+b.r),p.y,p.z))
+            offer_boundary(mut hit,p,vec(p.x,sign*(d.y+b.r),p.z))
+            offer_boundary(mut hit,p,vec(p.x,p.y,sign*(d.z+b.r)))
+        }
+    } else { offer_boundary(mut hit,p,add(q,times(unit(sub(p,q)),b.r))) }
+    hit.closest=world(b.frame,hit.closest)
+    hit
+}
+
+priv fn box_sign(c:u32,i:u32) -> f64 {
+    if (c & (1u32<<i))==0 { -1.0 } else { 1.0 }
+}
+
+priv fn quarter_edge(mut file:StepFile,v:[f64],center:Point,a:u32,b:u32,r:f64) -> u64 {
+    let p=step_vertex(mut file,v,a)
+    let q=step_vertex(mut file,v,b)
+    let u=unit(sub(at3(v,a),center))
+    let w=unit(sub(at3(v,b),center))
+    let ax=step_axis(mut file,Frame {origin:center,u,v:w,n:unit(cross(u,w))},0.0,false)
+    let circle=step_entity(mut file,"CIRCLE('',#$ax,${step_real(r)})")
+    step_entity(mut file,"EDGE_CURVE('',#${p.vertex},#${q.vertex},#$circle,.T.)")
+}
+
+// Bit k of the corner selects its positive support along axis k.
+// Vertex 3*c+k is the point at which that support touches corner c.
+// Arc 3*c+k lies in a plane perpendicular to k at the same corner.
+priv fn ball_box_faces(mut file:StepFile,b:BallBox,item:Instance) -> str {
+    let pose=occurrence_frame(item)
+    let axes=[direction(pose,b.frame.u),direction(pose,b.frame.v),direction(pose,b.frame.n)]
+    let r=b.r
+    let faces=""
+    let centers:Vec<Point>=[]
+    let v:Vec<f64>=[]
+    let arcs=Vec.filled<u64>(24,0)
+    file.points=Map.new()
+    file.edges=Map.new()
+    for c in 0..8u32 {
+        let x=vec(b.core.x*box_sign(c,0),b.core.y*box_sign(c,1),b.core.z*box_sign(c,2))
+        let center=world(pose,world(b.frame,x))
+        centers.push(center)
+        for k in 0..3u32 {
+            let p=add(center,times(axes[k],r*box_sign(c,k)))
+            v.push(p.x); v.push(p.y); v.push(p.z)
+        }
+    }
+    for k in 0..3u32 {
+        let i=(k+1)%3
+        let j=(k+2)%3
+        let bit=1u32<<k
+        let a=1u32<<i
+        let bbit=1u32<<j
+        for c in [0u32,bit] {
+            let corners:Vec<u32>=[3*c+k,3*(c+a)+k,3*(c+a+bbit)+k,3*(c+bbit)+k]
+            if c==0 { corners.reverse() }
+            let face=PlanarFace {normal:times(axes[k],box_sign(c,k)),loops:[corners]}
+            step_ref(mut faces,step_face(mut file,v,face,false))
+        }
+        for c in [0u32,a,bbit,a+bbit] {
+            let t=c+bit
+            let swap=box_sign(c,i)!=box_sign(c,j)
+            let first=if swap { j } else { i }
+            let last=if swap { i } else { j }
+            let x=3*c+first
+            let y=3*c+last
+            let m=3*t+first
+            let n=3*t+last
+            let low=quarter_edge(mut file,v,centers[c],x,y,r)
+            let high=quarter_edge(mut file,v,centers[t],n,m,r)
+            arcs[3*c+k]=low
+            arcs[3*t+k]=high
+            let uses=""
+            step_ref(mut uses,arc_use(mut file,low,true))
+            step_ref(mut uses,step_edge(mut file,v,y,n))
+            step_ref(mut uses,arc_use(mut file,high,true))
+            step_ref(mut uses,step_edge(mut file,v,m,x))
+            let seam=unit(sub(centers[c],times(add(at3(v,x),at3(v,y)),0.5)))
+            let axis=step_axis(mut file,Frame {origin:centers[c],u:seam,n:axes[k]},0.0,false)
+            let surface=step_entity(mut file,"CYLINDRICAL_SURFACE('',#$axis,${step_real(r)})")
+            trimmed_patch(mut file,mut faces,uses,surface)
+        }
+    }
+    for c in 0..8u32 {
+        // The equator and two meridians exactly bound the octant. Put the seam on the far side.
+        let x=times(axes[0],box_sign(c,0))
+        let y=times(axes[1],box_sign(c,1))
+        let z=times(axes[2],box_sign(c,2))
+        let frame=Frame {origin:centers[c],n:z,u:unit(times(add(x,y),-1.0))}
+        let axis=step_axis(mut file,frame,0.0,false)
+        let sphere=step_entity(mut file,"SPHERICAL_SURFACE('',#$axis,${step_real(r)})")
+        let uses=""
+        let cycle:Vec<u32>=[2u32,0,1]
+        if box_sign(c,0)*box_sign(c,1)*box_sign(c,2)<0.0 { cycle.reverse() }
+        for k in cycle { step_ref(mut uses,arc_use(mut file,arcs[3*c+k],false)) }
+        trimmed_patch(mut file,mut faces,uses,sphere)
+    }
+    faces
+}

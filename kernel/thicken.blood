@@ -1,0 +1,212 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct ThickenRequest {
+    surface:Spline
+    thickness:f64
+    steps_u:u64=12
+    steps_v:u64=12
+    symmetric:bool=false
+    loops:Option<Vec<Vec<TrimUV>>> = .None
+}
+
+@derive(Copy)
+priv struct SheetNode { point:Point,n:Point }
+priv struct SheetGrid { nodes:Vec<SheetNode>=[],width:u32=0,height:u32=0 }
+@derive(Copy)
+priv struct SheetProbe { t:f64,left:f64,vertex:bool }
+
+// Split every knot span, even when a uniform grid misses the entire span.
+// Do not duplicate common endpoints or the repeated knots of a rational arc.
+priv fn sheet_axis(k:KnotAxis,count:u64) -> Vec<f64> {
+    let result:Vec<f64>=[]
+    let j=k.degree+1
+    let n=axis_count(k)
+    let epsilon=2e-15*std.num.max(k.knots[n].abs(),k.knots[k.degree].abs())
+    for i in 0..(count+1) {
+        let t=grid_parameter(k,i,count)
+        // Keep the exact knot when the same station rounds differently
+        // through uniform interpolation. Never merge distinct knot values.
+        if i>0 && i<count {
+            for z in j..n {
+                let knot=k.knots[z]
+                if knot>t+epsilon { break }
+                if (knot-t).abs()<=epsilon { t=knot; break }
+            }
+        }
+        while j<n && k.knots[j]<t {
+            let x=k.knots[j]
+            if !result.is_empty() && x>result[result.len()-1] { result.push(x) }
+            j+=1
+        }
+        if !result.is_empty() && t<=result[result.len()-1] { return [] }
+        result.push(t)
+    }
+    result
+}
+
+// Mesh vertices and additional probes between them share the same normal
+// checks. Probe the left side of internal knots too. A crease has two valid
+// one-sided normals but no unique direction in which to thicken the seam.
+priv fn sheet_probes(k:KnotAxis,stations:[f64]) -> Vec<SheetProbe> {
+    let result:Vec<SheetProbe>=[]
+    let count=stations.len()-1
+    let samples=2*((count+5)/count)
+    for i in 0..count {
+        let a=stations[i]
+        let b=stations[i+1]
+        let split=i>0 && knot_count(k,a)>0
+        let left=if split { a-(a-stations[i-1])*1e-8 } else { a }
+        if split && left==a { return [] }
+        result.push(SheetProbe {t:a,left,vertex:true})
+        for j in 1..samples {
+            let t=a+(b-a)*j.to_f64()/samples.to_f64()
+            if t<=a || t>=b { return [] }
+            result.push(SheetProbe {t,left:t,vertex:false})
+        }
+    }
+    let t=stations[count]
+    result.push(SheetProbe {t,left:t,vertex:true})
+    result
+}
+
+// The offset differential checks both principal directions. Merely checking
+// the cross product of the two new tangents misses a double reversal.
+priv fn sheet_probe(s:Spline,u:f64,v:f64,span:Span,mut node:SheetNode) -> u32 {
+    let p=spline_sample(s,spline_basis(s.u,u),spline_basis(s.v,v))
+    if !regular_normal(p) || !query_point(p.point) { return 52 }
+    for amount in [span.low,span.high] {
+        if amount==0.0 { continue }
+        let q=offset_sample(s,u,v,amount)
+        if !regular_normal(q) || !query_point(q.point) { return 53 }
+    }
+    node=SheetNode {point:p.point,n:unit(cross(p.du,p.dv))}
+    0
+}
+
+priv fn sheet_vertex(s:Spline,u:SheetProbe,v:SheetProbe,span:Span,mut sample:SheetNode) -> u32 {
+    let code=sheet_probe(s,u.t,v.t,span,mut sample)
+    if code!=0 { return code }
+    if u.left!=u.t || v.left!=v.t {
+        let xs=[u.t,u.left]
+        let ys=[v.t,v.left]
+        let nx=if u.left==u.t { 1u64 } else { 2u64 }
+        let ny=if v.left==v.t { 1u64 } else { 2u64 }
+        for a in 0..nx {
+            for b in 0..ny {
+                if a==0 && b==0 { continue }
+                let x=xs[a]
+                let y=ys[b]
+                let side=sample
+                code=sheet_probe(s,x,y,span,mut side)
+                if code!=0 { return code }
+                if norm(sub(side.n,sample.n))>1e-6 { return 52 }
+            }
+        }
+    }
+    0
+}
+
+priv fn sheet_nodes(s:Spline,us:[f64],vs:[f64],span:Span,mut nodes:Vec<SheetNode>,mut check:SheetGrid) -> u32 {
+    let columns=sheet_probes(s.u,us)
+    let rows=sheet_probes(s.v,vs)
+    if columns.is_empty() || rows.is_empty() { return 51 }
+    // A coarse mesh can skip an entire loop. Keep a second grid only
+    // where the requested sampling is coarser than the rejection probes.
+    let refine=us.len()<13 || vs.len()<13
+    if refine {
+        check.width=if us.len()<13 { columns.len().to_u32() } else { us.len().to_u32() }
+        check.height=if vs.len()<13 { rows.len().to_u32() } else { vs.len().to_u32() }
+    }
+    let zero=vec(0.0,0.0,0.0)
+    let prior=Vec.filled<Point>(columns.len(),zero)
+    for j in 0..rows.len() {
+        let v=rows[j]
+        let last=zero
+        for i in 0..columns.len() {
+            let u=columns[i]
+            let sample=SheetNode {point:zero,n:zero}
+            let code=sheet_vertex(s,u,v,span,mut sample)
+            if code!=0 { return code }
+            if (i>0 && dot(last,sample.n)<=0.0) || (j>0 && dot(prior[i],sample.n)<=0.0) { return 53 }
+            last=sample.n
+            prior[i]=sample.n
+            if u.vertex && v.vertex { nodes.push(sample) }
+            if refine && (u.vertex || us.len()<13) && (v.vertex || vs.len()<13) {
+                check.nodes.push(sample)
+            }
+        }
+    }
+    0
+}
+
+priv fn thickened_surface(q:ThickenRequest,mut out:Output) -> u32 {
+    let t=q.thickness
+    if !t.is_finite() || t.abs()<0.01 || t.abs()>10000.0 || q.steps_u==0 || q.steps_u>128 ||
+        q.steps_v==0 || q.steps_v>128 || !spline_valid(q.surface,true) { return 51 }
+    let span=if q.symmetric { Span {low: -0.5*t.abs(),high:0.5*t.abs()} }
+        else { Span {low:std.num.min(t,0.0),high:std.num.max(t,0.0)} }
+    let status=if q.loops is .Some(loops) {
+        let trim=TrimInput {surface:q.surface.clone(),loops:loops.clone()}
+        sheet_trimmed(trim,span,q.steps_u,q.steps_v,mut out)
+    } else { sheet_rectangle(q,span,mut out) }
+    if status!=0 { return status }
+    let shell=PlanarBody {}
+    if !planar_body(out.mesh.vertices,out.mesh.indices,[],mut shell) || shell.shells.len()!=1 { return 54 }
+    0
+}
+
+priv fn sheet_rectangle(q:ThickenRequest,span:Span,mut out:Output) -> u32 {
+    let us=sheet_axis(q.surface.u,q.steps_u)
+    let vs=sheet_axis(q.surface.v,q.steps_v)
+    if us.len()<2 || vs.len()<2 || us.len()>129 || vs.len()>129 ||
+        (us.len()-1)*(vs.len()-1)>1600 { return 51 }
+    let nodes:Vec<SheetNode>=[]
+    let check=SheetGrid {}
+    let status=sheet_nodes(q.surface,us,vs,span,mut nodes,mut check)
+    if status!=0 { return status }
+    if !check.nodes.is_empty() {
+        let guard=Output {box:empty_box()}
+        status=sheet_envelope(check.nodes,check.width,check.height,span,mut guard)
+        if status!=0 { return status }
+    }
+    sheet_envelope(nodes,us.len().to_u32(),vs.len().to_u32(),span,mut out)
+}
+
+priv fn sheet_envelope(nodes:[SheetNode],w:u32,h:u32,span:Span,mut out:Output) -> u32 {
+    if span.low<0.0 && span.high>0.0 {
+        let center=Output { box:empty_box() }
+        for p in nodes { append_vertex(mut center,p.point) }
+        if !sheet_skin(mut center,nodes,w,h,0,false) { return 53 }
+        if !sewn_clear(center) { return 54 }
+    }
+    for d in [span.low,span.high] {
+        for p in nodes { append_vertex(mut out,add(p.point,times(p.n,d))) }
+    }
+    if !sheet_skin(mut out,nodes,w,h,0,true) || !sheet_skin(mut out,nodes,w,h,w*h,false) ||
+        !sheet_edges(mut out,nodes,w,h) { return 53 }
+    if !sewn_clear(out) { return 54 }
+    0
+}
+
+@export("cad_thicken")
+pub fn thicken(data:[u8]) -> u32 needs { Display } {
+    let part=EvaluatedPart {}
+    let status=evaluate_thicken(data,mut part)
+    if status==0 { display_part(part) }
+    status
+}
+
+priv fn evaluate_thicken(data:[u8],mut part:EvaluatedPart) -> u32 {
+    if data.len()>2097152 { return 51 }
+    let raw=data.to_str() ?? { return 51 }
+    let request=std.json.decode<ThickenRequest>(raw) ?? { return 51 }
+    let out=Output { box:empty_box() }
+    let code=thickened_surface(request,mut out)
+    if code!=0 { return code }
+    let stats=properties(out,false)
+    let holes=if request.loops is .Some(loops) { loops.len()-1 } else { 0u64 }
+    if stats.is_empty() || stats[19]!=2.0-2.0*holes.to_f64() { return 54 }
+    part=standalone_part(move out,move stats)
+    0
+}

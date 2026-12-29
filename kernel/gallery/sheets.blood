@@ -1,0 +1,70 @@
+namespace bloodform
+
+priv fn gallery_patch(c:GalleryCase,mut result:GallerySurface) -> bool {
+    let s=std.json.decode<Spline>(c.input) ?? { return false }
+    if !spline_valid(s,true) || !in_domain(s.u,0.5) || !in_domain(s.v,0.5) { return false }
+    let sample=spline_sample(s,spline_basis(s.u,0.5),spline_basis(s.v,0.5))
+    let delta=sub(sample.point,c.midpoint)
+    if !regular_normal(sample) || !query_point(delta) || delta.x.abs()>1e-9 ||
+        delta.y.abs()>1e-9 || delta.z.abs()>1e-9 { return false }
+    result.surface=move s
+    result.note="Midpoint and 1,536 triangles verified."
+    true
+}
+
+priv fn gallery_grid(s:Spline,amount:Option<f64>,mut mesh:Mesh) -> bool {
+    let raw=std.json.encode(s)
+    let data=std.bytes.of_str(raw)
+    mesh.vertices=Vec.filled<f64>(3*33*25,0.0)
+    mesh.indices=Vec.filled<u32>(6*32*24,0)
+    let count=if amount is .Some(distance) {
+        tessellate_offset_grid(data,32,24,distance,mut mesh.vertices,mut mesh.indices)
+    } else { tessellate_grid(data,32,24,mut mesh.vertices,mut mesh.indices) }
+    count==6*32*24
+}
+
+priv fn gallery_surface(c:GalleryCase,stamp:str,mut run:GalleryRun) -> str {
+    let sample=GallerySurface {}
+    let valid=match c.kind {
+        .Patch=>gallery_patch(c,mut sample)
+        .Shape=>gallery_shape(c.title,c.input,mut sample)
+        .Intersect=>gallery_intersection(c.title,c.input,mut sample)
+        _=>false
+    }
+    if !valid { return "Surface construction or geometric check failed." }
+    if c.reject_trim!=sample.rejected { return "Unexpected trim classification." }
+    if sample.rejected {
+        run.row.status="refused"
+        return "Invalid trim loops, unsupported surface or unresolved tessellation."
+    }
+    let file=StepFile {}
+    if !sample.loops.is_empty() {
+        let data=TrimInput {surface:sample.surface.clone(),loops:move sample.loops}
+        let regions=make_region(data)
+        let boundary=regions.pop() ?? { return "Invalid trim region." }
+        let mesh=TrimMesh {}
+        if !trim_tessellate(data.surface,boundary,data.steps,mut mesh) { return "Trim tessellation failed." }
+        run.part.body=move mesh.body
+        if !trim_file(data.surface,boundary,stamp,mut file) { return "Trim export failed." }
+    } else {
+        if !gallery_grid(sample.surface,sample.offset,mut run.part.body.mesh) { return "Surface grid failed." }
+        if !sample.other.is_empty() {
+            if sample.other.len()!=1 || !gallery_grid(sample.other[0],.None,mut run.second) {
+                return "Second surface grid failed."
+            }
+        } else if sample.offset is .None {
+            if !patch_file(sample.surface,stamp,mut file) && !c.inspect_only { return "Sheet export failed." }
+        }
+    }
+    if c.inspect_only!=file.text.is_empty() { return "Unexpected sheet export availability." }
+    if !file.text.is_empty() {
+        if !gallery_step_complete(file.text,0) { return "Invalid open STEP shell." }
+        run.step=std.slice.to_vec(std.bytes.of_str(file.text))
+        run.row.sheet=true
+    }
+    run.row.lines=move sample.lines
+    run.row.preview=true
+    run.row.surface=true
+    run.row.status="pass"
+    move sample.note
+}

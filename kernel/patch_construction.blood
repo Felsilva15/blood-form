@@ -1,0 +1,234 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct PatchBuild {
+    op:str
+    sections:Vec<Spline>
+    origin:Point=Point {x:0.0,y:0.0,z:0.0}
+    direction:Point=Point {x:0.0,y:0.0,z:0.0}
+    degrees:f64=360.0
+    stations:Vec<f64>=[]
+    degree:u64=0
+}
+
+priv fn unit_segment() -> KnotAxis { KnotAxis {degree:1,knots:[0.0,0.0,1.0,1.0]} }
+
+priv fn patch_from(s:Spline,move axis:KnotAxis) -> Spline {
+    Spline { u:s.u.clone(),v:move axis,points:[] }
+}
+
+priv fn clamped_axis(a:KnotAxis) -> bool {
+    let n=axis_count(a)
+    n>0 && a.knots[0]==a.knots[a.degree] && a.knots[n]==a.knots[a.knots.len()-1]
+}
+
+// Match the two section bases algebraically. The knot union takes the
+// maximum multiplicity at each value. Inputs remain immutable.
+priv fn refine_to(mut c:Spline,k:KnotAxis) -> bool {
+    let last=axis_count(k)
+    for i in (k.degree+1)..last {
+        let t=k.knots[i]
+        if t==k.knots[i-1] { continue }
+        let have=knot_count(c.u,t)
+        let want=knot_count(k,t)
+        if have>=want { continue }
+        if c.points.len()+want-have>256 { return false }
+        for _ in have..want {
+            let updated=insert_once(c,t)
+            c=move updated
+        }
+    }
+    spline_valid(c,false)
+}
+
+priv fn matching_sections(a:Spline,b:Spline) -> Vec<Spline> {
+    if !clamped_axis(a.u) || !clamped_axis(b.u) || a.u.knots[0]!=b.u.knots[0] ||
+        a.u.knots[axis_count(a.u)]!=b.u.knots[axis_count(b.u)] { return [] }
+    let first=a.clone()
+    let second=b.clone()
+    while first.u.degree<second.u.degree {
+        let elevated=elevate_rows(first)
+        first=elevated.pop() ?? { return [] }
+    }
+    while second.u.degree<first.u.degree {
+        let elevated=elevate_rows(second)
+        second=elevated.pop() ?? { return [] }
+    }
+    if !refine_to(mut first,second.u) || !refine_to(mut second,first.u) { return [] }
+    if first.points.len()!=second.points.len() { return [] }
+    [move first,move second]
+}
+
+priv fn ruled_patch(sections:[Spline]) -> Vec<Spline> {
+    if sections.len()!=2 { return [] }
+    let rows=matching_sections(sections[0],sections[1])
+    if rows.is_empty() { return [] }
+    let patch=patch_from(rows[0],unit_segment())
+    let weighted= !rows[0].weights.is_empty() || !rows[1].weights.is_empty()
+    for c in rows {
+        for i in 0..c.points.len() { add_pole(mut patch,pole_at(c,i),weighted) }
+    }
+    [move patch]
+}
+
+// A linear blend in the common basis uses the Greville abscissae.
+// Normalize by each actual knot domain, which need not be [0,1].
+priv fn blend_fraction(k:KnotAxis,i:u64) -> f64 {
+    let low=k.knots[k.degree]
+    let size=k.knots[k.knots.len()-k.degree-1]-low
+    let sum=0.0f64
+    for j in 1..(k.degree+1) { sum+=(k.knots[i+j]-low)/size }
+    sum/k.degree.to_f64()
+}
+
+priv fn same_corner(a:Pole,b:Pole) -> bool {
+    norm(sub(a.p,b.p))<TOL && (a.w-b.w).abs()<=1e-12*a.w
+}
+
+// Homogeneous Coons interpolation. Sum two opposing ruled nets and
+// subtract their common bilinear corner net, all in projective space.
+priv fn coons_patch(sections:[Spline]) -> Vec<Spline> {
+    if sections.len()!=4 { return [] }
+    let rows=matching_sections(sections[0],sections[1])
+    let cols=matching_sections(sections[2],sections[3])
+    if rows.is_empty() || cols.is_empty() { return [] }
+    let nx=rows[0].points.len()
+    let ny=cols[0].points.len()
+    if nx*ny>16384 { return [] }
+    for j in 0..2u64 {
+        for i in 0..2u64 {
+            if !same_corner(pole_at(rows[j],i*(nx-1)),pole_at(cols[i],j*(ny-1))) { return [] }
+        }
+    }
+    let weighted=false
+    for c in sections { if !c.weights.is_empty() { weighted=true } }
+    let patch=patch_from(rows[0],cols[0].u.clone())
+    for j in 0..ny {
+        let v=blend_fraction(patch.v,j)
+        let left=mix_poles(pole_at(rows[0],0),pole_at(rows[1],0),v)
+        let right=mix_poles(pole_at(rows[0],nx-1),pole_at(rows[1],nx-1),v)
+        for i in 0..nx {
+            let u=blend_fraction(patch.u,i)
+            let a=mix_poles(pole_at(rows[0],i),pole_at(rows[1],i),v)
+            let b=mix_poles(pole_at(cols[0],j),pole_at(cols[1],j),u)
+            let common=mix_poles(left,right,u)
+            let w=a.w+b.w-common.w
+            if w<=0.0 { return [] }
+            let delta=add(times(sub(a.p,common.p),a.w),times(sub(b.p,common.p),b.w))
+            add_pole(mut patch,Pole {p:add(common.p,times(delta,1.0/w)),w},weighted)
+        }
+    }
+    [move patch]
+}
+
+// A translating sweep is C(u) + R(v) - R(v0). Multiplying the two
+// denominators gives a separable tensor-product net with no fitting.
+priv fn translation_patch(profile:Spline,rail:Spline) -> Vec<Spline> {
+    if profile.points.len()*rail.points.len()>16384 { return [] }
+    let start=curve_sample(rail,rail.u.knots[rail.u.degree]).point
+    let patch=patch_from(profile,rail.u.clone())
+    let weighted= !profile.weights.is_empty() || !rail.weights.is_empty()
+    for j in 0..rail.points.len() {
+        let displacement=sub(rail.points[j],start)
+        for i in 0..profile.points.len() {
+            let p=add(profile.points[i],displacement)
+            let w=spline_weight(profile,i)*spline_weight(rail,j)
+            add_pole(mut patch,Pole {p,w},weighted)
+        }
+    }
+    [move patch]
+}
+
+// Every pole traces a circular arc in the plane normal to the axis.
+// The intermediate control lies at the two end tangents' intersection.
+// Split into arcs of at most 90 degrees to keep weights well conditioned.
+priv fn revolution_patch(profile:Spline,origin:Point,direction:Point,degrees:f64) -> Vec<Spline> {
+    if !degrees.is_finite() || degrees.abs()<1e-6 || degrees.abs()>360.0 ||
+        !query_point(origin) || !query_point(direction) || norm(direction)<1e-12 { return [] }
+    let axis=unit(direction)
+    let spans=(degrees.abs()/90.0).ceil().to_u64()
+    let half=degrees*PI/(360.0*spans.to_f64())
+    let k:Vec<f64>=[0.0,0.0,0.0]
+    for j in 1..spans {
+        let knot=j.to_f64()/spans.to_f64()
+        k.push(knot)
+        k.push(knot)
+    }
+    for _ in 0..3u64 { k.push(1.0) }
+    let patch=patch_from(profile,KnotAxis {degree:2,knots:move k})
+    for j in 0..(2*spans+1) {
+        let weight=if j%2==0 { 1.0 } else { half.cos() }
+        let (sn,cs)=(j.to_f64()*half).sin_cos()
+        for i in 0..profile.points.len() {
+            let source=pole_at(profile,i)
+            if j==0 || (j==2*spans && degrees.abs()==360.0) {
+                add_pole(mut patch,source,true)
+                continue
+            }
+            let center=add(origin,times(axis,dot(axis,sub(source.p,origin))))
+            let arm=sub(source.p,center)
+            let spin=add(times(arm,cs),times(cross(axis,arm),sn))
+            let p=add(center,times(spin,1.0/weight))
+            add_pole(mut patch,Pole {p,w:source.w*weight},true)
+        }
+    }
+    [move patch]
+}
+
+priv fn build_patch(q:PatchBuild) -> Vec<Spline> {
+    for c in q.sections { if !spline_valid(c,false) { return [] } }
+    if q.op=="skin" { return skin_patch(q.sections,q.stations,q.degree) }
+    if q.op=="ruled" { return ruled_patch(q.sections) }
+    if q.op=="coons" { return coons_patch(q.sections) }
+    if q.op=="translate" && q.sections.len()==2 {
+        return translation_patch(q.sections[0],q.sections[1])
+    }
+    if q.sections.len()!=1 || !query_point(q.direction) || norm(q.direction)<1e-12 { return [] }
+    if q.op=="extrude" {
+        let rail=Spline {u:unit_segment(),points:[vec(0.0,0.0,0.0),q.direction]}
+        return translation_patch(q.sections[0],rail)
+    }
+    if q.op=="revolve" { return revolution_patch(q.sections[0],q.origin,q.direction,q.degrees) }
+    []
+}
+
+@export("cad_construct_surface")
+pub fn construct_surface(data:[u8],mut out:[f64]) -> u32 {
+    if data.len()>1048576 || out.is_empty() { return 0 }
+    let raw=data.to_str() ?? { return 0 }
+    let q=std.json.decode<PatchBuild>(raw) ?? { return 0 }
+    let sweep=SweepInfo {}
+    let result=if q.op=="sweep" { sweep_patch(q,mut sweep) } else { build_patch(q) }
+    if result.is_empty() || !spline_valid(result[0],true) { return 0 }
+    let s:view Spline=result[0]
+    // Reject collapsed generators at the corners and interior stations.
+    // Evaluation and tessellation still check each requested sample.
+    for i in 0..5u64 {
+        let u=spline_basis(s.u,grid_parameter(s.u,i,4))
+        for j in 0..5u64 {
+            let v=spline_basis(s.v,grid_parameter(s.v,j,4))
+            if !regular_normal(spline_sample(s,u,v)) { return 0 }
+        }
+    }
+    out[0]=1.0
+    let size=pack_spline(s,mut out,1)
+    if q.op!="sweep" { return size.to_u32() }
+    if size==0 || size==out.len() { return 0 }
+    out[size]=sweep.mode.to_f64()
+    (size+1).to_u32()
+}
+
+test "exact surface of revolution retains quadratic arc weights" {
+    let data=std.bytes.of_str(r#"{"op":"revolve","sections":[{"u":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":2,"y":0,"z":0},{"x":2,"y":0,"z":3}]}],"origin":{"x":0,"y":0,"z":0},"direction":{"x":0,"y":0,"z":1},"degrees":90}"#)
+    let out=Vec.filled<f64>(64,0.0)
+    assert construct_surface(data,mut out)>0
+    assert out[3]==2.0 && out[5]==6.0 && out[6]==6.0
+    assert (out[37]-0.7071067811865476).abs()<1e-12
+}
+
+test "offset a parameterized plane without moving either tangent" {
+    let data=std.bytes.of_str(r#"{"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":0,"y":0,"z":0},{"x":2,"y":0,"z":0},{"x":0,"y":2,"z":0},{"x":2,"y":2,"z":0}]}"#)
+    let out=Vec.filled<f64>(12,0.0)
+    assert offset_surface(data,0.5,0.5,3.0,mut out)==12
+    assert out[2]==3.0 && out[3]==2.0 && out[7]==2.0 && out[11]==1.0
+}

@@ -1,0 +1,185 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct PlaneTrimRequest { surface:Spline,plane:AnalyticSupport,keep:str,steps:u64 }
+
+@derive(Copy)
+priv struct BorderMark { id:u64,t:f64 }
+
+priv fn section_unit(s:Spline,uv:SliceUV) -> XY {
+    XY {x:(uv.u-s.u.knots[s.u.degree])/slice_extent(s.u),
+        y:(uv.v-s.v.knots[s.v.degree])/slice_extent(s.v)}
+}
+
+// Counterclockwise distance around the normalized parameter square.
+priv fn border_position(p:XY) -> f64 {
+    if p.y==0.0 { p.x } else if p.x==1.0 { 1.0+p.y }
+    else if p.y==1.0 { 3.0-p.x } else if p.x==0.0 { 4.0-p.y }
+    else { -1.0 }
+}
+
+// Insert the four chart corners, reusing section endpoints that coincide.
+// A cut through a chart corner has a single incident section edge there.
+priv fn finish_section_border(q:PlaneSlice,keep_positive:bool,mut graph:SliceGraph) -> bool {
+    let s:view Spline=q.surface
+    let border:Vec<BorderMark>=[]
+    for i in 0..graph.nodes.len() {
+        let node=graph.nodes[i]
+        if node.a==4096 { return false }
+        let t=border_position(section_unit(s,node.uv))
+        if t<0.0 {
+            if node.b==4096 { return false }
+        } else {
+            // Coincident borders and boundary tangencies require a more
+            // general trimming topology than simple disjoint loops.
+            if node.b!=4096 { return false }
+            border.push(BorderMark {id:i,t})
+        }
+    }
+    for p in [XY {x:0.0,y:0.0},XY {x:1.0,y:0.0},XY {x:1.0,y:1.0},XY {x:0.0,y:1.0}] {
+        let t=border_position(p)
+        let found=for item in border { if item.t==t { break true } } else { false }
+        if found { continue }
+        let id=graph.nodes.len()
+        if id>=4096 { return false }
+        let uv=SliceUV {u:trim_knot(s.u,p.x),v:trim_knot(s.v,p.y)}
+        graph.nodes.push(SliceVertex {uv,p:trim_point(s,p).point})
+        border.push(BorderMark {id,t})
+    }
+    border.sort_by_key { a => (a.t*1e13).round().to_i64() }
+    // Each consecutive pair brackets an uncut boundary interval. A
+    // midpoint test on the original NURBS selects its retained side.
+    for i in 0..border.len() {
+        let a=border[i].id
+        let b=border[(i+1)%border.len()].id
+        let p=section_unit(s,graph.nodes[a].uv)
+        let r=section_unit(s,graph.nodes[b].uv)
+        let mid=XY {x:(p.x+r.x)*0.5,y:(p.y+r.y)*0.5}
+        let sample=trim_point(s,mid)
+        let side=support_residual(sample.point,q.plane)
+        if !regular_normal(sample) || side.abs()<=1e-10 { return false }
+        if (side>0.0)!=keep_positive { continue }
+        if !add_neighbor(mut graph.nodes[a],b) || !add_neighbor(mut graph.nodes[b],a) { return false }
+    }
+    true
+}
+
+priv fn redundant_trim_vertex(a:XY,b:XY,c:XY) -> bool {
+    if (b.x-a.x)*(c.x-b.x)+(b.y-a.y)*(c.y-b.y)<=0.0 { return false }
+    turn(a,b,c).abs()<=1e-12*((c.x-a.x).abs()+(c.y-a.y).abs())
+}
+
+// Straight cuts can contain dozens of sample stations. Preserve genuine
+// corners, including very short turns. Drop only collinear forward runs.
+priv fn section_cycles(s:Spline,mut graph:SliceGraph,mut rings:Vec<Vec<XY>>) -> bool {
+    let count=0u64
+    for start in 0..graph.nodes.len() {
+        if graph.nodes[start].visited || graph.nodes[start].a==4096 { continue }
+        let prior=4096u64
+        let current=start
+        let ring:Vec<XY>=[]
+        while true {
+            let node=graph.nodes[current]
+            if node.visited || node.b==4096 { return false }
+            graph.nodes[current].visited=true
+            let p=section_unit(s,node.uv)
+            while ring.len()>=2 && redundant_trim_vertex(ring[ring.len()-2],ring[ring.len()-1],p) {
+                let _=ring.pop() ?? { return false }
+            }
+            ring.push(p)
+            let next=if node.a==prior { node.b } else { node.a }
+            if next==start { break }
+            prior=current
+            current=next
+        }
+        let first=0u64
+        while ring.len()>=first+3 {
+            let n=ring.len()
+            if redundant_trim_vertex(ring[n-2],ring[n-1],ring[first]) {
+                let _=ring.pop() ?? { return false }
+            } else if redundant_trim_vertex(ring[n-1],ring[first],ring[first+1]) {
+                first+=1
+            } else { break }
+        }
+        if first>0 { ring=ring.slice(first,ring.len()) }
+        count+=ring.len()
+        if count>192 || rings.len()>=16 || !simple(ring) { return false }
+        for other in rings { if wires_cross(other,ring) { return false } }
+        rings.push(move ring)
+    }
+    true
+}
+
+priv fn section_uv_ring(s:Spline,ring:[XY]) -> Vec<TrimUV> {
+    let result:Vec<TrimUV>=[]
+    for p in ring { result.push(TrimUV {u:trim_knot(s.u,p.x),v:trim_knot(s.v,p.y)}) }
+    result
+}
+
+// Nested cycles alternate between retained material and holes. A deeper
+// island belongs to its own region. Validate and orient every region by
+// the same routine used for explicit UV trims before returning any wire.
+priv fn section_regions(s:Spline,rings:[Vec<XY>],mut out:[f64]) -> u32 {
+    let depth=Vec.filled<u64>(rings.len(),0)
+    for i in 0..rings.len() {
+        for j in 0..rings.len() {
+            if i==j { continue }
+            let inside=trim_location(rings[j],rings[i][0])
+            if inside==0 { return 0 }
+            if inside==1 { depth[i]+=1 }
+        }
+    }
+    let offset=1u64
+    out[0]=0.0
+    for i in 0..rings.len() {
+        if depth[i]%2!=0 { continue }
+        let data=TrimInput {surface:s.clone(),loops:[section_uv_ring(s,rings[i])]}
+        for j in 0..rings.len() {
+            if depth[j]==depth[i]+1 && trim_location(rings[i],rings[j][0])==1 {
+                data.loops.push(section_uv_ring(s,rings[j]))
+            }
+        }
+        let result=make_region(data)
+        let retained=result.pop() ?? { return 0 }
+        if offset>=out.len() { return 0 }
+        out[0]+=1.0
+        out[offset]=retained.wires.len().to_f64()
+        offset+=1
+        for wire in retained.wires {
+            if offset+1+2*wire.len()>out.len() { return 0 }
+            out[offset]=wire.len().to_f64()
+            offset+=1
+            for point in wire {
+                out[offset]=trim_knot(s.u,point.x)
+                out[offset+1]=trim_knot(s.v,point.y)
+                offset+=2
+            }
+        }
+    }
+    offset.to_u32()
+}
+
+@export("cad_surface_plane_trim")
+pub fn surface_plane_trim(data:[u8],mut out:[f64]) -> u32 {
+    if data.len()>1048576 || out.is_empty() { return 0 }
+    let raw=data.to_str() ?? { return 0 }
+    let request=std.json.decode<PlaneTrimRequest>(raw) ?? { return 0 }
+    if request.steps<1 || request.steps>64 ||
+        (request.keep!="negative" && request.keep!="positive") || request.plane.kind!="plane" ||
+        !valid_support(request.plane) || !patch_exportable(request.surface) { return 0 }
+    let q=PlaneSlice {surface:move request.surface,plane:move request.plane,steps:request.steps}
+    let graph=SliceGraph {nodes:[],width:slice_extent(q.surface.u),height:slice_extent(q.surface.v)}
+    if !slice_cell(q.surface,q,mut graph,0) || !finish_section_border(q,request.keep=="positive",mut graph) {
+        return 0
+    }
+    let rings:Vec<Vec<XY>>=[]
+    if !section_cycles(q.surface,mut graph,mut rings) { return 0 }
+    section_regions(q.surface,rings,mut out)
+}
+
+test "a diagonal section yields a triangular UV trim region" {
+    let data=std.bytes.of_str(r#"{"surface":{"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},"points":[{"x":-1,"y":-1,"z":0},{"x":1,"y":-1,"z":0},{"x":-1,"y":1,"z":0},{"x":1,"y":1,"z":0}]},"plane":{"kind":"plane","axis":{"x":1,"y":-1,"z":0},"origin":{"x":0,"y":0,"z":0}},"keep":"positive","steps":8}"#)
+    let out=Vec.filled<f64>(64,0.0)
+    assert surface_plane_trim(data,mut out)==9
+    assert out[0]==1.0 && out[1]==1.0 && out[2]==3.0
+}

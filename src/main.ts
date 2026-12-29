@@ -102,10 +102,14 @@ let pending:
       edgeIndex?: number
       face?: FaceRef
       pocket?: boolean
+      ruleEdge?: number
+      ruleOther?: number
     }
   | undefined
 let invalid = ''
 let atSketch = false
+const sectionNormal = { normalX: 1, normalY: 1, normalZ: 0 }
+let sectionSide = 0
 let sectionAxis = 0,
   sectionAt = 50
 const rows = () =>
@@ -131,6 +135,8 @@ function context() {
     face_owner: face?.owner ?? -1,
     face_code: face?.code ?? 0,
     pocket_sketch: !!pending?.pocket,
+    rule_edge: pending?.ruleEdge,
+    rule_other: pending?.ruleOther,
     show_planes: v.showPlanes,
     query: (el('filter-tree') as HTMLInputElement).value.trim(),
     issues: v.assembly ? [] : v.project.features.map((_, index) => v.frames.get(index)?.error ?? 0),
@@ -171,11 +177,18 @@ function inspector() {
     return
   }
   const item = v.assembly ? v.project.instances[v.selected] : current()
-  const values: Record<string, string> = { axis: String(sectionAxis), percent: String(sectionAt) }
+  const values: Record<string, string> = {
+    axis: String(sectionAxis),
+    percent: String(sectionAt),
+    side: String(sectionSide),
+    normalX: String(sectionNormal.normalX),
+    normalY: String(sectionNormal.normalY),
+    normalZ: String(sectionNormal.normalZ),
+  }
   for (const [k, value] of Object.entries(item ?? {})) {
     if (typeof value !== 'number') continue
     const val =
-      ['depth', 'second', 'z'].includes(k) && current()?.profile && current()?.inch
+      ['depth', 'second', 'z'].includes(k) && current()?.profile && !current()?.form && current()?.inch
         ? engine.units(value, false)
         : value
     values[k] = ['sides', 'nx', 'ny'].includes(k)
@@ -201,6 +214,8 @@ function validation(msg = '') {
   if (!msg && pending?.mode === 'Extrude' && current()?.cut && v.part?.inactive.has(v.selected))
     msg = 'The cut misses the part. Check the profile, depth and direction.'
   invalid = msg
+  const files = el('section-files')
+  if (files) files.innerHTML = render('section-files', { invalid: !!msg })
   const label = el('error')
   if (label) {
     label.innerHTML = msg ? render('alert', { name: msg }) : ''
@@ -209,6 +224,7 @@ function validation(msg = '') {
   }
 }
 function stats() {
+  const measures = v.part?.analytic ?? v.part
   const metric = (n: number) => n.toLocaleString('en-US', { maximumFractionDigits: 2 })
   const expanded = el('details').querySelector<HTMLDetailsElement>('details.center')?.open
   const density = { Aluminum: 2.7, Steel: 7.85, Brass: 8.5, Graphite: 1.8 }[v.project.material]
@@ -218,10 +234,13 @@ function stats() {
     assembly: v.assembly,
     values: {
       density: String(density),
-      mass: metric(engine.mass(v.part?.volume ?? 0, density)),
-      center: v.part?.centroid.map(metric).join(' / ') ?? '—',
-      volume: metric((v.part?.volume ?? 0) / 1000),
-      area: metric((v.part?.area ?? 0) / 100),
+      analytic: String(!!v.part?.analytic),
+      shells: String(v.part?.topology.shells ?? 0),
+      voids: String(v.part?.topology.voids ?? 0),
+      mass: metric(engine.mass(measures?.volume ?? 0, density)),
+      center: measures?.centroid.map(metric).join(' / ') ?? '—',
+      volume: metric((measures?.volume ?? 0) / 1000),
+      area: metric((measures?.area ?? 0) / 100),
     },
   })
   if (expanded) el('details').querySelector<HTMLDetailsElement>('details.center')!.open = true
@@ -403,6 +422,9 @@ function previewEdges(refs: EdgeRef[]) {
   f.edge = first.edge
   f.extra_edges = rest.length ? rest : undefined
   f[key] = pending.edgeSize ?? (round ? 2 : 1)
+  const extra = round ? 'end_radius' : 'second_bevel'
+  const second = el('properties').querySelector<HTMLInputElement>('input[data-key="' + extra + '"]')
+  if (second && Number.isFinite(second.valueAsNumber)) f[extra] = second.valueAsNumber
   doc.features[index] = f
   try {
     stage(doc, index)
@@ -602,11 +624,19 @@ function change(data: Partial<Feature>, live = false) {
   // Re-evaluate every field whose displayed draft differs from its last valid value.
   for (const field of el('properties').querySelectorAll<HTMLInputElement>('input[data-key]')) {
     const k = field.dataset.key!
-    if (Object.hasOwn(data, k) || field.value === field.defaultValue) continue
+    if (Object.hasOwn(data, k) || (!k.startsWith('rail.') && field.value === field.defaultValue)) continue
+    if (k.startsWith('rail.')) {
+      if (!Number.isFinite(field.valueAsNumber)) return validation('Enter a valid station value.')
+      const [, index, key] = k.split('.')
+      const station = doc.features[v.selected]?.rail[Number(index)]
+      if (station && ['x', 'y', 'z', 'angle', 'scale'].includes(key))
+        Object.assign(station, { [key]: field.valueAsNumber })
+      continue
+    }
     if (!Number.isFinite(field.valueAsNumber)) return validation('Enter a valid number.')
     Object.assign(item, {
       [k]:
-        ['depth', 'second', 'z'].includes(k) && current()?.profile && current()?.inch
+        ['depth', 'second', 'z'].includes(k) && current()?.profile && !current()?.form && current()?.inch
           ? engine.units(field.valueAsNumber, true)
           : field.valueAsNumber,
     })
@@ -708,7 +738,7 @@ function sketch(shape?: number, pocket = false) {
     )
   }
 }
-function extrude(cut: boolean) {
+function extrude(cut: boolean, form = 0) {
   const f = current()
   if (cut && v.picks.at(-1)?.face != null) return sketch(undefined, true)
   if (!f?.sketch || f.hidden || v.frames.get(v.selected)?.error)
@@ -718,26 +748,59 @@ function extrude(cut: boolean) {
         : 'Select a visible sketch region or its feature first.',
     )
   const doc = structuredClone(v.project)
-  const name =
-    (cut ? 'Pocket ' : 'Extrude ') + (doc.features.filter((f) => f.profile && f.cut === cut).length + 1)
-  doc.features.push(
-    feature({
-      name,
-      shape: f.shape,
-      profile: v.selected + 1,
-      cut,
-      reverse: cut && !f.face,
-      inch: !(cut && f.face),
-      depth: cut && f.face ? 5 : engine.units(1, true),
-    }),
-  )
+  if (form) {
+    const draft = feature(JSON.parse(render('form-draft', { ...context(), tool_id: form })))
+    if (draft.form === 1 || draft.form === 6) draft.axis_x = engine.turnAxis(f)
+    doc.features.push(draft)
+  } else {
+    const count = doc.features.filter((row) => row.profile && !row.form && row.cut === cut).length
+    doc.features.push(
+      feature({
+        name: (cut ? 'Pocket ' : 'Extrude ') + (count + 1),
+        shape: f.shape,
+        profile: v.selected + 1,
+        cut,
+        reverse: cut && !f.face,
+        inch: !(cut && f.face),
+        depth: cut && f.face ? 5 : engine.units(1, true),
+      }),
+    )
+  }
   begin('Extrude')
   try {
     stage(doc, doc.features.length - 1, true)
     v.orient('Isometric', true)
   } catch (e) {
+    if (form >= 4) return correctDraft(doc, e)
     finish(false)
     toast(e, true)
+  }
+}
+// Keep the initial feature editable if its defaults do not fit the source.
+// The last valid preview remains visible until the kernel accepts the edits.
+function correctDraft(doc: Project, error: unknown) {
+  v.project = doc
+  v.selected = doc.features.length - 1
+  refresh()
+  validation((error as Error).message)
+}
+function modifyBody(id: number) {
+  if (v.assembly || !v.part) return toast('Create a solid in Part Studio first.')
+  const draft = JSON.parse(render('body-draft', { ...context(), tool_id: id }))
+  if (!draft.name) return toast('Select the block to round first.')
+  if (draft.dress) {
+    begin('Fillet', draft.name)
+    pending!.edgeSize = draft.radius
+    previewEdges([{ reference: draft.reference, edge: draft.edge }])
+    return
+  }
+  const doc = structuredClone(v.project)
+  doc.features.push(feature(draft))
+  begin('Edit', draft.name)
+  try {
+    stage(doc, doc.features.length - 1, true)
+  } catch (error) {
+    correctDraft(doc, error)
   }
 }
 function edit(i = v.selected) {
@@ -871,10 +934,14 @@ function search() {
 }
 function section(axis: number, percent: number) {
   try {
-    const part = engine.section(v.project.features, axis, percent)
-    v.show(v.project, part, -1, false)
     sectionAxis = axis
     sectionAt = percent
+    const { normalX: x, normalY: y, normalZ: z } = sectionNormal
+    const part =
+      axis === 3
+        ? engine.splitAt(v.project.features, { x, y, z }, percent)[sectionSide ? 'positive' : 'negative']
+        : engine.section(v.project.features, axis, percent)
+    v.show(v.project, part, -1, false)
     validation()
     stats()
     initIcons()
@@ -1085,6 +1152,20 @@ function run(act: string, i = v.selected, add = false) {
       case 'edit-source':
         if (f?.profile) edit(f.profile - 1)
         return
+      case 'constraint':
+      case 'remove-constraint': {
+        if (!f?.sketch || pending?.mode !== 'Sketch') return
+        const length = (el('rule-length') as HTMLInputElement).valueAsNumber
+        const constraints = JSON.parse(
+          render('constraint-draft', {
+            ...context(),
+            name: cmd,
+            tool_id: n,
+            rule_length: Number.isFinite(length) ? length : 0,
+          }),
+        )
+        return change({ constraints, path: engine.constraintSeed(f) })
+      }
       case 'equal':
         if (f?.sketch && f.shape === 0) return change({ equal: !f.equal })
         return
@@ -1140,6 +1221,19 @@ function run(act: string, i = v.selected, add = false) {
         begin('Section')
         section(sectionAxis, sectionAt)
         return
+      case 'half':
+        sectionSide = n
+        section(sectionAxis, sectionAt)
+        inspector()
+        return
+      case 'section-step':
+      case 'section-stl': {
+        if (pending?.mode !== 'Section' || invalid || !v.part) return
+        const format = cmd === 'section-step' ? 'step' : 'stl'
+        const suffix = sectionAxis === 3 ? (sectionSide ? 'positive' : 'negative') : 'section'
+        download('.' + format, engine[format](v.part), v.project.name + ' ' + suffix)
+        return
+      }
       case 'slice':
         section(n, sectionAt)
         inspector()
@@ -1286,6 +1380,17 @@ function run(act: string, i = v.selected, add = false) {
       case 'sketch':
         if (!v.assembly) sketch(act === 'sketch' ? undefined : n)
         return
+      case 'modify':
+        return modifyBody(n)
+      case 'keep-body':
+      case 'replace-body':
+        return change({ keep: cmd === 'keep-body', cut: false, intersect: false })
+      case 'drop-station':
+      case 'add-station':
+        return change({ rail: JSON.parse(render('rail-draft', { ...context(), name: cmd, tool_id: n })) })
+      case 'form':
+        if (!v.assembly) extrude(false, n)
+        return
       case 'extrude':
       case 'pocket':
         if (!v.assembly) extrude(cmd === 'pocket')
@@ -1313,6 +1418,7 @@ function run(act: string, i = v.selected, add = false) {
         el('details').querySelector<HTMLDetailsElement>('details.center')!.open = true
         return
       case 'array':
+        if (f?.form || f?.shell_kind || f?.transform) return toast('This feature does not support patterns.')
         if (!f || f.sketch || f.dress || f.datum) return toast('Select a solid feature to pattern.')
         if (!pending) edit()
         state.pattern = true
@@ -1425,7 +1531,11 @@ function events() {
     initIcons()
   }
 
+  let lastIndex = -1,
+    lastTime = 0
   file.onchange = async () => {
+    // The same row number in another document is a different feature.
+    lastIndex = -1
     const picked = file.files?.[0]
     file.value = ''
     if (!picked) return
@@ -1459,8 +1569,6 @@ function events() {
     if (t.closest('#guides')) return openContext(e, -1)
     openContext(e, -2, undefined, 'part')
   })
-  let lastIndex = -1,
-    lastTime = 0
   // macOS can omit click for Ctrl + left button. Capture on the original
   // pick target so a short press toggles it and a drag stages one copy.
   document.addEventListener('pointerdown', (start) => {
@@ -1492,11 +1600,12 @@ function events() {
   })
   document.addEventListener('click', (e) => {
     const t = e.target as Element
+    const act = t.closest<HTMLElement>('[data-act]')?.dataset.act
+    if (act !== 'feature') lastIndex = -1
     if (t.closest('#menu,dialog')) return
     const btn = t.closest<HTMLElement>('[data-menu]')
     if (btn) return menu(btn, v, run)
     hideMenu()
-    const act = t.closest<HTMLElement>('[data-act]')?.dataset.act
     const view = t.closest<HTMLElement>('[data-view]')?.dataset.view
     const field = t.closest<HTMLElement>('[data-field]')?.dataset.field
     const region = t.closest<HTMLElement>('[data-region]')?.dataset.region
@@ -1557,11 +1666,16 @@ function events() {
     if (!k || input.tagName !== 'INPUT') return
     const val = input.valueAsNumber
     if (!Number.isFinite(val)) return validation('Enter a valid number.')
+    if (k.startsWith('rail.')) return change({}, true)
     if (k === 'percent') return section(sectionAxis, val)
+    if (k === 'normalX' || k === 'normalY' || k === 'normalZ') {
+      sectionNormal[k] = val
+      return section(sectionAxis, sectionAt)
+    }
     change(
       {
         [k]:
-          ['depth', 'second', 'z'].includes(k) && current()?.profile && current()?.inch
+          ['depth', 'second', 'z'].includes(k) && current()?.profile && !current()?.form && current()?.inch
             ? engine.units(val, true)
             : val,
       },
@@ -1581,6 +1695,12 @@ function events() {
   el('properties').onchange = (e) => {
     const t = e.target as HTMLSelectElement
     if (t.tagName !== 'SELECT') return
+    if (pending && (t.dataset.key === 'rule-edge' || t.dataset.key === 'rule-other')) {
+      if (t.dataset.key === 'rule-edge') pending.ruleEdge = Number(t.value)
+      else pending.ruleOther = Number(t.value)
+      return
+    }
+    if (t.dataset.key === 'open_face') return change({ open_face: Number(t.value) })
     if (t.dataset.key === 'parent') {
       try {
         if (invalid) {

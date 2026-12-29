@@ -1,0 +1,52 @@
+namespace bloodform
+
+@derive(Copy,Eq)
+priv enum GalleryOperation {
+    Build, Assembly, Combine, ExtrudeSurface, FilletPrism, OpenShell, Section,
+    Sew, SewSurfaces, Split, Thicken, Patch, Shape, Intersect
+}
+
+@derive(Copy,std.Json)
+priv struct GalleryProbe { point:Point,distance:f64 }
+
+priv struct GalleryCase {
+    title:str="",group:str="",check:str="",input:str=""
+    kind:GalleryOperation = .Build
+    azimuth:f64=0.58,elevation:f64=0.58
+    axis:u32=0,percent:f64=50.0,positive:bool=false
+    volume:Option<f64> = .None,euler:Option<i64> = .None,shells:u64=1
+    analytic:bool=false,probe:Option<GalleryProbe> = .None
+    error:u32=0,reason:str=""
+    midpoint:Point=Point {x:0.0,y:0.0,z:0.0}
+    reject_trim:bool=false,inspect_only:bool=false
+}
+
+priv struct GallerySurface {
+    surface:Spline=Spline {u:KnotAxis {degree:0,knots:[]},points:[]}
+    other:Vec<Spline>=[]
+    loops:Vec<Vec<TrimUV>>=[]
+    lines:Vec<Vec<Point>>=[]
+    offset:Option<f64> = .None
+    note:str=""
+    rejected:bool=false
+}
+
+@derive(std.Json)
+priv struct GalleryRow {
+    title:str,group:str,check:str,recipe:str
+    reference_volume:Option<f64> = .None,reference_euler:Option<i64> = .None
+    azimuth:f64,elevation:f64
+    status:str="fail",note:str=""
+    preview:bool=false,secondary:bool=false,solid:bool=false,sheet:bool=false,surface:bool=false
+    editable:bool=false,analytic:bool=false,spline:bool=false,assembly:bool=false
+    volume:f64=0.0,area:f64=0.0,shells:u64=0,euler:i64=0,triangles:u64=0
+    lines:Vec<Vec<Point>>=[]
+}
+
+priv struct GalleryRun {
+    row:GalleryRow
+    part:EvaluatedPart=EvaluatedPart {}
+    second:Mesh=Mesh {}
+    step:Vec<u8>=[]
+    stl:Vec<u8>=[]
+}

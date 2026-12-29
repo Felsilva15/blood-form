@@ -1,0 +1,251 @@
+namespace bloodform
+
+// Each disjoint circular pocket is a stack of coaxial cylinders. Construct
+// the union at each center from the actual tool spans, without fitting
+// circles to sampled display edges.
+priv struct HoleColumn {
+    x:f64,y:f64
+    radius:f64
+    cuts:Vec<Band>
+}
+
+priv struct Drilled {
+    frame:Frame=Frame {}
+    a:f64=0.0,b:f64=0.0,height:f64=0.0
+    round:bool=false
+    holes:Vec<HoleColumn>=[]
+}
+
+priv fn add_pocket(mut d:Drilled,x:f64,y:f64,cut:Band) -> bool {
+    if cut.high-cut.low<TOL || (cut.low>0.0 && cut.high<d.height) { return false }
+    if (cut.low>0.0 && cut.low<TOL) || (cut.high<d.height && d.height-cut.high<TOL) { return false }
+    let r=cut.outer
+    if d.round {
+        if norm(vec(x,y,0.0))+r+TOL>=d.a*(PI/128.0).cos() { return false }
+    } else if x.abs()+r+TOL>=d.a || y.abs()+r+TOL>=d.b { return false }
+    let index=d.holes.len()
+    for i in 0..d.holes.len() {
+        let h:view HoleColumn=d.holes[i]
+        if x==h.x && y==h.y { index=i }
+        else if norm(vec(x-h.x,y-h.y,0.0))<=r+h.radius+TOL { return false }
+    }
+    if index==d.holes.len() { d.holes.push(HoleColumn {x,y,radius:r,cuts:[cut]}) }
+    else {
+        let bands=combine_bands(d.holes[index].cuts,cut,0)
+        if bands.is_empty() { return false }
+        let width=std.num.max(r,d.holes[index].radius)
+        d.holes[index].radius=width
+        d.holes[index].cuts=move bands
+    }
+    true
+}
+
+priv fn move_plate(mut d:Drilled,t:BodyMap) {
+    d.frame.origin=map_point(t,d.frame.origin)
+    d.frame.n=direction(t.basis,d.frame.n)
+    d.frame.u=direction(t.basis,d.frame.u)
+    d.frame.v=cross(d.frame.n,d.frame.u)
+    d.height*=t.scale
+    d.a*=t.scale
+    d.b*=t.scale
+    for hole in mut d.holes {
+        hole.x*=t.scale
+        hole.y*=if t.reflect { -t.scale } else { t.scale }
+        hole.radius*=t.scale
+        for row in mut hole.cuts {
+            row.low*=t.scale
+            row.high*=t.scale
+            row.outer*=t.scale
+            row.end=row.outer
+        }
+    }
+}
+
+priv fn drilled_section(fs:[Feature],planes:[f64]) -> Drilled {
+    let result=Drilled {}
+    let moved=false
+    for i in 0..fs.len() {
+        let f:view Feature=fs[i]
+        if f.hidden { continue }
+        if f.transform!=0 && !f.keep && result.height>0.0 {
+            move_plate(mut result,body_map(f))
+            moved=true
+            continue
+        }
+        if moved || f.form!=0 || f.profile!=0 || f.sketch || f.dress!=0 || f.datum!=0 ||
+            f.shell_kind!=0 || f.transform!=0 || f.intersect || f.bevel!=0.0 || f.draft!=0.0 { return Drilled {} }
+        if result.height==0.0 {
+            if f.cut || f.reference!=0 || f.nx*f.ny!=1 || f.shape>1 || f.radius!=0.0 { return Drilled {} }
+            let p=placement(f,0)
+            let h=heights(f,0.0,0.0,0.0)
+            let (s,c)=p.angle.sin_cos()
+            result.frame=Frame {origin:vec(p.x,p.y,h.low),u:vec(c,s,0.0),v:vec(-s,c,0.0)}
+            result.height=h.high-h.low
+            result.round=f.shape==1
+            result.a=f.width/2.0
+            result.b=f.length/2.0
+            continue
+        }
+        if !f.cut || !circular_profile(f) { return Drilled {} }
+        let z=result.frame.origin.z
+        let h=heights(f,planes[f.reference],z,z+result.height)
+        let cut=interval(std.num.max(0.0,h.low-z),std.num.min(result.height,h.high-z),0.0,f.width/2.0)
+        for j in 0..(f.nx*f.ny) {
+            let p=placement(f,j)
+            let v=unrotate(result.frame,sub(vec(p.x,p.y,0.0),result.frame.origin))
+            if !add_pocket(mut result,v.x,v.y,cut) { return Drilled {} }
+        }
+    }
+    result
+}
+
+priv fn drilled_stats(d:Drilled,items:[Instance],assembly:bool,mut dst:Vec<f64>) {
+    let base=if d.round { PI*d.a*d.a } else { 4.0*d.a*d.b }
+    let perimeter=if d.round { 2.0*PI*d.a } else { 4.0*(d.a+d.b) }
+    let area=2.0*base+perimeter*d.height
+    let volume=base*d.height
+    let moment=vec(0.0,0.0,volume*d.height*0.5)
+    for q in d.holes {
+        let prior=0.0
+        for row in q.cuts {
+            let h=row.high-row.low
+            let disk=PI*row.outer*row.outer
+            let removed=disk*h
+            volume-=removed
+            moment=sub(moment,times(vec(q.x,q.y,(row.low+row.high)*0.5),removed))
+            area+=2.0*PI*row.outer*h
+            if row.low==0.0 { area-=disk }
+            else { area+=(disk-prior).abs() }
+            if row.high==d.height { area-=disk }
+            prior=disk
+        }
+        if q.cuts[q.cuts.len()-1].high<d.height { area+=prior }
+    }
+    let center=world(d.frame,times(moment,1.0/volume))
+    placed_measures(volume,area,center,items,assembly,mut dst)
+}
+
+// Project onto cylindrical walls and planar shoulders. The two end faces
+// have independent inner wires when a pocket terminates inside the stock.
+priv fn drilled_query(point:Point,d:Drilled) -> NearestBoundary {
+    let hit=NearestBoundary {}
+    let p=unrotate(d.frame,sub(point,d.frame.origin))
+    let z=std.num.clamp(p.z,0.0,d.height)
+    let within=true
+    if d.round {
+        let v=vec(p.x,p.y,0.0)
+        let r=norm(v)
+        let dir=if r==0.0 { vec(1.0,0.0,0.0) } else { unit(v) }
+        offer_boundary(mut hit,p,add(vec(0.0,0.0,z),times(dir,d.a)))
+        within=r<=d.a
+    } else {
+        let x=std.num.clamp(p.x,-d.a,d.a)
+        let y=std.num.clamp(p.y,-d.b,d.b)
+        within=p.x==x && p.y==y
+        for sign in [-1.0f64,1.0] {
+            offer_boundary(mut hit,p,vec(sign*d.a,y,z))
+            offer_boundary(mut hit,p,vec(x,sign*d.b,z))
+        }
+    }
+    let bottom=within
+    let top=within
+    for q in d.holes {
+        let delta=vec(p.x-q.x,p.y-q.y,0.0)
+        let r=norm(delta)
+        let dir=if r==0.0 { vec(1.0,0.0,0.0) } else { unit(delta) }
+        let prior=0.0
+        for row in q.cuts {
+            let a=row.outer
+            if r<a {
+                if row.low==0.0 { bottom=false }
+                if row.high==d.height { top=false }
+                if p.z>=row.low && p.z<=row.high { within=false }
+            }
+            let axis=vec(q.x,q.y,std.num.clamp(p.z,row.low,row.high))
+            offer_boundary(mut hit,p,add(axis,times(dir,a)))
+            if row.low>0.0 && r>=std.num.min(a,prior) && r<=std.num.max(a,prior) {
+                offer_boundary(mut hit,p,vec(p.x,p.y,row.low))
+            }
+            prior=a
+        }
+        let end=q.cuts[q.cuts.len()-1].high
+        if end<d.height && r<=prior { offer_boundary(mut hit,p,vec(p.x,p.y,end)) }
+    }
+    if bottom { offer_boundary(mut hit,p,vec(p.x,p.y,0.0)) }
+    if top { offer_boundary(mut hit,p,vec(p.x,p.y,d.height)) }
+    hit.inside=within && p.z>=0.0 && p.z<=d.height
+    hit.closest=world(d.frame,hit.closest)
+    hit
+}
+
+// Construct the rectangular wall faces first. Each cap then reuses their
+// straight edges, with opposite orientation. The hole bounds reuse the
+// circular trim edges already owned by the cylindrical walls.
+priv fn plate_perimeter(mut file:StepFile,d:Drilled,r:Frame,mut faces:str,mut bottom:str,mut top:str) {
+    file.points=Map.new()
+    file.edges=Map.new()
+    let v:Vec<f64>=[]
+    for z in [0.0f64,d.height] {
+        for k in 0..4u32 {
+            let x=if k==0 || k==3 { -d.a } else { d.a }
+            let y=if k<2 { -d.b } else { d.b }
+            let p=world(r,vec(x,y,z))
+            v.push(p.x);v.push(p.y);v.push(p.z)
+        }
+    }
+    for i in 0..4u32 {
+        let j=(i+1)%4
+        let n=unit(cross(sub(at3(v,j),at3(v,i)),r.n))
+        let face=PlanarFace {normal:n,loops:[[i,j,j+4,i+4]]}
+        step_ref(mut faces,step_face(mut file,v,face,false))
+    }
+    let lo=""
+    let hi=""
+    for i in 0..4u32 {
+        let j=(i+1)%4
+        step_ref(mut lo,step_edge(mut file,v,3-i,3-j))
+        step_ref(mut hi,step_edge(mut file,v,4+i,4+j))
+    }
+    let b=step_entity(mut file,"EDGE_LOOP('',($lo))")
+    let t=step_entity(mut file,"EDGE_LOOP('',($hi))")
+    step_ref(mut bottom,step_entity(mut file,"FACE_OUTER_BOUND('',#$b,.T.)"))
+    step_ref(mut top,step_entity(mut file,"FACE_OUTER_BOUND('',#$t,.T.)"))
+}
+
+priv fn drilled_faces(mut file:StepFile,d:Drilled,item:Instance) -> str {
+    let pose=occurrence_frame(item)
+    let r=Frame { origin:world(pose,d.frame.origin),u:direction(pose,d.frame.u),v:direction(pose,d.frame.v),n:direction(pose,d.frame.n) }
+    let faces=""
+    let lower=""
+    let upper=""
+    if d.round {
+        let a=section_ring(mut file,r,0.0,d.a)
+        let b=section_ring(mut file,r,d.height,d.a)
+        round_wall(mut file,mut faces,r,a,b,false)
+        step_ref(mut lower,trim_loop(mut file,[a.first,a.second],2,true,false))
+        step_ref(mut upper,trim_loop(mut file,[b.first,b.second],2,false,false))
+    } else { plate_perimeter(mut file,d,r,mut faces,mut lower,mut upper) }
+    for q in d.holes {
+        let axis=r.clone()
+        axis.origin=world(r,vec(q.x,q.y,0.0))
+        let prior=SectionRing {}
+        for row in q.cuts {
+            let a=section_ring(mut file,axis,row.low,row.outer)
+            let b=section_ring(mut file,axis,row.high,row.outer)
+            round_wall(mut file,mut faces,axis,a,b,true)
+            if row.low==0.0 { step_ref(mut lower,trim_loop(mut file,[a.first,a.second],2,false,true)) }
+            else if a.r>prior.r { annulus(mut file,mut faces,axis,a,prior,true) }
+            else { annulus(mut file,mut faces,axis,prior,a,false) }
+            prior=b
+        }
+        if prior.z==d.height { step_ref(mut upper,trim_loop(mut file,[prior.first,prior.second],2,true,true)) }
+        else { annulus(mut file,mut faces,axis,prior,SectionRing {},false) }
+    }
+    let base=step_axis(mut file,r,0.0,true)
+    let cap=step_axis(mut file,r,d.height,false)
+    let first=step_entity(mut file,"PLANE('',#$base)")
+    let last=step_entity(mut file,"PLANE('',#$cap)")
+    step_ref(mut faces,step_entity(mut file,"ADVANCED_FACE('',($lower),#$first,.T.)"))
+    step_ref(mut faces,step_entity(mut file,"ADVANCED_FACE('',($upper),#$last,.T.)"))
+    faces
+}

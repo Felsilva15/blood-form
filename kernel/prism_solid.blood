@@ -1,0 +1,70 @@
+namespace bloodform
+
+priv struct PrismResult {
+    body:Output=Output {box:empty_box()}
+    stats:Vec<f64>=[]
+    positive:bool=false
+}
+
+priv fn build_prism(data:TrimPrism,r:TrimRegion,mut result:PrismResult) -> u32 {
+    if !query_point(data.vector) || norm(data.vector)<=1e-7 || data.steps<1 || data.steps>40 { return 58 }
+    let s:view Spline=data.surface
+    for pt in s.points { if !query_point(add(pt,data.vector)) { return 58 } }
+    let mid=trim_point(s,XY {x:0.5,y:0.5})
+    result.positive=dot(cross(mid.du,mid.dv),data.vector)>0.0
+    if !prism_projection(s,data.vector) || !prism_mesh(data,r,mut result.body) { return 59 }
+    let stats=properties(result.body,false)
+    if stats.is_empty() || stats[17]!=1.0 { return 59 }
+    if !prism_integral(s,r,data.vector,result.body.box,mut stats) { return 57 }
+    result.stats=move stats
+    0
+}
+
+priv fn prism_region(data:TrimPrism) -> Vec<TrimRegion> {
+    make_region(TrimInput {surface:data.surface.clone(),loops:data.loops.clone()})
+}
+
+@export("cad_extrude_surface")
+pub fn extrude_surface(bytes:[u8]) -> u32 needs { Display } {
+    let part=EvaluatedPart {}
+    let status=evaluate_extrude_surface(bytes,mut part)
+    if status==0 { display_part(part) }
+    status
+}
+
+priv fn evaluate_extrude_surface(bytes:[u8],mut part:EvaluatedPart) -> u32 {
+    if bytes.len()>1048576 { return 58 }
+    let raw=bytes.to_str() ?? { return 58 }
+    let data=std.json.decode<TrimPrism>(raw) ?? { return 58 }
+    let regions=prism_region(data)
+    let r=regions.pop() ?? { return 58 }
+    let result=PrismResult {}
+    let code=build_prism(data,r,mut result)
+    if code!=0 { return code }
+    part=standalone_part(move result.body,move result.stats)
+    0
+}
+
+@export("cad_prism_step")
+pub fn write_prism(bytes:[u8],timestamp:[u8],mut out:[u8]) -> u32 {
+    encode_prism_step(bytes,timestamp,mut out)
+}
+
+priv fn encode_prism_step(bytes:[u8],timestamp:[u8],mut out:[u8]) -> u32 {
+    if bytes.len()>1048576 { return 0 }
+    let stamp=timestamp.to_str() ?? { return 0 }
+    if stamp.len()!=24 || stamp.contains("'") { return 0 }
+    let raw=bytes.to_str() ?? { return 0 }
+    let data=std.json.decode<TrimPrism>(raw) ?? { return 0 }
+    let regions=prism_region(data)
+    let r=regions.pop() ?? { return 0 }
+    let result=PrismResult {}
+    if build_prism(data,r,mut result)!=0 { return 0 }
+    let file=StepFile {}
+    step_header(mut file,stamp)
+    let solid=prism_step(mut file,data.surface,r,data.vector,result.positive)
+    if solid==0 { return 0 }
+    file.text.push("#16=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#$solid),#13);\nENDSEC;\nEND-ISO-10303-21;\n")
+    if file.text.len()>out.len() { return file.text.len().to_u32() }
+    std.slice.copy_from(mut out,std.bytes.of_str(file.text)).to_u32()
+}

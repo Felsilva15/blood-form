@@ -1,0 +1,83 @@
+namespace bloodform
+
+// The derivative of a normalized vector is its derivative projected
+// onto the normal plane, divided by the original length.
+priv fn offset_sample(s:Spline,u:f64,v:f64,amount:f64) -> SplineSample {
+    let a=spline_basis(s.u,u)
+    let b=spline_basis(s.v,v)
+    let p=spline_sample(s,a,b)
+    if !regular_normal(p) { return p }
+    let d=partials(s,p,a,b,basis_second(s.u,u,a.first),basis_second(s.v,v,b.first))
+    let normal=cross(p.du,p.dv)
+    let length=norm(normal)
+    let axis=unit(normal)
+    let nu=add(cross(d.uu,p.dv),cross(p.du,d.uv))
+    let nv=add(cross(d.uv,p.dv),cross(p.du,d.vv))
+    let du=add(p.du,times(off_axis(nu,axis),amount/length))
+    let dv=add(p.dv,times(off_axis(nv,axis),amount/length))
+    // A positive metric minus distance times the second fundamental
+    // form keeps both principal directions on this side of a focal point.
+    let e=dot(du,p.du)
+    let f=dot(du,p.dv)
+    let g=dot(dv,p.dv)
+    let regular=e>0.0 && g>0.0 && e*g-f*f>1e-12*length*length
+    SplineSample {point:add(p.point,times(axis,amount)),du,dv,regular}
+}
+
+@export("cad_offset_surface")
+pub fn offset_surface(data:[u8],u:f64,v:f64,amount:f64,mut out:[f64]) -> u32 {
+    if data.len()>1048576 || out.len()<12 || !amount.is_finite() || amount.abs()>1e8 { return 0 }
+    let raw=data.to_str() ?? { return 0 }
+    let s=std.json.decode<Spline>(raw) ?? { return 0 }
+    if !spline_valid(s,true) || !in_domain(s.u,u) || !in_domain(s.v,v) { return 0 }
+    let sample=offset_sample(s,u,v,amount)
+    if !regular_normal(sample) { return 0 }
+    write_xyz(mut out,0,sample.point)
+    write_xyz(mut out,3,sample.du)
+    write_xyz(mut out,6,sample.dv)
+    write_xyz(mut out,9,unit(cross(sample.du,sample.dv)))
+    12
+}
+
+// A general normal offset is not itself a rational patch. Sample the
+// analytic normal field directly and retain the requested UV grid.
+@export("cad_offset_surface_mesh")
+pub fn offset_surface_grid(data:[u8],nu:u32,nv:u32,amount:f64,mut pts:[f64],mut ids:[u32]) -> u32 {
+    tessellate_offset_grid(data,nu,nv,amount,mut pts,mut ids)
+}
+
+priv fn tessellate_offset_grid(data:[u8],nu:u32,nv:u32,amount:f64,mut pts:[f64],mut ids:[u32]) -> u32 {
+    let nx=nu.to_u64()
+    let ny=nv.to_u64()
+    if data.len()>1048576 || nx==0 || nx>256 || ny==0 || ny>256 { return 0 }
+    if !amount.is_finite() || amount.abs()>1e8 || pts.len()<3*(nx+1)*(ny+1) || ids.len()<6*nx*ny { return 0 }
+    let raw=data.to_str() ?? { return 0 }
+    let s=std.json.decode<Spline>(raw) ?? { return 0 }
+    if !spline_valid(s,true) { return 0 }
+    for j in 0..(ny+1) {
+        let v=grid_parameter(s.v,j,ny)
+        for i in 0..(nx+1) {
+            let sample=offset_sample(s,grid_parameter(s.u,i,nx),v,amount)
+            if !regular_normal(sample) { return 0 }
+            let index=j*(nx+1)+i
+            write_xyz(mut pts,3*index,sample.point)
+            if i==0 || j==0 { continue }
+            let c=index.to_u32()
+            let a=c-nu-2
+            let b=a+1
+            let d=c-1
+            let p=at3(pts,a)
+            let diagonal=sub(sample.point,p)
+            if norm(cross(sub(at3(pts,b),p),diagonal))<1e-16 ||
+                norm(cross(diagonal,sub(at3(pts,d),p)))<1e-16 { return 0 }
+            let offset=6*((j-1)*nx+i-1)
+            ids[offset]=a
+            ids[offset+1]=b
+            ids[offset+2]=c
+            ids[offset+3]=a
+            ids[offset+4]=c
+            ids[offset+5]=d
+        }
+    }
+    6*nu*nv
+}

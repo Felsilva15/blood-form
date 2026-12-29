@@ -30,6 +30,7 @@ for (const file of readdirSync('ui').filter((file) => file.endsWith('.blood') &&
 const module = new WebAssembly.Module(readFileSync('src/workbench.wasm'))
 assert.deepEqual(WebAssembly.Module.imports(module), [])
 assert(WebAssembly.Module.exports(module).some((e) => e.name === 'ui_render' && e.kind === 'function'))
+assert(WebAssembly.Module.exports(module).some((e) => e.name === 'ui_gallery' && e.kind === 'function'))
 assert.match(readFileSync('src/panels.ts', 'utf8'), /workbench\.wasm\?url/)
 assert.doesNotMatch(readFileSync('index.html', 'utf8'), /<(?:button|canvas|aside|header|nav)\b/)
 console.log('Blood workbench verified · %d BloodUI sources · standalone UI module', sources.length)

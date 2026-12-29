@@ -1,0 +1,149 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct GalleryTracePair { a:Spline,b:Spline,seeds:Vec<TraceSeed>=[] }
+
+@derive(std.Json)
+priv struct GalleryTraceSpin { profile:Spline,axis:QueryLine,b:Spline,seeds:Vec<TraceSeed>=[] }
+
+priv fn gallery_trace_pair(key:str,recipe:str,automatic:bool,mut result:GallerySurface) -> bool {
+    let pair=if key=="Cylinder through a curved roof" || key=="Two rings through a torus" {
+        let raw=std.json.decode<GalleryTraceSpin>(recipe) ?? { return false }
+        if !spline_valid(raw.profile,false) { return false }
+        let sheets=revolution_patch(raw.profile,raw.axis.origin,raw.axis.direction,360.0)
+        let sheet=sheets.pop() ?? { return false }
+        GalleryTracePair {a:move sheet,b:move raw.b,seeds:move raw.seeds}
+    } else {
+        std.json.decode<GalleryTracePair>(recipe) ?? { return false }
+    }
+    if automatic!=pair.seeds.is_empty() { return false }
+    let q=TraceRequest {a:move pair.a,b:move pair.b,seeds:move pair.seeds,steps:64}
+    if !spline_valid(q.a,true) || !spline_valid(q.b,true) { return false }
+    let domain=TraceRange {
+        low:TraceSeed {a:trace_low(q.a),b:trace_low(q.b)}
+        high:TraceSeed {a:trace_high(q.a),b:trace_high(q.b)}
+    }
+    let search=DiscoverySearch {domain,spacing:1.0/16.0}
+    if automatic {
+        if !regular_rectangles(q.a) || !regular_rectangles(q.b) { return false }
+        let first=discovery_cells(q.a,q.a.points[0])
+        let second=discovery_cells(q.b,q.a.points[0])
+        for a in first {
+            for b in second {
+                if discover_pair(q,mut search,a,b,0)!=1 { return false }
+            }
+        }
+    } else {
+        if q.seeds.len()>16 { return false }
+        for seed in q.seeds {
+            if !in_domain(q.a.u,seed.a.u) || !in_domain(q.a.v,seed.a.v) ||
+                !in_domain(q.b.u,seed.b.u) || !in_domain(q.b.v,seed.b.v) { return false }
+            let node=trace_guess(seed)
+            if trace_seed(q,domain,mut node)!=1 || discovery_record(q,mut search,node)!=1 { return false }
+        }
+    }
+    let closed=key=="Loop between opposed bowls" || key=="Cylinder through a curved roof" ||
+        key=="Find two enclosed valleys" || key=="Two rings through a torus"
+    let count=if key=="Three crossings of a wave" { 3u64 }
+        else if key=="Intersecting parabolic troughs" || key=="Find two enclosed valleys" ||
+            key=="Two rings through a torus" { 2u64 } else { 1u64 }
+    if search.paths.len()!=count { return false }
+    for path in search.paths {
+        if path.closed!=closed || path.vertices.len()<2 { return false }
+        let line:Vec<Point>=[]
+        for node in path.vertices {
+            if !gallery_trace_at(q.a,node.uv.a,node.p) || !gallery_trace_at(q.b,node.uv.b,node.p) {
+                return false
+            }
+            line.push(node.p)
+        }
+        if closed && norm(sub(line[0],line[line.len()-1]))>1e-7 { return false }
+        result.lines.push(move line)
+    }
+    result.surface=move q.a
+    result.other.push(move q.b)
+    gallery_trace_equations(key,mut result)
+}
+
+// Re-evaluate both charts independently at the reported parameters.
+priv fn gallery_trace_at(s:Spline,uv:ProjectionSeed,p:Point) -> bool {
+    if !in_domain(s.u,uv.u) || !in_domain(s.v,uv.v) { return false }
+    let a=trace_sample(s,uv)
+    regular_normal(a) && gallery_trace_near(a.point.x,p.x) &&
+        gallery_trace_near(a.point.y,p.y) && gallery_trace_near(a.point.z,p.z)
+}
+
+priv fn gallery_trace_radius(p:Point) -> f64 { (p.x*p.x+p.y*p.y).sqrt() }
+
+priv fn gallery_trace_equations(key:str,mut result:GallerySurface) -> bool {
+    let lines=result.lines[..]
+    if key=="Loop between opposed bowls" {
+        for p in lines[0] {
+            if !gallery_trace_near(24.0*p.x*p.x+18.0*p.y*p.y,4800.0) ||
+                !gallery_trace_near(p.z,12.0*(p.x*p.x+p.y*p.y)/400.0) { return false }
+        }
+        result.note="One closed loop rises from 6 to 8 mm above the base."
+    } else if key=="Intersecting parabolic troughs" {
+        if lines[0][0].x*lines[1][0].x>=0.0 { return false }
+        for line in lines {
+            if !gallery_trace_near(line[0].x.abs(),20.0) ||
+                !gallery_trace_near(line[line.len()-1].x.abs(),20.0) { return false }
+            for p in line { if !gallery_trace_near(p.x*p.x-p.y*p.y,100.0) { return false } }
+        }
+        result.note="Two open branches satisfy X² − Y² = 100 mm²."
+    } else if key=="A saddle through a curved wall" {
+        let line=lines[0][..]
+        if !gallery_trace_near((line[0].x-line[line.len()-1].x).abs(),40.0) { return false }
+        for p in line {
+            if !gallery_trace_near(p.y,p.x*p.x/25.0-8.0) ||
+                !gallery_trace_near(p.z,p.x*p.y/20.0) { return false }
+        }
+        result.note="The space curve spans 40 mm between the two common edges."
+    } else if key=="Cylinder through a curved roof" {
+        for p in lines[0] {
+            if !gallery_trace_near(p.x*p.x+p.y*p.y,196.0) ||
+                !gallery_trace_near(p.z,5.0+p.x*p.x/24.0) { return false }
+        }
+        result.note="The intersection closes across the seam at a constant radius of 14 mm."
+    } else if key=="Find two enclosed valleys" {
+        if lines[0][0].x*lines[1][0].x>=0.0 { return false }
+        for line in lines {
+            for p in line {
+                let h=p.x*p.x/900.0-0.36
+                if !gallery_trace_near(p.z,0.0) ||
+                    !gallery_trace_near(25.0*h*h+9.0*p.y*p.y/400.0,1.5625) { return false }
+            }
+        }
+        result.note="Two interior loops close on opposite sides of the central ridge."
+    } else if key=="Three crossings of a wave" {
+        for root in [-14.4f64,0.0,14.4] {
+            let found=for line in lines {
+                if gallery_trace_near(line[0].x,root) { break true }
+            } else { false }
+            if !found { return false }
+        }
+        for line in lines {
+            if !gallery_trace_near((line[0].y-line[line.len()-1].y).abs(),30.0) { return false }
+            for p in line {
+                if !gallery_trace_near(p.x,line[0].x) ||
+                    !gallery_trace_near(p.z,8.0*(1.0-p.y*p.y/225.0)) { return false }
+            }
+        }
+        result.note="Three parabolic arcs span 30 mm at X = −14.4, 0 and 14.4 mm."
+    } else if key=="Two rings through a torus" {
+        let a=gallery_trace_radius(lines[0][0])
+        let b=gallery_trace_radius(lines[1][0])
+        if !gallery_trace_near(std.num.min(a,b),14.0) || !gallery_trace_near(std.num.max(a,b),22.0) {
+            return false
+        }
+        for line in lines {
+            let radius=gallery_trace_radius(line[0])
+            for p in line {
+                if !gallery_trace_near(gallery_trace_radius(p),radius) ||
+                    !gallery_trace_near(p.z,3.0) { return false }
+            }
+        }
+        result.note="The 14 mm and 22 mm rings each close across the sweep seam."
+    } else { return false }
+    true
+}

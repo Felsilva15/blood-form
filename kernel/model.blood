@@ -6,6 +6,10 @@ extern service Display {
 }
 
 priv struct History {
+    turned:Meridian=Meridian {}
+    rounded:BallBox=BallBox {}
+    pair:RoundPair=RoundPair {}
+    drill:Drilled=Drilled {}
     frames: Vec<Frame> = []
     sets: Vec<EdgeSet> = []
     model: Model = Model {}
@@ -20,6 +24,11 @@ priv struct History {
 priv fn apply_feature(mut history: History, f: Feature, id: u32,fs:[Feature]) -> u32 {
     let source=if f.reference==0 { principal(f.support) } else { history.frames[f.reference-1].clone() }
     history.sets.push(EdgeSet {})
+    if !f.hidden && (f.shell_kind!=0 || f.keep || (f.transform==0 && f.datum==0 && !f.sketch && f.dress==0)) {
+        history.rounded.r=0.0
+    }
+    if f.shell_kind!=0 { return apply_shell(mut history,f,id,fs) }
+    if f.transform!=0 { return place_body(mut history,f,id,fs) }
     if f.datum!=0 || f.sketch || f.dress!=0 {
         let r=source.clone()
         if f.datum!=0 { r=datum_frame(history,f,fs) }
@@ -42,6 +51,7 @@ priv fn apply_feature(mut history: History, f: Feature, id: u32,fs:[Feature]) ->
         if !f.hidden { history.inactive.push(id) }
         return 0
     }
+    if f.form!=0 { return apply_form(mut history,f,id,fs,basis) }
     let low=history.low
     let high=history.high
     if f.through {
@@ -69,6 +79,9 @@ priv fn apply_feature(mut history: History, f: Feature, id: u32,fs:[Feature]) ->
     }
     let before = volume_of(history.model.faces)
     let edits = treatments(fs,id)
+    let compound=f.intersect && f.nx*f.ny>1
+    let pattern=Model {}
+    if compound { history.turned.available=false }
     for n in 0..(f.nx*f.ny) {
         let pose = placement(f,n)
         let tool = prism(f,pose,h,id)
@@ -76,24 +89,53 @@ priv fn apply_feature(mut history: History, f: Feature, id: u32,fs:[Feature]) ->
         history.sets[id].basis=basis.clone()
         let result = dress_tool(mut tool,fs,edits,f,pose,h,id,mut history.sets[id],history.model.faces)
         if result!=0 { return result }
+        if history.count==1 && edits.len()==1 && edits[0].code==300 {
+            history.rounded=blended_box(f,h,pose,basis,edge_size(fs[edits[0].feature]))
+        }
         tag_supports(mut tool,f,id,n,pose,fs,mut history.chamfer_faces)
         if f.profile!=0 { orient_tool(mut tool,basis) }
         let op: u32 = if f.cut { 1 } else if f.intersect { 2 } else { 0 }
-        let code = apply_solid(mut history.model,move tool,op,id)
+        if history.turned.available {
+            let exact=recognize_turn(mut history.turned,f,h,pose,basis,op,fs,edits)
+            history.turned.available=exact
+        }
+        let code=if compound { apply_solid(mut pattern,move tool,0,id) }
+            else { apply_solid(mut history.model,move tool,op,id) }
         if code != 0 { return code }
+    }
+    if compound {
+        let code=intersect_pattern(mut history.model,move pattern)
+        if code!=0 { return code }
     }
     if (volume_of(history.model.faces)-before).abs() < 1e-9 { history.inactive.push(id) }
     0
 }
 
-priv fn rebuild(fs: [Feature], assembly: bool, placements: [Instance],axis:u32,percent:f64) -> u32 needs { Display } {
-    if fs.len() > 128 { return 12 }
+priv fn replay(input:[Feature],mut history:History) -> u32 {
+    if input.len()>128 { return 12 }
+    for row in input {
+        if row.constraints.is_empty() { continue }
+        let solved:Vec<Feature>=[]
+        for i in 0..input.len() {
+            let f=input[i].clone()
+            let code=solve_profile(mut f)
+            if code!=0 { return (i.to_u32()+1)*100+code }
+            solved.push(move f)
+        }
+        return replay_solved(solved,mut history)
+    }
+    replay_solved(input,mut history)
+}
+
+priv fn replay_solved(fs:[Feature],mut history:History) -> u32 {
     let reason=check_finishes(fs)
     if reason!=0 { return reason }
-    let history = History {}
     for i in 0..fs.len() {
         let prefix = (i.to_u32()+1)*100
         let f = fs[i].clone()
+        if f.transform!=0 && transform_issue(f)!=0 { return prefix+46 }
+        if f.shell_kind!=0 && (f.dress!=0 || f.form!=0 || f.profile!=0) { return prefix+43 }
+        if f.dress!=0 && (f.form!=0 || !f.rail.is_empty() || f.thickness!=0.0 || f.open_face!=0 || f.keep) { return prefix+21 }
         if f.equal { f.length=f.width }
         if f.profile > 0 {
             if f.profile > i || f.sketch || !fs[f.profile-1].sketch { return prefix+18 }
@@ -110,15 +152,30 @@ priv fn rebuild(fs: [Feature], assembly: bool, placements: [Instance],axis:u32,p
             f.reference = f.profile
             if s.hidden { f.hidden = true }
         }
+        if f.form!=0 {
+            let failure=form_issue(f)
+            if failure!=0 { return prefix+failure }
+        }
         let code = if f.dress==0 { issue(f,i) } else { 0u32 }
         if code != 0 { return prefix+code }
         let result = apply_feature(mut history,f,i.to_u32(),fs)
         if result>=100 { return result }
         if result != 0 { return prefix+result }
     }
+    if !history.turned.available && history.rounded.r==0.0 {
+        history.drill=drilled_section(fs,history.planes)
+        if history.drill.holes.is_empty() { history.pair=round_pair(fs,history.planes) }
+    }
+    0
+}
+
+priv fn rebuild(fs: [Feature], assembly: bool, placements: [Instance],axis:u32,percent:f64,mut part:EvaluatedPart) -> u32 {
+    let history=History {}
+    let status=replay(fs,mut history)
+    if status!=0 { return status }
     let frames=pack_frames(history.frames)
     if history.model.faces.is_empty() {
-        Display.receive([],[],[],[],history.planes,history.inactive,[],frames,[],[])
+        part=EvaluatedPart { assembly,planes:move history.planes,inactive:move history.inactive,frames:move frames }
         return 0
     }
     if axis<3 {
@@ -130,24 +187,38 @@ priv fn rebuild(fs: [Feature], assembly: bool, placements: [Instance],axis:u32,p
     let active=0u64
     for item in placements { if !item.suppressed { active+=1 } }
     if assembly && active==0 {
-        Display.receive([],[],[],[],history.planes,history.inactive,[],frames,[],[])
+        part=EvaluatedPart { assembly,planes:move history.planes,inactive:move history.inactive,frames:move frames }
         return 0
     }
     if body.mesh.indices.len()*active>3000000 { return 12 }
     let out = if assembly { arrange(body,placements) } else { move body }
-    let b = out.box
-    let c = centroid(out.mesh)
-    let stats: Vec<f64> = [signed_volume(out.mesh.vertices,out.mesh.indices),out.area,b.lo.x,b.lo.y,b.lo.z,b.hi.x,b.hi.y,b.hi.z,c.x,c.y,c.z]
+    let stats=properties(out,assembly)
+    if stats.is_empty() { return 33 }
+    if axis==3 {
+        if history.rounded.r>0.0 { box_stats(history.rounded,placements,assembly,mut stats) }
+        else if history.pair.d>0.0 { pair_stats(history.pair,placements,assembly,mut stats) }
+        else if !history.drill.holes.is_empty() { drilled_stats(history.drill,placements,assembly,mut stats) }
+        else if assembly { assembly_measures(history.turned,placements,mut stats) }
+        else { analytic_stats(history.turned,mut stats) }
+    }
     let edges:Vec<f64> = if assembly || axis<3 { [] } else { selectable(out,history.sets) }
     let face_frames:Vec<f64> = if assembly || axis<3 { [] } else { pack_supports(history.model.faces) }
     if axis<3 { out.supports.clear() }
-    Display.receive(out.mesh.vertices,out.mesh.indices,out.owners,stats,history.planes,history.inactive,edges,frames,out.supports,face_frames)
+    part=EvaluatedPart { assembly,body:move out,stats:move stats,planes:move history.planes,
+        inactive:move history.inactive,edges:move edges,frames:move frames,face_frames:move face_frames }
     0
 }
 
 @export("cad_build")
 pub fn build(data: [u8]) -> u32 needs { Display } {
+    let part=EvaluatedPart {}
+    let status=evaluate_build(data,mut part)
+    if status==0 { display_part(part) }
+    status
+}
+
+priv fn evaluate_build(data: [u8],mut part:EvaluatedPart) -> u32 {
     let json = data.to_str() ?? { return 13 }
     let features = std.json.decode<Vec<Feature>>(json) ?? { return 13 }
-    rebuild(features,false,[],3,0.0)
+    rebuild(features,false,[],3,0.0,mut part)
 }

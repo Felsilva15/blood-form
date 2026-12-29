@@ -1,0 +1,181 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct SolidPointRequest { features:Vec<Feature>, points:Vec<Point> }
+
+@derive(Copy)
+priv struct NearestBoundary {
+    squared:f64=1e50
+    closest:Point=Point { x:0.0,y:0.0,z:0.0 }
+    inside:bool=false
+}
+
+priv fn offer_boundary(mut hit:NearestBoundary,p:Point,q:Point) {
+    let delta=sub(q,p)
+    let squared=dot(delta,delta)
+    if squared<hit.squared {
+        hit.squared=squared
+        hit.closest=q
+    }
+}
+
+priv fn test_segment(mut hit:NearestBoundary,p:Point,a:Point,b:Point) {
+    let edge=sub(b,a)
+    let length2=dot(edge,edge)
+    let t=if length2==0.0 { 0.0 } else { std.num.clamp(dot(edge,sub(p,a))/length2,0.0,1.0) }
+    offer_boundary(mut hit,p,add(a,times(edge,t)))
+}
+
+// Test the orthogonal projection against all three inward half-planes.
+// A projection outside the triangle attains its minimum on an edge.
+priv fn test_triangle(mut hit:NearestBoundary,p:Point,a:Point,b:Point,c:Point,n:Point) {
+    let height=dot(sub(p,a),n)
+    if height*height>=hit.squared { return }
+    if dot(cross(sub(b,a),sub(p,a)),n)>=0.0 &&
+        dot(cross(sub(c,b),sub(p,b)),n)>=0.0 &&
+        dot(cross(sub(a,c),sub(p,c)),n)>=0.0 {
+        offer_boundary(mut hit,p,sub(p,times(n,height)))
+    } else {
+        test_segment(mut hit,p,a,b)
+        test_segment(mut hit,p,b,c)
+        test_segment(mut hit,p,c,a)
+    }
+}
+
+priv fn facet_query(p:Point,v:[f64],ids:[u32],mesh:Incidence,shells:[Shell]) -> NearestBoundary {
+    let hit=NearestBoundary {}
+    for i in 0..mesh.normals.len() {
+        test_triangle(mut hit,p,at3(v,ids[i*3]),at3(v,ids[i*3+1]),at3(v,ids[i*3+2]),mesh.normals[i])
+    }
+    // Exclude boundary points first, since a solid angle is undefined
+    // at a triangle vertex. A void cancels its enclosing positive shell.
+    if hit.squared>TOL*TOL {
+        let angle=0.0f64
+        for shell in shells { angle+=shell_angle(v,ids,shell,p) }
+        hit.inside=angle>2.0*PI
+    }
+    hit
+}
+
+priv fn radial_face(mut hit:NearestBoundary,p:Point,z:f64,a:f64,b:f64) {
+    if a!=b { test_segment(mut hit,p,vec(a,0.0,z),vec(b,0.0,z)) }
+}
+
+// In the meridian plane test only exposed radial spans. At a step the
+// overlap of the sections is interior material. An axis of revolution
+// without a bore is interior as well.
+priv fn band_query(p:Point,bands:[Band]) -> NearestBoundary {
+    let hit=NearestBoundary {}
+    let outer=0.0f64
+    let inner=0.0f64
+    for i in 0..bands.len() {
+        let b=bands[i]
+        if i==0 {
+            radial_face(mut hit,p,b.low,b.inner,b.outer)
+        } else {
+            radial_face(mut hit,p,b.low,outer,b.outer)
+            radial_face(mut hit,p,b.low,inner,b.inner)
+        }
+        test_segment(mut hit,p,vec(b.outer,0.0,b.low),vec(b.end,0.0,b.high))
+        if b.inner>0.0 {
+            test_segment(mut hit,p,vec(b.inner,0.0,b.low),vec(b.inner,0.0,b.high))
+        }
+        if p.z>=b.low && p.z<=b.high {
+            let t=(p.z-b.low)/(b.high-b.low)
+            let r=b.outer+(b.end-b.outer)*t
+            if p.x>=b.inner && p.x<=r { hit.inside=true }
+        }
+        outer=b.end
+        inner=b.inner
+    }
+    radial_face(mut hit,p,bands[bands.len()-1].high,inner,outer)
+    hit
+}
+
+priv fn meridian_query(point:Point,body:Meridian) -> NearestBoundary {
+    let local=unrotate(body.axis,sub(point,body.axis.origin))
+    let rho=(local.x*local.x+local.y*local.y).sqrt()
+    let p=vec(rho,0.0,local.z)
+    let hit=NearestBoundary {}
+    if body.ball>0.0 || body.torus_major>0.0 {
+        let radius=if body.ball>0.0 { body.ball } else { body.torus_minor }
+        let center=vec(body.torus_major,0.0,0.0)
+        let delta=sub(p,center)
+        let distance=norm(delta)
+        let radial=if distance==0.0 { vec(1.0,0.0,0.0) } else { times(delta,1.0/distance) }
+        hit.inside=distance<radius
+        offer_boundary(mut hit,p,add(center,times(radial,radius)))
+        if body.inner_ball>0.0 {
+            hit.inside=hit.inside && distance>body.inner_ball
+            offer_boundary(mut hit,p,times(radial,body.inner_ball))
+        }
+    } else if body.cavity { hit=cavity_query(p,body.bands[0],body.bands[1]) }
+    else if !body.reliefs.is_empty() { hit=rim_query(p,body) }
+    else { hit=band_query(p,body.bands) }
+    // The azimuth is indeterminate on the axis. Choose local +X.
+    let azimuth=if rho==0.0 { vec(1.0,0.0,0.0) } else { vec(local.x/rho,local.y/rho,0.0) }
+    let q=add(times(azimuth,hit.closest.x),vec(0.0,0.0,hit.closest.z))
+    hit.closest=world(body.axis,q)
+    hit
+}
+
+// One replay and one manifold check serve the entire batch. A record is
+// [signed millimeters, classification, closest X/Y/Z, analytic flag].
+@export("cad_solid_points")
+pub fn solid_points(data:[u8],mut out:[f64]) -> u32 {
+    evaluate_solid_points(data,mut out)
+}
+
+priv fn evaluate_solid_points(data:[u8],mut out:[f64]) -> u32 {
+    if data.len()>1048576 { return 0 }
+    let raw=data.to_str() ?? { return 0 }
+    let q=std.json.decode<SolidPointRequest>(raw) ?? { return 0 }
+    let count=q.points.len()
+    if count==0 || count>4096 || out.len()<6*count { return 0 }
+    for p in q.points { if !query_point(p) { return 0 } }
+    let history=History {}
+    if replay(q.features,mut history)!=0 || history.model.faces.is_empty() { return 0 }
+    let body=tessellate(history.model.faces)
+    let mesh=Incidence {}
+    let shells:Vec<Shell>=[]
+    let v=body.mesh.vertices[..]
+    let ids=body.mesh.indices[..]
+    if !boundary_shells(v,ids,[],mut mesh,mut shells) { return 0 }
+    let drilled=!history.drill.holes.is_empty()
+    let rounded=history.rounded.r>0.0
+    let paired=history.pair.d>0.0
+    let analytic=history.turned.available || drilled || rounded || paired
+    if !analytic && mesh.normals.len()*count>20000000 { return 0 }
+    if !paired && !rounded && !drilled && analytic && history.turned.ball==0.0 && history.turned.torus_major==0.0 &&
+        history.turned.bands.is_empty() { return 0 }
+    for i in 0..count {
+        let p=q.points[i]
+        let hit=if paired { pair_query(p,history.pair) } else if rounded { box_query(p,history.rounded) } else if drilled { drilled_query(p,history.drill) } else if analytic { meridian_query(p,history.turned) }
+            else { facet_query(p,v,ids,mesh,shells) }
+        if !hit.squared.is_finite() || hit.squared>=1e50 { return 0 }
+        let sign=if hit.squared<=TOL*TOL { 0.0f64 } else if hit.inside { -1.0f64 } else { 1.0f64 }
+        out[6*i]=sign*hit.squared.sqrt()
+        out[6*i+1]=sign
+        write_xyz(mut out,6*i+2,hit.closest)
+        out[6*i+5]=if analytic { 1.0 } else { 0.0 }
+    }
+    (6*count).to_u32()
+}
+
+test "point query returns the closest point on a true circular side" {
+    let request=std.bytes.of_str(r#"{"features":[{"shape":1,"width":10,"depth":10}],"points":[{"x":6,"y":8,"z":5}]}"#)
+    let out=Vec.filled<f64>(6,0.0)
+    assert solid_points(request,mut out)==6
+    assert (out[0]-5.0).abs()<TOL && out[1]==1.0 && out[5]==1.0
+    assert norm(sub(vec(out[2],out[3],out[4]),vec(3.0,4.0,5.0)))<TOL
+    let short=Vec.filled<f64>(5,0.0)
+    assert solid_points(request,mut short)==0
+}
+
+test "a point inside a faceted prism has negative distance" {
+    let request=std.bytes.of_str(r#"{"features":[{"width":10,"length":4,"depth":8}],"points":[{"x":3,"y":1,"z":5}]}"#)
+    let out=Vec.filled<f64>(6,0.0)
+    assert solid_points(request,mut out)==6
+    assert (out[0]+1.0).abs()<TOL && out[1]== -1.0 && out[5]==0.0
+    assert norm(sub(vec(out[2],out[3],out[4]),vec(3.0,2.0,5.0)))<TOL
+}

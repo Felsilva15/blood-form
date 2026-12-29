@@ -1,11 +1,13 @@
 namespace bloodform
 
 // References follow the source perimeter order across edits to a sketch.
-// 1..64 top, 101..164 bottom, 201..264 upright, 301/302 tangent rims.
+// 1..64 top, 101..164 bottom, 201..264 upright, 301/302 tangent rims, 303/304 bore rims.
 priv struct EdgeSet {
     basis: Frame = Frame {}
     walls: Vec<Plane> = []
     curved: bool = false
+    tube: bool = false
+    tube_center:Point=Point {x:0.0,y:0.0,z:0.0}
     cut: bool = false
     boundaries: Vec<Boundary> = []
     rims: Vec<RimKey> = []
@@ -15,6 +17,12 @@ priv struct Finish { owner:u32, distance:f64, rounded:bool }
 
 priv fn edge_set(f:Feature,faces:[Polygon]) -> EdgeSet {
     let result = EdgeSet { cut:f.cut }
+    if f.shape==8 && !f.cut && f.nx*f.ny==1 {
+        let pose=placement(f,0)
+        result.tube=true
+        result.tube_center=vec(pose.x,pose.y,0.0)
+        return result
+    }
     if f.draft!=0.0 || f.nx*f.ny!=1 || f.shape>3 || faces.len()<5 { return result }
     if f.shape==1 || f.shape==2 || (f.shape==0 && f.radius>0.0) {
         result.curved = true
@@ -37,6 +45,8 @@ priv fn check_finishes(fs:[Feature]) -> u32 {
     for i in 0..fs.len() {
         let f:view Feature = fs[i]
         let failure = (i.to_u32()+1)*100
+        if f.end_radius!=0.0 && (f.dress!=1 || !f.end_radius.is_finite() || f.end_radius<0.01 || f.end_radius>10000.0) { return failure+22 }
+        if f.second_bevel!=0.0 && (f.dress!=2 || !f.second_bevel.is_finite() || f.second_bevel<0.01 || f.second_bevel>10000.0) { return failure+22 }
         if f.dress==0 {
             if !f.extra_edges.is_empty() { return failure+21 }
             continue
@@ -48,8 +58,9 @@ priv fn check_finishes(fs:[Feature]) -> u32 {
             if target.reference==0 || target.reference>i || target.edge==0 || target.edge>65535 { return failure+21 }
             let src:view Feature=fs[target.reference-1]
             if src.datum!=0 || src.sketch { return failure+21 }
+            if (f.end_radius!=0.0 || f.second_bevel!=0.0) && (src.cut || src.dress!=0 || target.edge>=300) { return failure+21 }
             if src.dress==0 {
-                if target.edge>302 { return failure+21 }
+                if target.edge>304 || (target.edge>302 && src.shape!=8) { return failure+21 }
             } else {
                 if target.edge<401 || (target.edge-401)/100>src.extra_edges.len() { return failure+21 }
                 if !f.hidden && src.hidden { return failure+21 }
@@ -177,7 +188,14 @@ priv fn dress_prism(mut faces:Vec<Polygon>,fs:[Feature],edits:[EdgeEdit],mut edg
         let b = vec(0.0,0.0,1.0)
         if edit.code>=200 { b=edges.walls[(j+count-1)%count].n }
         else if edit.code>=100 { p.z=bottom; b.z = -1.0 }
-        if !dress_line(mut faces,a,b,p,op) { return failure+22 }
+        if f.end_radius!=0.0 {
+            let q=corners[(j+1)%count]
+            q.z=p.z
+            if edit.code>=200 { q=corners[j]; p.z=bottom }
+            if !tapered_round(mut faces,a,b,p,q,op,f.end_radius) { return failure+22 }
+        } else if f.second_bevel!=0.0 {
+            if !unequal_chamfer(mut faces,a,b,p,op.owner,op.distance,f.second_bevel) { return failure+22 }
+        } else if !dress_line(mut faces,a,b,p,op) { return failure+22 }
         // Reject a setback that consumes either original face.
         for n in [a,b] {
             let exists = for face in faces { if dot(face.plane.n,n)>1.0-1e-10 { break true } } else { false }
@@ -190,6 +208,21 @@ priv fn dress_prism(mut faces:Vec<Polygon>,fs:[Feature],edits:[EdgeEdit],mut edg
 
 priv fn dress_tool(mut faces:Vec<Polygon>,fs:[Feature],edits:[EdgeEdit],f:Feature,p:Pose,h:Span,id:u32,mut edges:EdgeSet,stock:[Polygon]) -> u32 {
     if edits.is_empty() { return 0 }
+    for edit in edits {
+        let row:view Feature=fs[edit.feature]
+        if edit.code==300 {
+            if edits.len()!=1 { return (edit.feature.to_u32()+1)*100+21 }
+            let op=Finish {owner:edit.feature.to_u32(),distance:edge_size(row),rounded:row.dress==1}
+            let result=round_block(mut faces,f,p,h,id,op)
+            edges.walls.clear()
+            if result!=0 { return (edit.feature.to_u32()+1)*100+result }
+            return 0
+        }
+        if (edges.curved || edges.cut) && (row.end_radius!=0.0 || row.second_bevel!=0.0) {
+            return (edit.feature.to_u32()+1)*100+21
+        }
+    }
+    if edges.tube { return dress_tube(mut faces,fs,edits,f,p,h,id,mut edges) }
     if edges.cut { return dress_cut(mut faces,fs,edits,f,p,h,id,mut edges,stock) }
     if edges.curved { return dress_rims(mut faces,fs,edits,f,p,h,id,1.0,1.0,mut edges) }
     if edges.walls.is_empty() { return (edits[0].feature.to_u32()+1)*100+21 }
@@ -242,7 +275,12 @@ priv fn selectable(out:Output,sets:[EdgeSet]) -> Vec<f64> {
                 let code=if source==owner {
                     let s:view EdgeSet=sets[id]
                     let factor=if s.cut { -1.0 } else { 1.0 }
-                    identify(s,unrotate(s.basis,times(a,factor)),unrotate(s.basis,times(b,factor)))
+                    let na=unrotate(s.basis,times(a,factor))
+                    let nb=unrotate(s.basis,times(b,factor))
+                    if s.tube {
+                        let pt=unrotate(s.basis,sub(at3(out.mesh.vertices,u),s.basis.origin))
+                        tube_code(s,na,nb,pt)
+                    } else { identify(s,na,nb) }
                 } else if sets[owner].cut {
                     opening_code(sets[owner],a,b)
                 } else {

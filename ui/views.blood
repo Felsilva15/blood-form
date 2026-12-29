@@ -3,8 +3,13 @@ namespace workbench
 @derive(Copy, std.Json)
 priv struct EdgeRef { reference:u32, edge:u32 }
 
+@derive(Copy, std.Json)
+priv struct Corner { x:f64,y:f64 }
+
 @derive(std.Json)
 priv struct Row {
+    path:Vec<Corner> = []
+    constraints:Vec<Relation> = []
     name: str
     folder:str = ""
     fixed:bool = false
@@ -16,10 +21,18 @@ priv struct Row {
     symmetric:bool = false
     second:f64 = 0.0
     dress:u32 = 0
+    end_radius:f64=0.0
+    second_bevel:f64=0.0
     edge:u32 = 0
     extra_edges:Vec<EdgeRef> = []
     sketch: bool = false
     profile: u32 = 0
+    form: u32 = 0
+    rail:Vec<Station>=[]
+    shell_kind:u32=0
+    open_face:u32=0
+    transform:u32=0
+    keep:bool=false
     reverse: bool = false
     inch: bool = false
     shape: u32
@@ -67,6 +80,10 @@ priv struct State {
     assembly_open:bool = true
     assembly: bool = false
     tool_id: i32 = -1
+    projected:Vec<Corner> = []
+    rule_edge:u64=0
+    rule_other:u64=1
+    rule_length:f64=0.0
     origin: bool = false
     size: bool = true
     position: bool = true
@@ -92,6 +109,9 @@ priv fn symbol(f: Row) -> str {
     if f.dress==1 { return "radius" }
     if f.dress==2 { return "tangent" }
     if f.sketch { return "sketch" }
+    if f.shell_kind!=0 { return body_icon(f.shell_kind) }
+    if f.transform!=0 { return body_icon(f.transform+4) }
+    if f.form!=0 { return form_icon(f.form) }
     if f.profile>0 { return if f.cut { "pocket" } else { "extrude" } }
     if patterned(f) { return if f.polar { "ring" } else { "array" } }
     if f.cut { return "hole" }
@@ -107,7 +127,11 @@ priv fn tool(action:str,title:str,caption:Caption,active:bool) -> str {
 }
 
 priv fn preview_name(s:State) -> str {
-    if s.mode=="Extrude" && selected(s) && s.rows[s.selected.to_u64()].cut { return "Pocket" }
+    if s.mode=="Extrude" && selected(s) {
+        let row:view Row=s.rows[s.selected.to_u64()]
+        if row.form!=0 { return form_label(row.form) }
+        if row.cut { return "Pocket" }
+    }
     s.mode.clone()
 }
 
@@ -149,7 +173,7 @@ priv fn ribbon(s:State) -> str {
     }
     if s.mode!="Sketch" {
         out.push("</div><div class=\"band\">")
-        if !s.assembly { out.push(tool("section","Section",Caption { icon:"layers", help:"Inspect a section along X, Y or Z" },s.mode=="Section")) }
+        if !s.assembly { out.push(tool("section","Section",Caption { icon:"layers", help:"Inspect and export either side of a custom plane" },s.mode=="Section")) }
         out.push(tool("measure","Measure",Caption { icon:"measure", help:"Measure two points (M)" },s.mode=="Measure"))
     }
     out.push("</div>")
@@ -286,6 +310,12 @@ priv fn panel(s:State) -> str {
         "stats" => stats(s)
         "parts" => parts(s)
         "tree" => tree(s)
+        "constraint-draft" => constraint_draft(s)
+        "vertex-labels" => vertex_labels(s)
+        "body-draft" => body_draft(s)
+        "rail-draft" => rail_draft(s)
+        "form-draft" => form_draft(s)
+        "section-files" => section_files(s)
         "properties" => inspector(s)
         "agent" => agent(s)
         _ => ""

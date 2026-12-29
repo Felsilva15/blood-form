@@ -1,0 +1,79 @@
+namespace bloodform
+
+// Each unoriented edge must have two uses. Keep the original half-edge
+// offsets intact until all winding constraints have propagated.
+priv fn pair_seams(ids:[u32],mut mates:Vec<u64>) -> bool {
+    let edges:Map<u64,u64>=Map.new()
+    for k in 0..ids.len() {
+        let a=ids[k]
+        let b=ids[next_use(k)]
+        let key=if a<b { edge_id(a,b) } else { edge_id(b,a) }
+        if edges.lookup(key) is .Some(j) {
+            if mates[j]!=ids.len() { return false }
+            mates[j]=k
+            mates.push(j)
+        } else {
+            edges.insert(key,k)
+            mates.push(ids.len())
+        }
+    }
+    edges.len()*2==ids.len()
+}
+
+priv fn flip_sewn(mut mesh:Mesh,i:u64) {
+    let a=mesh.indices[3*i]
+    mesh.indices[3*i]=mesh.indices[3*i+1]
+    mesh.indices[3*i+1]=a
+}
+
+priv fn orient_seams(mut mesh:Mesh) -> bool {
+    let mates:Vec<u64>=[]
+    if !pair_seams(mesh.indices,mut mates) { return false }
+    let labels:Vec<u32>=[]
+    for i in 0..(mesh.indices.len()/3) { labels.push(0) }
+    let shells:Vec<Shell>=[]
+    for i in 0..labels.len() {
+        if labels[i]!=0 { continue }
+        let patch:Vec<u64>=[i]
+        labels[i]=1
+        let cur=0u64
+        while cur<patch.len() {
+            let t=patch[cur]
+            cur+=1
+            for k in (t*3)..(t*3+3) {
+                let mate=mates[k]
+                let j=mate/3
+                let same=mesh.indices[k]==mesh.indices[mate]
+                let label=if same { 3-labels[t] } else { labels[t] }
+                if labels[j]==0 { labels[j]=label; patch.push(j) }
+                else if labels[j]!=label { return false }
+            }
+        }
+        let origin=at3(mesh.vertices,mesh.indices[3*i])
+        let shell=Shell { instance:0 }
+        for j in patch {
+            if labels[j]==2 { flip_sewn(mut mesh,j) }
+            let a=sub(at3(mesh.vertices,mesh.indices[3*j]),origin)
+            let b=sub(at3(mesh.vertices,mesh.indices[3*j+1]),origin)
+            let c=sub(at3(mesh.vertices,mesh.indices[3*j+2]),origin)
+            shell.volume+=dot(a,cross(b,c))/6.0
+        }
+        if shell.volume.abs()<=TOL*TOL*TOL { return false }
+        shell.patches.push(move patch)
+        shells.push(move shell)
+    }
+    // Every containing surface toggles material and void. Solid angles are
+    // insensitive to a simultaneous reversal of all triangles in a shell.
+    for i in 0..shells.len() {
+        let root=shells[i].patches[0][0]
+        let p=at3(mesh.vertices,mesh.indices[3*root])
+        let cavity=false
+        for j in 0..shells.len() {
+            if i!=j && encloses(mesh.vertices,mesh.indices,shells[j],p) { cavity=!cavity }
+        }
+        if cavity!=(shells[i].volume<0.0) {
+            for k in shells[i].patches[0] { flip_sewn(mut mesh,k) }
+        }
+    }
+    true
+}

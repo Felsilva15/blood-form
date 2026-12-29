@@ -19,11 +19,35 @@ pub struct Feature {
     second: f64 = 0.0
     draft: f64 = 0.0
     dress: u32 = 0
+    end_radius:f64=0.0
+    second_bevel:f64=0.0
     edge: u64 = 0
     extra_edges: Vec<EdgeRef> = []
     sketch: bool = false
     equal: bool = false
     profile: u64 = 0
+    // 0 extrude, 1 revolve, 2 straight sweep, 3 scaled two-section loft.
+    form: u32 = 0
+    rail:Vec<RailSection> = []
+    pitch:f64=0.0
+    turns:f64=0.0
+    shell_kind:u32=0
+    thickness:f64=0.0
+    open_face:u32=0
+    transform:u32=0
+    keep:bool=false
+    dir_x:f64=0.0
+    dir_y:f64=0.0
+    dir_z:f64=1.0
+    pivot_x:f64=0.0
+    pivot_y:f64=0.0
+    pivot_z:f64=0.0
+    factor:f64=1.0
+    axis_x: f64 = 0.0
+    turn_degrees: f64 = 360.0
+    offset_x: f64 = 0.0
+    offset_y: f64 = 0.0
+    end_scale: f64 = 1.0
     reverse: bool = false
     shape: u32 = 0
     cut: bool = false
@@ -47,6 +71,7 @@ pub struct Feature {
     dy: f64 = 20.0
     polar: bool = false
     path: Vec<XY> = []
+    constraints: Vec<SketchConstraint> = []
 }
 
 priv const PI: f64 = 3.141592653589793
@@ -56,6 +81,11 @@ priv struct Pose { x: f64, y: f64, angle: f64 }
 priv struct Span { low: f64, high: f64 }
 
 priv fn issue(f: Feature, index: u64) -> u32 {
+    if f.cut && f.intersect { return 38 }
+    if (f.form!=4 && f.form!=5 && !f.rail.is_empty()) || (f.form!=6 && (f.pitch!=0.0 || f.turns!=0.0)) { return 30 }
+    if f.shell_kind==0 && (f.thickness!=0.0 || f.open_face!=0) { return 43 }
+    if f.transform==0 && (f.keep || f.dir_x!=0.0 || f.dir_y!=0.0 || f.dir_z!=1.0 ||
+        f.pivot_x!=0.0 || f.pivot_y!=0.0 || f.pivot_z!=0.0 || f.factor!=1.0) { return 46 }
     if f.face!=0 && (!f.sketch || f.reference==0 || f.support!=0 || f.face>=64000) { return 25 }
     if f.equal && (!f.sketch || f.shape!=0) { return 29 }
     if f.datum>2 || f.support>2 || (f.datum!=0 && (f.sketch || f.profile!=0 || f.cut || f.intersect || f.through)) { return 13 }
@@ -89,11 +119,20 @@ priv fn issue(f: Feature, index: u64) -> u32 {
     0
 }
 
+priv fn circular_profile(f:Feature) -> bool {
+    f.shape==1 || (f.width==f.length &&
+        (f.shape==5 || f.shape==2 || (f.shape==0 && f.radius*2.0==f.width)))
+}
+
 priv fn placement(f: Feature, n: u64) -> Pose {
-    let a = f.angle * PI / 180.0
+    // In-plane rotations leave a circle unchanged. Keep its sampling seam
+    // fixed so two close coaxial walls cannot cross between sample points.
+    // The pattern still rotates the center about its own axis.
+    let round=f.shape>=6 || circular_profile(f)
+    let a = if round { 0.0 } else { f.angle * PI / 180.0 }
     if f.polar {
         let theta = 2.0 * PI * n.to_f64() / f.nx.to_f64()
-        return Pose { x: f.x + f.dx * theta.cos(), y: f.y + f.dx * theta.sin(), angle: a + theta }
+        return Pose { x: f.x + f.dx * theta.cos(), y: f.y + f.dx * theta.sin(), angle: if round { 0.0 } else { a + theta } }
     }
     Pose {
         x: f.x + ((n % f.nx).to_f64() - (f.nx - 1).to_f64() / 2.0) * f.dx

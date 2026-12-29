@@ -6,6 +6,7 @@ priv struct Indexed {
     points: Vec<Point> = []
     loops: Vec<Vec<u32>> = []
     table: Map<Key3,u32> = Map.new()
+    previous:Vec<u32>=[]
     directed: Set<u64> = Set.new()
 }
 priv struct Output {
@@ -16,11 +17,33 @@ priv struct Output {
     box: Bounds
 }
 
+// A rounded coordinate key is a spatial bucket, never a geometric equality
+// test. Check neighboring buckets and weld only within Euclidean tolerance.
+priv fn bucket_vertex(index:Indexed,k:Key3,p:Point) -> u32 {
+    let cursor=index.table.lookup(k) ?? 0u32
+    while cursor!=0 {
+        let delta=sub(index.points[cursor-1],p)
+        if dot(delta,delta)<=TOL*TOL { return cursor }
+        cursor=index.previous[cursor-1]
+    }
+    0
+}
+
 priv fn vertex(mut index: Indexed,p: Point) -> u32 {
     let k = Key3 { x:(p.x/TOL).round().to_i64(),y:(p.y/TOL).round().to_i64(),z:(p.z/TOL).round().to_i64() }
-    if index.table.lookup(k) is .Some(id) { return id }
-    let id = index.points.len().to_u32()
-    index.table.insert(k,id)
+    let same=bucket_vertex(index,k,p)
+    if same!=0 { return same-1 }
+    for x in (k.x-1)..(k.x+2) {
+        for y in (k.y-1)..(k.y+2) {
+            for z in (k.z-1)..(k.z+2) {
+                let cursor=bucket_vertex(index,Key3 { x,y,z },p)
+                if cursor!=0 { return cursor-1 }
+            }
+        }
+    }
+    let id=index.points.len().to_u32()
+    index.previous.push(index.table.lookup(k) ?? 0u32)
+    index.table.insert(k,id+1)
     index.points.push(p)
     id
 }

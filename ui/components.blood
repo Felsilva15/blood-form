@@ -40,6 +40,9 @@ priv fn stats(s:State) -> str {
     out.push("<div class=\"stat\">Volume<b>${escape(value(s,"volume"))} cm³</b></div>")
     out.push("<div class=\"stat\">Surface area<b>${escape(value(s,"area"))} cm²</b></div>")
     out.push(disclosure("class=\"center\"","Mass properties",false))
+    let basis=if value(s,"analytic")=="true" { "Analytic" } else { "Faceted" }
+    out.push("<div class=\"stat\">Geometry<b>$basis</b></div>")
+    out.push("<div class=\"stat\">Shells / voids<b>${escape(value(s,"shells"))} / ${escape(value(s,"voids"))}</b></div>")
     out.push("<div class=\"stat\">Density<b>${escape(value(s,"density"))} g/cm³</b></div>")
     out.push("<div class=\"stat\">Est. mass<b>${escape(value(s,"mass"))} g</b></div>")
     out.push("<div class=\"sub\">Center X / Y / Z (mm)<br>${escape(value(s,"center"))}</div></details></details>")
@@ -51,6 +54,8 @@ priv fn search(s:State) -> str {
     out.push("<div id=\"results\">")
     out.push(ribbon(s))
     if !s.assembly && !s.preview {
+        out.push(form_commands(true))
+        out.push(body_commands(true,s.has_part))
         out.push(button("add0","Block",Caption { icon:"box", help:"Add block" }))
         out.push(button("add1","Cylinder",Caption { icon:"cylinder", help:"Add cylinder" }))
         out.push(button("add6","Cone",Caption { icon:"cone", help:"Add cone or frustum" }))

@@ -1,0 +1,71 @@
+namespace bloodform
+
+// Integrals of xx, yy, zz and xy, xz, yz. The tensor uses unit density.
+// Choose a local tetrahedron apex per shell so translations do not consume
+// the significant digits of a small volume or a thin cut.
+@derive(Copy)
+priv struct Products {
+    xx:f64=0.0, yy:f64=0.0, zz:f64=0.0
+    xy:f64=0.0, xz:f64=0.0, yz:f64=0.0
+}
+
+priv fn accumulate(mut m:Products,p:Point,factor:f64) {
+    m.xx+=factor*p.x*p.x
+    m.yy+=factor*p.y*p.y
+    m.zz+=factor*p.z*p.z
+    m.xy+=factor*p.x*p.y
+    m.xz+=factor*p.x*p.z
+    m.yz+=factor*p.y*p.z
+}
+
+// Offsets 0..10 retain the document ABI. 11..16 carry the centroidal
+// inertia tensor in mm^5, then the shell census and the Euler characteristic.
+priv fn properties(out:Output,assembly:bool) -> Vec<f64> {
+    let index=Incidence {}
+    let shells:Vec<Shell>=[]
+    let ids=out.mesh.indices[..]
+    let v=out.mesh.vertices[..]
+    let valid=if assembly { boundary_shells(v,ids,out.owners,mut index,mut shells) }
+        else { boundary_shells(v,ids,[],mut index,mut shells) }
+    if !valid { return [] }
+    let volume=0.0
+    let voids=0u64
+    let patches=0u64
+    let base=out.box.lo
+    let moment=vec(0.0,0.0,0.0)
+    let m=Products {}
+    let centers:Vec<Point>=[]
+    for shell in shells {
+        if shell.parent!=0 { voids+=1 }
+        patches+=shell.patches.len()
+        volume+=shell.volume
+        let origin=at3(v,ids[shell.patches[0][0]*3])
+        let local=vec(0.0,0.0,0.0)
+        for patch in shell.patches {
+            for i in patch {
+                let a=sub(at3(v,ids[i*3]),origin)
+                let b=sub(at3(v,ids[i*3+1]),origin)
+                let c=sub(at3(v,ids[i*3+2]),origin)
+                let weight=dot(a,cross(b,c))/6.0
+                let sum=add(add(a,b),c)
+                local=add(local,times(sum,weight/4.0))
+                // Integral of each quadratic over the signed tetrahedron.
+                for p in [a,b,c,sum] { accumulate(mut m,p,weight/20.0) }
+            }
+        }
+        let delta=times(local,1.0/shell.volume)
+        accumulate(mut m,delta,-shell.volume)
+        let center=add(sub(origin,base),delta)
+        centers.push(center)
+        moment=add(moment,times(center,shell.volume))
+    }
+    if volume<=0.0 || !volume.is_finite() { return [] }
+    let mean=times(moment,1.0/volume)
+    let center=add(base,mean)
+    for i in 0..shells.len() { accumulate(mut m,sub(centers[i],mean),shells[i].volume) }
+    let hi=out.box.hi
+    let euler=index.vertices.to_f64()-(ids.len()/6).to_f64()
+    [volume,out.area,base.x,base.y,base.z,hi.x,hi.y,hi.z,center.x,center.y,center.z,
+     m.yy+m.zz,m.xx+m.zz,m.xx+m.yy,-m.xy,-m.xz,-m.yz,
+     shells.len().to_f64(),voids.to_f64(),euler,patches.to_f64()]
+}

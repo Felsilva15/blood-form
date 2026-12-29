@@ -11,7 +11,7 @@ const block = feature({ width: 60, length: 30, depth: 10 })
 // Walk only the entities reachable from each exported solid. Check that every
 // boundary has a reversed neighbor and integrate the loops, including holes.
 function checkStep(part: Part, solidCount: number) {
-  const text = new TextDecoder().decode(engine.step(part))
+  const text = new TextDecoder().decode(part.analytic ? engine.facetedStep(part) : engine.step(part))
   assert.match(text, /^ISO-10303-21;\nHEADER;/)
   assert.match(text, /FILE_SCHEMA\(\('AUTOMOTIVE_DESIGN'\)\)/)
   assert.match(text, /SI_UNIT\(\.MILLI\.,\.METRE\.\)/)

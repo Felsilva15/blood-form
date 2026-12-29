@@ -1,0 +1,224 @@
+namespace bloodform
+
+// Unbounded analytic supports. Axes need not be normalized in the request.
+@derive(std.Json)
+priv struct AnalyticSupport {
+    kind:str
+    origin:Point
+    axis:Point = Point { x:0.0,y:0.0,z:0.0 }
+    radius:f64 = 0.0
+}
+
+@derive(Copy, std.Json)
+priv struct QueryLine { origin:Point,direction:Point }
+
+@derive(std.Json)
+priv struct LineQuery { line:QueryLine,surface:AnalyticSupport }
+
+@derive(std.Json)
+priv struct SupportPair { a:AnalyticSupport,b:AnalyticSupport }
+
+priv fn valid_support(s:AnalyticSupport) -> bool {
+    if !query_point(s.origin) || !query_point(s.axis) { return false }
+    if s.kind!="plane" && s.kind!="sphere" && s.kind!="cylinder" { return false }
+    if s.kind!="sphere" && norm(s.axis)<1e-12 { return false }
+    s.kind=="plane" || (s.radius.is_finite() && s.radius>TOL && s.radius<=1e8)
+}
+
+priv fn off_axis(v:Point,n:Point) -> Point { sub(v,times(n,dot(v,n))) }
+
+// Signed line parameters are returned in the original direction's units.
+// A count of -1 denotes a non-isolated solution. Zero means disjoint.
+priv fn no_hits(mut out:[f64],overlap:bool) -> u32 {
+    if out.is_empty() { return 0 }
+    out[0]=if overlap { -1.0 } else { 0.0 }
+    1
+}
+
+priv fn line_hit(l:QueryLine,t:f64,mut out:[f64],i:u64) -> u32 {
+    if out.len()<5+i*4 { return 0 }
+    out[0]=(i+1).to_f64()
+    out[1+4*i]=t
+    write_xyz(mut out,2+4*i,add(l.origin,times(l.direction,t)))
+    (5+4*i).to_u32()
+}
+
+priv fn line_intersections(l:QueryLine,s:AnalyticSupport,mut out:[f64]) -> u32 {
+    let start=sub(l.origin,s.origin)
+    let d=l.direction
+    let n=unit(s.axis)
+    if s.kind=="plane" {
+        let den=dot(d,n)
+        let h=dot(start,n)
+        if den.abs()<=1e-14*norm(d) { return no_hits(mut out,h.abs()<=TOL) }
+        return line_hit(l,-h/den,mut out,0)
+    }
+    if s.kind=="cylinder" {
+        start=off_axis(start,n)
+        d=off_axis(d,n)
+        if norm(d)<=1e-14*norm(l.direction) {
+            return no_hits(mut out,(norm(start)-s.radius).abs()<=TOL)
+        }
+    }
+    // Project onto the closest point first. Expanding a quadratic about
+    // the line origin can lose the radius completely on long lines.
+    let closest= -dot(start,d)/dot(d,d)
+    let gap=norm(add(start,times(d,closest)))
+    if gap>s.radius+TOL { return no_hits(mut out,false) }
+    if (gap-s.radius).abs()<=TOL { return line_hit(l,closest,mut out,0) }
+    let delta=((s.radius-gap)*(s.radius+gap)).sqrt()/norm(d)
+    if out.len()<9 { return 0 }
+    let _=line_hit(l,closest-delta,mut out,0)
+    line_hit(l,closest+delta,mut out,1)
+}
+
+@export("cad_line_surface")
+pub fn line_surface(data:[u8],mut out:[f64]) -> u32 {
+    if data.len()>1048576 { return 0 }
+    let raw=data.to_str() ?? { return 0 }
+    let q=std.json.decode<LineQuery>(raw) ?? { return 0 }
+    if !query_point(q.line.origin) || !query_point(q.line.direction) ||
+        norm(q.line.direction)<1e-12 || !valid_support(q.surface) { return 0 }
+    line_intersections(q.line,q.surface,mut out)
+}
+
+// Pair result tags: 0 empty, 1 point, 2 line, 3 circle, 4 coincident,
+// 5 two parallel lines, 6 ellipse, 7 two circles. Zero length means error.
+priv fn section_relation(mut out:[f64],same:bool) -> u32 {
+    out[0]=if same { 4.0 } else { 0.0 }
+    1
+}
+
+priv fn section_point(mut out:[f64],p:Point) -> u32 {
+    out[0]=1.0
+    write_xyz(mut out,1,p)
+    4
+}
+
+priv fn section_line(mut out:[f64],p:Point,d:Point) -> u32 {
+    out[0]=2.0
+    write_xyz(mut out,1,p)
+    write_xyz(mut out,4,d)
+    7
+}
+
+priv fn section_circle(mut out:[f64],p:Point,n:Point,r:f64) -> u32 {
+    out[0]=3.0
+    write_xyz(mut out,1,p)
+    write_xyz(mut out,4,n)
+    out[7]=r
+    8
+}
+
+priv fn section_lines(mut out:[f64],mid:Point,radial:Point,axis:Point) -> u32 {
+    out[0]=5.0
+    write_xyz(mut out,1,add(mid,radial))
+    write_xyz(mut out,4,sub(mid,radial))
+    write_xyz(mut out,7,axis)
+    10
+}
+
+priv fn plane_section(plane:AnalyticSupport,s:AnalyticSupport,mut out:[f64]) -> u32 {
+    let n=unit(plane.axis)
+    let axis=unit(s.axis)
+    let height=dot(n,sub(plane.origin,s.origin))
+    let dir=cross(n,axis)
+    let sine=norm(dir)
+    if s.kind=="plane" {
+        if sine<=1e-14 { return section_relation(mut out,height.abs()<=TOL) }
+        let radial=times(cross(axis,dir),height/(sine*sine))
+        return section_line(mut out,add(s.origin,radial),unit(dir))
+    }
+    let center=add(s.origin,times(n,height))
+    let r=s.radius
+    let gap=height.abs()
+    let cosine=dot(n,axis)
+    if s.kind=="sphere" || cosine.abs()<=1e-14 {
+        if gap>r+TOL { return section_relation(mut out,false) }
+        if (gap-r).abs()<=TOL {
+            if s.kind=="sphere" { return section_point(mut out,center) }
+            return section_line(mut out,center,axis)
+        }
+        let half=((r-gap)*(r+gap)).sqrt()
+        if s.kind=="sphere" { return section_circle(mut out,center,n,half) }
+        return section_lines(mut out,center,times(unit(dir),half),axis)
+    }
+    // A tilted plane stretches a cylinder circle only in the direction
+    // of the cylinder axis projected into the cutting plane.
+    center=add(s.origin,times(axis,height/cosine))
+    if sine<=1e-14 { return section_circle(mut out,center,n,r) }
+    let major=unit(cross(dir,n))
+    out[0]=6.0
+    write_xyz(mut out,1,center)
+    write_xyz(mut out,4,times(major,r/cosine.abs()))
+    write_xyz(mut out,7,times(unit(dir),r))
+    10
+}
+
+// A coaxial sphere and cylinder meet at constant heights. For an
+// off-axis sphere, handle disjointness and first contact explicitly.
+priv fn sphere_cylinder(ball:AnalyticSupport,tube:AnalyticSupport,mut out:[f64]) -> u32 {
+    let axis=unit(tube.axis)
+    let radial=off_axis(sub(ball.origin,tube.origin),axis)
+    let d=norm(radial)
+    let r=tube.radius
+    let distance=(d-r).abs()
+    if distance>ball.radius+TOL { return section_relation(mut out,false) }
+    let center=sub(ball.origin,radial)
+    if (distance-ball.radius).abs()<=TOL {
+        if d<=TOL { return section_circle(mut out,center,axis,r) }
+        return section_point(mut out,add(center,times(unit(radial),r)))
+    }
+    if d>TOL { return 0 }
+    if ball.radius<=r { return section_circle(mut out,center,axis,r) }
+    let offset=times(axis,((ball.radius-r)*(ball.radius+r)).sqrt())
+    out[0]=7.0
+    write_xyz(mut out,1,sub(center,offset))
+    write_xyz(mut out,4,add(center,offset))
+    write_xyz(mut out,7,axis)
+    out[10]=r
+    11
+}
+
+// Sphere pairs and parallel cylinder pairs reduce to a two-circle chord.
+// Other cylinder pairs can yield quartics and are explicitly unsupported.
+priv fn round_section(a:AnalyticSupport,b:AnalyticSupport,mut out:[f64]) -> u32 {
+    if a.kind!=b.kind {
+        if out.len()<11 { return 0 }
+        if a.kind=="sphere" { return sphere_cylinder(a,b,mut out) }
+        return sphere_cylinder(b,a,mut out)
+    }
+    let spheres=a.kind=="sphere"
+    let axis=unit(a.axis)
+    let delta=sub(b.origin,a.origin)
+    if !spheres {
+        if norm(cross(axis,unit(b.axis)))>1e-14 { return 0 }
+        delta=off_axis(delta,axis)
+    }
+    let d=norm(delta)
+    let outer=a.radius+b.radius
+    let diff=a.radius-b.radius
+    if d<=TOL { return section_relation(mut out,diff.abs()<=TOL) }
+    if d>outer+TOL || d<diff.abs()-TOL { return section_relation(mut out,false) }
+    let n=unit(delta)
+    let offset=0.5*(d+diff*outer/d)
+    let mid=add(a.origin,times(n,offset))
+    if (d-outer).abs()<=TOL || (d-diff.abs()).abs()<=TOL {
+        if spheres { return section_point(mut out,mid) }
+        return section_line(mut out,mid,axis)
+    }
+    let radius=((outer-d)*(outer+d)*(d-diff)*(d+diff)).sqrt()/(2.0*d)
+    if spheres { return section_circle(mut out,mid,n,radius) }
+    section_lines(mut out,mid,times(unit(cross(axis,n)),radius),axis)
+}
+
+@export("cad_surface_pair")
+pub fn surface_pair(data:[u8],mut out:[f64]) -> u32 {
+    if data.len()>1048576 || out.len()<10 { return 0 }
+    let raw=data.to_str() ?? { return 0 }
+    let q=std.json.decode<SupportPair>(raw) ?? { return 0 }
+    if !valid_support(q.a) || !valid_support(q.b) { return 0 }
+    if q.a.kind=="plane" { return plane_section(q.a,q.b,mut out) }
+    if q.b.kind=="plane" { return plane_section(q.b,q.a,mut out) }
+    round_section(q.a,q.b,mut out)
+}

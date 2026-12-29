@@ -26,11 +26,23 @@ export type Project = {
   features: Feature[]
   instances: Instance[]
 }
+export type SketchConstraint = {
+  kind: number
+  a: number
+  b?: number
+  c?: number
+  d?: number
+  value?: number
+}
+export type RailSection = { x: number; y: number; z: number; scale?: number; angle?: number }
 export type Feature = ReturnType<typeof defaults>
 export type EdgeRef = { reference: number; edge: number }
 
-const validEdge = (edge: number) =>
-  Number.isSafeInteger(edge) && ((edge >= 1 && edge <= 302) || (edge >= 401 && edge <= 65535))
+const validEdge = (edge: number, source?: Partial<Feature>) =>
+  Number.isSafeInteger(edge) &&
+  ((edge >= 1 && edge <= 302) ||
+    ((edge === 303 || edge === 304) && source?.shape === 8) ||
+    (edge >= 401 && edge <= 65535))
 
 // Existing one-edge projects keep their original representation.
 export function finishRefs(f?: Feature): EdgeRef[] {
@@ -49,11 +61,34 @@ function defaults() {
     second: 0,
     draft: 0,
     dress: 0,
+    end_radius: 0,
+    second_bevel: 0,
     edge: 0,
     extra_edges: undefined as EdgeRef[] | undefined,
     sketch: false,
     equal: false,
     profile: 0,
+    form: 0,
+    rail: [] as RailSection[],
+    pitch: 0,
+    turns: 0,
+    shell_kind: 0,
+    thickness: 0,
+    open_face: 0,
+    transform: 0,
+    keep: false,
+    dir_x: 0,
+    dir_y: 0,
+    dir_z: 1,
+    pivot_x: 0,
+    pivot_y: 0,
+    pivot_z: 0,
+    factor: 1,
+    axis_x: 0,
+    turn_degrees: 360,
+    offset_x: 0,
+    offset_y: 0,
+    end_scale: 1,
     reverse: false,
     inch: false,
     cut: false,
@@ -72,6 +107,7 @@ function defaults() {
     angle: 0,
     reference: 0,
     path: [] as { x: number; y: number }[],
+    constraints: undefined as SketchConstraint[] | undefined,
     nx: 1,
     ny: 1,
     dx: 20,
@@ -111,9 +147,32 @@ export function readProject(text: string): Project {
           'intersect',
           'sketch',
           'profile',
+          'form',
+          'rail',
+          'pitch',
+          'turns',
+          'shell_kind',
+          'thickness',
+          'open_face',
+          'transform',
+          'keep',
+          'dir_x',
+          'dir_y',
+          'dir_z',
+          'pivot_x',
+          'pivot_y',
+          'pivot_z',
+          'factor',
+          'axis_x',
+          'turn_degrees',
+          'offset_x',
+          'offset_y',
+          'end_scale',
           'reverse',
           'inch',
           'dress',
+          'end_radius',
+          'second_bevel',
           'edge',
           'datum',
           'support',
@@ -135,11 +194,44 @@ export function readProject(text: string): Project {
               !Number.isSafeInteger(ref?.reference) ||
               ref.reference < 1 ||
               ref.reference > 128 ||
-              !validEdge(ref.edge),
+              !validEdge(ref.edge, raw.features[ref.reference - 1]),
           )
         )
           throw invalid
         if (value.length) f.extra_edges = value.map(({ reference, edge }) => ({ reference, edge }))
+        continue
+      }
+      if (key === 'constraints') {
+        if (value === undefined) continue
+        if (!Array.isArray(value) || value.length > 192) throw invalid
+        if (value.length)
+          f.constraints = value.map((r) => {
+            if (
+              !Number.isSafeInteger(r?.kind) ||
+              !Number.isSafeInteger(r.a) ||
+              [r.a, r.b, r.c, r.d].some(
+                (id) => id !== undefined && (!Number.isSafeInteger(id) || id < 0 || id >= 96),
+              ) ||
+              (r.value !== undefined && !Number.isFinite(r.value))
+            )
+              throw invalid
+            const { kind, a, b, c, d, value } = r
+            return { kind, a, b, c, d, value }
+          })
+        continue
+      }
+      if (key === 'rail') {
+        if (!Array.isArray(value) || value.length > 64) throw invalid
+        f.rail = value.map((r) => {
+          if (
+            !r ||
+            ![r.x, r.y, r.z].every(Number.isFinite) ||
+            [r.scale, r.angle].some((x) => x !== undefined && !Number.isFinite(x))
+          )
+            throw invalid
+          const { x, y, z, scale, angle } = r
+          return { x, y, z, scale, angle }
+        })
         continue
       }
       if (key === 'path') {
@@ -163,11 +255,15 @@ export function readProject(text: string): Project {
       !Number.isSafeInteger(f.dress) ||
       f.dress < 0 ||
       f.dress > 2 ||
-      (f.edge !== 0 && !validEdge(f.edge)) ||
+      (f.edge !== 0 && !validEdge(f.edge, raw.features[f.reference - 1])) ||
       !Number.isSafeInteger(f.face) ||
       f.face < 0 ||
       f.face >= 64000 ||
       (f.face !== 0 && (!f.sketch || !f.reference || f.support !== 0)) ||
+      ![0, 1, 2, 3, 4, 5, 6].includes(f.form) ||
+      ![0, 1, 2, 3, 4].includes(f.shell_kind) ||
+      ![0, 1, 2, 3, 4, 5, 6].includes(f.open_face) ||
+      ![0, 1, 2, 3].includes(f.transform) ||
       !Number.isSafeInteger(f.profile) ||
       f.profile < 0 ||
       !Number.isSafeInteger(f.shape) ||

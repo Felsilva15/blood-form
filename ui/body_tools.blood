@@ -1,0 +1,126 @@
+namespace workbench
+
+priv fn body_label(k:u32) -> str {
+    match k {
+        1=>"Offset body",2=>"Shell",3=>"Thicken face",4=>"Hollow body",
+        5=>"Move body",6=>"Mirror body",7=>"Scale body",_=>"Round block"
+    }
+}
+priv fn body_icon(k:u32) -> str {
+    match k { 3=>"extrude",5=>"move",6=>"plane",7=>"box",8=>"radius",_=>"layers" }
+}
+
+priv fn body_commands(searching:bool,ready:bool) -> str {
+    let out=""
+    if !searching {
+        out.push(control("class=\"menu-item\" data-choice=\"body-menu\" aria-controls=\"body-options\" aria-expanded=\"false\"","Body tools",
+            Control {kind:.Item,lead:glyph("layers"),tail:glyph("next"),disabled:!ready}))
+        out.push("<div class=\"floating submenu\" id=\"body-options\" role=\"group\" aria-label=\"Body tools\" hidden>")
+    }
+    for i in 1..9u32 {
+        let label=body_label(i)
+        let icon=body_icon(i)
+        if searching { out.push(button("modify$i",label,Caption {icon,help:"Edit the current solid"})) }
+        else { out.push(item("modify$i",label,icon)) }
+    }
+    if !searching { out.push("</div>") }
+    out
+}
+
+@derive(std.Json)
+priv struct BodyDraft {
+    name:str, shell_kind:u32=0, thickness:f64=0.0, open_face:u32=0
+    transform:u32=0, factor:f64=1.0, dir_x:f64=0.0,dir_z:f64=1.0, x:f64=0.0
+    dress:u32=0,edge:u32=0,reference:u32=0,radius:f64=0.0
+}
+
+priv fn body_draft(s:State) -> str {
+    if s.tool_id<1 || s.tool_id>8 || !s.has_part || s.assembly { return "{}" }
+    let k=s.tool_id.to_u32()
+    let count=1u32
+    for row in s.rows {
+        if (k<=4 && row.shell_kind==k) || (k>4 && row.transform+4==k) ||
+            (k==8 && row.dress==1 && row.edge==300) { count+=1 }
+    }
+    let draft=BodyDraft {name:"${body_label(k)} $count"}
+    if k<=4 {
+        draft.shell_kind=k
+        draft.thickness=1.0
+        if k==2 || k==3 { draft.open_face=1 }
+    } else if k==8 {
+        if !selected(s) { return "{}" }
+        draft.dress=1
+        draft.reference=s.selected.to_u32()+1
+        draft.edge=300
+        draft.radius=2.0
+    } else {
+        draft.transform=k-4
+        if k==5 { draft.x=20.0 }
+        if k==6 { draft.dir_x=1.0;draft.dir_z=0.0 }
+        if k==7 { draft.factor=1.25 }
+    }
+    std.json.encode(draft)
+}
+
+priv fn shell_editor(s:State,f:Row) -> str {
+    let k=f.shell_kind
+    let out="<div class=\"section\"><div class=\"fields\">"
+    if k==2 || k==3 {
+        let choices=""
+        let names=["Top (+Z)","Bottom (−Z)","Right (+X)","Left (−X)","Back (+Y)","Front (−Y)"]
+        for i in 0..names.len() {
+            choices.push(option("${i+1}",names[i],f.open_face.to_u64()==i+1))
+        }
+        let title=if k==2 { "Opening" } else { "Face" }
+        out.push(select_field("open_face",SelectLabel {text:title.clone(),name:title.clone()},choices))
+    }
+    out.push(mm(s,"thickness",if k==1 { "Offset" } else { "Thickness" }))
+    let hint=match k {
+        1=>"Positive offsets grow the solid. Negative offsets shrink it."
+        2=>"Remove one face and hollow the solid inward. Choose a face by its outward normal."
+        3=>"Move a planar support outward while keeping the adjacent supports fixed."
+        _=>"Leave a sealed cavity inside the original outer skin."
+    }
+    out.push("</div><p>$hint</p></div>")
+    out
+}
+
+priv fn transform_editor(s:State,f:Row) -> str {
+    let k=f.transform
+    let out="<div class=\"section\"><div class=\"segments\">"
+    out.push(segment("replace-body","Replace",!f.keep))
+    out.push(segment("keep-body","Keep original",f.keep))
+    out.push("</div>")
+    if f.keep {
+        out.push("<div class=\"segments\">${segment("join","Join",!f.cut&&!f.intersect)}${segment("cut","Cut",f.cut)}${segment("intersect","Intersect",f.intersect)}</div>")
+    }
+    out.push("<div class=\"fields\">")
+    if k==1 {
+        out.push(mm(s,"x","Move X"))
+        out.push(mm(s,"y","Move Y"))
+        out.push(mm(s,"z","Move Z"))
+        out.push(field("angle","Rotation",Quantity { value:value(s,"angle"),unit:"°" }))
+    } else if k==3 { out.push(field("factor","Scale factor",Quantity {value:value(s,"factor"),unit:"×"})) }
+    if k!=3 {
+        let label=if k==1 { "Axis" } else { "Normal" }
+        for key in ["X","Y","Z"] {
+            let id="dir_${key.lower()}"
+            out.push(field(id,"$label $key",Quantity {value:value(s,id),unit:""}))
+        }
+    }
+    let name=if k==2 { "Plane point" } else { "Pivot" }
+    for key in ["X","Y","Z"] { out.push(mm(s,"pivot_${key.lower()}","$name $key")) }
+    out.push("</div></div>")
+    out
+}
+
+test "body tools produce declarative drafts with editable dimensions" {
+    let s=State {region_name:"body-draft",tool_id:2,has_part:true}
+    let draft=std.json.decode<BodyDraft>(panel(s))?
+    assert draft.shell_kind==2 && draft.open_face==1 && draft.thickness>0.0
+    s.tool_id=6
+    let mirror=std.json.decode<BodyDraft>(panel(s))?
+    assert mirror.transform==2 && mirror.dir_x==1.0 && mirror.dir_z==0.0
+    assert body_commands(false,true).contains("Hollow body")
+    assert body_commands(true,true).contains("Thicken face")
+}

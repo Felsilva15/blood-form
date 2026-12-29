@@ -1,0 +1,56 @@
+namespace bloodform
+
+// Each pole cap terminates at its own contact circle. The cut reverses
+// the tool surface. The lens swaps the poles kept from the two spheres.
+priv fn ball_join_cap(mut file:StepFile,mut faces:str,p:RoundPair,rim:SectionRing,first:bool) {
+    let z=if first { 0.0 } else { p.d }
+    let radius=if first { p.a } else { p.b }
+    let axis=step_axis(mut file,p.frame,z,false)
+    let sphere=step_entity(mut file,"SPHERICAL_SURFACE('',#$axis,${step_real(radius)})")
+    let bound=trim_loop(mut file,[rim.first,rim.second],2,(p.op==2)!=first,false)
+    let sense=step_flag(first || p.op!=1)
+    step_ref(mut faces,step_entity(mut file,"ADVANCED_FACE('',(#$bound),#$sphere,$sense)"))
+}
+
+// The meridian arc is short even when it passes a radial or axial extremum.
+// Share a pair of opposite minor arcs between the two halves of the fillet.
+priv fn ball_join_round(mut file:StepFile,mut faces:str,p:RoundPair,j:Junction,a:SectionRing,b:SectionRing) {
+    let major=j.center.y
+    let z=j.center.x
+    let axis=step_axis(mut file,p.frame,z,false)
+    let surface=step_entity(mut file,"TOROIDAL_SURFACE('',#$axis,${step_real(major)},${step_real(j.radius)})")
+    let right=rim_arc(mut file,p.frame,a,b,major,z,j.radius,false)
+    let left=rim_arc(mut file,p.frame,a,b,major,z,j.radius,true)
+    let front=trim_loop(mut file,[a.first,left,b.first,right],2,p.op==2,false)
+    let back=trim_loop(mut file,[a.second,right,b.second,left],2,p.op==2,false)
+    let sense=step_flag(p.op!=0)
+    for bound in [front,back] {
+        step_ref(mut faces,step_entity(mut file,"ADVANCED_FACE('',(#$bound),#$surface,$sense)"))
+    }
+}
+
+priv fn ball_join_solid(mut file:StepFile,p:RoundPair,j:Junction) -> u64 {
+    if !p.spherical || j.a.y<=TOL || j.b.y<=TOL || norm(sub(j.a,j.b))<=TOL { return 0 }
+    if j.radius>0.0 && j.center.y<=j.radius+TOL { return 0 }
+    // Symmetric setbacks can differ by rounding. Resolve the common plane
+    // or common radius once, before allocating the shared circular edges.
+    let flat=j.radius==0.0 && (j.a.x-j.b.x).abs()<=TOL
+    let tube=j.radius==0.0 && (j.a.y-j.b.y).abs()<=TOL
+    if flat && tube { return 0 }
+    let a=section_ring(mut file,p.frame,j.a.x,j.a.y)
+    let b=section_ring(mut file,p.frame,if flat { a.z } else { j.b.x },if tube { a.r } else { j.b.y })
+    let faces=""
+    ball_join_cap(mut file,mut faces,p,a,true)
+    ball_join_cap(mut file,mut faces,p,b,false)
+    // The bridge follows the first rim forward except on a lens. Sorting
+    // the rings for the wall or annulus must preserve that boundary use.
+    let lens=p.op==2
+    if j.radius>0.0 { ball_join_round(mut file,mut faces,p,j,a,b) }
+    else if flat {
+        if a.r>b.r { annulus(mut file,mut faces,p.frame,a,b,!lens) }
+        else { annulus(mut file,mut faces,p.frame,b,a,lens) }
+    } else if a.z<b.z { round_wall(mut file,mut faces,p.frame,a,b,lens) }
+    else { round_wall(mut file,mut faces,p.frame,b,a,!lens) }
+    let shell=step_entity(mut file,"CLOSED_SHELL('',($faces))")
+    step_entity(mut file,"MANIFOLD_SOLID_BREP('Solid 1',#$shell)")
+}

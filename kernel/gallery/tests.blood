@@ -1,0 +1,74 @@
+namespace bloodform
+
+test "gallery titles are unique and expected rejections are explicit" {
+    let titles:Set<str>=Set.new()
+    let refused=0u64
+    for id in 0..GALLERY_COUNT {
+        let c=gallery_case(id)
+        assert !c.title.is_empty() && !titles.contains(c.title)
+        titles.insert(c.title.clone())
+        if c.error!=0 || c.reject_trim { refused+=1 }
+    }
+    assert GALLERY_COUNT==217 && refused==34
+}
+
+// Separate expensive modeling families so each runs within Blood's per-test
+// timeout, including unoptimized native builds.
+priv fn gallery_test_range(first:u32,end:u32) {
+    for id in first..end {
+        let c=gallery_case(id)
+        let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+        let r:view GalleryRow=run.row
+        if c.error!=0 || c.reject_trim {
+            assert r.status=="refused" && !r.note.is_empty()
+            assert !r.editable && !r.solid && !r.surface && !r.sheet
+            assert run.step.is_empty() && run.stl.is_empty()
+            continue
+        }
+        assert r.status=="pass" && r.preview && r.surface!=r.solid
+        assert r.solid==!run.stl.is_empty() && (r.solid || r.sheet)==!run.step.is_empty()
+        if r.editable { assert r.solid }
+        if r.surface { assert r.sheet!=c.inspect_only }
+    }
+}
+
+test "gallery machined housing and feature history" { gallery_test_range(0,4) }
+test "gallery patterns and curved primitives" { gallery_test_range(4,12) }
+test "gallery drilled solids and circular intersections" { gallery_test_range(12,20) }
+test "gallery transforms, assemblies and profiles" { gallery_test_range(20,48) }
+test "gallery split, negative fixtures and compound bodies" { gallery_test_range(48,78) }
+test "gallery shells, rails and feature histories" { gallery_test_range(78,106) }
+test "gallery helical sweeps" { gallery_test_range(106,110) }
+test "gallery rounded and chamfered mouths" { gallery_test_range(110,113) }
+test "gallery four rim finishes and reflected bushing" { gallery_test_range(113,115) }
+test "gallery direct tube rims" { gallery_test_range(115,119) }
+test "gallery drum junctions" { gallery_test_range(119,128) }
+test "gallery spherical blends" { gallery_test_range(128,131) }
+test "gallery spherical seam finishes" { gallery_test_range(131,134) }
+test "gallery fillet prisms and sewing" { gallery_test_range(134,151) }
+test "gallery constructed sheets and patch solids" { gallery_test_range(151,181) }
+test "gallery trimming and intersection traces" { gallery_test_range(181,200) }
+test "gallery skins, sweeps and thickening" { gallery_test_range(200,GALLERY_COUNT) }
+
+test "a different error or an unexpected success cannot satisfy a rejection" {
+    let c=GalleryCase {title:"Bad cut",input:r#"[{"name":"Blank"},{"name":"Cut","cut":true,"depth":0}]"#,error:999}
+    let stamp="2026-01-01T00:00:00.000Z"
+    assert gallery_execute(c,stamp).row.status=="fail"
+    c.input=r#"[{"name":"Blank"}]"#
+    assert gallery_execute(c,stamp).row.status=="fail"
+    c.error=0
+    c.volume=.Some(999.0)
+    assert gallery_execute(c,stamp).row.status=="fail"
+    c.volume=.Some(1000.0)
+    assert gallery_execute(c,stamp).row.status=="pass"
+}
+
+test "gallery refuses incomplete STEP, mixed shells and truncated output buffers" {
+    let header="ISO-10303-21;\n#1=CLOSED_SHELL('',(#2));\n"
+    let end="END-ISO-10303-21;\n"
+    assert !gallery_step_complete(header,1)
+    assert !gallery_step_complete("$header$end",2)
+    assert !gallery_step_complete("${header}#3=OPEN_SHELL('',(#4));\n$end",1)
+    let short:Vec<u8>=[7]
+    assert gallery_send(b"two",mut short)==3 && short[0]==7
+}

@@ -1,0 +1,110 @@
+namespace bloodform
+
+// Use the same evaluators as the public operations, including the exact
+// request bytes for analytic STEP. Only publish the selected split half.
+priv fn gallery_evaluate(c:GalleryCase,mut part:EvaluatedPart) -> u32 {
+    let data=std.bytes.of_str(c.input)
+    match c.kind {
+        .Build=>evaluate_build(data,mut part)
+        .Assembly=>evaluate_assembly(data,mut part)
+        .Combine=>evaluate_combine(data,mut part)
+        .ExtrudeSurface=>evaluate_extrude_surface(data,mut part)
+        .FilletPrism=>evaluate_fillet_prism(data,mut part)
+        .OpenShell=>evaluate_open_shell(data,mut part)
+        .Section=>evaluate_section(data,c.axis,c.percent,mut part)
+        .Sew=>evaluate_sew(data,mut part)
+        .SewSurfaces=>evaluate_sew_surfaces(data,mut part)
+        .Thicken=>evaluate_thicken(data,mut part)
+        .Split=>{
+            let other=EvaluatedPart {}
+            if c.positive { evaluate_split(data,mut other,mut part) }
+            else { evaluate_split(data,mut part,mut other) }
+        }
+        _=>1
+    }
+}
+
+// A rejected feature may still have a valid input body. Its mesh is only
+// used as an illustration and never becomes the result of the operation.
+priv fn gallery_before(c:GalleryCase,mut part:EvaluatedPart) -> bool {
+    let fs:Vec<Feature>=[]
+    match c.kind {
+        .Build=>{
+            fs=std.json.decode<Vec<Feature>>(c.input) ?? { return false }
+            let _=fs.pop() ?? { return false }
+        }
+        .Combine=>{
+            let input=std.json.decode<BodyPair>(c.input) ?? { return false }
+            fs=move input.first
+        }
+        .OpenShell=>{
+            let input=std.json.decode<ShellOpenings>(c.input) ?? { return false }
+            fs=move input.features
+        }
+        .Split=>{
+            let input=std.json.decode<SplitRequest>(c.input) ?? { return false }
+            fs=move input.features
+        }
+        _=>return false
+    }
+    if fs.is_empty() { return false }
+    let raw=std.json.encode(fs)
+    evaluate_build(std.bytes.of_str(raw),mut part)==0 && !part.stats.is_empty()
+}
+
+priv fn gallery_write_step(c:GalleryCase,part:EvaluatedPart,stamp:[u8],mut out:[u8]) -> u32 {
+    let body:view Output=part.body
+    if part.stats.len()!=26 {
+        // Only occurrence IDs partition an assembly. Ordinary face owners are feature IDs.
+        if part.assembly { return encode_step(body.mesh.vertices,body.mesh.indices,body.owners,stamp,mut out) }
+        return encode_step(body.mesh.vertices,body.mesh.indices,[],stamp,mut out)
+    }
+    let data=std.bytes.of_str(c.input)
+    match c.kind {
+        .Build | .Assembly=>encode_analytic_step(data,stamp,mut out)
+        .Combine=>encode_combine_step(data,stamp,mut out)
+        .ExtrudeSurface=>encode_prism_step(data,stamp,mut out)
+        .FilletPrism=>encode_fillet_prism_step(data,stamp,mut out)
+        .SewSurfaces=>encode_sewn_step(data,stamp,mut out)
+        _=>0
+    }
+}
+
+priv fn gallery_probe(c:GalleryCase,q:GalleryProbe) -> bool {
+    let fs=std.json.decode<Vec<Feature>>(c.input) ?? { return false }
+    let raw=std.json.encode(SolidPointRequest { features:move fs,points:[q.point] })
+    let out=Vec.filled<f64>(6,0.0)
+    evaluate_solid_points(std.bytes.of_str(raw),mut out)==6 &&
+        out[0].is_finite() && (out[0]-q.distance).abs()<=1e-7
+}
+
+priv fn gallery_measure(c:GalleryCase,part:EvaluatedPart,mut row:GalleryRow) -> str {
+    let stats=part.stats[..]
+    if stats.len()!=21 && stats.len()!=26 { return "Missing body." }
+    let exact=stats.len()==26
+    if c.analytic && !exact { return "Expected analytic geometry." }
+    let volume=if exact { stats[21] } else { stats[0] }
+    let area=if exact { stats[22] } else { stats[1] }
+    if !volume.is_finite() || volume<=0.0 || !area.is_finite() || area<=0.0 {
+        return "Expected positive, finite mass properties."
+    }
+    if c.volume is .Some(v) {
+        if (volume-v).abs()>1e-6 { return "Volume $volume differs from $v." }
+    }
+    if c.euler is .Some(e) {
+        if stats[19]!=e.to_f64() { return "Expected Euler characteristic $e, got ${stats[19]}." }
+    }
+    if stats[17]!=c.shells.to_f64() { return "Unexpected shell count." }
+    if c.probe is .Some(q) {
+        if !gallery_probe(c,q) { return "Signed distance differs from ${q.distance}." }
+    }
+    row.volume=volume
+    row.area=area
+    row.euler=stats[19].to_i64()
+    row.shells=stats[17].to_u64()
+    row.triangles=part.body.mesh.indices.len()/3
+    row.analytic=exact
+    row.spline=c.kind==.SewSurfaces || c.kind==.ExtrudeSurface
+    row.assembly=part.assembly
+    ""
+}

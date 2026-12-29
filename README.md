@@ -4,9 +4,9 @@
 
 **BloodForm** is a parametric CAD workbench that runs locally in your browser. Change a sketch dimension and BloodForm updates the dependent features and every linked instance in the assembly.
 
-BloodForm is an independent, experimental community project. Its CAD kernel and [BloodUI](https://github.com/withden/blood-ui) interface are written in [Blood](https://blood-lang.org/) and compiled to WebAssembly.
+BloodForm is an independent, experimental community project. Its CAD kernel, test gallery and [BloodUI](https://github.com/withden/blood-ui) interface are written in [Blood](https://blood-lang.org/) and compiled to WebAssembly.
 
-[Quick start](#quick-start) · [Modeling](#modeling) · [Files and exports](#files-and-exports) · [Controls](#controls) · [Limitations](#limitations) · [Development](#development)
+[Quick start](#quick-start) · [Kernel gallery](#kernel-gallery) · [Modeling](#modeling) · [Files and exports](#files-and-exports) · [Controls](#controls) · [Limitations](#limitations) · [Development](#development)
 
 ![BloodForm displaying a bearing housing, its feature history, and the 3D viewport](docs/BloodForm.png)
 
@@ -27,6 +27,18 @@ pnpm dev
 
 Open the `127.0.0.1` URL printed by the development server. To create a standalone build, run `pnpm build` and open `dist/BloodForm.html`.
 
+## Kernel gallery
+
+Open `dist/KernelGallery.html` after a build, or visit `/gallery/` on the development server. The [Blood runner](kernel/gallery/runner.blood) evaluates all 217 [test cases](kernel/gallery/catalog.blood) in the same kernel as the workbench. Filter by operation, outcome or result type, select a case to rotate the model, and expand **Case input** to see the dimensions. **Run again** rebuilds every result.
+
+Try **Counterbored hub** for an analytic solid, **Oblique cavity split** for a section through a void, or **Conflicting lengths** for a rejected sketch. Use **Save project** on an editable example to open its history in the workbench. Completed solids also offer STEP and STL downloads. For an open NURBS face, try **Quarter cylinder** and choose **Save STEP**. The [kernel guide](docs/kernel.md) explains the geometry checks. See [kernel coverage](docs/kernel-status.md) for supported operations, known limits and validation results.
+
+In **Fillets**, try **Four corner radii** for [independent polygon fillets](docs/fillet-prism.md) or **Rounded spherical scoop** for a [toroidal blend](docs/seam-finishes.md). In **Shells**, open **Drafted chute** to see [several faces removed together](docs/multi-shell.md). In **NURBS**, **Two rings through a torus** shows [intersection discovery without starting points](docs/geometry-queries.md#finding-patch-intersections-without-seeds).
+
+For free-form modeling, filter by **Patch solids** to inspect **Domed block** and **Arched window frame**. In **Trim**, try **Cross on a saddle** for a Boolean on a curved surface. In **Thicken**, compare the faceted **Windowed liner** with the spline geometry of **Translated circular arc** in **Patch solids**. These cases are available through the gallery and kernel API.
+
+![BloodForm kernel gallery showing solid and surface test cases](docs/kernel-gallery.png)
+
 ## Modeling
 
 ### Create a part and a linked instance
@@ -43,6 +55,24 @@ Open the `127.0.0.1` URL printed by the development server. To create a standalo
 
 Snapping sets the initial position without adding a constraint. Press **Backspace** to reposition the first point, or draw a two-point profile by dragging. For a polyline, click each vertex and press **Enter** to close the loop.
 
+### Constrain and shape a sketch
+
+For a closed polyline, open **Constraints** to pin a vertex, set an edge length, or relate two edges. The [constraint guide](docs/constraints.md) covers the editor and solver.
+
+Select a sketch in the tree and open **Solid**. **Revolve** turns the profile 0.1° to 360° about a line parallel to sketch Y at **Axis X**. Keep the profile to the right of the axis. A straight edge may lie on the axis. **Sweep** follows a straight path set by depth and end offsets. **Loft** connects the sketch to a uniformly scaled parallel copy. Each operation supports Join, Cut and Intersect.
+
+Choose [Path sweep, Multi-section loft or Screw sweep](docs/rails.md) for bends, twist or helical motion. In a path or loft, **Add station** extends the list. Each position is measured from the initial sketch center. Try **Three-axis miter**, **Twisted transition** or **Raised thread** from the gallery.
+
+### Edit a solid
+
+Open **Solid → Body tools**. [Shell](docs/shell.md) removes a face and leaves a wall of the specified thickness. **Hollow body** keeps a sealed cavity. **Offset body** moves all eligible supports and **Thicken face** extends one planar support. For **Move body**, **Mirror body** or **Scale body**, select **Keep original** to join, subtract or intersect a transformed copy.
+
+Select a rectangular block in the tree and choose **Round block** to apply one radius to its twelve edges. The **Three-way corner blends** gallery case shows the cylindrical walls and spherical corners.
+
+### Inspect a section
+
+Choose **Section → Custom**. Enter the X, Y and Z components of a nonzero plane normal. **Position** sets the percentage along that direction. Choose **Negative** or **Positive** to inspect either half. Use **Save STEP** or **Save STL** to export the visible half. Press **Esc** to restore the complete part. The split is temporary.
+
 ### Cut a pocket
 
 Right-click a planar face and choose **Pocket**. Draw a closed profile and accept the sketch to open the [cut preview](docs/pocket.png). Face-based pockets default to a depth of **5 mm**. Adjust the depth or choose **Through all**, then accept the cut.
@@ -55,7 +85,7 @@ Sketches follow their supporting face, including pocket floors and flat walls. S
 
 Double-click a feature to edit it. Use the green check to accept a preview or **Esc** to cancel it. Right-click a feature and choose **Show dependencies** to inspect its references or **Roll to here** to review an earlier state.
 
-Select edges before or after starting **Fillet** or **Chamfer**. Click an edge to toggle it in the preview, or use **×** to remove a reference. Accept the preview to create one feature with a shared fillet radius or chamfer distance.
+Select edges before or after starting **Fillet** or **Chamfer**. Click an edge to toggle it in the preview, or use **×** to remove a reference. For eligible straight edges, expand **Variable radius** or **Unequal setbacks** to set the second value. A zero second value uses the initial size for both. Accept the preview to create one feature for the selected set.
 
 Selectable edges turn orange on hover. They include hole rims, pocket openings, floor edges, upright corners, sharp chamfer boundaries, and exposed ends of prism fillets. Smooth tangent seams have no selectable edge.
 
@@ -73,7 +103,7 @@ Accept or cancel the current edit, then choose **File → Export**. STEP and STL
 | STL | **Solid as STL** | Binary triangle mesh of the part or assembly. Interpret the unitless coordinates as millimeters. |
 | DXF | **Selected profile** | The selected 2D profile in Part Studio, before solid operations and edge finishes. |
 
-You can also right-click a part and choose **Export STEP**. The exporter merges coplanar triangles into planar faces with shared edges. Curved surfaces, including bores and fillets, remain faceted. BloodForm does not import STEP files.
+You can also right-click a part and choose **Export STEP**. Expand **Mass properties** to see the geometry type. **Analytic** preserves supported rotational surfaces, including stepped bores, drilled plates, circular rim treatments and selected intersections of cylinders and spheres. **Faceted** merges connected coplanar triangles into planar faces with shared edges. Curved walls in those models remain faceted. BloodForm does not import STEP files.
 
 ### Browser storage
 
@@ -111,10 +141,11 @@ The [reference planes](docs/planes.png) are color-coded by their normal axes. **
 
 ## Limitations
 
-- **Sketches** support one closed loop on a reference plane, construction plane, or supported planar face. Rectangles support equal sides. A general constraint solver is unavailable.
+- **Sketches** support one closed loop on a reference plane, construction plane, or supported planar face. Rectangles support equal sides and polylines support point and segment relations. Constraints on arcs, splines and separate sketches are unavailable.
 - **Part Studio** builds one part. **Assembly** supports up to 32 linked instances of that part, XYZ translation, rotation about Z, and origin-based fastened mates. Motion mates and independent parts are unsupported.
 - **Edge finishes** exclude patterned or drafted cuts and arbitrary intersections. A pocket cannot combine an upright edge finish with a flared opening.
-- **Mass properties** are estimates based on tessellated geometry. BloodForm uses millimeters internally.
+- **Mass properties** use analytic volume, area and centroid when available. Sewn and extruded spline solids use numerical integration of the source geometry. Other measurements use tessellated geometry. BloodForm uses millimeters internally.
+- **Free-form geometry** supports [NURBS queries](docs/geometry-queries.md), [skins and sweeps](docs/skin.md), [trimming](docs/trim.md), [thickening](docs/thicken.md) and [spline solids](docs/patch-solids.md) in the kernel API. The editor cannot yet trim or join arbitrary surface patches into solids.
 
 Review the [feature coverage table](docs/coverage.md) for operation-specific limits. Verify geometry independently before manufacturing.
 
@@ -125,6 +156,7 @@ The [engineering requirements](AGENTS.md) define the responsibilities of the Blo
 | Component | Responsibilities |
 | --- | --- |
 | [CAD kernel](kernel/) | Profile construction, feature evaluation, solid operations, topology, assembly placement, measurements, sectioning, and file conversion |
+| [Test gallery](kernel/gallery/) | Case definitions, geometry checks, expected rejections, file validation and project serialization. The [BloodUI gallery](ui/gallery.blood) handles filtering, selection, camera controls and download commands. |
 | [Workbench UI](ui/) | Commands, interaction modes, history, menus, inspectors, the agent panel, the [DOM adapter](ui/dom.blood), and [theme tokens](ui/theme.blood) |
 | [TypeScript host](src/) | Browser events, file access, local storage, viewport rendering, and picking |
 
@@ -134,7 +166,8 @@ After editing Blood source, rebuild the affected package with `pnpm kernel` or `
 
 | Command | Result |
 | --- | --- |
-| `pnpm build` | Checks, tests, and compiles both Blood packages, verifies their WebAssembly interfaces, type-checks the host, and produces `dist/BloodForm.html` |
+| `pnpm build` | Checks, tests, and compiles both Blood packages, verifies their WebAssembly interfaces, type-checks the host, and produces `dist/BloodForm.html` and `dist/KernelGallery.html` |
+| `pnpm gallery` | Rebuilds both Blood packages and the offline gallery |
 | `pnpm test` | Runs the model and export tests against the compiled kernel |
 | `pnpm ui` | Runs the Playwright suite against the built workbench and tests the local agent with an isolated CLI |
 | `pnpm verify` | Runs the full build, model tests, and browser tests |

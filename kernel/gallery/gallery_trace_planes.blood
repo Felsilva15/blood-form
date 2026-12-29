@@ -1,0 +1,77 @@
+namespace bloodform
+
+// Capture the open section before adding boundary edges to close the
+// retained region. The same crossing nodes feed the lines and the trim.
+priv fn gallery_trace_sections(graph:SliceGraph,count:u64,mut lines:Vec<Vec<Point>>) -> bool {
+    let copy=graph.clone()
+    let data=Vec.filled<f64>(1+2*count+5*graph.nodes.len(),0.0)
+    let end=slice_output(mut copy,mut data).to_u64()
+    if end<1 || data[0]!=count.to_f64() { return false }
+    let cursor=1u64
+    for _ in 0..count {
+        if cursor+2>end || data[cursor]!=0.0 { return false }
+        let n=data[cursor+1].to_u64()
+        cursor+=2
+        if n<2 || cursor+5*n>end { return false }
+        let line:Vec<Point>=[]
+        for _ in 0..n {
+            line.push(vec(data[cursor+2],data[cursor+3],data[cursor+4]))
+            cursor+=5
+        }
+        lines.push(move line)
+    }
+    cursor==end
+}
+
+priv fn gallery_trace_plane(key:str,recipe:str,mut result:GallerySurface) -> bool {
+    let raw=std.json.decode<PlaneTrimRequest>(recipe) ?? { return false }
+    if raw.steps<1 || raw.steps>64 || raw.plane.kind!="plane" || !valid_support(raw.plane) ||
+        !patch_exportable(raw.surface) { return false }
+    let aperture=key=="Plane-cut aperture"
+    if raw.keep!=if aperture { "positive" } else { "negative" } { return false }
+    let q=PlaneSlice {surface:move raw.surface,plane:move raw.plane,steps:raw.steps}
+    let graph=SliceGraph {nodes:[],width:slice_extent(q.surface.u),height:slice_extent(q.surface.v)}
+    if !slice_cell(q.surface,q,mut graph,0) { return false }
+    if !aperture {
+        let count=if key=="Two cuts on a saddle" { 2u64 } else { 1u64 }
+        if !gallery_trace_sections(graph,count,mut result.lines) { return false }
+    }
+    if !finish_section_border(q,aperture,mut graph) { return false }
+    let regions=gallery_trace_region(q.surface,mut graph,mut result.loops)
+    let r=regions.pop() ?? { return false }
+    if aperture {
+        if r.wires.len()!=2 || gallery_trace_class(r,0.5,0.5)!= -1 ||
+            gallery_trace_class(r,0.9,0.5)!=1 { return false }
+        let line:Vec<Point>=[]
+        for uv in result.loops[1] {
+            let sample=trace_sample(q.surface,ProjectionSeed {u:uv.u,v:uv.v})
+            let p=sample.point
+            if !regular_normal(sample) || !gallery_trace_near(p.z,3.0) ||
+                !gallery_trace_near(p.x*p.x+p.y*p.y,100.0) { return false }
+            line.push(p)
+        }
+        let first=line[0]
+        line.push(first)
+        result.lines.push(move line)
+        result.note="The opening follows a 10 mm radius circle at Z = 3 mm."
+    } else if key=="Oblique trim on a barrel" {
+        if r.wires.len()!=1 || gallery_trace_class(r,0.5,0.05)!=1 ||
+            gallery_trace_class(r,0.5,0.9)!= -1 { return false }
+        for p in result.lines[0] {
+            if !gallery_trace_near(p.z,5.0+0.7*p.x) ||
+                !gallery_trace_near(p.x*p.x+p.y*p.y,400.0) { return false }
+        }
+        result.note="The cut edge descends from 19 to 5 mm on a 20 mm radius wall."
+    } else if key=="Two cuts on a saddle" {
+        if r.wires.len()!=1 || gallery_trace_class(r,0.1,0.1)!= -1 ||
+            gallery_trace_class(r,0.5,0.5)!=1 || gallery_trace_class(r,0.9,0.9)!= -1 { return false }
+        for line in result.lines {
+            for p in line {
+                if !gallery_trace_near(p.z,5.0) || !gallery_trace_near(p.x*p.y,100.0) { return false }
+            }
+        }
+        result.note="Both high corners are outside the retained face. The saddle point stays inside."
+    } else { return false }
+    result.surface=move q.surface
+    true
+}

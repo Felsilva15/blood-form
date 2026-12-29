@@ -1,0 +1,118 @@
+namespace bloodform
+
+// Check the requested tangent or setback points against the original
+// supporting half spaces before trimming. A surviving sliver at one end
+// cannot make up for a profile that runs out of material at the other.
+priv fn blend_fits(faces:[Polygon],a:Point,b:Point,p:Point) -> bool {
+    let axis=unit(cross(a,b))
+    for face in faces {
+        let n=face.plane.n
+        let d=dot(n,p)-face.plane.h
+        if d>TOL { return false }
+        if d>= -TOL && dot(n,a)<1.0-TOL && dot(n,b)<1.0-TOL && dot(n,axis).abs()<TOL { return false }
+    }
+    true
+}
+
+// The two setbacks lie in the incident support planes, perpendicular to
+// their common line. Relative offsets in the opposite normals are scaled
+// by sin of the angle between the supports.
+priv fn unequal_chamfer(mut faces:Vec<Polygon>,a:Point,b:Point,p:Point,owner:u32,x:f64,y:f64) -> bool {
+    let raw=add(times(a,x),times(b,y))
+    let d=norm(raw)
+    let sine=norm(cross(a,b))
+    if sine<=TOL || d<=TOL { return false }
+    let u=unit(sub(b,times(a,dot(a,b))))
+    let v=unit(sub(a,times(b,dot(a,b))))
+    if !blend_fits(faces,a,b,sub(p,times(u,x))) || !blend_fits(faces,a,b,sub(p,times(v,y))) { return false }
+    let n=times(raw,1.0/d)
+    trim_corner(mut faces,Plane { n,h:dot(n,p)-x*y*sine/d },owner)
+}
+
+// The profile normal rotates between the supports. Its chord offset
+// relative to the original edge is linear in the local radius. Tilting
+// each clipping plane by that slope gives a conical patch whose sections
+// have linearly varying radii and touch both supports.
+priv fn tapered_round(mut faces:Vec<Polygon>,a:Point,b:Point,p:Point,q:Point,op:Finish,end:f64) -> bool {
+    let bisector=unit(add(a,b))
+    let cosine=dot(a,bisector)
+    let step=sub(q,p)
+    if cosine<=TOL || cosine>=1.0-TOL || norm(step)<TOL { return false }
+    for first in [true,false] {
+        let r=if first { op.distance } else { end }
+        let center=sub(if first { p } else { q },times(bisector,r/cosine))
+        for normal in [a,b] {
+            if !blend_fits(faces,a,b,add(center,times(normal,r))) { return false }
+        }
+    }
+    let gradient=times(step,(end-op.distance)/dot(step,step))
+    let angle=cosine.acos()
+    let half=angle/32.0
+    let tangent=unit(sub(b,a))
+    for i in 0..32u64 {
+        let t=(2.0*i.to_f64()+1.0)*half-angle
+        let (s,c)=t.sin_cos()
+        let inset=c/cosine-half.cos()
+        let raw=add(add(times(bisector,c),times(tangent,s)),times(gradient,inset))
+        let n=unit(raw)
+        if !trim_corner(mut faces,Plane {n,h:dot(p,n)-op.distance*inset/norm(raw)},op.owner) { return false }
+    }
+    true
+}
+
+priv const ROUND_STEPS:u64=26
+
+// Parallel rounded-rectangle sections with fixed corner centers trace a
+// cylinder on each straight side and four spherical octants at each end.
+// The terminal slice collapses each quarter arc onto one corner vertex.
+priv fn blend_section(f:Feature,p:Pose,r:f64,arc:f64,z:f64) -> Vec<Point> {
+    let ring:Vec<Point>=[]
+    let (s,c)=p.angle.sin_cos()
+    for corner in 0..4u64 {
+        let x=if corner==0 || corner==3 { f.width*0.5-r } else { r-f.width*0.5 }
+        let y=if corner<2 { f.length*0.5-r } else { r-f.length*0.5 }
+        for i in 0..(ROUND_STEPS+1) {
+            let t=(corner*ROUND_STEPS+i).to_f64()*PI/(2.0*ROUND_STEPS.to_f64())
+            let a=x+arc*t.cos()
+            let b=y+arc*t.sin()
+            ring.push(vec(p.x+c*a-s*b,p.y+s*a+c*b,z))
+        }
+    }
+    ring
+}
+
+priv fn round_block(mut faces:Vec<Polygon>,f:Feature,p:Pose,h:Span,source:u32,op:Finish) -> u32 {
+    if f.shape!=0 || f.radius!=0.0 || f.bevel!=0.0 || f.draft!=0.0 || f.cut ||
+        f.nx*f.ny!=1 || !op.rounded { return 21 }
+    let r=op.distance
+    if 2.0*r+TOL>=std.num.min(std.num.min(f.width,f.length),h.high-h.low) { return 22 }
+    faces.clear()
+    let lower=blend_section(f,p,r,0.0,h.low)
+    let n=lower.len()
+    let base:Vec<Point>=[]
+    for i in 0..4u64 { base.push(lower[(3-i)*(ROUND_STEPS+1)]) }
+    poly(mut faces,move base,source)
+    for step in 1..(2*ROUND_STEPS+2) {
+        let top=step>ROUND_STEPS
+        let k=if top { step-ROUND_STEPS-1 } else { ROUND_STEPS-step }
+        let (s,c)=(k.to_f64()*PI/(2.0*ROUND_STEPS.to_f64())).sin_cos()
+        let height=if top { h.high-r*(1.0-s) } else { h.low+r*(1.0-s) }
+        let arc=if k==ROUND_STEPS { 0.0 } else { r*c }
+        let upper=blend_section(f,p,r,arc,height)
+        for i in 0..n {
+            let j=(i+1)%n
+            let line=i%(ROUND_STEPS+1)==ROUND_STEPS
+            let patch:Vec<Point>=[lower[i]]
+            if line || step!=1 { patch.push(lower[j]) }
+            patch.push(upper[j])
+            if line || arc!=0.0 { patch.push(upper[i]) }
+            let owner=if line && step==ROUND_STEPS+1 { source } else { op.owner }
+            poly(mut faces,move patch,owner)
+        }
+        lower=move upper
+    }
+    let cap:Vec<Point>=[]
+    for i in 0..4u64 { cap.push(lower[i*(ROUND_STEPS+1)]) }
+    poly(mut faces,move cap,source)
+    0
+}

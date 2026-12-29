@@ -1,0 +1,107 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct SplitRequest { features:Vec<Feature>, origin:Point, normal:Point, relative:bool=false, percent:f64=50.0 }
+
+// Cover the whole part with a patch in the splitting plane. Anchor the
+// patch near the part even when the specified point is far along the plane.
+priv fn split_patch(faces:[Polygon],plane:Plane) -> Vec<Polygon> {
+    let b=empty_box()
+    for f in faces { for q in f.pts { grow(mut b,q) } }
+    let center=times(add(b.lo,b.hi),0.5)
+    let p=add(center,times(plane.n,plane.h-dot(center,plane.n)))
+    let extent=norm(sub(b.hi,b.lo))*0.5+1.0
+    let axis=if plane.n.z.abs()<0.7 { vec(0.0,0.0,1.0) } else { vec(1.0,0.0,0.0) }
+    let x=times(unit(cross(axis,plane.n)),extent)
+    let y=cross(plane.n,x)
+    let rect:Vec<Point>=[sub(sub(p,x),y),sub(add(p,x),y),add(add(p,x),y),add(sub(p,x),y)]
+    [Polygon { pts:move rect,plane,owner:999 }]
+}
+
+// Split each face once, sharing the intersection points. The material
+// present on both sides of the plane is exactly the area that needs a
+// cap. Existing coplanar faces stay with their own side and are not doubled.
+priv fn split_model(mut model:Model,plane:Plane) -> Sides {
+    let patch=split_patch(model.faces,plane)
+    let inside=filter_log(move patch,model.log,true,1)
+    let caps=filter_log(move inside,model.log,true,-1)
+    if caps.is_empty() { return Sides {} }
+    let halves=partition(std.mem.take(mut model.faces),plane,-1)
+    if halves.front.is_empty() || halves.back.is_empty() { return Sides {} }
+    for cap in move caps {
+        let reverse=cap.clone()
+        reverse.pts.reverse()
+        reverse.plane=Plane { n:times(plane.n,-1.0),h: -plane.h }
+        halves.front.push(move reverse)
+        halves.back.push(move cap)
+    }
+    halves
+}
+
+// The callback receives the negative half first. Nothing is published if
+// either side fails validation. Results are independently exportable solids.
+@export("cad_split")
+pub fn split_part(data:[u8]) -> u32 needs { Display } {
+    let negative=EvaluatedPart {}
+    let positive=EvaluatedPart {}
+    let status=evaluate_split(data,mut negative,mut positive)
+    if status!=0 { return status }
+    display_part(negative)
+    display_part(positive)
+    0
+}
+
+priv fn evaluate_split(data:[u8],mut negative:EvaluatedPart,mut positive:EvaluatedPart) -> u32 {
+    if data.len()>1048576 { return 12 }
+    let raw=data.to_str() ?? { return 13 }
+    let q=std.json.decode<SplitRequest>(raw) ?? { return 13 }
+    if !query_point(q.origin) || !query_point(q.normal) || norm(q.normal)<1e-12 { return 39 }
+    let history=History {}
+    let status=replay(q.features,mut history)
+    if status!=0 { return status }
+    if history.model.faces.is_empty() { return 40 }
+    let source=properties(tessellate(history.model.faces),false)
+    if source.is_empty() { return 33 }
+    let n=unit(q.normal)
+    let h=dot(n,q.origin)
+    if q.relative {
+        if !q.percent.is_finite() || q.percent<=0.0 || q.percent>=100.0 { return 20 }
+        let low=1e30
+        let high= -1e30
+        for face in history.model.faces {
+            for pt in face.pts {
+                let height=dot(n,pt)
+                low=std.num.min(low,height)
+                high=std.num.max(high,height)
+            }
+        }
+        h=low+(high-low)*q.percent/100.0
+    }
+    let halves=split_model(mut history.model,Plane { n,h })
+    if halves.front.is_empty() || halves.back.is_empty() { return 40 }
+    if halves.front.len()>100000 || halves.back.len()>100000 { return 12 }
+    let back=tessellate(halves.back)
+    let front=tessellate(halves.front)
+    let a=properties(back,false)
+    let b=properties(front,false)
+    if a.is_empty() || b.is_empty() { return 33 }
+    if (a[0]+b[0]-source[0]).abs()>std.num.max(source[0]*1e-8,TOL*TOL) { return 33 }
+    let frames=pack_frames(history.frames)
+    negative=standalone_part(move back,move a)
+    positive=standalone_part(move front,move b)
+    negative.frames=frames.clone()
+    positive.frames=move frames
+    0
+}
+
+test "splitting a box through its center caps both volumes" {
+    let m=Model {}
+    let f=Feature { width:10.0,length:10.0,depth:10.0 }
+    assert apply_solid(mut m,make_tool(f,0),0,0)==0
+    let n=unit(vec(1.0,2.0,3.0))
+    let halves=split_model(mut m,Plane { n,h:5.0*n.z })
+    assert (volume_of(halves.front)-500.0).abs()<TOL
+    assert (volume_of(halves.back)-500.0).abs()<TOL
+    assert properties(tessellate(halves.front),false)[19]==2.0
+    assert properties(tessellate(halves.back),false)[19]==2.0
+}

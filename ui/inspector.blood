@@ -4,6 +4,7 @@ priv fn value(s:State,key:str) -> str { s.values.lookup(key) ?? "" }
 priv fn mm(s:State,key:str,label:str) -> str { field(key,label,Quantity { value:value(s,key), unit:"mm" }) }
 
 priv fn size_fields(s:State,f:Row) -> str {
+    if !f.constraints.is_empty() { return "" }
     let wide = f.shape==0 || f.shape==2 || f.shape==4 || f.shape==5
     let out = mm(s,"width",if wide { "Width" } else { "Diameter" })
     if wide && !f.equal { out.push(mm(s,"length","Length")) }
@@ -76,13 +77,7 @@ priv fn inspector(s:State) -> str {
     if s.mode=="Rollback" { return history_panel(s) }
     if s.mode=="Plane" && selected(s) { return plane_editor(s,s.rows[s.selected.to_u64()]) }
     if s.mode=="Fillet" || s.mode=="Chamfer" { return edge_editor(s) }
-    if s.mode=="Section" {
-        let out = "<div class=\"editor-title\"><strong>Section view</strong>${button("discard","",Caption { icon:"close", help:"Exit section view (Esc)" })}</div><div id=\"error\" role=\"alert\"></div>"
-        let axis = value(s,"axis")
-        out.push("<div class=\"section\"><div class=\"segments\">${segment("slice0","X",axis=="0")}${segment("slice1","Y",axis=="1")}${segment("slice2","Z",axis=="2")}</div>")
-        out.push("<div class=\"fields\">${field("percent","Position",Quantity { value:value(s,"percent"), unit:"%" })}</div><p>Statistics describe the visible section. Close to restore the complete part.</p></div>")
-        return out
-    }
+    if s.mode=="Section" { return section_editor(s) }
     if s.assembly { return instance_editor(s) }
     if !selected(s) {
         let out = editor_title(s.name,false)
@@ -96,12 +91,15 @@ priv fn inspector(s:State) -> str {
     }
     let f: view Row = s.rows[s.selected.to_u64()]
     let out = editor_title(f.name,true)
+    if f.shell_kind!=0 { out.push(shell_editor(s,f)); return out }
+    if f.transform!=0 { out.push(transform_editor(s,f)); return out }
     if f.sketch {
         let source=if f.reference>0 { f.reference.to_i32()-1 } else { -1-f.support.to_i32() }
         let support=if f.face!=0 { escape(face_name(s,source,f.face)) } else { plane_name(s,source) }
         out.push("<div class=\"section\"><div class=\"reference\">${glyph("plane")}$support · ${shape(f.shape)}</div>")
         if s.pocket_sketch { out.push("<p>Accept the sketch to set the pocket depth.</p>") }
         out.push("<div class=\"fields\">${size_fields(s,f)}${supports(s,f)}</div></div>")
+        if f.shape==4 { out.push(sketch_constraints(s,f)) }
         if f.shape==0 {
             out.push("<div class=\"section\"><div class=\"segments\">${segment("equal","Equal sides",f.equal)}</div>")
             if f.equal { out.push("<p>Width drives both sides of this rectangle.</p>") }
@@ -123,6 +121,10 @@ priv fn inspector(s:State) -> str {
     out.push(segment("cut","Cut",f.cut))
     out.push(segment("intersect","Intersect",f.intersect))
     out.push("</div>")
+    if f.form!=0 {
+        out.push(form_editor(s,f))
+        return out
+    }
     if f.cut {
         out.push("<div class=\"fields\"><div class=\"segments\">")
         out.push(segment("blind","Blind",!f.through))
@@ -188,8 +190,11 @@ priv fn agent(s:State) -> str {
 
 priv fn edge_label(code:u32) -> str {
     if code>=401 { return "Boundary ${code-400}" }
+    if code==300 { return "All block edges" }
     if code==301 { return "Top rim" }
     if code==302 { return "Bottom rim" }
+    if code==303 { return "Top bore rim" }
+    if code==304 { return "Bottom bore rim" }
     if code>200 { return "Vertical edge ${code-200}" }
     if code>100 { return "Bottom edge ${code-100}" }
     "Top edge $code"
@@ -197,6 +202,10 @@ priv fn edge_label(code:u32) -> str {
 priv fn edge_row(s:State,target:EdgeRef,index:u64) -> str {
     let label = escape(s.rows[target.reference.to_u64()-1].name)
     let name = edge_label(target.edge)
+    if s.rows[target.reference.to_u64()-1].shape==8 {
+        if target.edge==301 { name="Top outer rim" }
+        if target.edge==302 { name="Bottom outer rim" }
+    }
     let remove=control("data-act=\"remove-edge$index\" aria-label=\"Remove $name from $label\" title=\"Remove $name\"","",Control { lead:glyph("close") })
     "<li class=\"reference\">${glyph("aim")}<span>$label · $name</span>$remove</li>"
 }
@@ -219,6 +228,13 @@ priv fn edge_editor(s:State) -> str {
         if f.dress==1 { out.push(mm(s,"radius","Radius")) }
         else { out.push(mm(s,"bevel","Distance")) }
         out.push("</div>")
+        let unequal=f.end_radius!=0.0 || f.second_bevel!=0.0
+        if unequal || (f.edge>0 && f.edge<300 && f.reference>0 && f.reference.to_u64()<=s.rows.len() && !s.rows[f.reference-1].cut) {
+            let title=if f.dress==1 { "Variable radius" } else { "Unequal setbacks" }
+            let field=if f.dress==1 { mm(s,"end_radius","End radius") } else { mm(s,"second_bevel","Second distance") }
+            let hint=if f.dress==1 { "Enter zero to keep a constant radius." } else { "Enter zero to use equal distances." }
+            out.push(section("finish-size",title,unequal,"$field<p>$hint</p>"))
+        }
     }
     out.push("</div>")
     out
@@ -238,4 +254,14 @@ test "the edge editor lists every source and offers a single shared size" {
     let html=panel(s)
     assert html.contains("Base · Top edge 2") && html.contains("Boss · Top rim")
     assert html.contains("remove-edge1") && html.contains("Radius") && html.contains("Clear all")
+}
+
+test "a tube identifies all four end circles in the edge editor" {
+    let t=Row { name:"Tube",shape:8,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0 }
+    let s=State { region_name:"properties",rows:[t] }
+    for code in 301u32..305u32 {
+        let html=edge_row(s,EdgeRef {reference:1,edge:code},0)
+        assert html.contains(if code<=302 { "outer rim" } else { "bore rim" })
+        assert html.contains(if code%2==1 { "Top" } else { "Bottom" })
+    }
 }
