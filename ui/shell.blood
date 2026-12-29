@@ -52,7 +52,7 @@ priv fn shell() -> str {
     out.push("<div class=\"resize\" data-side=\"right\" tabindex=\"0\" role=\"separator\" aria-label=\"Resize agent panel\" aria-orientation=\"vertical\" ></div></aside></main>")
     out.push("<section id=\"landing\" hidden></section>")
     out.push("<footer><nav id=\"tabs\" aria-label=\"Workspaces\"></nav><span id=\"status\"><em></em><span>Ready</span></span><i></i><span id=\"coords\" title=\"World coordinates in millimeters\">X 0.00 Y 0.00 Z 0.00</span>")
-    out.push("<div class=\"push\"></div>")
+    out.push("<div class=\"push\" id=\"mouse-action\"></div>")
     out.push(control("data-act=\"grid\" title=\"Toggle grid (G)\"","Grid",Control { lead:glyph("grid") }))
     out.push("${control("data-menu=\"snap\" title=\"Snap settings\"","",Control { kind:.Trigger, lead:"${glyph("magnet")}<span id=\"snap-label\">Snap</span>${glyph("down")}" })}<i></i><span>mm</span></footer>")
     out.push("<div id=\"menu\" class=\"floating\" hidden></div>")

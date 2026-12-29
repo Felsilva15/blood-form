@@ -92,12 +92,12 @@ On macOS, use **⌘** in place of **Ctrl**. Press **P** or **?** to open **File 
 | Select an item | Left-click |
 | Add or remove an item | Hold **Ctrl** or **Shift** and click |
 | Open the context menu | Right-click |
-| Select an area | Right-click, choose **Box selection** or **Lasso selection**, then drag. Hold **Ctrl** or **Shift** to add to the selection. |
+| Select an area | Left-drag from left to right to select enclosed items, or right to left to select everything the box touches. Hold **Shift** to add. Right-click for **Lasso selection**. |
 | Copy a feature or instance | **Ctrl** + drag its tree row, then review and accept the copy |
 | Pan | Drag with the middle mouse button |
-| Orbit | **Shift** + middle-button drag |
+| Orbit | **Shift** + middle drag, right drag, or **Ctrl/Cmd** + left drag from empty space. Hold **Shift** while right-dragging to snap to standard and diagonal views. |
 | Zoom toward the cursor | Scroll the mouse wheel |
-| Zoom in or out | **Ctrl+Shift** + middle-button drag up or down |
+| Zoom in or out | **Ctrl/Cmd + Shift** + middle-button drag up or down |
 | Change view | **N** for normal, **H** for isometric, **F** to fit |
 | Search tools | **/** or **Alt+C** |
 | Undo or redo | **Ctrl+Z** to undo, **Ctrl+Shift+Z** to redo |

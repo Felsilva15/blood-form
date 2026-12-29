@@ -37,12 +37,14 @@ const colors = {
   Graphite: [0.45, 0.46, 0.49],
 }
 type Tool = 'Box' | 'Lasso' | 'Select' | 'Measure' | 'Sketch' | 'Hole'
+// A native mouse sequence can arrive without a matching PointerEvent.
+type ViewInput = MouseEvent & { pointerType?: string; pointerId?: number }
 type Interaction = {
   select(i: number, edge?: ModelEdge, add?: boolean, face?: number): void
   area(picks: Pick[], add: boolean): void
   create(f: Partial<Feature>): void
   report(s: string): void
-  context(e: PointerEvent, id: number, edge?: ModelEdge, kind?: string, face?: number): void
+  context(e: MouseEvent, id: number, edge?: ModelEdge, kind?: string, face?: number): void
 }
 const get = (id: string) => document.getElementById(id)!
 
@@ -218,6 +220,8 @@ export class Viewport {
     return this.mode === 'Box' || this.mode === 'Lasso'
   }
   marquee: ScreenPoint[] = []
+  private marqueeKind = ''
+  cancelDrag!: () => void
   mode: Tool = 'Select'
   shape = 0
   view = 'Isometric'
@@ -731,7 +735,8 @@ export class Viewport {
     if (this.hotEdge && !this.picks.some((p) => p.edge === this.hotEdge))
       svg += this.outlineEdge(this.hotEdge, 'hover-edge')
     if (this.marquee.length)
-      svg += '<polygon class="selection-path" points="' + this.marquee.join(' ') + '"/>'
+      svg +=
+        '<polygon class="selection-path ' + this.marqueeKind + '" points="' + this.marquee.join(' ') + '"/>'
     get('guides').innerHTML = svg
     const { cube, triad } = compass(this.camera)
     get('cube').innerHTML = cube
@@ -795,9 +800,19 @@ export class Viewport {
     this.target.addScaledVector(diff, 1 / (this.scale * this.zoom))
     this.request()
   }
+  private orbitPivot() {
+    if (!this.part || this.partHidden) return
+    const { min, max } = this.part.box
+    const center = new V(...min).lerp(new V(...max), 0.5)
+    const screen = center.clone().project(this.camera)
+    if (Math.abs(screen.x) > 1 || Math.abs(screen.y) > 1) return
+    // Keep the visible model center at the same pixel throughout the turn.
+    const offset = this.target.clone().sub(center).applyQuaternion(this.camera.quaternion.clone().invert())
+    return { center, offset }
+  }
   // Pixel-space hit slop stays constant at every zoom. Test occlusion along
   // the exact candidate ray even if the pointer is just outside the contour.
-  nearestEdge(e: PointerEvent, ray: T.Ray) {
+  nearestEdge(e: ViewInput, ray: T.Ray) {
     if (
       this.assembly ||
       this.partHidden ||
@@ -864,7 +879,7 @@ export class Viewport {
     const output = get('coords')
     if (output.textContent !== label) output.textContent = label
   }
-  pick(e: PointerEvent) {
+  pick(e: ViewInput) {
     const r = this.canvas.getBoundingClientRect()
     const x = e.clientX - r.left,
       y = e.clientY - r.top
@@ -912,7 +927,7 @@ export class Viewport {
       this.actions.report((err as Error).message)
     }
   }
-  click(e: PointerEvent) {
+  click(e: ViewInput) {
     const { p, id, hit, edge } = this.pick(e)
     this.coordinates(p)
     if (this.mode === 'Select') {
@@ -970,29 +985,47 @@ export class Viewport {
   }
   installInput() {
     const canvas = this.canvas
-    let start: PointerEvent | undefined,
-      last: PointerEvent | undefined,
-      gesture = '',
-      dragged = false
-    const touch = new Map<number, PointerEvent>()
+    const guides = get('guides')
+    const indicator = get('mouse-action')
+    let press:
+      | {
+          start: ViewInput
+          last: ViewInput
+          button: number
+          gesture: string
+          dragged: boolean
+          angle: number
+          elevation: number
+          pivot?: ReturnType<Viewport['orbitPivot']>
+        }
+      | undefined
+    const touch = new Map<number, ViewInput>()
     const point = (e: MouseEvent): ScreenPoint => {
       const r = canvas.getBoundingClientRect()
       return [e.clientX - r.left, e.clientY - r.top]
     }
-    const trace = (e: PointerEvent) => {
+    const trace = (e: ViewInput, gesture: string) => {
       const [x, y] = point(e)
       const [x0, y0] = this.marquee[0]
-      if (this.mode === 'Box')
+      if (gesture === 'box') {
+        const leftward = x < x0
+        if (this.marquee.length === 1 || leftward !== this.marquee[1][0] < x0) {
+          this.marqueeKind = workbench('box-direction', { pointer: { leftward } })
+          indicator.textContent = workbench('mouse-action', { name: this.marqueeKind })
+        }
         this.marquee = [
           [x0, y0],
           [x, y0],
           [x, y],
           [x0, y],
         ]
-      else this.marquee.push([x, y])
+      } else this.marquee.push([x, y])
       this.request()
     }
     canvas.oncontextmenu = (e) => e.preventDefault()
+    canvas.onauxclick = guides.onauxclick = (e) => {
+      if (e.button === 1) e.preventDefault()
+    }
     const wheel = (e: WheelEvent) => {
       e.preventDefault()
       const [x, y] = point(e)
@@ -1002,34 +1035,82 @@ export class Viewport {
       const step = e.deltaMode ? 0.045 : 0.0016
       this.zoomBy(Math.exp(-delta * step), x - cx, y - cy)
     }
-    canvas.onwheel = get('guides').onwheel = wheel
-    const action = (e: PointerEvent, drag: boolean) =>
-      workbench('viewport-gesture', {
-        mode: this.mode,
-        pointer: {
-          button: e.button,
-          shift: e.shiftKey,
-          ctrl: e.ctrlKey,
-          meta: e.metaKey,
-          touch: e.pointerType === 'touch',
-          drag,
-        },
-      })
-    const moved = (from: PointerEvent, to: PointerEvent) =>
+    canvas.onwheel = guides.onwheel = wheel
+    const action = (e: ViewInput, button: number, drag: boolean) => {
+      const underCursor =
+        drag && button === 0 && (e.ctrlKey || e.metaKey) && e.target === canvas ? this.pick(e) : undefined
+      const pointer = {
+        button,
+        shift: e.shiftKey,
+        ctrl: e.ctrlKey,
+        meta: e.metaKey,
+        alt: e.altKey,
+        empty: !!underCursor && !underCursor.hit && !underCursor.edge,
+        preview: this.editing || this.onSketch || this.waitingEdge,
+        touch: e.pointerType === 'touch',
+        drag,
+      }
+      const gesture = workbench('viewport-gesture', { mode: this.mode, pointer })
+      if (drag && (!e.pointerType || e.pointerType === 'mouse'))
+        indicator.textContent = workbench('mouse-action', { name: gesture, pointer })
+      return gesture
+    }
+    const moved = (from: ViewInput, to: ViewInput) =>
       Math.hypot(to.clientX - from.clientX, to.clientY - from.clientY) > 4
-    const down = (e: PointerEvent) => {
-      if (e.button === 1) e.preventDefault()
-      gesture = action(e, true)
-      canvas.setPointerCapture(e.pointerId)
-      touch.set(e.pointerId, e)
-      start = last = e
-      dragged = false
-      if (gesture === 'area') this.marquee = [point(e)]
+    const reset = () => {
+      press = undefined
+      indicator.textContent = ''
+      if (this.marquee.length) {
+        this.marquee = []
+        this.request()
+      }
+    }
+    const cancel = () => {
+      touch.clear()
+      reset()
+    }
+    this.cancelDrag = cancel
+    window.addEventListener('blur', cancel)
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) cancel()
+    })
+    canvas.onpointercancel = canvas.onlostpointercapture = (e) => {
+      touch.delete(e.pointerId)
+      if (press?.start.pointerId === e.pointerId) reset()
+    }
+    const down = (e: ViewInput, button = e.button) => {
+      indicator.textContent = ''
+      if (button === 1 || e.pointerType === 'touch') e.preventDefault()
+      if (e.pointerType === 'touch' && e.pointerId != null) {
+        if (press && press.start.pointerType !== 'touch') return
+        touch.set(e.pointerId, e)
+      } else touch.clear()
+      if (e.pointerId != null) {
+        // Capture also tracks outside the window. If unavailable, the window
+        // listeners below can still finish this drag anywhere on the page.
+        try {
+          canvas.setPointerCapture(e.pointerId)
+        } catch (err) {
+          if (!(err instanceof DOMException || err instanceof TypeError)) throw err
+        }
+      }
+      if (press) reset()
+      if (touch.size > 1) return
+      const gesture = action(e, button, true)
+      press = {
+        start: e,
+        last: e,
+        button,
+        gesture,
+        dragged: false,
+        angle: this.angle,
+        elevation: this.elevation,
+      }
       if (gesture === 'draw' && !this.points.length) this.cursor = this.pick(e).p
     }
     canvas.onpointerdown = down
-    const move = (e: PointerEvent) => {
-      if (touch.size === 2) {
+    const move = (e: ViewInput) => {
+      if (touch.size === 2 && e.pointerId != null && touch.has(e.pointerId)) {
         const distance = () => {
           const [a, b] = Array.from(touch.values())
           return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)
@@ -1037,22 +1118,50 @@ export class Viewport {
         const prev = distance()
         touch.set(e.pointerId, e)
         if (prev) this.zoomBy(distance() / prev)
-        start = undefined
-        this.marquee = []
         return
       }
-      if (start && last) {
-        if (moved(start, e)) dragged = true
-        if (!dragged) return
+      if (press) {
+        const { start, last, button } = press
+        if (start.pointerId !== e.pointerId) return
+        if (!press.dragged) {
+          if (button === 1) {
+            if (e.clientX === start.clientX && e.clientY === start.clientY) return
+          } else if (!moved(start, e)) return
+          // Resolve camera modifiers at first motion, then keep that action until release.
+          if (
+            (button === 1 || button === 2) &&
+            (e.shiftKey !== start.shiftKey || e.ctrlKey !== start.ctrlKey || e.metaKey !== start.metaKey)
+          )
+            press.gesture = action(e, button, true)
+          press.dragged = true
+          if (press.gesture === 'orbit' || press.gesture === 'snap-orbit') press.pivot = this.orbitPivot()
+          if (press.gesture === 'area' || press.gesture === 'box') {
+            this.marquee = [point(start)]
+            this.marqueeKind = press.gesture
+          }
+        }
+        const { gesture } = press
         const dx = e.clientX - last.clientX,
           dy = e.clientY - last.clientY
-        last = e
-        if (gesture === 'area' && this.marquee.length) return trace(e)
+        press.last = e
+        if (this.marquee.length) return trace(e, gesture)
         if (gesture === 'pan') return this.pan(dx, dy)
         if (gesture === 'zoom') return this.zoomBy(Math.exp(-dy * 0.01))
-        if (gesture === 'orbit') {
-          this.angle -= dx * 0.4
-          this.elevation = (this.elevation + dy * 0.4) % 360
+        if (gesture === 'orbit' || gesture === 'snap-orbit') {
+          // Use the whole displacement so small moves accumulate across snap boundaries.
+          this.angle = press.angle - (e.clientX - start.clientX) * 0.4
+          this.elevation = (press.elevation + (e.clientY - start.clientY) * 0.4) % 360
+          if (gesture === 'snap-orbit') {
+            const pointer = { azimuth: this.angle * rad, elevation: this.elevation * rad }
+            const [x, y, z] = workbench('snap-view', { pointer }).split(',').map(Number)
+            this.angle = x || y ? Math.atan2(x, -y) / rad : Math.round(this.angle / 90) * 90
+            this.elevation = Math.atan2(z, Math.hypot(x, y)) / rad
+          }
+          if (press.pivot) {
+            const { center, offset } = press.pivot
+            const rotation = new T.Euler((90 - this.elevation) * rad, 0, this.angle * rad, 'ZXY')
+            this.target.copy(offset).applyEuler(rotation).add(center)
+          }
           this.normalFrame = undefined
           this.view = 'Custom'
           this.hoverEdge()
@@ -1064,23 +1173,47 @@ export class Viewport {
       }
       const { p, id, edge } = this.pick(e)
       this.coordinates(p)
-      if (!start && this.mode === 'Select') {
+      if (!press && this.mode === 'Select') {
         this.hoverEdge(edge)
         this.setHover(edge || this.waitingEdge ? -1 : id)
       }
       this.cursor = p
       if (this.points.length || this.mode === 'Sketch') this.request()
     }
-    canvas.onpointermove = move
-    get('guides').addEventListener('pointerdown', (e) => {
+    // Only the first press and last release generate pointerdown/up. Between
+    // those events the browser reports button changes through pointermove.
+    const masks = [1, 4, 2, 8, 16]
+    const trackMove = (e: ViewInput) => {
+      if (press && e.pointerId !== press.start.pointerId) return
+      if (!press && e.target !== canvas && !(e.pointerId != null && touch.has(e.pointerId))) return
+      if (!e.pointerType || e.pointerType === 'mouse') {
+        if (e.buttons & 4 && press?.button !== 1 && (press || e.button === 1)) return down(e, 1)
+        // A queued move on macOS may already report zero held buttons.
+        // Keep the captured press for the final delta on its matching up.
+        if (
+          press &&
+          e.buttons === 0 &&
+          e.button === -1 &&
+          e.pointerId != null &&
+          canvas.hasPointerCapture(e.pointerId)
+        )
+          return
+        if (press && !(e.buttons & masks[press.button])) return reset()
+      }
+      move(e)
+    }
+    window.addEventListener('pointermove', trackMove, true)
+    guides.addEventListener('pointerdown', (e) => {
       if (e.button === 1 || e.button === 2) return down(e)
-      const target = e.target as SVGElement
-      if (e.button !== 0 || e.ctrlKey || e.metaKey || !target.closest('.datum,[data-region]')) return
+      const target = (e.target as SVGElement).closest<SVGElement>('.datum,[data-region]')
+      if (e.button !== 0 || !target) return
       // Keep clicks on their plane or sketch. Transfer capture to the canvas
       // only after crossing the drag threshold, before the guides redraw.
       target.setPointerCapture(e.pointerId)
       const track = (ev: PointerEvent) => {
-        if (ev.pointerId !== e.pointerId || !moved(e, ev)) return
+        if (ev.pointerId !== e.pointerId) return
+        if (ev.buttons & 4) return down(ev, 1)
+        if (!(ev.buttons & 1) || !moved(e, ev)) return
         down(e)
         move(ev)
       }
@@ -1089,12 +1222,19 @@ export class Viewport {
         once: true,
       })
     })
-    canvas.onpointerup = (e) => {
-      touch.delete(e.pointerId)
-      const down = start
-      start = undefined
-      if (!down || down.pointerId !== e.pointerId) return
-      const end = dragged ? gesture : action(down, false)
+    const up = (e: ViewInput) => {
+      if (e.pointerId != null) touch.delete(e.pointerId)
+      if (!press || press.start.pointerId !== e.pointerId) return
+      const { start: down, button, last } = press
+      if (e.button !== button) return reset()
+      if (
+        (e.clientX !== last.clientX || e.clientY !== last.clientY) &&
+        (button === 1 || button === 2 || press.gesture === 'box' || press.gesture === 'orbit')
+      )
+        move(e)
+      const end = press.dragged ? press.gesture : action(down, button, false)
+      press = undefined
+      indicator.textContent = ''
       if (end === 'context') {
         if (down.target !== canvas) {
           const guide = (down.target as Element).closest<SVGElement>('[data-index],[data-region]')
@@ -1104,8 +1244,8 @@ export class Viewport {
         const face = hit && !edge && !this.assembly ? this.display?.patches[hit.faceIndex!] : undefined
         return this.actions.context(e, edge?.owner ?? id, edge, face == null ? '' : 'face', face)
       }
-      if (end === 'area' && this.marquee.length) {
-        trace(e)
+      if ((end === 'box' || end === 'area') && this.marquee.length) {
+        if (end === 'area') trace(e, end)
         const targets = areaPicks(
           this.marquee,
           this.renderer,
@@ -1113,21 +1253,38 @@ export class Viewport {
           this.assembly,
           this.partHidden ? undefined : this.display,
           get('guides'),
+          this.marqueeKind === 'window',
         )
+        reset()
         return this.actions.area(targets, additive(down))
       }
       if (end === 'pick' || end === 'draw') this.click(e)
     }
-    canvas.onpointercancel = (e) => {
-      start = undefined
-      this.marquee = []
-      this.request()
-      touch.delete(e.pointerId)
+    window.addEventListener('pointerup', up, true)
+    // Some mouse utilities only deliver mouse events. A pointer press owns
+    // its whole sequence, so compatibility events never apply movement twice.
+    const mouseDown = (e: MouseEvent) => {
+      if (!press && !touch.size && (e.target === canvas || e.button === 1 || e.button === 2)) down(e)
     }
-    get('guides').addEventListener('pointermove', (e) => {
-      if (!start) this.coordinates(this.pick(e).p)
+    canvas.onmousedown = guides.onmousedown = mouseDown
+    window.addEventListener(
+      'mousemove',
+      (e) => {
+        if (press && press.start.pointerId == null) trackMove(e)
+      },
+      true,
+    )
+    window.addEventListener(
+      'mouseup',
+      (e) => {
+        if (press && press.start.pointerId == null) up(e)
+      },
+      true,
+    )
+    guides.addEventListener('pointermove', (e) => {
+      if (!press) this.coordinates(this.pick(e).p)
     })
-    get('guides').addEventListener('pointerleave', () => this.coordinates())
+    guides.addEventListener('pointerleave', () => this.coordinates())
     canvas.onpointerleave = () => {
       this.coordinates()
       if (this.mode === 'Sketch') {

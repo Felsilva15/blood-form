@@ -63,6 +63,7 @@ export function areaPicks(
   assembly: boolean,
   display: ReturnType<typeof displayMesh> | undefined,
   guides: HTMLElement,
+  enclosed: boolean,
 ) {
   if (path.length < 3) return []
   // Read only the dragged rectangle, even on high-resolution monitors.
@@ -95,7 +96,7 @@ export function areaPicks(
     ctx.fill(shape, 'evenodd')
     const alpha = ctx.getImageData(0, 0, width, height).data
     const pixels = visibleTriangles(renderer, camera, display.geometry, new DOMRect(left, top, width, height))
-    const seen = new Set<number>()
+    const seen = new Map<number, Pick>()
     for (let y = 0; y < height; y++) {
       let j = (height - y - 1) * width * 4
       for (let x = 0; x < width; x++, j += 4) {
@@ -105,15 +106,39 @@ export function areaPicks(
         const id = display.sources[index * 3]
         const key = assembly ? id : display.patches[index]
         if (seen.has(key)) continue
-        seen.add(key)
-        selected.push(assembly ? { id } : { id, face: key })
+        seen.set(key, assembly ? { id } : { id, face: key })
       }
     }
+    if (enclosed && seen.size) {
+      // A window must contain the full projected face or occurrence. The depth
+      // pass alone cannot see portions outside the window or behind other faces.
+      const positions = display.geometry.getAttribute('position')
+      const v = new T.Vector3()
+      const halfWidth = canvas.clientWidth / 2,
+        halfHeight = canvas.clientHeight / 2
+      for (let i = 0; i < positions.count && seen.size; i++) {
+        const key = assembly ? display.sources[i] : display.patches[Math.floor(i / 3)]
+        if (!seen.has(key)) continue
+        v.fromBufferAttribute(positions, i).project(camera)
+        const x = (v.x + 1) * halfWidth
+        const y = (1 - v.y) * halfHeight
+        if (x < left || x > right || y < top || y > bottom) seen.delete(key)
+      }
+    }
+    for (const pick of seen.values()) selected.push(pick)
   }
   // Profile outlines are SVG, outside the WebGL depth buffer. Reuse their
   // actual on-screen points so hidden or consumed sketches stay out of the set.
   for (const polygon of guides.querySelectorAll<SVGPolygonElement>('polygon[data-region]')) {
     const bounds = polygon.getBBox()
+    if (
+      enclosed &&
+      (bounds.x < left ||
+        bounds.y < top ||
+        bounds.x + bounds.width > right ||
+        bounds.y + bounds.height > bottom)
+    )
+      continue
     if (
       bounds.x > right ||
       bounds.y > bottom ||

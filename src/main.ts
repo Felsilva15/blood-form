@@ -815,6 +815,19 @@ function rename(part: boolean, folder = false) {
 }
 function shortcuts() {
   dialog.innerHTML = render('help')
+  const check = el('mouse-check')
+  const showInput = (e: MouseEvent) => {
+    e.preventDefault()
+    const pointer = {
+      button: e.type === 'wheel' ? -1 : e.button,
+      shift: e.shiftKey,
+      ctrl: e.ctrlKey,
+      meta: e.metaKey,
+    }
+    check.querySelector('output')!.textContent = render('mouse-check', { pointer })
+  }
+  check.onpointerdown = check.onmousedown = check.onwheel = showInput
+  check.oncontextmenu = check.onauxclick = (e) => e.preventDefault()
   dialog.querySelector('button')!.onclick = () => dialog.close()
   dialog.showModal()
   dialog.scrollTop = 0
@@ -1677,6 +1690,7 @@ function events() {
     }
     if (e.key === 'Escape') {
       hideMenu()
+      if (v.marquee.length) return v.cancelDrag()
       if (pending) finish(false)
       else if (v.selectingArea) selectPicks(v.picks)
       else if (insight) run('dismiss')
@@ -1795,7 +1809,9 @@ async function init() {
     create,
     report,
     context: openContext,
-    area: (picks, add) => selectPicks(updatePicks(v.picks, picks, add)),
+    area: (picks, add) => {
+      if (!pending) selectPicks(updatePicks(v.picks, picks, add))
+    },
   })
   events()
   let part
@@ -1822,6 +1838,37 @@ async function init() {
   }
   v.showPlanes = doc.features.some((row) => row.datum !== 0)
   v.show(doc, part, -1, true)
+  if (import.meta.hot) {
+    // A background rebuild of either Blood module reloads the whole page.
+    // Carry the camera through that single reload, scoped to this tab.
+    const cameraKey = 'bloodform:dev-camera'
+    try {
+      const saved = sessionStorage.getItem(cameraKey)
+      sessionStorage.removeItem(cameraKey)
+      if (saved) {
+        const { view, angle, elevation, zoom, target, extent } = JSON.parse(saved)
+        if (
+          typeof view === 'string' &&
+          [angle, elevation, zoom, target.x, target.y, target.z, extent.x, extent.y].every(Number.isFinite) &&
+          zoom >= 0.08 &&
+          zoom <= 40 &&
+          extent.x > 0 &&
+          extent.y > 0
+        )
+          v.restore({ view, angle, elevation, zoom, target, extent, normal: undefined })
+      }
+    } catch {
+      // Storage may be disabled. Keep the normal fitted view in that case.
+    }
+    import.meta.hot.on('vite:beforeFullReload', () => {
+      if (pending || v.assembly || v.normalFrame || main.hidden) return
+      try {
+        sessionStorage.setItem(cameraKey, JSON.stringify(v.pose()))
+      } catch {
+        // A full or disabled session store must not interrupt the reload.
+      }
+    })
+  }
   void agent.connect()
   refresh()
   v.resize()

@@ -789,12 +789,20 @@ footer {
   pointer-events: none;
 }
 .selection-path {
+  pointer-events: none;
   fill: var(--blue);
   fill-rule: evenodd;
   fill-opacity: 0.12;
   stroke: var(--blue);
   stroke-width: 1.5;
   stroke-dasharray: 6 3;
+}
+.selection-path.window {
+  stroke-dasharray: none;
+}
+.selection-path.crossing {
+  fill: var(--green);
+  stroke: var(--green);
 }
 #tree .copying {
   cursor: copy;

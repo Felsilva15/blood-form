@@ -47,7 +47,9 @@ test.beforeEach(async ({ page }) => {
   await expect(page.locator('#loading')).toBeHidden()
 })
 
-test('the mouse button and P show the six bindings without changing the active tool', async ({ page }) => {
+test('the mouse button and P show click and drag bindings without changing the active tool', async ({
+  page,
+}) => {
   await button(page, 'Mouse controls and shortcuts (P)').click()
   const controls = page.locator('dialog .stat')
   const bindings = [
@@ -57,6 +59,8 @@ test('the mouse button and P show the six bindings without changing the active t
     ['Zoom toward the cursor', 'Wheel'],
     ['Select', 'Left click'],
     ['Context menu', 'Right click'],
+    ['Selection box', 'Left drag'],
+    ['Orbit', 'Right drag'],
   ]
   for (const [i, [label, keys]] of bindings.entries()) {
     await expect(controls.nth(i)).toHaveText(label + keys)
@@ -67,6 +71,180 @@ test('the mouse button and P show the six bindings without changing the active t
   await expect(page.locator('dialog')).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(page.locator('#status')).toHaveText('Ready')
+})
+
+test('the mouse check identifies the browser button without changing the camera', async ({ page }) => {
+  const before = await origin(page)
+  await page.keyboard.press('p')
+  const check = page.locator('#mouse-check')
+  const output = check.locator('output')
+  await check.click({ button: 'right' })
+  await expect(output).toHaveText('Right · Orbit')
+  await check.click({ button: 'middle' })
+  await expect(output).toHaveText('Middle · Pan')
+  await check.click({ button: 'middle', modifiers: ['Shift'] })
+  await expect(output).toHaveText('Shift + Middle · Orbit')
+  await check.click({ button: 'middle', modifiers: ['Shift', 'Meta'] })
+  await expect(output).toHaveText('Shift + Cmd + Middle · Zoom')
+  await page.mouse.wheel(0, -100)
+  await expect(output).toHaveText('Wheel · Zoom toward the cursor')
+  await page.keyboard.press('Escape')
+  expect(await origin(page)).toEqual(before)
+  await expect(page.locator('#zoom-level')).toHaveText('100%')
+  await pan(page)
+  await expect(page.locator('#mouse-action')).toBeEmpty()
+})
+
+test('middle drag responds from the first pixel, including over a plane', async ({ page }) => {
+  const { x, y } = await origin(page)
+  await page.mouse.move(760, 383)
+  await page.mouse.down({ button: 'middle' })
+  await page.mouse.move(762, 384)
+  await page.mouse.up({ button: 'middle' })
+  await expect.poll(() => origin(page)).toEqual({ x: x + 2, y: y + 1 })
+})
+
+test('the modifiers at the start of movement choose the middle drag', async ({ page }) => {
+  await load(page)
+  const action = page.locator('#mouse-action')
+  await page.mouse.move(760, 383)
+  await page.mouse.down({ button: 'middle' })
+  await expect(action).toHaveText('Middle · Pan')
+  await page.keyboard.down('Shift')
+  await page.mouse.move(790, 353)
+  await page.keyboard.up('Shift')
+  await page.mouse.move(820, 323)
+  await expect(action).toHaveText('Shift + Middle · Orbit')
+  await page.mouse.up({ button: 'middle' })
+  await expect(action).toBeEmpty()
+  await expect(page.locator('#view-name')).toHaveText('Custom')
+  await expect(page.locator('#zoom-level')).toHaveText('100%')
+})
+
+test('middle can start and stop while another button is held', async ({ page }) => {
+  await load(page)
+  const { x, y } = await origin(page)
+  await page.mouse.move(760, 383)
+  await page.mouse.down()
+  await page.mouse.down({ button: 'middle' })
+  await page.mouse.move(800, 403)
+  await page.mouse.up({ button: 'middle' })
+  await page.mouse.move(840, 423)
+  await page.mouse.up()
+  await expect.poll(() => origin(page)).toEqual({ x: x + 40, y: expect.closeTo(y + 20, 3) })
+  await expect(selection(page)).toHaveCount(0)
+})
+
+test('losing focus cancels the drag and the next middle press works', async ({ page }) => {
+  await load(page)
+  const before = await origin(page)
+  await page.mouse.move(760, 383)
+  await page.mouse.down({ button: 'middle' })
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')))
+  await page.mouse.move(830, 420)
+  await page.mouse.up({ button: 'middle' })
+  await expect.poll(() => origin(page)).toEqual(before)
+  await middleDrag(page)
+  await expect.poll(() => origin(page)).toEqual({ x: before.x + 68, y: expect.closeTo(before.y + 33, 3) })
+})
+
+test('loss of pointer capture stops navigation and clears the mouse indicator', async ({ page }) => {
+  await load(page)
+  const action = page.locator('#mouse-action')
+  await page.locator('#scene').evaluate((canvas) => {
+    canvas.addEventListener('pointermove', (e) => {
+      const { pointerId } = e as PointerEvent
+      if (canvas.hasPointerCapture(pointerId)) canvas.releasePointerCapture(pointerId)
+    })
+  })
+  await page.mouse.move(760, 383)
+  await page.keyboard.down('Shift')
+  await page.keyboard.down('Meta')
+  await page.mouse.down({ button: 'middle' })
+  await expect(action).toHaveText('Shift + Cmd + Middle · Zoom')
+  await page.mouse.move(760, 363)
+  await expect(page.locator('#zoom-level')).toHaveText('122%')
+  await page.mouse.move(760, 303)
+  await expect(action).toBeEmpty()
+  await page.mouse.up({ button: 'middle' })
+  await page.keyboard.up('Meta')
+  await page.keyboard.up('Shift')
+  await expect(page.locator('#zoom-level')).toHaveText('122%')
+})
+
+test('a missing held-button flag does not discard a middle drag on release', async ({ page }) => {
+  await load(page)
+  const before = await origin(page)
+  await page.mouse.move(760, 383)
+  await page.mouse.down({ button: 'middle' })
+  await page.locator('#scene').evaluate((canvas) => {
+    // A queued move can report the state after the physical release.
+    canvas.dispatchEvent(
+      new PointerEvent('pointermove', {
+        bubbles: true,
+        pointerType: 'mouse',
+        pointerId: 1,
+        button: -1,
+        buttons: 0,
+        clientX: 790,
+        clientY: 393,
+      }),
+    )
+  })
+  await page.mouse.move(800, 403)
+  await page.mouse.up({ button: 'middle' })
+  await expect.poll(() => origin(page)).toEqual({ x: before.x + 40, y: expect.closeTo(before.y + 20, 3) })
+})
+
+test('the viewport keeps dragging across an overlay when pointer capture is unavailable', async ({
+  page,
+}) => {
+  const before = await origin(page)
+  await page.locator('#scene').evaluate((canvas) => {
+    canvas.setPointerCapture = () => {
+      throw new DOMException('Capture unavailable', 'NotFoundError')
+    }
+  })
+  await page.mouse.move(760, 383)
+  await page.mouse.down({ button: 'middle' })
+  await page.mouse.move(182, 383)
+  await page.mouse.up({ button: 'middle' })
+  await page.mouse.move(760, 383)
+  await expect.poll(() => origin(page)).toEqual({ x: before.x - 578, y: before.y })
+  await expect(page.locator('#mouse-action')).toBeEmpty()
+})
+
+test('mouse events alone can pan, orbit and zoom from a reference plane', async ({ page }) => {
+  const before = await origin(page)
+  const dragMouse = (shiftKey: boolean, metaKey: boolean) =>
+    page.evaluate(
+      ({ shiftKey, metaKey }) => {
+        const start = document.elementFromPoint(760, 383)!
+        const send = (target: EventTarget, type: string, clientX: number, clientY: number, buttons: number) =>
+          target.dispatchEvent(
+            new MouseEvent(type, {
+              bubbles: true,
+              cancelable: true,
+              clientX,
+              clientY,
+              button: 1,
+              buttons,
+              shiftKey,
+              metaKey,
+            }),
+          )
+        send(start, 'mousedown', 760, 383, 4)
+        send(document, 'mousemove', 792, 363, 4)
+        send(document, 'mouseup', 792, 363, 0)
+      },
+      { shiftKey, metaKey },
+    )
+  await dragMouse(false, false)
+  await expect.poll(() => origin(page)).toEqual({ x: before.x + 32, y: before.y - 20 })
+  await dragMouse(true, false)
+  await expect(page.locator('#view-name')).toHaveText('Custom')
+  await dragMouse(true, true)
+  await expect(page.locator('#zoom-level')).toHaveText('122%')
 })
 
 test('wheel zoom uses the same step with or without Shift', async ({ page }) => {
@@ -95,21 +273,24 @@ test('orbit can leave Top in either direction with Shift + middle drag', async (
   }
 })
 
-test('only middle drags navigate, left and right clicks select and open menus', async ({ page }) => {
+test('left drag on geometry draws a window, clicks still select and open menus', async ({ page }) => {
   await load(page)
   await page.locator('#cube [data-view=Top]').click()
   await expect(page.locator('#view-name')).toHaveText('Top')
   const { x, y } = await origin(page)
   for (const key of ['Shift', 'Control', 'Meta', null]) {
     if (key) await page.keyboard.down(key)
-    for (const button of ['left', 'right'] as const) {
-      await drag(page, button, 32, 40)
-      await expect(page.locator('#view-name')).toHaveText('Top')
-      expect(await origin(page)).toEqual({ x, y })
-      await expect(page.locator('#zoom-level')).toHaveText('100%')
-      await expect(page.locator('#menu')).toBeHidden()
-      await expect(selection(page)).toHaveCount(0)
-    }
+    await page.mouse.move(760, 383)
+    await page.mouse.down()
+    await page.mouse.move(792, 423)
+    await expect(page.locator('.selection-path.window')).toBeVisible()
+    await page.mouse.up()
+    await expect(page.locator('.selection-path')).toHaveCount(0)
+    await expect(page.locator('#view-name')).toHaveText('Top')
+    expect(await origin(page)).toEqual({ x, y })
+    await expect(page.locator('#zoom-level')).toHaveText('100%')
+    await expect(page.locator('#menu')).toBeHidden()
+    await expect(selection(page)).toHaveCount(0)
     if (key) await page.keyboard.up(key)
   }
   await page.mouse.click(x, y)
@@ -118,21 +299,102 @@ test('only middle drags navigate, left and right clicks select and open menus', 
   await expect(page.locator('#menu')).toContainText('Box selection')
 })
 
-test('left and right drags over reference planes do not move the camera or act as clicks', async ({
-  page,
-}) => {
+test('left drag draws a box over planes and right drag orbits without opening a menu', async ({ page }) => {
   await expect(page.locator('.datum.principal')).toHaveCount(3)
   expect(await page.evaluate(() => !!document.elementFromPoint(760, 383)?.closest('.datum'))).toBe(true)
   const before = await origin(page)
-  for (const button of ['left', 'right'] as const) {
-    await drag(page, button, 42, -60)
-    await expect(page.locator('#view-name')).toHaveText('Isometric')
-    expect(await origin(page)).toEqual(before)
-    await expect(page.locator('.datum.picked')).toHaveCount(0)
-    await expect(page.locator('#menu')).toBeHidden()
-  }
+  await page.mouse.move(760, 383)
+  await page.mouse.down()
+  await page.mouse.move(802, 323, { steps: 3 })
+  await expect(page.locator('.selection-path.window')).toBeVisible()
+  await page.mouse.up()
+  await expect(page.locator('#view-name')).toHaveText('Isometric')
+  expect(await origin(page)).toEqual(before)
+  await drag(page, 'right', 42, -60)
+  await expect(page.locator('#view-name')).toHaveText('Custom')
+  await expect(page.locator('.datum.picked')).toHaveCount(0)
+  await expect(page.locator('#menu')).toBeHidden()
+  await page.keyboard.press('h')
   await page.mouse.click(760, 383)
   await expect(page.locator('.datum.picked')).toHaveCount(1)
+})
+
+test('direct box drag distinguishes full containment from crossing and cancels on Escape', async ({
+  page,
+}) => {
+  await load(page)
+  await page.locator('#cube [data-view=Top]').click()
+  await expect(page.locator('#view-name')).toHaveText('Top')
+  await page.mouse.move(760, 383)
+  await page.mouse.down()
+  await page.mouse.move(805, 430)
+  await expect(page.locator('.selection-path.window')).toBeVisible()
+  await page.mouse.move(705, 430)
+  await expect(page.locator('.selection-path.crossing')).toBeVisible()
+  await page.mouse.up()
+  await expect(page.locator('#message')).toContainText('Face selected')
+  await page.mouse.move(390, 142)
+  await page.mouse.down()
+  await page.mouse.move(500, 200)
+  await expect(page.locator('.selection-path')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
+  await expect(page.locator('.selection-path')).toHaveCount(0)
+  await expect(page.locator('#message')).toContainText('Face selected')
+  await page.keyboard.press('Escape')
+  await drag(page, 'left', 45, 47)
+  await expect(selection(page)).toHaveCount(0)
+  await page.mouse.move(260, 100)
+  await page.mouse.down()
+  await page.mouse.move(1290, 765)
+  await page.mouse.up()
+  await expect(page.locator('#message')).toContainText('Face selected')
+})
+
+test('right drag rotates the part and Ctrl or Cmd left drag orbits from empty space', async ({ page }) => {
+  await load(page)
+  await drag(page, 'right', 64, 44)
+  await expect(page.locator('#view-name')).toHaveText('Custom')
+  await expect(page.locator('#menu')).toBeHidden()
+  await expect(selection(page)).toHaveCount(0)
+  for (const key of ['Control', 'Meta']) {
+    await page.keyboard.press('h')
+    await page.mouse.move(380, 176)
+    await page.keyboard.down(key)
+    await page.mouse.down()
+    await page.mouse.move(465, 205)
+    await page.mouse.up()
+    await page.keyboard.up(key)
+    await expect(page.locator('#view-name')).toHaveText('Custom')
+    await expect(page.locator('.selection-path')).toHaveCount(0)
+  }
+})
+
+test('right drag keeps the visible model center fixed after panning in Top', async ({ page }) => {
+  await load(page)
+  await page.locator('#cube [data-view=Top]').click()
+  await expect(page.locator('#view-name')).toHaveText('Top')
+  await pan(page)
+  const center = await origin(page)
+  await drag(page, 'right', 225, 0)
+  await expect(page.locator('#view-name')).toHaveText('Custom')
+  const after = await origin(page)
+  expect(after.x).toBeCloseTo(center.x, 1)
+  expect(after.y).toBeCloseTo(center.y, 1)
+})
+
+test('right click tolerates jitter and Shift + right drag snaps to the view cube', async ({ page }) => {
+  await load(page)
+  await drag(page, 'right', 2, 2)
+  await expect(page.locator('#menu')).toBeVisible()
+  await expect(page.locator('#view-name')).toHaveText('Isometric')
+  await page.keyboard.press('Escape')
+  await page.keyboard.down('Shift')
+  await drag(page, 'right', 75, -76)
+  await page.keyboard.up('Shift')
+  await expect(page.locator('#menu')).toBeHidden()
+  await expect(page.locator('#cube [data-view]')).toHaveCount(1)
+  await expect(page.locator('#cube [data-view=Front]')).toBeVisible()
 })
 
 test('wheel zoom keeps the point under the cursor fixed beside the inspector', async ({ page }) => {

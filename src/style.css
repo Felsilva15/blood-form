@@ -799,6 +799,11 @@ footer button.on svg:first-child {
   background: var(--green);
   border-radius: 50%;
 }
+#mouse-action {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 #coords {
   font:
     11px ui-monospace,
@@ -887,6 +892,20 @@ dialog .group {
 }
 dialog .stat {
   font-size: 13px;
+}
+#mouse-check {
+  margin: 10px 0;
+  padding: 10px;
+  text-align: center;
+  background: var(--soft);
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  touch-action: none;
+  user-select: none;
+}
+#mouse-check output {
+  display: block;
+  color: var(--muted);
 }
 @media (max-width: 1230px) {
   :root {

@@ -8,11 +8,16 @@ priv struct ViewportPointer {
     meta:bool=false
     drag:bool=true
     touch:bool=false
+    alt:bool=false
+    empty:bool=false
+    preview:bool=false
+    leftward:bool=false
+    azimuth:f64=0.0
+    elevation:f64=0.0
 }
 
 // A short press and a drag on the same button can have different actions.
 priv fn viewport_gesture(mode:str,p:ViewportPointer) -> str {
-    if p.button==0 && (mode=="Box" || mode=="Lasso") { return "area" }
     if !p.drag {
         return match p.button { 0=>"pick",2=>"context",_=>"ignore" }
     }
@@ -20,10 +25,86 @@ priv fn viewport_gesture(mode:str,p:ViewportPointer) -> str {
         if !p.shift { return "pan" }
         return if p.ctrl || p.meta { "zoom" } else { "orbit" }
     }
+    if p.button==2 { return if p.shift { "snap-orbit" } else { "orbit" } }
     if p.button!=0 { return "ignore" }
+    if mode=="Lasso" { return "area" }
+    if mode=="Box" { return "box" }
     if mode=="Sketch" { return "draw" }
     if p.touch { return "orbit" }
+    if mode=="Select" && !p.preview {
+        if p.empty && (p.ctrl || p.meta) && !p.shift && !p.alt { return "orbit" }
+        return "box"
+    }
     "ignore"
+}
+
+priv fn box_direction(p:ViewportPointer) -> str {
+    if p.leftward { "crossing" } else { "window" }
+}
+
+// Shift + right drag selects the nearest face, edge or corner of the view cube.
+priv fn snap_view(p:ViewportPointer) -> str {
+    let (sa,ca)=p.azimuth.sin_cos()
+    let (sb,cb)=p.elevation.sin_cos()
+    let best= -2.0
+    let direction=""
+    for x in [-1i32,0,1] {
+        for y in [-1i32,0,1] {
+            for z in [-1i32,0,1] {
+                let n=x*x+y*y+z*z
+                if n==0 { continue }
+                let score=((sa*x.to_f64()-ca*y.to_f64())*cb+sb*z.to_f64())/n.to_f64().sqrt()
+                if score>best {
+                    best=score
+                    direction="${x},${y},${z}"
+                }
+            }
+        }
+    }
+    direction
+}
+
+test "snap orbit can choose an axis, diagonal or corner" {
+    assert snap_view(ViewportPointer{})=="0,-1,0"
+    assert snap_view(ViewportPointer{azimuth:0.8})=="1,-1,0"
+    assert snap_view(ViewportPointer{azimuth:0.8,elevation:0.6})=="1,-1,1"
+    assert snap_view(ViewportPointer{elevation:1.56})=="0,0,1"
+}
+
+// Show the button delivered by the browser and the active camera action.
+priv fn mouse_action(action:str,p:ViewportPointer) -> str {
+    match action {
+        "pan" => "Middle · Pan"
+        "orbit" => match p.button {
+            0 => if p.meta { "Cmd + Left · Orbit" } else { "Ctrl + Left · Orbit" }
+            2 => "Right · Orbit"
+            _ => "Shift + Middle · Orbit"
+        }
+        "snap-orbit" => "Shift + Right · Snap orbit"
+        "box" => "Left · Selection box"
+        "window" => "Window · Fully enclosed"
+        "crossing" => "Crossing · Anything touched"
+        "area" => "Left · Lasso selection"
+        "zoom" => if p.meta { "Shift + Cmd + Middle · Zoom" } else { "Shift + Ctrl + Middle · Zoom" }
+        _ => match p.button {
+            0 => "Left button"
+            2 => "Right button"
+            _ => "Mouse button ${p.button+1}"
+        }
+    }
+}
+
+priv fn check_mouse(p:ViewportPointer) -> str {
+    if p.button== -1 { return "Wheel · Zoom toward the cursor" }
+    mouse_action(viewport_gesture("Select",p),p)
+}
+
+test "mouse check reports the same middle mapping as the viewport" {
+    assert check_mouse(ViewportPointer{button:0})=="Left · Selection box"
+    assert check_mouse(ViewportPointer{button:2})=="Right · Orbit"
+    assert check_mouse(ViewportPointer{button:1})=="Middle · Pan"
+    assert check_mouse(ViewportPointer{button:1,shift:true})=="Shift + Middle · Orbit"
+    assert check_mouse(ViewportPointer{button:1,shift:true,meta:true})=="Shift + Cmd + Middle · Zoom"
 }
 
 test "middle drag controls the camera even while a tool is active" {
@@ -35,17 +116,23 @@ test "middle drag controls the camera even while a tool is active" {
     }
 }
 
-test "left and right mouse buttons never navigate" {
+test "clicks select and open menus while drags select by area or orbit" {
     assert viewport_gesture("Select",ViewportPointer { drag:false })=="pick"
     assert viewport_gesture("Select",ViewportPointer { button:2,drag:false })=="context"
     assert viewport_gesture("Select",ViewportPointer { button:1,drag:false })=="ignore"
-    assert viewport_gesture("Select",ViewportPointer {})=="ignore"
-    assert viewport_gesture("Select",ViewportPointer { shift:true })=="ignore"
-    assert viewport_gesture("Select",ViewportPointer { button:2 })=="ignore"
-    assert viewport_gesture("Select",ViewportPointer { button:2,shift:true,meta:true })=="ignore"
+    assert viewport_gesture("Select",ViewportPointer {})=="box"
+    assert viewport_gesture("Select",ViewportPointer { shift:true })=="box"
+    assert viewport_gesture("Select",ViewportPointer { preview:true })=="ignore"
+    assert viewport_gesture("Select",ViewportPointer { ctrl:true,empty:true })=="orbit"
+    assert viewport_gesture("Select",ViewportPointer { meta:true })=="box"
+    assert viewport_gesture("Select",ViewportPointer { button:2 })=="orbit"
+    assert viewport_gesture("Select",ViewportPointer { button:2,shift:true })=="snap-orbit"
     assert viewport_gesture("Select",ViewportPointer { touch:true })=="orbit"
     assert viewport_gesture("Sketch",ViewportPointer {})=="draw"
-    assert viewport_gesture("Box",ViewportPointer { shift:true })=="area"
+    assert viewport_gesture("Box",ViewportPointer { shift:true })=="box"
+    assert viewport_gesture("Lasso",ViewportPointer {})=="area"
+    assert box_direction(ViewportPointer{})=="window"
+    assert box_direction(ViewportPointer{leftward:true})=="crossing"
 }
 
 // The same guard handles shortcuts, toolbar actions and menu choices.

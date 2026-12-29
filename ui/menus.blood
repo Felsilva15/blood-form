@@ -77,8 +77,16 @@ priv fn help() -> str {
     let out = heading("Controls & shortcuts")
     let labels = ["Zoom","Orbit","Pan","Zoom toward the cursor","Select","Context menu","Copy a feature","Normal / Fit / Isometric","Sketch / Extrude","Hole / Measure","Accept / Cancel","Toggle grid","Undo / Redo","Search tools"]
     let keys = ["Shift + Ctrl/Cmd + middle drag","Shift + middle drag","Middle drag","Wheel","Left click","Right click","Ctrl + drag in tree","N / F / H","S / E","D / M","Enter / Esc","G","⌘Z / ⇧⌘Z","/"]
-    for i in 0..labels.len() { out.push("<div class=\"stat\">${labels[i]}${keycap(keys[i])}</div>") }
-    out.push("<p>Right-click for box or lasso selection. Hold Ctrl, ⌘ or Shift to add to the selection. Right-click a feature for history actions.</p>")
+    for i in 0..labels.len() {
+        out.push("<div class=\"stat\">${labels[i]}${keycap(keys[i])}</div>")
+        if i==5 {
+            out.push("<div class=\"stat\">Selection box${keycap("Left drag")}</div>")
+            out.push("<div class=\"stat\">Orbit${keycap("Right drag")}</div>")
+            out.push("<div id=\"mouse-check\"><strong>Test your mouse</strong><output>Press a button or scroll here.</output></div>")
+        }
+    }
+    out.push("<p>Drag left to right to select enclosed items, or right to left to select items the box touches. Hold Shift to add. Right-click for lasso selection.</p>")
+    out.push("<p>Shift + right drag snaps the view. Ctrl or ⌘ + left drag orbits from empty space. Ctrl, ⌘ or Shift + click toggles a selection.</p>")
     out.push("<p>Select Top, start a sketch and choose Rectangle. Click to anchor the first corner, then click again to finish. With Snap on, click near the origin to start at zero. For a polyline, press Enter to close.</p>")
     out.push("<p>Accept the sketch, select its region and extrude. Double-click a feature to edit it. Select multiple edges for Fillet or Chamfer. While editing, click an edge to add or remove it.</p>")
     out.push("<p>Pick a flat face and choose Sketch, or choose Pocket to sketch and cut in sequence. Accept the profile, then set the cut depth or choose Through all. You can select sharp opening edges and hole rims for a finish.</p>")
