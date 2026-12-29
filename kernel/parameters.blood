@@ -1,0 +1,75 @@
+namespace bloodform
+
+// Postfix bytecode: 0 is followed by a literal or resolved name. No user
+// expression is ever treated as executable host code.
+@export("cad_evaluate")
+pub fn evaluate(code: [f64], mut out: [f64]) -> u32 {
+    if code.len() > 256 || out.len() != 1 { return 0 }
+    let stack: Vec<f64> = []
+    let i: u64 = 0
+    while i < code.len() {
+        let op = code[i].to_u32()
+        i += 1
+        if op == 0 {
+            if i >= code.len() { return 0 }
+            stack.push(code[i])
+            i += 1
+            continue
+        }
+        let b = stack.pop() ?? { return 0 }
+        let a = if op <= 6 { stack.pop() ?? { return 0 } } else { 0.0 }
+        let r = match op {
+            1 => a + b
+            2 => a - b
+            3 => a * b
+            4 if b != 0.0 => a / b
+            5 => std.num.min(a,b)
+            6 => std.num.max(a,b)
+            7 => -b
+            8 if b >= 0.0 => b.sqrt()
+            9 => b.abs()
+            10 => (b * 0.017453292519943295).sin()
+            11 => (b * 0.017453292519943295).cos()
+            _ => { return 0 }
+        }
+        if !r.is_finite() { return 0 }
+        stack.push(r)
+    }
+    if stack.len() != 1 || !stack[0].is_finite() || stack[0].abs() > 1000000.0 { return 0 }
+    out[0] = stack[0]
+    1
+}
+
+@export("cad_pattern")
+pub fn pattern(count: u32, index: u32, arc: f64, x: f64, y: f64, z: f64, mut out: [f64]) -> u32 {
+    if count < 2 || count > 128 || index >= count || out.len() != 4 { return 0 }
+    let n = index.to_f64()
+    let gaps = if arc.abs() == 360.0 { count } else { count - 1 }
+    out[0] = n * x
+    out[1] = n * y
+    out[2] = n * z
+    out[3] = arc * n / gaps.to_f64()
+    1
+}
+
+@export("cad_constrain")
+pub fn constrain(kind: u32, mut coords: [f64], value: f64) -> u32 {
+    if coords.len() != 4 { return 0 }
+    let x = coords[2] - coords[0]
+    let y = coords[3] - coords[1]
+    let len = (x*x + y*y).sqrt()
+    if len < 0.000001 { return 0 }
+    let (dx,dy) = match kind {
+        1 => (if x < 0.0f64 { -len } else { len }, 0.0f64)
+        2 => (0.0f64, if y < 0.0f64 { -len } else { len })
+        3 if value > 0.0 => (value*x/len,value*y/len)
+        4 => {
+            let (s,c) = (value * 0.017453292519943295).sin_cos()
+            (len*c, len*s)
+        }
+        _ => { return 0 }
+    }
+    coords[2] = coords[0]+dx
+    coords[3] = coords[1]+dy
+    1
+}

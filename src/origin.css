@@ -1,0 +1,78 @@
+:root {
+  --axis-x: #cb3741;
+  --axis-y: #157748;
+  --axis-z: #2767c8;
+}
+:root[data-theme='dark'] {
+  --axis-x: #ff7881;
+  --axis-y: #50d394;
+  --axis-z: #74adff;
+}
+/* A principal plane takes the color of its normal. */
+.datum.principal[data-act='plane'] {
+  --plane: var(--axis-z);
+}
+.datum.principal[data-act='front'] {
+  --plane: var(--axis-y);
+}
+.datum.principal[data-act='right-view'] {
+  --plane: var(--axis-x);
+}
+.datum.principal text {
+  font-weight: 600;
+  fill: var(--plane);
+  paint-order: stroke;
+  stroke: var(--work);
+  stroke-width: 3;
+}
+.datum.principal polygon {
+  stroke: var(--plane);
+  stroke-opacity: 0.7;
+  fill: var(--plane);
+  fill-opacity: 0.055;
+}
+.datum.principal:hover polygon,
+.datum.principal.picked polygon {
+  stroke-opacity: 1;
+  fill-opacity: 0.15;
+  stroke-width: 2;
+}
+.datum.principal.picked polygon {
+  fill-opacity: 0.22;
+  stroke-width: 2.5;
+}
+.datum.principal.picked text {
+  font-weight: 750;
+}
+.world-origin,
+.sketch-anchor,
+.sketch-snap {
+  pointer-events: none;
+}
+.world-origin text {
+  text-anchor: middle;
+  font: 700 12px system-ui;
+  paint-order: stroke;
+  stroke: var(--work);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}
+.world-origin .zero {
+  fill: var(--bg);
+  stroke: var(--ink);
+  stroke-width: 1.6;
+}
+.sketch-anchor,
+.sketch-snap {
+  stroke: var(--axis-y);
+  fill: var(--bg);
+  stroke-width: 2;
+}
+.sketch-anchor circle {
+  fill: var(--axis-y);
+  stroke: var(--bg);
+}
+.sketch-snap {
+  fill: none;
+  stroke-width: 2.25;
+}

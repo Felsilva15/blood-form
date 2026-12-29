@@ -1,0 +1,298 @@
+namespace workbench
+
+@derive(Copy, std.Json)
+priv struct EdgeRef { reference:u32, edge:u32 }
+
+@derive(std.Json)
+priv struct Row {
+    name: str
+    folder:str = ""
+    fixed:bool = false
+    parent:u32 = 0
+    equal:bool = false
+    datum:u32 = 0
+    support:u32 = 0
+    face:u32 = 0
+    symmetric:bool = false
+    second:f64 = 0.0
+    dress:u32 = 0
+    edge:u32 = 0
+    extra_edges:Vec<EdgeRef> = []
+    sketch: bool = false
+    profile: u32 = 0
+    reverse: bool = false
+    inch: bool = false
+    shape: u32
+    cut: bool
+    through: bool
+    hidden: bool
+    intersect: bool
+    polar: bool
+    nx: u32
+    ny: u32
+    reference: u32
+}
+
+@derive(std.Json)
+priv struct State {
+    region_name: str
+    anchor:MenuAnchor=MenuAnchor {}
+    pointer:ViewportPointer=ViewportPointer {}
+    name: str = ""
+    names:Vec<str> = []
+    rows: Vec<Row> = []
+    selected: i32 = -1
+    picks:Vec<i32> = []
+    face_selected:bool = false
+    final_view:bool = true
+    limit:i32 = -1
+    concealed: Vec<u32> = []
+    part_hidden:bool = false
+    center:bool = false
+    warnings: Vec<u32> = []
+    values: Map<str,str> = Map.new()
+    info: bool = true
+    plane: bool = false
+    sketch_ref:i32 = -1
+    face_owner:i32 = -1
+    face_code:u32 = 0
+    pocket_sketch:bool = false
+    show_planes:bool = false
+    query:str = ""
+    issues:Vec<u32> = []
+    has_part: bool = false
+    edge_selected:bool = false
+    edge_count:u32 = 0
+    studio_open:bool = true
+    assembly_open:bool = true
+    assembly: bool = false
+    tool_id: i32 = -1
+    origin: bool = false
+    size: bool = true
+    position: bool = true
+    pattern: bool = false
+    preview: bool = false
+    mode: str = ""
+    messages: Vec<Message> = []
+    status: str = ""
+    busy: bool = false
+    invalid:bool = false
+    online: bool = false
+    ready: bool = false
+}
+
+@derive(std.Json)
+priv struct Message { user: bool, text: str }
+
+priv fn selected(s: State) -> bool { s.selected>=0 && s.selected.to_u64()<s.rows.len() }
+
+priv fn patterned(f: Row) -> bool { f.polar || f.nx>1 || f.ny>1 }
+priv fn symbol(f: Row) -> str {
+    if f.datum!=0 { return "plane" }
+    if f.dress==1 { return "radius" }
+    if f.dress==2 { return "tangent" }
+    if f.sketch { return "sketch" }
+    if f.profile>0 { return if f.cut { "pocket" } else { "extrude" } }
+    if patterned(f) { return if f.polar { "ring" } else { "array" } }
+    if f.cut { return "hole" }
+    match f.shape { 0=>"plate",1=>"cylinder",2=>"slot",3=>"polygon",4=>"polyline",5=>"ellipse",6=>"cone",7=>"sphere",8=>"hole",_=>"box" }
+}
+priv fn shape(id:u32) -> str {
+    match id { 0=>"Rectangle",1=>"Circle",2=>"Slot",3=>"Polygon",4=>"Polyline",5=>"Ellipse",6=>"Cone",7=>"Sphere",8=>"Tube",_=>"Profile" }
+}
+
+priv fn tool(action:str,title:str,caption:Caption,active:bool) -> str {
+    let cls = if active { "active" } else { "" }
+    control("data-act=\"$action\" title=\"${hint(caption.help)}\" class=\"$cls\"",title,Control { kind:.Toggle,active,lead:glyph(caption.icon),wrap:true })
+}
+
+priv fn preview_name(s:State) -> str {
+    if s.mode=="Extrude" && selected(s) && s.rows[s.selected.to_u64()].cut { return "Pocket" }
+    s.mode.clone()
+}
+
+priv fn ribbon(s:State) -> str {
+    let out = "<div class=\"band\">"
+    if s.assembly {
+        out.push(tool("insert","Insert",Caption { icon:"plus", help:"Insert a part from this document" },s.mode=="Insert"))
+        out.push(tool("fasten","Fastened mate",Caption { icon:"links", help:"Attach the selected instance to an earlier origin" },s.mode=="Mate"))
+        out.push(button("edit","Transform",Caption { icon:"move", help:"Move or rotate the selected instance" }))
+        out.push(button("delete","Remove",Caption { icon:"trash", help:"Remove selected instance" }))
+        out.push("</div><div class=\"band\">")
+        out.push(button("fix","Fix / Unfix",Caption { icon:"pin", help:"Lock or release placement" }))
+        out.push(button("isolate","Isolate",Caption { icon:"aim", help:"Show only the selected instance" }))
+        out.push(button("show-all","Show all",Caption { icon:"eye", help:"Restore visibility" }))
+        out.push(button("bom","Bill of materials",Caption { icon:"list", help:"List active instances" }))
+    } else if s.mode=="Sketch" {
+        out.push(tool("sketch0","Rectangle",Caption { icon:"rectangle", help:"Pick two opposite corners" },s.tool_id==0))
+        out.push(tool("sketch9","Center rectangle",Caption { icon:"aim", help:"Pick the center, then a corner" },s.tool_id==9))
+        out.push(tool("sketch1","Circle",Caption { icon:"circle", help:"Pick center and radius" },s.tool_id==1))
+        out.push(tool("sketch4","Polyline",Caption { icon:"polyline", help:"Connect lines into a closed region" },s.tool_id==4))
+        out.push(tool("sketch2","Slot",Caption { icon:"slot", help:"Draw a slot" },s.tool_id==2))
+        out.push(tool("sketch3","Polygon",Caption { icon:"polygon", help:"Draw a regular polygon" },s.tool_id==3))
+        out.push(tool("sketch5","Ellipse",Caption { icon:"ellipse", help:"Pick opposite corners of the bounding box" },s.tool_id==5))
+        out.push("</div><div class=\"band\">")
+        out.push(button("dims","Dimensions",Caption { icon:"measure", help:"Show or hide sketch dimensions" }))
+        out.push(button("normal","Normal to",Caption { icon:"plane", help:"Look normal to sketch (N)" }))
+    } else {
+        let active=preview_name(s)
+        out.push(button("sketch","Sketch",Caption { icon:"sketch", help:"Sketch on a planar face or reference plane (S)" }))
+        out.push(tool("extrude","Extrude",Caption { icon:"extrude", help:"Extrude a selected sketch region (E)" },active=="Extrude"))
+        out.push(menu("solids","Solid","box"))
+        out.push(tool("pocket","Pocket",Caption { icon:"pocket", help:"Cut a sketch region or draw on a planar face" },active=="Pocket"))
+        out.push(button("hole","Hole",Caption { icon:"hole", help:"Pick a point for a through hole (D)" }))
+        out.push("</div><div class=\"band\">")
+        out.push(tool("fillet","Fillet",Caption { icon:"radius", help:"Round selected edges with a shared radius" },s.mode=="Fillet"))
+        out.push(tool("chamfer","Chamfer",Caption { icon:"tangent", help:"Bevel selected edges with a shared distance" },s.mode=="Chamfer"))
+        out.push(tool("datum","Plane",Caption { icon:"plane", help:"Create an offset or angled plane" },s.mode=="Plane"))
+        out.push(button("array","Pattern",Caption { icon:"array", help:"Repeat a feature in a grid or circle" }))
+    }
+    if s.mode!="Sketch" {
+        out.push("</div><div class=\"band\">")
+        if !s.assembly { out.push(tool("section","Section",Caption { icon:"layers", help:"Inspect a section along X, Y or Z" },s.mode=="Section")) }
+        out.push(tool("measure","Measure",Caption { icon:"measure", help:"Measure two points (M)" },s.mode=="Measure"))
+    }
+    out.push("</div>")
+    out
+}
+
+priv fn branch(s:State,i:u64) -> str {
+    let f: view Row = s.rows[i]
+    let chosen = if i.to_i32()==s.selected || s.picks.contains(i.to_i32()) { "chosen" } else { "" }
+    let problem=if i<s.issues.len() { s.issues[i] } else { 0u32 }
+    let dim=if s.limit>=0 && i.to_i32()>=s.limit { "future" } else if f.hidden { "muted" } else if problem!=0 { "failed" } else { "" }
+    let eye = if f.hidden { "redo" } else { "pause" }
+    let action = if f.hidden { "Restore" } else { "Suppress" }
+    let n = escape(f.name)
+    let out = "<div class=\"row $chosen $dim\" data-index=\"$i\">"
+    let picked=chosen!=""
+    out.push(control("data-act=\"feature\" title=\"$n · Double-click to edit · Ctrl-drag to copy\" aria-pressed=\"$picked\"",f.name,Control { lead:glyph(symbol(f)),ellipsis:true }))
+    if problem!=0 && !f.hidden {
+        let why=if problem==24 { "Missing rotation axis. Double-click and pick a top edge." } else { "Missing or suppressed reference." }
+        out.push("<span class=\"warn\" title=\"$why\">${glyph("warning")}</span>")
+    } else if s.warnings.contains(i.to_u32()) { out.push("<span class=\"warn\" title=\"No material change\">${glyph("warning")}</span>") }
+    if f.fixed { out.push("<span class=\"fixed\" title=\"Fixed placement\">${glyph("pin")}</span>") }
+    if s.concealed.contains(i.to_u32()) { out.push(button("visibility","",Caption { icon:"off", help:"Show again" })) }
+    if s.assembly && f.hidden { out.push(button("suppress","",Caption { icon:"pause", help:"Unsuppress instance" })) }
+    if !s.preview { out.push(control("data-act=\"more\" title=\"Actions for $n\"","",Control { lead:glyph("more") })) }
+    if !s.assembly { out.push(control("data-act=\"suppress\" title=\"$action $n\"","",Control { lead:glyph(eye) })) }
+    out.push("</div>")
+    out
+}
+
+priv fn tree(s:State) -> str {
+    let out = ""
+    if !s.assembly && s.query=="" {
+        let twist = if s.origin { "down" } else { "next" }
+        let eye=if s.show_planes { "eye" } else { "off" }
+        out.push("<div class=\"default-geo\">")
+        out.push(control("class=\"root\" data-act=\"origin\"","Origin",Control { lead:"${glyph(twist)}${glyph("axis")}" }))
+        out.push(control("data-act=\"toggle-planes\" title=\"Toggle reference planes\"","",Control { kind:.Toggle,active:s.show_planes,lead:glyph(eye) }))
+        out.push("</div>")
+        if s.origin {
+            out.push("<div class=\"planes\">")
+            out.push(tool("plane","Top",Caption { icon:"plane", help:"Select Top plane" },s.plane && s.sketch_ref== -1))
+            out.push(tool("front","Front",Caption { icon:"plane", help:"Sketch on Front" },s.plane && s.sketch_ref== -2))
+            out.push(tool("right-view","Right",Caption { icon:"plane", help:"Sketch on Right" },s.plane && s.sketch_ref== -3))
+            out.push("</div>")
+        }
+    }
+    let title = if s.assembly { "Instances" } else { "Features" }
+    out.push("<div class=\"section-title\">$title ${badge("${s.rows.len()}")}")
+    if s.assembly { out.push(button("insert","",Caption { icon:"plus", help:"Insert part" })) }
+    else {
+        if !s.rows.is_empty() { out.push(button("history","",Caption { icon:"history", help:"Roll through history" })) }
+        out.push(control("data-menu=\"add\" title=\"Add feature\"","",Control { kind:.Trigger,lead:glyph("plus") })) }
+    out.push("</div>")
+    let matched=false
+    let folder=""
+    for i in 0..s.rows.len() {
+        if s.query!="" && !matches(s,i) { continue }
+        let group=if s.query=="" { s.rows[i].folder.clone() } else { "" }
+        if group!=folder {
+            if folder!="" { out.push("</details>") }
+            if group!="" {
+                out.push(disclosure("class=\"tree-folder\" data-folder=\"${escape(group)}\"",group,true))
+            }
+            folder=group
+        }
+        if s.limit==i.to_i32() { out.push("<div class=\"rollback-line\"></div>") }
+        out.push(branch(s,i))
+        matched=true
+    }
+    if folder!="" { out.push("</details>") }
+    if !s.assembly && s.query=="" && !s.rows.is_empty() && (s.limit<0 || s.limit==s.rows.len().to_i32()) {
+        out.push(push_button("class=\"rollback-line\" data-act=\"history\" title=\"Roll back features\"",""))
+    }
+    if s.assembly && s.query=="" { out.push(mate_links(s)) }
+    if !matched && s.query!="" { out.push(empty_state("No matching features")) }
+    if s.query=="" && selected(s) && !s.preview && !s.assembly && !s.edge_selected && !s.face_selected && s.picks.len()<2 {
+        out.push("<div class=\"edit-row\">${button("edit","Edit",Caption { icon:"pencil", help:"Edit parameters" })}")
+        out.push(button("rename-feature","",Caption { icon:"rename", help:"Rename feature" }))
+        out.push(button("dependencies","",Caption { icon:"links", help:"Show dependencies" }))
+        out.push(button("earlier","",Caption { icon:"up", help:"Move earlier" }))
+        out.push(button("later","",Caption { icon:"down", help:"Move later" }))
+        if s.rows[s.selected.to_u64()].dress==0 { out.push(button("duplicate","",Caption { icon:"copy", help:"Duplicate feature" })) }
+        out.push(button("delete","",Caption { icon:"trash", help:"Delete feature" }))
+        out.push("</div>")
+    }
+    if s.rows.is_empty() {
+        if s.assembly { out.push(empty_state("Insert Part 1 from Part Studio 1 to create a linked instance.")) }
+        else { out.push(empty_state("Select the Top plane and start a sketch, or add a solid.")) }
+    }
+    out
+}
+
+priv fn parts(s:State) -> str {
+    let count = if s.has_part { "1" } else { "0" }
+    let out = "<div class=\"section-title\">Parts ${badge(count)}</div>"
+    if s.has_part {
+        out.push(tool("part","Part 1",Caption { icon:"box", help:"Select the completed part" },s.selected== -2 || s.picks.contains(-2)))
+        out.push(button("insert","",Caption { icon:"plus", help:"Insert in Assembly 1" }))
+    }
+    out
+}
+
+priv fn panel(s:State) -> str {
+    match s.region_name {
+        "toast" | "alert"=>notice(s)
+        "theme"=>theme_css()
+        "context"=>contextual(s)
+        "selection"=>selection_hint(s)
+        "named"=>named_views(s)
+        "folder"=>folder_form(s)
+        "dependencies"=>dependencies(s)
+        "bom"=>assembly_info(s)
+        "csv"=>bom_csv(s)
+        "ribbon" => ribbon(s)
+        "preview-status" => "${preview_name(s)} · Preview"
+        "command" => permit(s)
+        "viewport-gesture" => viewport_gesture(s.mode,s.pointer)
+        "shell" => shell()
+        "tabs" => workspace_tabs(s)
+        "landing" => landing(s)
+        "clear-local" => clear_local(s)
+        "close-workspace" => close_workspace(s)
+        "edge" => edge_label(s.tool_id.to_u32())
+        "menu" => popup(s)
+        "menu-placement"=>menu_placement(s.anchor)
+        "help" => help()
+        "rename" => rename(s)
+        "search" => search(s)
+        "stats" => stats(s)
+        "parts" => parts(s)
+        "tree" => tree(s)
+        "properties" => inspector(s)
+        "agent" => agent(s)
+        _ => ""
+    }
+}
+
+@export("ui_render")
+pub fn render(input:[u8],mut out:[u8]) -> u32 {
+    let text = input.to_str() ?? { return 0 }
+    let s = std.json.decode<State>(text) ?? { return 0 }
+    let body = panel(s)
+    if body.len()>out.len() { return 0 }
+    std.slice.copy_from(mut out,std.bytes.of_str(body)).to_u32()
+}

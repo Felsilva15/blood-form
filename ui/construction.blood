@@ -1,0 +1,74 @@
+namespace workbench
+
+priv fn plane_name(s:State,id:i32) -> str {
+    if id>=0 && id.to_u64()<s.rows.len() { return escape(s.rows[id.to_u64()].name) }
+    match id { -2=>"Front plane", -3=>"Right plane", _=>"Top plane" }
+}
+
+// Saved face codes are local to a feature and, for patterns, an occurrence.
+priv fn face_name(s:State,owner:i32,code:u32) -> str {
+    if owner<0 || owner.to_u64()>=s.rows.len() || code==0 { return "Missing face" }
+    let f:view Row=s.rows[owner.to_u64()]
+    let side=code%1000
+    let title=if side==1 { if f.cut { "Floor" } else { "Top face" } }
+        else if side==2 { if f.cut { "Ceiling" } else { "Bottom face" } }
+        else if side>=201 { "Bevel face ${side-200}" }
+        else if side>=11 { "Side face ${side-10}" }
+        else { "Face $side" }
+    let suffix=if code>=1000 { " · Instance ${code/1000+1}" } else { "" }
+    "${f.name} · $title$suffix"
+}
+
+priv fn supports(s:State,f:Row) -> str {
+    let items=""
+    let current=if f.reference>0 { f.reference.to_i32() } else { -f.support.to_i32() }
+    if f.face!=0 {
+        items.push(option("$current",face_name(s,current-1,f.face),true))
+    }
+    for k in 0..3u32 {
+        items.push(option("${-k.to_i32()}",plane_name(s,-1-k.to_i32()),current== -k.to_i32()))
+    }
+    for j in 0..s.selected.to_u64() {
+        let source:view Row=s.rows[j]
+        if source.dress!=0 || source.cut || (f.sketch && source.datum==0) { continue }
+        let prefix=if !source.sketch && source.datum==0 { "End face · " } else { "" }
+        items.push(option("${j+1}","$prefix${source.name}",f.reference.to_u64()==j+1))
+    }
+    select_field("base",SelectLabel { text:"Reference",name:"Plane reference" },items)
+}
+
+priv fn plane_editor(s:State,f:Row) -> str {
+    let out=editor_title(f.name,true)
+    out.push("<div class=\"section\"><div class=\"segments\">")
+    out.push(segment("plane-offset","Offset",f.datum==1))
+    out.push(segment("plane-angle","Line angle",f.datum==2))
+    out.push("</div><div class=\"fields\">")
+    out.push(supports(s,f))
+    if f.datum==2 {
+        let label=if f.edge==0 { "Select rotation axis" } else { edge_label(f.edge) }
+        out.push("<div class=\"reference\">${glyph("axis")}$label</div>")
+        out.push(field("angle","Angle",Quantity { value:value(s,"angle"), unit:"°" }))
+    } else { out.push(mm(s,"z","Offset")) }
+    out.push("<div class=\"segments\">${segment("flip-plane","Flip normal",f.reverse)}</div></div>")
+    if f.datum==2 { out.push("<p>Pick a highlighted straight top edge to set the axis. The angle rotates the plane about that edge.</p>") }
+    else { out.push("<p>Use a signed distance from the reference. Flip normal reverses the sketch direction.</p>") }
+    out.push("</div>")
+    out
+}
+
+priv fn feature_kind(f:Row) -> str {
+    if f.datum!=0 { return "Plane" }
+    if f.sketch { return "Sketch" }
+    if f.dress==1 { return "Fillet" }
+    if f.dress==2 { return "Chamfer" }
+    if f.profile!=0 { return "Extrude" }
+    if f.cut { return "Cut" }
+    shape(f.shape)
+}
+
+test "default supports and angled plane prompts remain distinct" {
+    let s=State { region_name:"properties",sketch_ref: -2,mode:"Sketch" }
+    assert panel(s).contains("Front plane")
+    s.sketch_ref= -3
+    assert panel(s).contains("Right plane")
+}

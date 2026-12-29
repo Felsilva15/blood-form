@@ -1,0 +1,125 @@
+namespace workbench
+
+priv fn shell() -> str {
+    let out = ""
+    out.push("<header>")
+    out.push("<div class=\"brand\" role=\"img\" aria-label=\"BloodForm\"></div><i></i>")
+    out.push(control("data-menu=\"file\" class=\"file\"","File",Control { kind:.Trigger, tail:glyph("down") }))
+    out.push("${control("data-act=\"save\" class=\"save\" title=\"Save project file (⌘S)\"","",Control { lead:glyph("save") })}<i></i>")
+    out.push(control("data-act=\"undo\" title=\"Undo (⌘Z)\"","",Control { lead:glyph("undo") }))
+    out.push(control("data-act=\"redo\" title=\"Redo (⇧⌘Z)\"","",Control { lead:glyph("redo") }))
+    out.push("<div id=\"command\"><nav id=\"tools\" aria-label=\"Modeling tools\"></nav></div>")
+    out.push("<div class=\"title\">")
+    out.push("${control("data-act=\"rename\" title=\"Rename project\"","",Control { lead:"<span id=\"doc-name\"></span>${glyph("pencil")}" })}<span id=\"saved\" hidden title=\"Saved in this browser\"><s data-icon=\"check\"></s></span></div>")
+    out.push(control("class=\"agent-toggle\" data-act=\"agent\" title=\"Open design agent\"","Agent",Control { wrap:true, lead:glyph("agent") }))
+    out.push(control("id=\"find\" data-act=\"find\" title=\"Search tools (/)\"","Search tools",Control { wrap:true, lead:glyph("search"), tail:keycap("/") }))
+    out.push("</header><main class=\"no-right\">")
+    out.push("<aside id=\"left\">")
+    out.push("<div class=\"panel-head\"><span id=\"tree-title\">Part Studio 1</span>")
+    out.push("${control("title=\"Hide model\" data-act=\"left\"","",Control { lead:glyph("left") })}</div>")
+    out.push("<div class=\"tree-filter\">${control("data-menu=\"filters\" title=\"Filter options\"","",Control { kind:.Trigger, lead:glyph("filter") })}${entry("Filter history",Entry { attrs:"type=\"search\" id=\"filter-tree\"", placeholder:"Filter by name or type" })}</div>")
+    out.push("<div id=\"tree\" class=\"scroll\"></div>")
+    out.push("<div id=\"parts\"></div>")
+    out.push("<div id=\"details\"></div>")
+    out.push("<div class=\"resize\" data-side=\"left\" tabindex=\"0\" role=\"separator\" aria-label=\"Resize model panel\" aria-orientation=\"vertical\" ></div></aside>")
+    out.push("<section id=\"work\" aria-label=\"CAD workspace\">")
+    out.push("<canvas id=\"scene\" aria-label=\"Part viewport\"></canvas>")
+    out.push("<svg id=\"guides\" width=\"100%\" height=\"100%\"></svg>")
+    out.push("<div id=\"inspect\" class=\"floating\" hidden></div>")
+    out.push("<div id=\"properties\" class=\"floating\" hidden></div>")
+    out.push("<div id=\"decision\" class=\"floating\" hidden></div>")
+    out.push(control("class=\"reopen floating\" data-act=\"left\" title=\"Show model\"","",Control { lead:glyph("left") }))
+    out.push("<div class=\"orientation\">")
+    out.push("<svg viewBox=\"-43 -43 86 86\" id=\"cube\" aria-label=\"View cube\"></svg>")
+    out.push("${control("data-menu=\"views\"","",Control { kind:.Trigger, lead:"<span id=\"view-name\">Isometric</span>${glyph("down")}" })}</div>")
+    out.push("<svg viewBox=\"-49 -49 98 98\" id=\"triad\"></svg>")
+    out.push("<div id=\"message\" class=\"floating\" hidden role=\"status\"><span></span>")
+    out.push("${control("data-act=\"select\" title=\"Exit tool (Esc)\"","",Control { lead:glyph("close") })}</div>")
+    out.push("<div id=\"camera\" class=\"floating\">")
+    out.push(control("data-act=\"normal\" title=\"Normal to selected plane (N)\"","",Control { lead:glyph("plane") }))
+    out.push(control("data-act=\"home\" title=\"Isometric view (H)\"","",Control { lead:glyph("home") }))
+    out.push(control("data-act=\"fit\" title=\"Fit part (F)\"","",Control { lead:glyph("fit") }))
+    out.push("${control("data-act=\"help\" title=\"Mouse controls and shortcuts (P)\"","",Control { lead:glyph("mouse") })}<i></i>")
+    out.push(control("data-act=\"out\" title=\"Zoom out (−)\"","",Control { lead:glyph("minus") }))
+    out.push(push_button("id=\"zoom-level\" title=\"Reset zoom\" data-act=\"reset\"","100%"))
+    out.push("${control("data-act=\"in\" title=\"Zoom in (+)\"","",Control { lead:glyph("plus") })}<i></i>")
+    out.push("${control("data-menu=\"display\" title=\"Display options\"","",Control { kind:.Trigger, lead:"${glyph("box")}${glyph("down")}" })}</div>")
+    out.push("<div id=\"loading\">Loading BloodForm…</div></section>")
+    out.push("<aside id=\"right\">")
+    out.push("<div class=\"panel-head\"> Design agent")
+    out.push("${control("title=\"Hide agent\" data-act=\"right\"","",Control { lead:glyph("right") })}</div>")
+    out.push("<div id=\"agent\"></div>")
+    out.push("<div class=\"resize\" data-side=\"right\" tabindex=\"0\" role=\"separator\" aria-label=\"Resize agent panel\" aria-orientation=\"vertical\" ></div></aside></main>")
+    out.push("<section id=\"landing\" hidden></section>")
+    out.push("<footer><nav id=\"tabs\" aria-label=\"Workspaces\"></nav><span id=\"status\"><em></em><span>Ready</span></span><i></i><span id=\"coords\" title=\"World coordinates in millimeters\">X 0.00 Y 0.00 Z 0.00</span>")
+    out.push("<div class=\"push\"></div>")
+    out.push(control("data-act=\"grid\" title=\"Toggle grid (G)\"","Grid",Control { lead:glyph("grid") }))
+    out.push("${control("data-menu=\"snap\" title=\"Snap settings\"","",Control { kind:.Trigger, lead:"${glyph("magnet")}<span id=\"snap-label\">Snap</span>${glyph("down")}" })}<i></i><span>mm</span></footer>")
+    out.push("<div id=\"menu\" class=\"floating\" hidden></div>")
+    out.push("<div id=\"toast\" role=\"status\" class=\"floating\" hidden></div>")
+    out.push("<dialog data-bui=\"dialog\" id=\"dialog\"></dialog>")
+    out.push("<input hidden type=\"file\" id=\"open\" accept=\".bloodform,.bloodcraft,.bloodcad,.json\" />")
+    out
+}
+
+// Close controls are siblings of their navigation buttons, so closing an
+// inactive tab never selects it or removes anything from the document.
+priv fn workspace_tab(assembly:bool,active:bool) -> str {
+    let id = if assembly { "assembly" } else { "studio" }
+    let label = if assembly { "Assembly 1" } else { "Part Studio 1" }
+    let icon = if assembly { "pattern" } else { "box" }
+    let style = if active { "workspace current" } else { "workspace" }
+    let out = "<div class=\"$style\">"
+    out.push(control("data-act=\"$id\"",label,Control { kind:.Tab, active, lead:glyph(icon) }))
+    out.push(control("class=\"close-tab\" data-act=\"close-$id\" title=\"Close $label\" aria-label=\"Close $label\"","",Control { lead:glyph("close") }))
+    out.push("</div>")
+    out
+}
+
+priv fn workspace_tabs(s:State) -> str {
+    let out = ""
+    let tabs=blood_ui.primitives.tabs.new(2,if s.assembly { 1 } else { 0 })
+    if s.studio_open { out.push(workspace_tab(false,blood_ui.primitives.tabs.is_active(tabs,0))) }
+    if s.assembly_open { out.push(workspace_tab(true,blood_ui.primitives.tabs.is_active(tabs,1))) }
+    if !s.studio_open && !s.assembly_open { return "<span class=\"no-tabs\">No open tabs</span>" }
+    if !s.studio_open { out.push(button("studio","Reopen Part Studio 1",Caption { icon:"plus", help:"Reopen Part Studio 1" })) }
+    if !s.assembly_open { out.push(button("assembly","Reopen Assembly 1",Caption { icon:"plus", help:"Reopen Assembly 1" })) }
+    out
+}
+
+priv fn close_workspace(s:State) -> str {
+    let label = if s.assembly { "Assembly 1" } else { "Part Studio 1" }
+    let out = "${heading("Close $label?")}<p>Closing this tab will discard the current preview. Your accepted changes will stay in the document.</p>"
+    out.push("<div class=\"group\">")
+    out.push(push_button("id=\"keep-editing\"","Keep editing"))
+    out.push(control("class=\"primary\" id=\"discard-close\"","Discard and close",Control { variant:.Default }))
+    out.push("</div>")
+    out
+}
+
+priv fn clear_local(s:State) -> str {
+    let out=heading("Clear local document?")
+    out.push("<p>This removes <strong>${escape(s.name)}</strong>, its assembly and undo history from this browser. You cannot undo this action. Downloaded files and appearance settings stay intact.</p>")
+    out.push("<div class=\"group\">")
+    out.push(push_button("id=\"cancel\" autofocus","Cancel"))
+    out.push(control("class=\"danger\" id=\"clear-document\"","Clear document",Control { variant:.Destructive }))
+    out.push("</div>")
+    out
+}
+
+priv fn landing(s:State) -> str {
+    let out = "${heading(s.name)}<p>All tabs closed. Reopen a workspace or use File → Clear local document to start over.</p><div>"
+    out.push(button("studio","Open Part Studio 1",Caption { icon:"box", help:"Open Part Studio 1" }))
+    out.push(button("assembly","Open Assembly 1",Caption { icon:"pattern", help:"Open Assembly 1" }))
+    out.push("</div>")
+    out
+}
+
+test "closing a workspace leaves a way back" {
+    let state = State { region_name:"tabs",assembly_open:false }
+    assert panel(state).contains("Reopen Assembly 1")
+    assert !panel(state).contains("Close Assembly 1")
+    state.studio_open=false
+    assert panel(state).contains("No open tabs")
+    assert landing(state).contains("Open Part Studio 1")
+}

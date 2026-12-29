@@ -1,0 +1,158 @@
+namespace bloodform
+
+@derive(Copy)
+priv struct Rim {
+    primary:Finish
+    slot:u64=0
+    wall:Finish=Finish {owner:0,distance:0.0,rounded:false}
+    cap:Finish=Finish {owner:0,distance:0.0,rounded:false}
+}
+
+@derive(Copy)
+priv struct RimKey { owner:u32, code:u64, wall:bool, z:f64, center:XY, radius:f64 }
+
+priv fn rim_code(sets:[EdgeSet],owner:u32,a:Point,b:Point,p:Point) -> u64 {
+    for set in sets {
+        for key in set.rims {
+            if key.owner!=owner { continue }
+            let q=unrotate(set.basis,sub(p,set.basis.origin))
+            if (q.z-key.z).abs()>TOL { continue }
+            if key.radius>0.0 {
+                let r=norm(vec(q.x-key.center.x,q.y-key.center.y,0.0))
+                if r>key.radius+TOL || r<key.radius*(PI/128.0).cos()-TOL { continue }
+            }
+            let z=dot(b,set.basis.n).abs()
+            if (key.wall && z<0.000001) || (!key.wall && z>0.9999999) {
+                if (dot(a,set.basis.n).abs()-0.7071).abs()<0.01 { return key.code }
+            }
+        }
+    }
+    0
+}
+
+priv fn setback(op:Finish) -> f64 {
+    if op.rounded { op.distance*(2.0f64.sqrt()-1.0) } else { op.distance }
+}
+
+priv fn rim_depth(band:Rim) -> f64 { band.primary.distance+setback(band.wall) }
+priv fn rim_inset(band:Rim) -> f64 { band.primary.distance+setback(band.cap) }
+
+// A plane through a chamfer and its axis shows two 45 degree turns. Sweep
+// the chords from the wall to that diagonal, or in reverse at the cap.
+priv fn corner_sample(op:Finish,r:f64,j:u64,count:u64) -> XY {
+    let t=setback(op)
+    if !op.rounded {
+        let s=if j==0 { 0.0 } else { t/2.0f64.sqrt() }
+        return XY {x:s,y:if j==0 { r+t } else { r-s }}
+    }
+    let angle=PI*j.to_f64()/(4.0*count.to_f64())
+    XY { x:op.distance*(1.0-angle.cos()),y:r+t-op.distance*angle.sin() }
+}
+
+// Sweep successive offset contours along the cross section. The cap and
+// wall offsets may differ when those two new edges have different finishes.
+priv fn rim_band(mut faces:Vec<Polygon>,f:Feature,p:Pose,z:f64,top:bool,band:Rim,factor:f64) {
+    let op=band.primary
+    let r=op.distance
+    if r==0.0 { return }
+    let samples:Vec<XY>=[]
+    let owners:Vec<u32>=[]
+    if op.rounded {
+        for j in 0..17u64 {
+            let t=j.to_f64()*PI/32.0
+            samples.push(XY { x:r*(1.0-t.cos()),y:r*(1.0-t.sin()) })
+            if j>0 { owners.push(op.owner) }
+        }
+    } else {
+        let n:u64=if band.wall.rounded { 8 } else if band.wall.distance>0.0 { 1 } else { 0 }
+        for j in 0..(n+1) {
+            samples.push(corner_sample(band.wall,r,j,n))
+            if j>0 { owners.push(band.wall.owner) }
+        }
+        owners.push(op.owner)
+        let m:u64=if band.cap.rounded { 8 } else if band.cap.distance>0.0 { 1 } else { 0 }
+        for j in 0..(m+1) {
+            let q=corner_sample(band.cap,r,m-j,m)
+            samples.push(XY {x:q.y,y:q.x})
+            if j>0 { owners.push(band.cap.owner) }
+        }
+    }
+    if !top { samples.reverse();owners.reverse() }
+    let rings=Mesh {}
+    for q in samples { ring(mut rings,f,p,if top { z-q.y } else { z+q.y },factor*q.x) }
+    let n=(rings.vertices.len()/3/samples.len()).to_u32()
+    for k in 0..owners.len().to_u32() {
+        for i in 0..n {
+            let a=k*n+i
+            let b=k*n+(i+1)%n
+            poly(mut faces,[at3(rings.vertices,a),at3(rings.vertices,b),at3(rings.vertices,b+n),at3(rings.vertices,a+n)],owners[k])
+        }
+    }
+}
+
+priv fn rim_edit(mut band:Rim,edit:EdgeEdit,op:Finish,limit:f64,factor:f64) -> u32 {
+    if edit.code<=302 {
+        band.primary=op
+        band.slot=edit.slot
+    } else {
+        if band.primary.rounded || band.primary.owner.to_u64()!=edit.parent || band.slot!=(edit.code-401)/100 { return 21 }
+        if edit.code%100==1 { band.wall=op }
+        else if edit.code%100==2 { band.cap=op }
+        else { return 21 }
+    }
+    if setback(band.wall)+setback(band.cap)>=band.primary.distance*2.0f64.sqrt()-TOL { return 22 }
+    if rim_inset(band)*factor>=limit-TOL { return 22 }
+    0
+}
+
+priv fn dress_rims(mut faces:Vec<Polygon>,fs:[Feature],edits:[EdgeEdit],f:Feature,p:Pose,h:Span,owner:u32,upper:f64,lower:f64,mut edges:EdgeSet) -> u32 {
+    let top=Rim {primary:Finish { owner,distance:f.bevel,rounded:false }}
+    let bottom=Rim {primary:Finish { owner,distance:if !f.cut && f.reference==0 { f.bevel } else { 0.0 },rounded:false }}
+    let limit=if f.shape==0 { f.radius } else if f.shape==2 { f.length/2.0 } else { f.width/2.0 }
+    for edit in edits {
+        let id=edit.feature
+        let change:view Feature=fs[id]
+        let op=Finish {owner:id.to_u32(),distance:edge_size(change),rounded:change.dress==1}
+        let prefix=(id.to_u32()+1)*100
+        let source=if edit.code>=401 { edge_ref(fs[edit.parent],(edit.code-401)/100).edge } else { edit.code }
+        let status=if source==301 { rim_edit(mut top,edit,op,limit,upper) }
+            else if source==302 { rim_edit(mut bottom,edit,op,limit,lower) }
+            else { 21u32 }
+        if status!=0 { return prefix+status }
+        if rim_depth(top)+rim_depth(bottom)>=h.high-h.low-TOL { return prefix+22 }
+    }
+    for high in [true,false] {
+        let band=if high { top } else { bottom }
+        let parent=band.primary.owner
+        if band.primary.rounded || parent==owner { continue }
+        let key=401+band.slot*100
+        let z=if high { h.high } else { h.low }
+        let center=XY { x:p.x,y:p.y }
+        let r=if f.shape==1 { f.width/2.0 } else { 0.0 }
+        if band.wall.distance==0.0 {
+            let end=if high { z-rim_depth(band) } else { z+rim_depth(band) }
+            edges.rims.push(RimKey {owner:parent,code:key,wall:true,z:end,center,radius:r})
+        }
+        if band.cap.distance==0.0 {
+            let radius=if r>0.0 { r-rim_inset(band)*(if high { upper } else { lower }) } else { 0.0 }
+            edges.rims.push(RimKey {owner:parent,code:key+1,wall:false,z,center,radius})
+        }
+    }
+    let core=Span { low:h.low+rim_depth(bottom),high:h.high-rim_depth(top) }
+    let source=f.clone()
+    source.bevel=0.0
+    faces=prism(source,p,core,owner)
+    let ends=Mesh {}
+    ring(mut ends,f,p,h.low,rim_inset(bottom)*lower)
+    ring(mut ends,f,p,h.high,rim_inset(top)*upper)
+    let n=(ends.vertices.len()/6).to_u32()
+    for i in 0..n {
+        faces[0].pts[i]=at3(ends.vertices,n+i)
+        faces[1].pts[i]=at3(ends.vertices,n-1-i)
+    }
+    faces[0].plane.h=h.high
+    faces[1].plane.h= -h.low
+    rim_band(mut faces,f,p,h.low,false,bottom,lower)
+    rim_band(mut faces,f,p,h.high,true,top,upper)
+    0
+}

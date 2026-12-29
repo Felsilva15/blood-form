@@ -1,0 +1,28 @@
+{
+  "name": "blood-form",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "pnpm kernel && pnpm ui:build && vite --host 127.0.0.1",
+    "kernel": "sh scripts/kernel.sh",
+    "build": "pnpm kernel && pnpm ui:build && tsc --noEmit && vite build",
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "ui": "playwright test",
+    "artwork": "node --experimental-strip-types scripts/release-images.ts",
+    "verify": "pnpm build && pnpm test && pnpm ui",
+    "ui:build": "sh scripts/ui.sh",
+    "start": "pnpm dev"
+  },
+  "dependencies": {
+    "lucide": "^1.96.0",
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "@types/node": "^26.6.12",
+    "@types/three": "^0.188.0",
+    "prettier": "^3.10.3",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
+  }
+}

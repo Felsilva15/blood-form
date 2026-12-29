@@ -1,0 +1,113 @@
+namespace bloodform
+
+priv const QUARTER: u64 = 32
+
+priv struct Mesh {
+    vertices: Vec<f64> = []
+    indices: Vec<u32> = []
+}
+
+priv fn point(mut m: Mesh, p: Pose, x: f64, y: f64, z: f64) {
+    let (s, c) = p.angle.sin_cos()
+    m.vertices.push(p.x + x * c - y * s)
+    m.vertices.push(p.y + x * s + y * c)
+    m.vertices.push(z)
+}
+
+// Every section has the same CCW vertex order. Coincident corner arc
+// endpoints are omitted on capsules and fully rounded rectangles.
+priv fn rectangle(mut m: Mesh, f: Feature, p: Pose, z: f64, inset: f64) {
+    let r = if f.shape == 2 { f.length / 2.0 } else { f.radius }
+    let a = f.width / 2.0 - r
+    let b = f.length / 2.0 - r
+    for k in 0..4u64 {
+        let sx: f64 = if k == 0 || k == 3 { 1.0 } else { -1.0 }
+        let sy: f64 = if k < 2 { 1.0 } else { -1.0 }
+        if r == 0.0 {
+            point(mut m, p, sx * (a - inset), sy * (b - inset), z)
+            continue
+        }
+        let skip = if k % 2 == 0 { a == 0.0 } else { b == 0.0 }
+        let count: u64 = if skip { QUARTER } else { QUARTER + 1 }
+        for i in 0..count {
+            let theta = (k * QUARTER + i).to_f64() * PI / (2 * QUARTER).to_f64()
+            point(mut m, p, sx * a + (r - inset) * theta.cos(), sy * b + (r - inset) * theta.sin(), z)
+        }
+    }
+}
+
+priv fn ring(mut m: Mesh, f: Feature, p: Pose, z: f64, inset: f64) {
+    if f.shape == 4 {
+        for pt in normalized(f.path) { point(mut m, p, pt.x * f.width, pt.y * f.length, z) }
+        return
+    }
+    if f.shape == 0 || f.shape == 2 {
+        rectangle(mut m, f, p, z, inset)
+        return
+    }
+    let n: u64 = if f.shape == 1 || f.shape == 5 { QUARTER * 4 } else { f.sides }
+    let delta = if f.shape == 1 || f.shape == 5 { inset } else { inset / (PI / n.to_f64()).cos() }
+    let r = f.width / 2.0 - delta
+    let ry = if f.shape == 5 { f.length/2.0 } else { r }
+    for i in 0..n {
+        let theta = 2.0 * PI * i.to_f64() / n.to_f64()
+        point(mut m, p, r * theta.cos(), ry * theta.sin(), z)
+    }
+}
+
+priv fn triangle(mut m: Mesh, a: u32, b: u32, c: u32) {
+    m.indices.push(a)
+    m.indices.push(b)
+    m.indices.push(c)
+}
+
+priv fn stitch(mut m: Mesh, n: u32, last: u32) {
+    let start: u32 = 0
+    while start < last {
+        for i in 0..n {
+            let a = start + i
+            let b = start + (i + 1) % n
+            triangle(mut m, a, b, b + n)
+            triangle(mut m, a, b + n, a + n)
+        }
+        start += n
+    }
+}
+
+priv fn cap_convex(mut m: Mesh, n: u32, last: u32) {
+    for i in 1..(n - 1) {
+        triangle(mut m, 0, i + 1, i)
+        triangle(mut m, last, last + i, last + i + 1)
+    }
+}
+
+priv fn extrude(f: Feature, p: Pose, h: Span) -> Mesh {
+    let m = Mesh {}
+    let lower = if f.cut || f.reference != 0 { 0.0 } else { f.bevel }
+    let inset=if f.draft==0.0 { 0.0 } else { draft_inset(f) }
+    let down=f.cut!=f.reverse
+    ring(mut m, f, p, h.low,if down { lower+inset } else { lower })
+    let n = (m.vertices.len() / 3).to_u32()
+    if lower > 0.0 { ring(mut m, f, p, h.low + lower, 0.0) }
+    if f.bevel > 0.0 { ring(mut m, f, p, h.high - f.bevel, 0.0) }
+    let last = (m.vertices.len() / 3).to_u32()
+    ring(mut m,f,p,h.high,if f.draft!=0.0 { if down { 0.0 } else { inset } } else if f.cut { -f.bevel } else { f.bevel })
+    stitch(mut m, n, last)
+    if f.shape == 4 {
+        if !cap_outline(mut m, normalized(f.path)) { return Mesh {} }
+    } else { cap_convex(mut m, n, last) }
+    m
+}
+
+priv fn signed_volume(v: [f64], ids: [u32]) -> f64 {
+    let total: f64 = 0.0
+    for i in 0..(ids.len() / 3) {
+        let a = ids[i * 3].to_u64() * 3
+        let b = ids[i * 3 + 1].to_u64() * 3
+        let c = ids[i * 3 + 2].to_u64() * 3
+        total += v[a] * (v[b + 1] * v[c + 2] - v[b + 2] * v[c + 1])
+        total += v[a + 1] * (v[b + 2] * v[c] - v[b] * v[c + 2])
+        total += v[a + 2] * (v[b] * v[c + 1] - v[b + 1] * v[c])
+    }
+    total / 6.0
+}

@@ -1,0 +1,154 @@
+namespace bloodform
+
+// On an opening, one incident plane belongs to the stock and the cutter
+// wall has reversed winding after subtraction.
+priv fn opening_code(set:EdgeSet,wall:Point,stock:Point) -> u64 {
+    let n=unrotate(set.basis,wall)
+    let cap=unrotate(set.basis,stock)
+    if cap.z.abs()<0.9999999 || n.z.abs()>0.9999999 { return 0 }
+    identify(set,times(n,-1.0),cap)
+}
+
+@derive(Copy)
+priv struct CutDepth {
+    span:Span
+    high_open:bool=false
+    low_open:bool=false
+}
+
+// Through cutters deliberately overshoot stock. Locate the actual two
+// limiting faces in the sketch coordinate frame, including side sketches.
+priv fn cut_depth(stock:[Polygon],basis:Frame,p:Pose,h:Span) -> CutDepth {
+    let center=world(basis,vec(p.x,p.y,0.0))
+    let top= -1e30
+    let bottom=1e30
+    for face in stock {
+        let n=face.plane.n
+        let d=dot(n,basis.n)
+        if d.abs()<0.9999999 { continue }
+        let z=(face.plane.h-dot(n,center))/d
+        if z>h.high+TOL || z<h.low-TOL { continue }
+        let q=add(center,times(basis.n,z))
+        let a=face.pts[face.pts.len()-1]
+        let inside=for b in face.pts {
+            if dot(cross(sub(b,a),sub(q,a)),n)< -TOL { break false }
+            a=b
+        } else { true }
+        if !inside { continue }
+        if d>0.0 { top=std.num.max(top,z) }
+        else { bottom=std.num.min(bottom,z) }
+    }
+    let result=CutDepth { span:h }
+    if top>h.low+TOL { result.span.high=top; result.high_open=true }
+    if bottom<h.high-TOL { result.span.low=bottom; result.low_open=true }
+    result
+}
+
+priv fn lip_offset(f:Finish,depth:f64) -> f64 {
+    let r=f.distance
+    if depth>=r { return 0.0 }
+    if !f.rounded { return r-depth }
+    r-std.num.max(0.0,depth*(2.0*r-depth)).sqrt()
+}
+
+// Offset each selected wall independently. Intersect consecutive offset
+// supports to produce a common miter even for differently sized rounds.
+priv fn lip_loop(corners:[Point],walls:[Plane],ops:[Finish],z:f64,depth:f64) -> Vec<Point> {
+    let result:Vec<Point>=[]
+    for i in 0..walls.len() {
+        let j=(i+walls.len()-1)%walls.len()
+        let a=walls[i].n
+        let b=walls[j].n
+        let x=lip_offset(ops[i],depth)
+        let y=lip_offset(ops[j],depth)
+        let d=dot(a,b)
+        let delta=add(times(a,(x-d*y)/(1.0-d*d)),times(b,(y-d*x)/(1.0-d*d)))
+        let point=add(corners[i],delta)
+        point.z=z
+        result.push(point)
+    }
+    result
+}
+
+priv fn lip_band(mut faces:Vec<Polygon>,corners:[Point],walls:[Plane],ops:[Finish],z:f64,top:bool,owner:u32) {
+    let levels:Vec<f64>=[0.0]
+    for op in ops {
+        if op.distance<=0.0 { continue }
+        levels.push(op.distance)
+        if op.rounded {
+            for i in 1..16u64 { levels.push(op.distance*(1.0-(PI*i.to_f64()/32.0).sin())) }
+        }
+    }
+    if levels.len()==1 { return }
+    levels.sort_by_key { t => (t/TOL).round().to_i64() }
+    let last=lip_loop(corners,walls,ops,z,0.0)
+    let cap=if top { 0u64 } else { 1u64 }
+    faces[cap].pts=last.clone()
+    if !top { faces[cap].pts.reverse() }
+    faces[cap].plane.h=if top { z } else { -z }
+    let prev=0.0
+    for depth in levels {
+        if depth-prev<TOL { continue }
+        let height=if top { z-depth } else { z+depth }
+        let next=lip_loop(corners,walls,ops,height,depth)
+        for i in 0..walls.len() {
+            let j=(i+1)%walls.len()
+            let id=if ops[i].distance>prev+TOL { ops[i].owner } else { owner }
+            if top { poly(mut faces,[next[i],next[j],last[j],last[i]],id) }
+            else { poly(mut faces,[last[i],last[j],next[j],next[i]],id) }
+        }
+        prev=depth
+        last=move next
+    }
+}
+
+priv fn dress_cut(mut faces:Vec<Polygon>,fs:[Feature],edits:[EdgeEdit],f:Feature,p:Pose,h:Span,id:u32,mut edges:EdgeSet,stock:[Polygon]) -> u32 {
+    let depth=cut_depth(stock,edges.basis,p,h)
+    let span=depth.span
+    let failure=(edits[0].feature.to_u32()+1)*100
+    if span.high-span.low<=TOL { return failure+21 }
+    if edges.curved {
+        let upper=if depth.high_open { -1.0 } else { 1.0 }
+        let lower=if depth.low_open { -1.0 } else { 1.0 }
+        return dress_rims(mut faces,fs,edits,f,p,span,id,upper,lower,mut edges)
+    }
+    let count=edges.walls.len()
+    if count==0 { return failure+21 }
+    let top=Vec.filled<Finish>(count,Finish { owner:id,distance:0.0,rounded:false })
+    let bottom=top.clone()
+    let internal:Vec<EdgeEdit>=[]
+    let upper=0.0
+    let lower=0.0
+    let upright=false
+    for edit in edits {
+        let key=edit.code
+        let prefix=(edit.feature.to_u32()+1)*100
+        let slot=key%100
+        if key<401 && (slot==0 || slot>count || key>=300) { return prefix+21 }
+        let face:view Feature=fs[edit.feature]
+        let op=Finish { owner:edit.feature.to_u32(),distance:edge_size(face),rounded:face.dress==1 }
+        if key<100 && depth.high_open {
+            top[slot-1]=op
+            upper=std.num.max(upper,op.distance)
+        } else if key>=100 && key<200 && depth.low_open {
+            bottom[slot-1]=op
+            lower=std.num.max(lower,op.distance)
+        } else {
+            if key>=200 && key<300 { upright=true }
+            internal.push(edit)
+        }
+        if upper+lower>=span.high-span.low-TOL { return prefix+22 }
+    }
+    if upper+lower==0.0 { return dress_prism(mut faces,fs,internal,mut edges,id) }
+    if upright { return failure+21 }
+    let core=Span { low:span.low+lower,high:span.high-upper }
+    faces=prism(f,p,core,id)
+    let corners=faces[0].pts.clone()
+    if !internal.is_empty() {
+        let result=dress_prism(mut faces,fs,internal,mut edges,id)
+        if result!=0 { return result }
+    }
+    lip_band(mut faces,corners,edges.walls,top,span.high,true,id)
+    lip_band(mut faces,corners,edges.walls,bottom,span.low,false,id)
+    0
+}

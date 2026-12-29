@@ -1,0 +1,119 @@
+namespace bloodform
+
+// The first edge stays in Feature.reference and Feature.edge for v1 files.
+// Additional picks use the same one-based source and perimeter codes.
+@derive(Copy, std.Json)
+pub struct EdgeRef {
+    reference: u64
+    edge: u64
+}
+
+// A feature's reference is one-based. Zero denotes the global XY plane.
+// The feature starts at the referenced end plane plus z, even if suppressed.
+@derive(std.Json)
+pub struct Feature {
+    datum: u32 = 0
+    support: u32 = 0
+    face: u32 = 0
+    symmetric: bool = false
+    second: f64 = 0.0
+    draft: f64 = 0.0
+    dress: u32 = 0
+    edge: u64 = 0
+    extra_edges: Vec<EdgeRef> = []
+    sketch: bool = false
+    equal: bool = false
+    profile: u64 = 0
+    reverse: bool = false
+    shape: u32 = 0
+    cut: bool = false
+    intersect: bool = false
+    through: bool = false
+    hidden: bool = false
+    width: f64 = 20.0
+    length: f64 = 10.0
+    depth: f64 = 5.0
+    radius: f64 = 0.0
+    bevel: f64 = 0.0
+    sides: u64 = 6
+    angle: f64 = 0.0
+    x: f64 = 0.0
+    y: f64 = 0.0
+    z: f64 = 0.0
+    reference: u64 = 0
+    nx: u64 = 1
+    ny: u64 = 1
+    dx: f64 = 20.0
+    dy: f64 = 20.0
+    polar: bool = false
+    path: Vec<XY> = []
+}
+
+priv const PI: f64 = 3.141592653589793
+@derive(Copy)
+priv struct Pose { x: f64, y: f64, angle: f64 }
+@derive(Copy)
+priv struct Span { low: f64, high: f64 }
+
+priv fn issue(f: Feature, index: u64) -> u32 {
+    if f.face!=0 && (!f.sketch || f.reference==0 || f.support!=0 || f.face>=64000) { return 25 }
+    if f.equal && (!f.sketch || f.shape!=0) { return 29 }
+    if f.datum>2 || f.support>2 || (f.datum!=0 && (f.sketch || f.profile!=0 || f.cut || f.intersect || f.through)) { return 13 }
+    if !f.second.is_finite() || f.second<0.0 || f.second>10000.0 || (f.second>0.0 && f.second<0.01) { return 26 }
+    if (f.second>0.0 || f.symmetric) && (f.profile==0 || f.through || (f.second>0.0 && f.symmetric)) { return 26 }
+    if f.shape > 8 || (f.sketch && f.shape>5) || f.sides < 3 || f.sides > 64 { return 1 }
+    for value in [f.width, f.length, f.depth, f.radius, f.bevel, f.angle, f.x, f.y, f.z, f.dx, f.dy] {
+        if !value.is_finite() || value.abs() > 10000.0 { return 2 }
+    }
+    if f.width < 0.01 || f.depth < 0.01 || (f.length < 0.01 && !(f.shape==6 && f.length==0.0)) { return 3 }
+    if f.shape==8 && f.length>=f.width { return 19 }
+    if f.shape>=6 && f.through && f.shape!=8 { return 11 }
+    if f.shape >= 5 && f.bevel != 0.0 { return 6 }
+    if f.shape == 4 && (f.bevel != 0.0 || !simple(normalized(f.path))) { return 17 }
+    if f.shape == 2 && f.width < f.length { return 4 }
+    let small = if f.shape == 0 || f.shape == 2 { std.num.min(f.width, f.length) } else { f.width }
+    if f.shape == 0 && (f.radius < 0.0 || f.radius * 2.0 > small) { return 5 }
+    let limit = if f.shape == 3 { small * (PI / f.sides.to_f64()).cos() } else { small }
+    if f.draft!=0.0 {
+        if !f.draft.is_finite() || f.draft.abs()>=89.9 || f.profile==0 || f.shape>3 || f.through ||
+            f.symmetric || f.second!=0.0 || f.bevel!=0.0 { return 27 }
+        let inset=draft_inset(f)
+        if inset>=limit*0.5-TOL || inset.abs()>10000.0 || (f.shape==0 && f.radius>0.0 && inset>=f.radius-TOL) { return 27 }
+    }
+    if f.bevel < 0.0 || f.bevel * 2.0 >= std.num.min(limit, f.depth) { return 6 }
+    if f.shape == 0 && f.radius > 0.0 && !f.cut && f.bevel >= f.radius { return 7 }
+    if f.reference > index { return 8 }
+    if f.nx < 1 || f.nx > 64 || f.ny < 1 || f.ny > 64 || f.nx * f.ny > 64 { return 9 }
+    if (f.nx > 1 && f.dx <= 0.0) || (f.ny > 1 && f.dy <= 0.0) { return 10 }
+    if (f.through && (!f.cut || f.bevel > 0.0)) || (f.polar && f.ny != 1) { return 11 }
+    0
+}
+
+priv fn placement(f: Feature, n: u64) -> Pose {
+    let a = f.angle * PI / 180.0
+    if f.polar {
+        let theta = 2.0 * PI * n.to_f64() / f.nx.to_f64()
+        return Pose { x: f.x + f.dx * theta.cos(), y: f.y + f.dx * theta.sin(), angle: a + theta }
+    }
+    Pose {
+        x: f.x + ((n % f.nx).to_f64() - (f.nx - 1).to_f64() / 2.0) * f.dx
+        y: f.y + ((n / f.nx).to_f64() - (f.ny - 1).to_f64() / 2.0) * f.dy
+        angle: a
+    }
+}
+
+priv fn heights(f: Feature, plane: f64, bottom: f64, top: f64) -> Span {
+    let start = plane + f.z
+    if f.through { return Span { low: bottom - 1.0, high: top + 1.0 } }
+    let d = if f.shape==7 { f.width } else { f.depth }
+    if f.symmetric { return Span { low:start-d*0.5,high:start+d*0.5 } }
+    if f.cut != f.reverse { return Span { low:start-d,high:start+f.second } }
+    Span { low:start-f.second,high:start+d }
+}
+
+// The draft angle is signed. Positive values shrink the far end, measured
+// perpendicular to each wall. Ring applies the apothem correction for polygons.
+priv fn draft_inset(f:Feature) -> f64 {
+    let (s,c)=(f.draft*PI/180.0).sin_cos()
+    f.depth*s/c
+}

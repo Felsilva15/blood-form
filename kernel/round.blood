@@ -1,0 +1,61 @@
+namespace bloodform
+
+// Meridians are ordered from the lower pole along the outside wall.
+// A tube returns along the bore, preserving the orientation of its void.
+priv fn radial(p:Pose,pt:XY,i:u64,count:u64) -> Point {
+    let (s,c) = (p.angle+2.0*PI*i.to_f64()/count.to_f64()).sin_cos()
+    vec(p.x+pt.x*c,p.y+pt.x*s,pt.y)
+}
+priv fn lathe(f:Feature,p:Pose,h:Span,owner:u32) -> Vec<Polygon> {
+    let curve: Vec<XY> = []
+    let r = f.width*0.5
+    let count: u64 = if f.shape==7 { 64 } else { 128 }
+    if f.shape==7 {
+        curve.push(XY { x:0.0,y:h.low })
+        for i in 1..32u64 {
+            let (s,c) = (PI*i.to_f64()/32.0).sin_cos()
+            curve.push(XY { x:r*s,y:h.low+r*(1.0-c) })
+        }
+        curve.push(XY { x:0.0,y:h.high })
+    } else {
+        let bore = if f.shape==8 { f.length*0.5 } else { 0.0 }
+        let top = if f.shape==8 { r } else { f.length*0.5 }
+        curve.push(XY { x:bore,y:h.low })
+        curve.push(XY { x:r,y:h.low })
+        curve.push(XY { x:top,y:h.high })
+        if top>0.0 { curve.push(XY { x:bore,y:h.high }) }
+        if bore>0.0 { curve.push(XY { x:bore,y:h.low }) }
+    }
+    let dest: Vec<Polygon> = []
+    for j in 1..curve.len() {
+        let a = curve[j-1]
+        let b = curve[j]
+        for i in 0..count {
+            let next = (i+1)%count
+            let wall: Vec<Point> = [radial(p,a,i,count)]
+            if a.x>0.0 { wall.push(radial(p,a,next,count)) }
+            wall.push(radial(p,b,next,count))
+            if b.x>0.0 { wall.push(radial(p,b,i,count)) }
+            poly(mut dest,move wall,owner)
+        }
+    }
+    dest
+}
+
+priv fn centroid(m:Mesh) -> Point {
+    let moment = vec(0.0,0.0,0.0)
+    let total:f64 = 0.0
+    for i in 0..(m.indices.len()/3) {
+        let a = at3(m.vertices,m.indices[3*i])
+        let b = at3(m.vertices,m.indices[3*i+1])
+        let c = at3(m.vertices,m.indices[3*i+2])
+        let weight = dot(a,cross(b,c))
+        moment = add(moment,times(add(add(a,b),c),weight))
+        total += weight
+    }
+    if total.abs()<1e-15 { return vec(0.0,0.0,0.0) }
+    times(moment,0.25/total)
+}
+
+@export("cad_mass")
+pub fn mass(volume:f64,density:f64) -> f64 { volume*density/1000.0 }

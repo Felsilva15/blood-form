@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 604 100" fill="#dc1f3a" fill-rule="evenodd" role="img" aria-label="BloodForm">
+  <title>BloodForm</title>
+  <path transform="translate(-14)" d="M46 4Q50 -3 54 4L80 46A35 35 0 1 1 20 46Z M50 40L69 51L50 62L31 51Z M29 55L48 66V88L29 77Z M71 55L52 66V88L71 77V70L59 77V69L71 62Z"/>
+  <path transform="translate(88)" d="M0 2H26Q49 2 49 23V32Q49 44 39 48Q51 52 51 65V76Q51 98 27 98H0Z M19 17V41H24Q30 41 30 34V24Q30 17 24 17Z M19 56V83H24Q31 83 31 76V63Q31 56 24 56Z"/>
+  <path transform="translate(145)" d="M0 2H20V81H43V98H0Z"/>
+  <path id="round" transform="translate(192)" d="M0 25Q0 1 26 1T52 25V75Q52 99 26 99T0 75Z M20 24V76Q20 83 26 83T32 76V24Q32 17 26 17T20 24Z"/>
+  <use href="#round" x="58"/>
+  <path transform="translate(308)" d="M0 2H26Q52 2 52 26V74Q52 98 26 98H0Z M20 18V82H25Q32 82 32 74V26Q32 18 25 18Z"/>
+  <path transform="translate(369)" d="M0 2H44V19H20V42H40V59H20V98H0Z"/>
+  <use href="#round" x="225"/>
+  <path transform="translate(475)" d="M0 2H26Q51 2 51 25V39Q51 53 41 58L55 98H34L23 62H20V98H0Z M20 18V46H25Q31 46 31 38V25Q31 18 25 18Z"/>
+  <path transform="translate(534)" d="M0 98V2H26L35 55L44 2H70V98H52V40L42 98H28L18 40V98Z"/>
+</svg>

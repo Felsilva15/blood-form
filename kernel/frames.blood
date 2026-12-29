@@ -1,0 +1,123 @@
+namespace bloodform
+
+// A sketch lives in an orthonormal right-handed frame. End faces and
+// construction planes use the same representation throughout feature replay.
+priv struct Frame {
+    origin: Point = Point { x:0.0,y:0.0,z:0.0 }
+    u: Point = Point { x:1.0,y:0.0,z:0.0 }
+    v: Point = Point { x:0.0,y:1.0,z:0.0 }
+    n: Point = Point { x:0.0,y:0.0,z:1.0 }
+    error: u32 = 0
+}
+
+priv fn principal(axis:u32) -> Frame {
+    let r = Frame {}
+    if axis==1 { r.v=vec(0.0,0.0,1.0); r.n=vec(0.0,-1.0,0.0) }
+    if axis==2 { r.u=vec(0.0,1.0,0.0); r.v=vec(0.0,0.0,1.0); r.n=vec(1.0,0.0,0.0) }
+    r
+}
+priv fn shifted(r:Frame,d:f64) -> Frame {
+    let q = r.clone()
+    q.origin=add(r.origin,times(r.n,d))
+    q
+}
+priv fn direction(r:Frame,p:Point) -> Point {
+    add(add(times(r.u,p.x),times(r.v,p.y)),times(r.n,p.z))
+}
+priv fn unrotate(r:Frame,p:Point) -> Point { vec(dot(r.u,p),dot(r.v,p),dot(r.n,p)) }
+priv fn world(r:Frame,p:Point) -> Point { add(r.origin,direction(r,p)) }
+priv fn orient_tool(mut faces:Vec<Polygon>,r:Frame) {
+    for i in 0..faces.len() {
+        for j in 0..faces[i].pts.len() { faces[i].pts[j]=world(r,faces[i].pts[j]) }
+        let n = direction(r,faces[i].plane.n)
+        faces[i].plane = Plane { n,h:dot(n,faces[i].pts[0]) }
+    }
+}
+
+// Determine the line from the surviving boundary of the actual end face.
+// A missing axis is a recoverable datum error. The preceding solid survives.
+priv fn line_plane(history:History,f:Feature,base:Frame) -> Frame {
+    let r=base.clone()
+    r.error=24
+    if f.reference==0 || f.edge==0 || f.edge>64 { return r }
+    let owner=f.reference-1
+    let walls: view Vec<Plane> = history.sets[owner].walls
+    if f.edge>walls.len() { return r }
+    let u=direction(base,unit(cross(vec(0.0,0.0,1.0),walls[f.edge-1].n)))
+    let lines=selectable(tessellate(history.model.faces),history.sets)
+    let lo=1e30
+    let hi= -1e30
+    let anchor=base.origin
+    for k in 0..(lines.len()/8) {
+        let i=8*k
+        if lines[i]!=owner.to_f64() || lines[i+1]!=f.edge.to_f64() { continue }
+        let p=vec(lines[i+2],lines[i+3],lines[i+4])
+        let q=vec(lines[i+5],lines[i+6],lines[i+7])
+        if dot(sub(p,base.origin),base.n).abs()>TOL { continue }
+        anchor=p
+        for t in [dot(p,u),dot(q,u)] {
+            lo=std.num.min(lo,t)
+            hi=std.num.max(hi,t)
+        }
+    }
+    if hi-lo<TOL { return r }
+    r.origin=add(anchor,times(u,(lo+hi)*0.5-dot(anchor,u)))
+    let (s,c)=(f.angle*PI/180.0).sin_cos()
+    r.u=u
+    r.n=add(times(base.n,c),times(cross(u,base.n),s))
+    r.v=cross(r.n,u)
+    r.error=0
+    r
+}
+priv fn datum_frame(history:History,f:Feature,fs:[Feature]) -> Frame {
+    let r=principal(f.support)
+    if f.reference>0 {
+        let j=f.reference-1
+        r=history.frames[j].clone()
+        let src:view Feature=fs[j]
+        if src.hidden || src.cut || src.dress!=0 || r.error!=0 || (src.profile!=0 && fs[src.profile-1].hidden) {
+            r.error=25
+            return r
+        }
+        if !src.sketch && src.datum==0 {
+            let found=for face in history.model.faces {
+                if face.owner.to_u64()==j && dot(face.plane.n,r.n)>0.9999999 &&
+                    (face.plane.h-dot(r.origin,r.n)).abs()<TOL { break true }
+            } else { false }
+            if !found { r.error=25; return r }
+        }
+    }
+    if f.datum==2 { r=line_plane(history,f,r) }
+    else { r=shifted(r,f.z) }
+    if f.reverse { r.n=times(r.n,-1.0); r.v=times(r.v,-1.0) }
+    r
+}
+
+priv fn pack_frames(frames:[Frame]) -> Vec<f64> {
+    let out:Vec<f64>=[]
+    // Reserve the first three frames for the Top, Front and Right origins.
+    for i in 0..(frames.len()+3) {
+        let r=if i<3 { principal(i.to_u32()) } else { frames[i-3].clone() }
+        out.push(r.error.to_f64())
+        for p in [r.origin,r.u,r.v,r.n] { out.push(p.x); out.push(p.y); out.push(p.z) }
+    }
+    out
+}
+
+test "front and right sketch frames are right handed" {
+    for axis in 0..3u32 {
+        let r=principal(axis)
+        assert dot(cross(r.u,r.v),r.n)==1.0
+        let q=vec(11.0,4.0,-3.0)
+        assert norm(sub(unrotate(r,direction(r,q)),q))<TOL
+    }
+}
+
+@export("cad_edge_length")
+pub fn edge_length(segments:[f64]) -> f64 {
+    let total=0.0
+    for i in 0..(segments.len()/6).to_u32() {
+        total+=norm(sub(at3(segments,2*i+1),at3(segments,2*i)))
+    }
+    total
+}

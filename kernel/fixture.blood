@@ -1,0 +1,41 @@
+namespace bloodform
+priv fn sample() -> Vec<Feature> {
+    [
+        Feature { shape: 0, cut: false, through: false, hidden: false, width: 120.00, length: 80.00, depth: 14.00, radius: 12.00, bevel: 1.50, sides: 6, x: 0.00, y: 0.00, z: 0.00, angle: 0.00, reference: 0, nx: 1, ny: 1, dx: 20.00, dy: 20.00, polar: false },
+        Feature { shape: 1, cut: false, through: false, hidden: false, width: 66.00, length: 20.00, depth: 6.00, radius: 0.00, bevel: 1.00, sides: 6, x: 0.00, y: 0.00, z: 0.00, angle: 0.00, reference: 1, nx: 1, ny: 1, dx: 20.00, dy: 20.00, polar: false },
+        Feature { shape: 1, cut: false, through: false, hidden: false, width: 48.00, length: 20.00, depth: 15.00, radius: 0.00, bevel: 1.50, sides: 6, x: 0.00, y: 0.00, z: 0.00, angle: 0.00, reference: 2, nx: 1, ny: 1, dx: 20.00, dy: 20.00, polar: false },
+        Feature { shape: 1, cut: true, through: true, hidden: false, width: 28.00, length: 20.00, depth: 8.00, radius: 0.00, bevel: 0.00, sides: 6, x: 0.00, y: 0.00, z: 0.00, angle: 0.00, reference: 3, nx: 1, ny: 1, dx: 20.00, dy: 20.00, polar: false },
+        Feature { shape: 1, cut: true, through: false, hidden: false, width: 37.00, length: 20.00, depth: 6.00, radius: 0.00, bevel: 0.80, sides: 6, x: 0.00, y: 0.00, z: 0.00, angle: 0.00, reference: 3, nx: 1, ny: 1, dx: 20.00, dy: 20.00, polar: false },
+        Feature { shape: 1, cut: true, through: false, hidden: false, width: 4.00, length: 20.00, depth: 12.00, radius: 0.00, bevel: 0.45, sides: 6, x: 0.00, y: 0.00, z: 0.00, angle: 0.00, reference: 2, nx: 8, ny: 1, dx: 28.50, dy: 20.00, polar: true },
+        Feature { shape: 1, cut: true, through: true, hidden: false, width: 9.00, length: 20.00, depth: 8.00, radius: 0.00, bevel: 0.00, sides: 6, x: 0.00, y: 0.00, z: 0.00, angle: 0.00, reference: 1, nx: 2, ny: 2, dx: 92.00, dy: 52.00, polar: false },
+        Feature { shape: 1, cut: true, through: false, hidden: false, width: 16.00, length: 20.00, depth: 6.00, radius: 0.00, bevel: 0.70, sides: 6, x: 0.00, y: 0.00, z: 0.00, angle: 0.00, reference: 1, nx: 2, ny: 2, dx: 92.00, dy: 52.00, polar: false }
+    ]
+}
+
+test "housing solid volume matches analytic profile sums" {
+    let model = Model {}
+    let planes: Vec<f64> = [0.0]
+    let fs = sample()
+    for i in 0..fs.len() {
+        let f: view Feature = fs[i]
+        let h = heights(f,planes[f.reference],0.0,35.0)
+        planes.push(h.high)
+        for j in 0..(f.nx*f.ny) {
+            assert apply_solid(mut model,prism(f,placement(f,j),h,i.to_u32()),if f.cut { 1 } else { 0 },i.to_u32()) == 0
+        }
+    }
+    let out = tessellate(model.faces)
+    let directed: Set<u64> = Set.new()
+    let ids: view Vec<u32> = out.mesh.indices
+    for i in 0..ids.len() {
+        let j = i-i%3+(i+1)%3
+        assert directed.insert(edge_id(ids[i],ids[j]))
+    }
+    let missing: u64 = 0
+    for i in 0..ids.len() {
+        let j = i-i%3+(i+1)%3
+        if !directed.contains(edge_id(ids[j],ids[i])) { missing += 1 }
+    }
+    assert missing == 0
+    assert (volume_of(model.faces)-146741.136736806).abs()<0.00001
+}

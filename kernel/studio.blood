@@ -1,0 +1,159 @@
+namespace bloodform
+
+@derive(Copy, std.Json)
+priv struct Instance { x:f64, y:f64, z:f64, angle:f64, suppressed:bool = false, parent:u64=0, fixed:bool=false }
+@derive(std.Json)
+priv struct Assembly { features:Vec<Feature>, instances:Vec<Instance> }
+
+// Instancing preserves part identity and volume even for overlapping components.
+priv fn arrange(body: Output, placements:[Instance]) -> Output {
+    let out = Output { box:empty_box() }
+    for i in 0..placements.len() {
+        let item: view Instance = placements[i]
+        if item.suppressed { continue }
+        let (s,c) = (item.angle*PI/180.0).sin_cos()
+        let start = (out.mesh.vertices.len()/3).to_u32()
+        for j in 0..(body.mesh.vertices.len()/3) {
+            let p = at3(body.mesh.vertices,j.to_u32())
+            let q = vec(p.x*c-p.y*s+item.x,p.x*s+p.y*c+item.y,p.z+item.z)
+            grow(mut out.box,q)
+            out.mesh.vertices.push(q.x)
+            out.mesh.vertices.push(q.y)
+            out.mesh.vertices.push(q.z)
+        }
+        for idx in body.mesh.indices { out.mesh.indices.push(start+idx) }
+        for _ in body.owners { out.owners.push(i.to_u32()) }
+        out.area += body.area
+    }
+    out
+}
+
+// Origin-based fastened mates use the earlier instance's coordinate frame.
+// Suppression removes solids only. A suppressed origin remains a valid datum.
+priv fn mate_positions(items:[Instance],mut world_items:Vec<Instance>) -> u32 {
+    if items.len()>32 { return 12 }
+    for i in 0..items.len() {
+        let p=items[i]
+        if p.parent>i || (p.fixed && p.parent!=0) { return 28 }
+        for v in [p.x,p.y,p.z,p.angle] {
+            if !v.is_finite() || v.abs()>10000.0 { return 2 }
+        }
+        if p.parent>0 {
+            let origin=world_items[p.parent-1]
+            let (s,c)=(origin.angle*PI/180.0).sin_cos()
+            let x=p.x
+            p.x=origin.x+c*x-s*p.y
+            p.y=origin.y+s*x+c*p.y
+            p.z+=origin.z
+            p.angle+=origin.angle
+        }
+        world_items.push(p)
+    }
+    0
+}
+
+@export("cad_assembly")
+pub fn assembly(data:[u8]) -> u32 needs { Display } {
+    let raw = data.to_str() ?? { return 13 }
+    let doc = std.json.decode<Assembly>(raw) ?? { return 13 }
+    let poses:Vec<Instance>=[]
+    let status=mate_positions(doc.instances,mut poses)
+    if status!=0 { return status }
+    rebuild(doc.features,true,poses,3,0.0)
+}
+
+// Switch a connector while preserving the actual world placement.
+@export("cad_rebase")
+pub fn rebase(data:[u8], index:u32, parent:u32, mut out:[f64]) -> u32 {
+    let raw=data.to_str() ?? { return 13 }
+    let items=std.json.decode<Vec<Instance>>(raw) ?? { return 13 }
+    if index.to_u64()>=items.len() || parent>index || out.len()!=4 { return 28 }
+    let poses:Vec<Instance>=[]
+    let status=mate_positions(items,mut poses)
+    if status!=0 { return status }
+    let p=poses[index]
+    let ref=if parent==0 { Instance {x:0.0,y:0.0,z:0.0,angle:0.0} } else { poses[parent-1] }
+    let (s,c)=(ref.angle*PI/180.0).sin_cos()
+    out[0]=(p.x-ref.x)*c+(p.y-ref.y)*s
+    out[1]=(p.y-ref.y)*c-(p.x-ref.x)*s
+    out[2]=p.z-ref.z
+    out[3]=p.angle-ref.angle
+    0
+}
+
+@export("cad_units")
+pub fn units(v:f64, to_mm:u32) -> f64 {
+    if to_mm==1 { v*25.4 } else { v/25.4 }
+}
+
+@export("cad_draw")
+pub fn draw(kind:u32,data:[u8],mut out:[f64]) -> u32 {
+    let raw = data.to_str() ?? { return 0 }
+    let pts = std.json.decode<Vec<XY>>(raw) ?? { return 0 }
+    if pts.len()<2 || pts.len()>96 || out.len()!=5 || (kind>5 && kind!=9) { return 0 }
+    let b = empty_box()
+    for p in pts { grow(mut b,vec(p.x,p.y,0.0)) }
+    let span = sub(b.hi,b.lo)
+    let center = times(add(b.hi,b.lo),0.5)
+    out[0] = span.x
+    out[1] = span.y
+    out[2] = center.x
+    out[3] = center.y
+    out[4] = 0.0
+    if kind==9 {
+        out[0]=2.0*span.x
+        out[1]=2.0*span.y
+        out[2]=pts[0].x
+        out[3]=pts[0].y
+    }
+    if kind==1 || kind==3 {
+        out[0] = 2.0*norm(span)
+        out[1] = out[0]
+        out[2] = pts[0].x
+        out[3] = pts[0].y
+    }
+    if kind==2 && span.y>span.x {
+        out[0] = span.y
+        out[1] = span.x
+        out[4] = 90.0
+    }
+    if out[0]<0.01 || out[1]<0.01 { return 0 }
+    1
+}
+
+@export("cad_outline")
+pub fn outline(data:[u8],z:f64,mut out:[f64]) -> u32 {
+    let raw = data.to_str() ?? { return 0 }
+    let f = std.json.decode<Feature>(raw) ?? { return 0 }
+    if f.equal { f.length=f.width }
+    if issue(f,f.reference)!=0 { return 0 }
+    let mesh = Mesh {}
+    ring(mut mesh,f,placement(f,0),z,0.0)
+    if mesh.vertices.len()>out.len() { return 0 }
+    for i in 0..mesh.vertices.len() { out[i] = mesh.vertices[i] }
+    mesh.vertices.len().to_u32()
+}
+
+// A display section is a temporary half-space intersection. Use bounds
+// expanded by one mm on the other five sides to avoid coincident patches.
+priv fn section_model(mut model:Model,axis:u32,percent:f64) -> u32 {
+    if axis>2 || percent<=0.0 || percent>=100.0 || !percent.is_finite() { return 20 }
+    let b = empty_box()
+    for f in model.faces { for p in f.pts { grow(mut b,p) } }
+    let plane = add(b.lo,times(sub(b.hi,b.lo),percent/100.0))
+    let lo = sub(b.lo,vec(1.0,1.0,1.0))
+    let hi = add(b.hi,vec(1.0,1.0,1.0))
+    if axis==0 { hi.x=plane.x } else if axis==1 { hi.y=plane.y } else { hi.z=plane.z }
+    let center = times(add(lo,hi),0.5)
+    let span = sub(hi,lo)
+    let clip = Feature { width:span.x,length:span.y,depth:span.z,x:center.x,y:center.y,z:lo.z }
+    apply_solid(mut model,make_tool(clip,999),2,999)
+}
+
+@export("cad_section")
+pub fn section(data:[u8],axis:u32,percent:f64) -> u32 needs { Display } {
+    let json = data.to_str() ?? { return 13 }
+    let features = std.json.decode<Vec<Feature>>(json) ?? { return 13 }
+    if axis>2 { return 20 }
+    rebuild(features,false,[],axis,percent)
+}

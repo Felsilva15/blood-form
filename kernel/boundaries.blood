@@ -1,0 +1,90 @@
+namespace bloodform
+
+// During clipping a finish can contribute several caps to one source.
+// Preserve the selected edge slot until the final faces have been matched.
+priv fn packed(edit:EdgeEdit) -> u32 { (edit.feature+128*edit.slot).to_u32() }
+priv struct Boundary {
+    owner:u32
+    code:u64
+    n:Point
+    support:Point
+    point:Point
+}
+
+priv fn side_key(walls:[Plane],n:Point) -> u64 {
+    if n.z>0.9999999 { return 65 }
+    if n.z< -0.9999999 { return 66 }
+    for i in 0..walls.len() {
+        if dot(walls[i].n,n)>0.9999999 { return i+1 }
+    }
+    0
+}
+
+// Only sharp boundaries against the original planar supports are pickable.
+// Suppress the tiny angle between a fillet's first chord and its tangent face.
+priv fn boundaries(faces:[Polygon],walls:[Plane],owner:u32) -> Vec<Boundary> {
+    let result:Vec<Boundary>=[]
+    for face in faces {
+        if face.owner==owner { continue }
+        for support in faces {
+            if support.owner!=owner || dot(support.plane.n,face.plane.n)>0.9996 { continue }
+            let key=side_key(walls,support.plane.n)
+            if key==0 { continue }
+            let plane=support.plane
+            let p=face.pts[face.pts.len()-1]
+            for q in face.pts {
+                if (dot(p,plane.n)-plane.h).abs()<TOL && (dot(q,plane.n)-plane.h).abs()<TOL && norm(sub(p,q))>TOL {
+                    result.push(Boundary {
+                        owner:face.owner%128, code:400+100*(face.owner/128).to_u64()+key,
+                        n:face.plane.n,support:plane.n,point:p
+                    })
+                    break
+                }
+                p=q
+            }
+        }
+    }
+    result
+}
+
+priv fn remember_boundaries(mut faces:Vec<Polygon>,mut edges:EdgeSet,owner:u32) {
+    edges.boundaries=boundaries(faces,edges.walls,owner)
+    for face in mut faces {
+        // Keep the source slot until tag_supports has resolved whether a
+        // chamfer runs along a straight edge or around the end of a fillet.
+        if face.owner%128!=owner { face.support=1+face.owner/128 }
+        face.owner=face.owner%128
+    }
+}
+
+priv fn boundary_code(set:EdgeSet,owner:u32,a:Point,b:Point) -> u64 {
+    if set.boundaries.is_empty() { return 0 }
+    let factor=if set.cut { -1.0 } else { 1.0 }
+    let n=unrotate(set.basis,times(a,factor))
+    let support=unrotate(set.basis,times(b,factor))
+    for item in set.boundaries {
+        if owner==item.owner && dot(n,item.n)>0.9999999 && dot(support,item.support)>0.9999999 {
+            return item.code
+        }
+    }
+    0
+}
+
+// The same code covers every chord of the exposed arc at a fillet's end.
+// Snapshot the support lines first, before clipping mutates their faces.
+priv fn trim_boundary(mut faces:Vec<Polygon>,walls:[Plane],owner:u32,edit:EdgeEdit,op:Finish) -> u32 {
+    let items=boundaries(faces,walls,owner)
+    let found=false
+    for item in items {
+        if item.owner.to_u64()!=edit.parent || item.code!=edit.code { continue }
+        found=true
+        if !dress_line(mut faces,item.n,item.support,item.point,op) { return 22 }
+    }
+    if !found { return 21 }
+    let parent=edit.parent.to_u32()+128*((edit.code-401)/100).to_u32()
+    let survives=for face in faces { if face.owner==parent { break true } } else { false }
+    let support=for face in faces {
+        if face.owner==owner && side_key(walls,face.plane.n)==(edit.code-401)%100+1 { break true }
+    } else { false }
+    if !survives || !support { 22 } else { 0 }
+}

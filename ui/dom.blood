@@ -1,0 +1,232 @@
+namespace workbench
+
+// BloodUI declares controls into real ui.Views. This backend maps those declarations
+// to accessible browser controls. Literal DOM bindings are supplied by the workbench.
+// Text in a declaration is always data, including names loaded from a project.
+priv fn widget() -> ui.View<str> { ui.View.new<str>(2, 360.0, 40.0) }
+
+priv fn node_text(v:ui.View<str>, i:u64) -> str {
+    let first=v.decl.text_at[i].to_u64()
+    let end=first+v.decl.text_len[i].to_u64()
+    escape(v.decl.bytes[first..end].to_str() ?? "")
+}
+priv fn copy_text(v:ui.View<str>, ordinal:u64) -> str {
+    let seen=0u64
+    for i in 0..v.decl.len() {
+        if v.decl.kind[i] is .Text {
+            if seen==ordinal { return node_text(v,i) }
+            seen+=1
+        }
+    }
+    ""
+}
+priv fn marked(v:ui.View<str>, flag:u8) -> bool {
+    for m in v.decl.marks { if (m.flags & flag)!=0u8 { return true } }
+    false
+}
+priv fn action_node(v:ui.View<str>) -> u64 {
+    for i in 0..v.decl.len() {
+        if v.decl.kind[i] is .Button { return i }
+    }
+    v.decl.len()
+}
+priv fn action_id(v:ui.View<str>, i:u64) -> str {
+    if i>=v.decl.len() { return "" }
+    let .Some(slot)=v.decl.msg[i] else { return "" }
+    v.msgs[slot.to_u64()].clone()
+}
+
+@derive(Copy)
+priv enum Kind { Button, Toggle, Tab, Item, Trigger }
+priv struct Control {
+    kind:Kind = .Button
+    variant:blood_ui.components.button.ButtonVariant = .Ghost
+    lead:str = ""
+    tail:str = ""
+    shortcut:str = ""
+    wrap:bool = false
+    ellipsis:bool = false
+    active:bool = false
+    disabled:bool = false
+}
+// The message is the host event binding, separate from escaped, user-visible text.
+priv fn control(bind:str, text:str, c:Control) -> str {
+    let v=widget()
+    let theme=blood_ui.styles.theme.tokens(.Light)
+    let tag=match c.kind {
+        .Button => {
+            let p=blood_ui.components.button.ButtonProps { size:.Sm, variant:c.variant, disabled:c.disabled }
+            blood_ui.components.button.button(mut v,"button",text,p,theme,bind.clone())
+            "button"
+        }
+        .Toggle => {
+            let p=blood_ui.components.toggle.ToggleProps { size:.Sm, disabled:c.disabled }
+            blood_ui.components.toggle.toggle(mut v,"toggle",text,c.active,p,theme,bind.clone())
+            "toggle"
+        }
+        .Tab => {
+            blood_ui.components.tabs.tabs_trigger(mut v,"tab",text,c.active,theme,bind.clone())
+            "tab"
+        }
+        .Item => {
+            blood_ui.components.dropdown_menu.dropdown_menu_item(mut v,"item",text,c.shortcut,c.variant==.Destructive,theme,bind.clone())
+            "menu-item"
+        }
+        .Trigger => {
+            blood_ui.components.dropdown_menu.dropdown_menu_trigger(mut v,"menu",text,false,theme,bind.clone(),|_rect| bind.clone())
+            "menu-trigger"
+        }
+    }
+    v.finish_build()
+    let i=action_node(v)
+    // Disabled BloodUI buttons deliberately have no message. Keep their DOM
+    // identities so that live validation can enable them without replacing focus.
+    let disabled=marked(v,ui.DISABLED) || c.disabled
+    let attr=if disabled { " disabled" } else { "" }
+    let attrs=if disabled { bind.clone() } else { action_id(v,i) }
+    let label=if i<v.decl.len() { node_text(v,i) } else { copy_text(v,0) }
+    let selected=if tag=="tab" || tag=="toggle" { " aria-pressed=\"${marked(v,ui.CHECKED)}\"" } else { "" }
+    let popup=if tag=="menu-trigger" { " aria-controls=\"menu\" aria-expanded=\"${marked(v,ui.EXPANDED)}\"" } else { "" }
+    let body=if c.ellipsis { "<span class=\"ellipsis\">$label</span>" } else if c.wrap { "<span>$label</span>" } else { label }
+    let extra=if !c.shortcut.is_empty() { "<small>${copy_text(v,1)}</small>" } else { "" }
+    "<button data-bui=\"$tag\" $attrs$attr$selected$popup>${c.lead}$body${c.tail}$extra</button>"
+}
+
+priv fn push_button(bind:str, text:str) -> str { control(bind,text,Control {}) }
+
+priv fn keycap(text:str) -> str {
+    let v=widget()
+    blood_ui.components.kbd.kbd(mut v,"key",text,blood_ui.styles.theme.tokens(.Light))
+    "<kbd data-bui=\"kbd\">${copy_text(v,0)}</kbd>"
+}
+priv fn badge(label:str) -> str {
+    let v=widget()
+    blood_ui.components.badge.badge(mut v,"badge",label,.Secondary,blood_ui.styles.theme.tokens(.Light))
+    "<span data-bui=\"badge\" class=\"count\">${copy_text(v,0)}</span>"
+}
+priv fn rule() -> str {
+    let v=widget()
+    blood_ui.components.divider.divider(mut v,"line",blood_ui.styles.theme.tokens(.Light))
+    let .Fixed { pt }=v.decl.h[0] else { return "" }
+    "<hr data-bui=\"divider\" style=\"height:${pt.to_u32()}px\">"
+}
+priv fn label_text(label:str) -> str {
+    let v=widget()
+    blood_ui.components.label.label(mut v,"label",label,blood_ui.components.label.LabelProps{},blood_ui.styles.theme.tokens(.Light))
+    copy_text(v,0)
+}
+priv fn hint(text:str) -> str {
+    let v=widget()
+    blood_ui.components.tooltip.tooltip_bubble(mut v,"hint",text,blood_ui.styles.theme.tokens(.Light))
+    copy_text(v,0)
+}
+priv struct Entry {
+    attrs:str = ""
+    placeholder:str = ""
+    value:str = ""
+    multiline:bool = false
+    disabled:bool = false
+}
+priv fn entry(label:str, e:Entry) -> str {
+    let v=widget()
+    let theme=blood_ui.styles.theme.tokens(.Light)
+    if e.multiline {
+        let p=blood_ui.components.textarea.TextareaProps { disabled:e.disabled }
+        blood_ui.components.textarea.textarea(mut v,"message",e.placeholder,e.value,p,theme,|move text| move text)
+    } else {
+        let p=blood_ui.components.input.InputProps { size:.Sm, disabled:e.disabled }
+        blood_ui.components.input.input(mut v,"field",e.placeholder,e.value,p,theme,|move text| move text)
+    }
+    let disabled=if marked(v,ui.DISABLED) { " disabled" } else { "" }
+    let value=if e.value=="" { "" } else if v.fields.len()>0 {
+        node_text(v,v.fields[0].node.to_u64())
+    } else { copy_text(v,0) }
+    let props="aria-label=\"${escape(label)}\" placeholder=\"${escape(e.placeholder)}\" ${e.attrs}$disabled"
+    if e.multiline { return "<textarea data-bui=\"textarea\" $props>$value</textarea>" }
+    "<input data-bui=\"input\" $props value=\"$value\">"
+}
+priv fn option(value:str, text:str, selected:bool) -> str {
+    let v=widget()
+    blood_ui.components.select.select_item(mut v,"option",text,selected,blood_ui.styles.theme.tokens(.Light),value.clone())
+    let i=action_node(v)
+    let yes=if marked(v,ui.CHECKED) { " selected" } else { "" }
+    "<option data-bui=\"select-item\" value=\"${escape(action_id(v,i))}\"$yes>${node_text(v,i)}</option>"
+}
+priv struct SelectLabel { text:str, name:str }
+priv fn select_field(key:str, label:SelectLabel, items:str) -> str {
+    let v=widget()
+    blood_ui.components.select.select_trigger(mut v,"select",label.name,"",false,blood_ui.styles.theme.tokens(.Light),key.clone(),|_rect| key.clone())
+    let i=action_node(v)
+    "<label class=\"pair\">${label_text(label.text)}<select data-bui=\"select\" data-key=\"${action_id(v,i)}\" aria-label=\"${node_text(v,i)}\">$items</select></label>"
+}
+priv fn slider(count:u64, end:u64) -> str {
+    let state=blood_ui.primitives.slider.new(0,end.to_i64(),1,count.to_i64())
+    let v=widget()
+    blood_ui.components.slider.slider(mut v,"rollback","History position",state,210.0,blood_ui.styles.theme.tokens(.Light),|n| "$n")
+    "<input data-bui=\"slider\" id=\"history-range\" type=\"range\" aria-label=\"${copy_text(v,0)}\" min=\"${state.min}\" max=\"${state.max}\" step=\"${state.step}\" value=\"${copy_text(v,1)}\">"
+}
+priv fn disclosure(attrs:str, title:str, opened:bool) -> str {
+    let v=widget()
+    let p=blood_ui.components.accordion.AccordionItemProps { expanded:opened, show_divider:false }
+    blood_ui.components.accordion.accordion_item(mut v,"section",title,p,blood_ui.styles.theme.tokens(.Light),attrs.clone(),|mut _v| {})
+    let i=action_node(v)
+    let attr=if marked(v,ui.EXPANDED) { " open" } else { "" }
+    "<details data-bui=\"accordion\" ${action_id(v,i)}$attr><summary>${node_text(v,i)}${glyph("down")}</summary>"
+}
+priv fn heading(title:str) -> str {
+    let v=widget()
+    let theme=blood_ui.styles.theme.tokens(.Light)
+    let p=blood_ui.components.dialog.DialogProps { open:true, size:.Sm, show_close_button:false }
+    blood_ui.components.dialog.dialog(mut v,"dialog",p,theme,"cancel",|mut v| {
+        blood_ui.components.dialog.dialog_title(mut v,"title",title,theme)
+    })
+    "<h2 data-bui=\"dialog-title\">${copy_text(v,0)}</h2>"
+}
+priv fn card_title(title:str) -> str {
+    let v=widget()
+    let t=blood_ui.styles.theme.tokens(.Light)
+    blood_ui.components.card.card(mut v,"editor",t,|mut v| {
+        blood_ui.components.card.card_header(mut v,"header",title,"",t)
+    })
+    "<strong data-bui=\"card-header\" class=\"ellipsis\">${copy_text(v,0)}</strong>"
+}
+priv fn empty_state(text:str) -> str {
+    let v=widget()
+    blood_ui.components.empty.empty(mut v,"empty",.Layers,text,"",blood_ui.styles.theme.tokens(.Light),|mut _v| {})
+    "<div data-bui=\"empty\" class=\"empty\">${copy_text(v,0)}</div>"
+}
+priv fn notice(s:State) -> str {
+    let v=widget()
+    let t=blood_ui.styles.theme.tokens(.Light)
+    if s.region_name=="alert" {
+        blood_ui.components.alert.alert(mut v,"validation",s.name,"",.Destructive,t)
+        return "<span data-bui=\"alert\">${copy_text(v,0)}</span>"
+    }
+    let tone:blood_ui.components.toast.ToastVariant=if s.invalid { .Destructive } else { .Default }
+    blood_ui.components.toast.toast(mut v,"toast",s.name,"",tone,t,"dismiss-toast")
+    let i=action_node(v)
+    let close=control("data-act=\"${action_id(v,i)}\" title=\"${node_text(v,i)}\"","",Control { lead:glyph("close") })
+    "<span data-bui=\"toast\">${copy_text(v,0)}</span>$close"
+}
+
+test "BloodUI controls expose actions, checked state and disabled state" {
+    let attrs="data-act=\"select\""
+    let tab=control(attrs,"Assembly 1",Control { kind:.Tab,active:true })
+    assert tab.contains(attrs)
+    assert tab.contains("aria-pressed=\"true\"")
+    assert control(attrs,"Sketch",Control { kind:.Toggle }).contains("aria-pressed=\"false\"")
+    let disabled=control(attrs,"OK",Control { disabled:true })
+    assert disabled.contains(attrs)
+    assert disabled.contains(" disabled")
+    assert option("1","Inches",true).contains(" selected>Inches")
+}
+
+test "BloodUI project values stay text in controls, fields and notices" {
+    let unsafe="</textarea><img src=\"x\">"
+    let safe=escape(unsafe)
+    assert push_button("id=\"pick\"",unsafe).contains(safe)
+    assert entry("Part",Entry { value:unsafe.clone() }).contains(safe)
+    assert entry("Request",Entry { multiline:true,value:unsafe.clone() }).contains(safe)
+    assert notice(State { region_name:"alert",name:unsafe.clone() }).contains(safe)
+    assert notice(State { region_name:"toast",name:unsafe }).contains(safe)
+}

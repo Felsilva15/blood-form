@@ -1,0 +1,153 @@
+namespace bloodform
+
+// Output-only ABI. The host has no geometric callbacks or mutable arguments.
+extern service Display {
+    fn receive(vertices: [f64], indices: [u32], owners: [u32], info: [f64], planes: [f64], inactive: [u32], edges:[f64],frames:[f64],face_keys:[u32],face_frames:[f64]) = "cad_receive"
+}
+
+priv struct History {
+    frames: Vec<Frame> = []
+    sets: Vec<EdgeSet> = []
+    model: Model = Model {}
+    planes: Vec<f64> = [0.0]
+    inactive: Vec<u32> = []
+    low: f64 = 0.0
+    high: f64 = 0.0
+    count: u64 = 0
+    chamfer_faces:Map<u32,u32> = Map.new()
+}
+
+priv fn apply_feature(mut history: History, f: Feature, id: u32,fs:[Feature]) -> u32 {
+    let source=if f.reference==0 { principal(f.support) } else { history.frames[f.reference-1].clone() }
+    history.sets.push(EdgeSet {})
+    if f.datum!=0 || f.sketch || f.dress!=0 {
+        let r=source.clone()
+        if f.datum!=0 { r=datum_frame(history,f,fs) }
+        if f.sketch {
+            if f.face!=0 { source=sketch_support(history.model.faces,f) }
+            r=shifted(source,f.z)
+        }
+        if f.hidden { r.error=25 }
+        if !f.hidden && r.error!=0 { history.inactive.push(id) }
+        history.planes.push(r.origin.z)
+        history.frames.push(r)
+        return 0
+    }
+    // Build in sketch coordinates. Rotate once, before Boolean evaluation.
+    let basis=if f.profile!=0 { source.clone() } else { Frame {} }
+    let start=if f.profile!=0 { 0.0 } else { history.planes[f.reference] }
+    if basis.error!=0 {
+        history.planes.push(basis.origin.z)
+        history.frames.push(basis)
+        if !f.hidden { history.inactive.push(id) }
+        return 0
+    }
+    let low=history.low
+    let high=history.high
+    if f.through {
+        low=0.0
+        high=0.0
+        for face in history.model.faces {
+            for pt in face.pts {
+                let z=dot(sub(pt,basis.origin),basis.n)
+                low=std.num.min(low,z)
+                high=std.num.max(high,z)
+            }
+        }
+    }
+    let h = heights(f,start,low,high)
+    let end_z = if f.through { start+f.z } else if f.cut != f.reverse { h.low } else { h.high }
+    let end_frame=shifted(basis,end_z)
+    history.planes.push(end_frame.origin.z)
+    history.frames.push(end_frame)
+    if f.hidden { return 0 }
+    history.count += f.nx*f.ny
+    if history.count > 512 { return 12 }
+    if !f.cut {
+        history.low = std.num.min(history.low,h.low)
+        history.high = std.num.max(history.high,h.high)
+    }
+    let before = volume_of(history.model.faces)
+    let edits = treatments(fs,id)
+    for n in 0..(f.nx*f.ny) {
+        let pose = placement(f,n)
+        let tool = prism(f,pose,h,id)
+        if n==0 { history.sets[id] = edge_set(f,tool) }
+        history.sets[id].basis=basis.clone()
+        let result = dress_tool(mut tool,fs,edits,f,pose,h,id,mut history.sets[id],history.model.faces)
+        if result!=0 { return result }
+        tag_supports(mut tool,f,id,n,pose,fs,mut history.chamfer_faces)
+        if f.profile!=0 { orient_tool(mut tool,basis) }
+        let op: u32 = if f.cut { 1 } else if f.intersect { 2 } else { 0 }
+        let code = apply_solid(mut history.model,move tool,op,id)
+        if code != 0 { return code }
+    }
+    if (volume_of(history.model.faces)-before).abs() < 1e-9 { history.inactive.push(id) }
+    0
+}
+
+priv fn rebuild(fs: [Feature], assembly: bool, placements: [Instance],axis:u32,percent:f64) -> u32 needs { Display } {
+    if fs.len() > 128 { return 12 }
+    let reason=check_finishes(fs)
+    if reason!=0 { return reason }
+    let history = History {}
+    for i in 0..fs.len() {
+        let prefix = (i.to_u32()+1)*100
+        let f = fs[i].clone()
+        if f.equal { f.length=f.width }
+        if f.profile > 0 {
+            if f.profile > i || f.sketch || !fs[f.profile-1].sketch { return prefix+18 }
+            let s: view Feature = fs[f.profile-1]
+            f.shape = s.shape
+            f.width = s.width
+            f.length = if s.equal { s.width } else { s.length }
+            f.radius = s.radius
+            f.sides = s.sides
+            f.path = s.path.clone()
+            f.x = s.x
+            f.y = s.y
+            f.angle = s.angle
+            f.reference = f.profile
+            if s.hidden { f.hidden = true }
+        }
+        let code = if f.dress==0 { issue(f,i) } else { 0u32 }
+        if code != 0 { return prefix+code }
+        let result = apply_feature(mut history,f,i.to_u32(),fs)
+        if result>=100 { return result }
+        if result != 0 { return prefix+result }
+    }
+    let frames=pack_frames(history.frames)
+    if history.model.faces.is_empty() {
+        Display.receive([],[],[],[],history.planes,history.inactive,[],frames,[],[])
+        return 0
+    }
+    if axis<3 {
+        let code = section_model(mut history.model,axis,percent)
+        if code!=0 { return code }
+    }
+    let body = tessellate(history.model.faces)
+    if placements.len()>32 { return 12 }
+    let active=0u64
+    for item in placements { if !item.suppressed { active+=1 } }
+    if assembly && active==0 {
+        Display.receive([],[],[],[],history.planes,history.inactive,[],frames,[],[])
+        return 0
+    }
+    if body.mesh.indices.len()*active>3000000 { return 12 }
+    let out = if assembly { arrange(body,placements) } else { move body }
+    let b = out.box
+    let c = centroid(out.mesh)
+    let stats: Vec<f64> = [signed_volume(out.mesh.vertices,out.mesh.indices),out.area,b.lo.x,b.lo.y,b.lo.z,b.hi.x,b.hi.y,b.hi.z,c.x,c.y,c.z]
+    let edges:Vec<f64> = if assembly || axis<3 { [] } else { selectable(out,history.sets) }
+    let face_frames:Vec<f64> = if assembly || axis<3 { [] } else { pack_supports(history.model.faces) }
+    if axis<3 { out.supports.clear() }
+    Display.receive(out.mesh.vertices,out.mesh.indices,out.owners,stats,history.planes,history.inactive,edges,frames,out.supports,face_frames)
+    0
+}
+
+@export("cad_build")
+pub fn build(data: [u8]) -> u32 needs { Display } {
+    let json = data.to_str() ?? { return 13 }
+    let features = std.json.decode<Vec<Feature>>(json) ?? { return 13 }
+    rebuild(features,false,[],3,0.0)
+}

@@ -1,0 +1,30 @@
+// Fail closed on new kernel imports or runtime packages. Geometry belongs
+// to the authored Blood package, never to a host callback or renderer.
+import { readFileSync, readdirSync } from 'node:fs'
+import { strict as assert } from 'node:assert'
+const file = (p) => readFileSync(p, 'utf8')
+assert.deepEqual(
+  Object.keys(JSON.parse(file('package.json')).dependencies).sort(),
+  ['lucide', 'three'],
+  'Review runtime dependencies under AGENTS.md before adding anything.',
+)
+assert.equal(file('scripts/imports.txt').trim(), 'cad_receive')
+assert.equal(
+  file('kernel/package.blood').replaceAll(/\s+/g, ''),
+  'Package{name:"bloodform"version:"0.1.0"ffi:Ffi{symbols:["cad_*"]}}',
+)
+const source = readdirSync('kernel', { recursive: true })
+  .filter((s) => s.endsWith('.blood'))
+  .map((s) => file('kernel/' + s))
+  .join('\n')
+assert.deepEqual(source.match(/extern\s+service\s+\w+/g), ['extern service Display'])
+assert(!/\b(?:std\.os|std\.sys|std\.Unsafe|std\.ffi)\b|@c_fn/.test(source))
+const compiled = new WebAssembly.Module(readFileSync('src/bloodform.wasm'))
+assert.deepEqual(WebAssembly.Module.imports(compiled), [
+  { module: 'env', name: 'cad_receive', kind: 'function' },
+])
+assert(
+  !/from\s+['"](?!\.\/project\.ts)/.test(file('src/engine.ts')),
+  'Only the declaration of the project format belongs in the transport adapter.',
+)
+console.log('Blood kernel verified · output-only ABI')

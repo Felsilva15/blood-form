@@ -1,0 +1,129 @@
+namespace workbench
+
+priv fn choice(id:str,name:str,caption:Caption,disabled:bool) -> str {
+    let tone:blood_ui.components.button.ButtonVariant=if id=="delete" || id=="clear-local" { .Destructive } else { .Ghost }
+    control("class=\"menu-item\" data-choice=\"$id\"",name,Control {
+        kind:.Item, lead:glyph(caption.icon), shortcut:caption.help.clone(), disabled, variant:tone
+    })
+}
+priv fn item(id:str,name:str,icon:str) -> str { choice(id,name,Caption { icon:icon.clone(),help:"" },false) }
+priv fn check(on:bool) -> str { if on { "tick" } else { "circle" } }
+priv fn options(id:str,list:[str],active:str) -> str {
+    let out = ""
+    for i in 0..list.len() { out.push(item("$id$i",list[i],check(list[i]==active))) }
+    out
+}
+priv fn display_toggles(s:State) -> str {
+    let out=""
+    for key in ["dims","grid"] {
+        let active=value(s,key)=="true"
+        let text=if key=="dims" { "Dimensions" } else { "Grid" }
+        out.push(control("class=\"menu-item\" data-choice=\"$key\" aria-pressed=\"$active\"",text,
+            Control { kind:.Item,lead:glyph(check(active)) }))
+    }
+    out
+}
+priv fn file_menu(s:State) -> str {
+    let out=item("new","New part","new")
+    out.push(choice("open","Open project…",Caption { icon:"open",help:"⌘O" },false))
+    out.push(choice("save","Save project",Caption { icon:"save",help:"⌘S" },false))
+    out.push(control("class=\"menu-item\" data-choice=\"export\" aria-controls=\"export-options\" aria-expanded=\"false\"","Export",
+        Control { kind:.Item,lead:glyph("download"),tail:glyph("next") }))
+    out.push("<div class=\"floating submenu\" id=\"export-options\" role=\"group\" aria-label=\"Export formats\" hidden>")
+    let label=if s.assembly { "Assembly as STEP" } else { "Solid as STEP" }
+    out.push(choice("step",label,Caption { icon:"box",help:".step" },!s.has_part))
+    out.push(choice("stl","Solid as STL",Caption { icon:"box",help:".stl" },!s.has_part))
+    out.push(choice("dxf","Selected profile",Caption { icon:"sketch",help:".dxf" },!s.ready))
+    out.push(rule())
+    out.push(choice("save","Project file",Caption { icon:"file",help:".bloodform" },false))
+    out.push("</div>")
+    out.push(item("clear-local","Clear local document…","trash"))
+    out.push(rule())
+    out.push(choice("help","Controls & shortcuts",Caption { icon:"help",help:"?" },false))
+    out.push(control("class=\"menu-item\" data-choice=\"appearance\" aria-controls=\"appearance-options\" aria-expanded=\"false\"","Appearance",
+        Control { kind:.Item,lead:glyph("settings"),tail:glyph("next") }))
+    out.push("<div class=\"floating submenu\" id=\"appearance-options\" role=\"group\" aria-label=\"Appearance settings\" hidden>")
+    out.push(options("theme",["System","Light","Dark"],value(s,"theme")))
+    out.push(rule())
+    out.push(display_toggles(s))
+    out.push("</div>")
+    out
+}
+priv fn popup(s:State) -> str {
+    let solid = "${item("add0","Block","box")}${item("add1","Cylinder","cylinder")}${item("add6","Cone","cone")}${item("add7","Sphere","sphere")}${item("add8","Tube","hole")}${item("add2","Slot","slot")}${item("add3","Polygon prism","polygon")}${item("add5","Elliptical prism","ellipse")}"
+    match s.name {
+        "filters"=>filter_menu(s.assembly)
+        "file"=>file_menu(s)
+        "material"=> options("material",["Aluminum","Steel","Brass","Graphite"],value(s,"material"))
+        "views"=> "${options("view",["Isometric","Top","Front","Right","Back","Left","Bottom","Dimetric","Trimetric"],value(s,"view"))}${rule()}${item("previous","Previous view","undo")}${item("fit","Zoom to fit","fit")}${item("named","Named views","camera")}"
+        "solids"=> solid
+        "add"=>"${item("sketch","Sketch","sketch")}${solid}${rule()}${choice("hole","Hole",Caption { icon:"hole", help:"D" },!s.has_part)}"
+        "display"=>"${item("show-all","Show all","eye")}${item("center","Center of mass",check(s.center))}${rule()}${options("style",["Shaded + edges","Shaded","X-ray"],value(s,"style"))}${rule()}${display_toggles(s)}"
+        "snap"=>options("snap",["Snap off","0.1 mm","0.5 mm","1 mm","5 mm","10 mm"],value(s,"snap"))
+        _=>""
+    }
+}
+priv fn form_actions(cancel:str,submit:str) -> str {
+    let back=push_button("type=\"button\" id=\"cancel\"",cancel)
+    let ok=control("class=\"primary\"",submit,Control { variant:.Default })
+    "<div class=\"group\">$back$ok</div>"
+}
+priv fn rename(s:State) -> str {
+    let label = if s.mode=="part" { "part" } else { "feature" }
+    let name=entry("Name",Entry { attrs:"maxlength=\"64\" required",value:s.name.clone() })
+    "<form>${heading("Rename $label")}$name${form_actions("Cancel","Rename")}</form>"
+}
+priv fn help() -> str {
+    let out = heading("Controls & shortcuts")
+    let labels = ["Zoom","Orbit","Pan","Zoom toward the cursor","Select","Context menu","Copy a feature","Normal / Fit / Isometric","Sketch / Extrude","Hole / Measure","Accept / Cancel","Toggle grid","Undo / Redo","Search tools"]
+    let keys = ["Shift + Ctrl/Cmd + middle drag","Shift + middle drag","Middle drag","Wheel","Left click","Right click","Ctrl + drag in tree","N / F / H","S / E","D / M","Enter / Esc","G","⌘Z / ⇧⌘Z","/"]
+    for i in 0..labels.len() { out.push("<div class=\"stat\">${labels[i]}${keycap(keys[i])}</div>") }
+    out.push("<p>Right-click for box or lasso selection. Hold Ctrl, ⌘ or Shift to add to the selection. Right-click a feature for history actions.</p>")
+    out.push("<p>Select Top, start a sketch and choose Rectangle. Click to anchor the first corner, then click again to finish. With Snap on, click near the origin to start at zero. For a polyline, press Enter to close.</p>")
+    out.push("<p>Accept the sketch, select its region and extrude. Double-click a feature to edit it. Select multiple edges for Fillet or Chamfer. While editing, click an edge to add or remove it.</p>")
+    out.push("<p>Pick a flat face and choose Sketch, or choose Pocket to sketch and cut in sequence. Accept the profile, then set the cut depth or choose Through all. You can select sharp opening edges and hole rims for a finish.</p>")
+    out.push("<p>Use File → Save project to keep editable features. File → Export downloads faceted STEP solids or STL meshes in millimeters. DXF contains the selected profile.</p><div class=\"group\">${push_button("class=\"primary\"","Done")}</div>")
+    out
+}
+
+// The DOM reports measured sizes. BloodUI flips or clamps to the viewport
+// using the same rules as its dropdown and pointer-anchored overlays.
+@derive(Copy, std.Json)
+priv struct MenuAnchor {
+    x:f32=0.0, y:f32=0.0, w:f32=0.0, h:f32=0.0
+    width:f32=0.0, height:f32=0.0, vw:f32=0.0, vh:f32=0.0
+    pointer:bool=false
+    nested:bool=false
+}
+priv fn menu_placement(a:MenuAnchor) -> str {
+    if a.nested {
+        let left=a.x+a.w+4.0
+        if left+a.width>a.vw-12.0 { return "inline" }
+        let top=(a.y-6.0).min(a.vh-a.height-12.0).max(12.0)
+        return "${left.to_i32()},${top.to_i32()}"
+    }
+    let (x,y)=if a.pointer {
+        blood_ui.styles.box.overlay_point_pos(a.x,a.y,a.width,a.height,a.vw,a.vh,12.0)
+    } else {
+        let box=ui.Rect { x:a.x,y:a.y,w:a.w,h:a.h }
+        blood_ui.styles.box.overlay_pos(box,a.width,a.height,a.vw,a.vh,6.0,false,12.0)
+    }
+    "${x.to_i32()},${y.to_i32()}"
+}
+
+test "File offers a side menu for export and expands inline on narrow screens" {
+    let a=MenuAnchor { nested:true,x:56.0,y:136.0,w:200.0,width:220.0,height:132.0,vw:800.0,vh:600.0 }
+    assert menu_placement(a)=="260,130"
+    a.vw=390.0
+    assert menu_placement(a)=="inline"
+    let s=State { region_name:"menu",name:"file",assembly:true,has_part:true }
+    assert file_menu(s).contains("Assembly as STEP")
+    assert !shell().contains("data-menu=\"export\"")
+}
+
+test "BloodUI keeps menus inside the viewport at the bottom right corner" {
+    let a=MenuAnchor { x:780.0,y:560.0,w:20.0,h:24.0,width:200.0,height:100.0,vw:800.0,vh:600.0 }
+    assert menu_placement(a)=="588,454"
+    a.pointer=true
+    assert menu_placement(a)=="580,460"
+}

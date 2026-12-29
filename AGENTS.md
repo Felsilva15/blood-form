@@ -1,0 +1,60 @@
+# BloodForm engineering requirements
+
+The CAD kernel and workbench UI must be written in Blood and compiled from
+source with the Blood compiler. Neither package may be replaced by a host-side
+implementation. These requirements remain in force unless the project
+owner explicitly changes or withdraws them.
+
+## CAD kernel
+
+Implement and maintain the entire kernel in original Blood source under
+`kernel/`. This requirement applies to every build, preview, export, agent
+operation, fallback, and test that exercises the production code path.
+
+The kernel must evaluate all new geometry and make all geometric decisions.
+Its responsibilities include geometric primitives, intersections, Boolean
+operations, topology, sketch and constraint solving, curve and surface
+evaluation, feature evaluation, tessellation, mass properties, and CAD format
+conversion.
+
+### Implementation restrictions
+
+- External projects may be downloaded for reference only. Keep their source
+  code outside the project. Never copy, port, vendor, link, call, or package another
+  project's implementation as part of the kernel.
+- Do not use external geometry engines, native libraries, web services,
+  subprocesses, implementations in other languages, or precompiled third-party
+  kernels to perform kernel operations.
+- Do not bypass these restrictions through a foreign function interface (FFI)
+  or by performing modeling operations in the renderer.
+- Report unsupported operations as unavailable until their Blood
+  implementations are complete.
+- Use external file readers only for independent verification. Never include
+  them in the application's modeling path.
+
+### Verification
+
+- Before implementing a geometric operation, write a test that demonstrates
+  the expected behavior and confirm that it fails.
+- Build the kernel from source, run the kernel policy check, and test the
+  resulting compiled module.
+- Test how the kernel handles invalid inputs and degenerate geometry. Check
+  exported models for invalid or degenerate topology.
+- Never weaken the kernel policy or substitute a dependency to make a test pass.
+
+## Workbench UI
+
+Implement workbench components, interaction modes, forms, commands, navigation,
+and state-dependent presentation in `ui/*.blood`. Use the BloodUI registry
+components in `ui/src/`. BloodUI is a workbench-only dependency. All other
+external projects remain reference material only.
+
+## Application shell and host integration
+
+- The application shell may handle user input, document storage, UI integration,
+  display projection, picking, graphics, and data transport. Treat display
+  meshes as read-only.
+- The web host may connect the workbench to DOM events, styles, icons, browser
+  APIs, file transport, and viewport rendering.
+- The optional local CLI agent may propose only declarative feature edits.
+  The Blood kernel must evaluate all resulting geometry.

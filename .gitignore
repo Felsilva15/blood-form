@@ -1,0 +1,14 @@
+.tools/
+node_modules/
+dist/
+.DS_Store
+playwright-report/
+test-results/
+.env
+.env.*
+src/*.wasm
+BloodForm.html
+.blood/
+*.zip
+*.log
+*.local

@@ -1,0 +1,1141 @@
+import './origin.css'
+import * as T from 'three'
+import { render as workbench } from './panels'
+import { additive, areaPicks, type Pick, type ScreenPoint } from './selection'
+import { contact, displayMesh, grid, metal } from './solid'
+import { compass, dimension, dimensions, sketchAnchor, worldOrigin, type ProjectPoint } from './overlays'
+import type { Part, Engine, ModelEdge, Frame, FaceRef } from './engine'
+import { feature, type Project, type Feature } from './project'
+
+const V = T.Vector3
+const rad = Math.PI / 180
+// The kernel supplies the axes. These matrices are only for drawing and cursor projection.
+function screenBasis(frame: Frame) {
+  return new T.Matrix4()
+    .makeBasis(new V(...frame.u), new V(...frame.v), new V(...frame.normal))
+    .setPosition(...(frame.origin as [number, number, number]))
+}
+function svgText(s: string) {
+  return s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+}
+
+const views: Record<string, number[]> = {
+  Isometric: [34, 34],
+  Dimetric: [20.705, 19.471],
+  Trimetric: [25, 38],
+  Top: [0, 90],
+  Front: [0, 0],
+  Right: [90, 0],
+  Back: [180, 0],
+  Left: [-90, 0],
+  Bottom: [0, -90],
+}
+const colors = {
+  Aluminum: [1, 1, 1],
+  Steel: [0.78, 0.82, 0.88],
+  Brass: [1.1, 0.86, 0.49],
+  Graphite: [0.45, 0.46, 0.49],
+}
+type Tool = 'Box' | 'Lasso' | 'Select' | 'Measure' | 'Sketch' | 'Hole'
+type Interaction = {
+  select(i: number, edge?: ModelEdge, add?: boolean, face?: number): void
+  area(picks: Pick[], add: boolean): void
+  create(f: Partial<Feature>): void
+  report(s: string): void
+  context(e: PointerEvent, id: number, edge?: ModelEdge, kind?: string, face?: number): void
+}
+const get = (id: string) => document.getElementById(id)!
+
+export class Viewport {
+  canvas = get('scene') as HTMLCanvasElement
+  renderer = new T.WebGLRenderer({ canvas: this.canvas, antialias: true, alpha: true })
+  scene = new T.Scene()
+  depth = new T.WebGLRenderTarget(1, 1, { depthTexture: new T.DepthTexture(1, 1) })
+  depthMaterial = new T.MeshDepthMaterial()
+  camera = new T.OrthographicCamera()
+  grid = grid()
+  private palette?: boolean
+  private axes = [new T.Color(), new T.Color(), new T.Color()]
+  dragAxis = new T.Vector2(0, -1)
+  referenceSheets = Array.from({ length: 3 }, () => {
+    const face = new T.Mesh(
+      new T.PlaneGeometry(2, 2),
+      new T.MeshBasicMaterial({
+        side: T.DoubleSide,
+        transparent: true,
+        opacity: 0.07,
+        depthWrite: false,
+      }),
+    )
+    const border = new T.LineSegments(
+      new T.EdgesGeometry(face.geometry),
+      new T.LineBasicMaterial({ transparent: true, opacity: 0.76, depthWrite: false }),
+    )
+    face.add(border)
+    return Object.assign(face, { border })
+  })
+  solid = new T.Mesh(new T.BufferGeometry(), metal())
+  line = new T.LineSegments(
+    new T.BufferGeometry(),
+    new T.LineBasicMaterial({ transparent: true, opacity: 0.68, color: 0x273343 }),
+  )
+  shadow?: ReturnType<typeof contact>
+  display?: ReturnType<typeof displayMesh>
+  part: Part | null = null
+  project!: Project
+  engine: Engine
+  actions: Interaction
+  assembly = false
+  hidden = new Set<number>()
+  revealed = new Set<number>()
+  partHidden = false
+  center = false
+  private previous?: ReturnType<Viewport['pose']>
+  pose() {
+    return {
+      angle: this.angle,
+      elevation: this.elevation,
+      normal: this.normalFrame,
+      view: this.view,
+      zoom: this.zoom,
+      target: this.target.clone(),
+      extent: { ...this.extent },
+    }
+  }
+  restore(p = this.previous) {
+    if (!p) return false
+    this.previous = this.pose()
+    this.angle = p.angle
+    this.elevation = p.elevation
+    this.normalFrame = p.normal
+    this.view = p.view
+    this.zoom = p.zoom
+    this.target.copy(p.target)
+    this.extent = { ...p.extent }
+    this.request()
+    return true
+  }
+  resetVisibility() {
+    this.partHidden = false
+    this.hidden.clear()
+    this.revealed.clear()
+  }
+  concealed(i: number) {
+    if (this.hidden.has(i)) return true
+    if (this.assembly || this.revealed.has(i)) return false
+    return (
+      !!this.project.features[i]?.sketch &&
+      this.project.features.some((f) => f.profile === i + 1 && !f.hidden)
+    )
+  }
+  zoomSelection() {
+    const points = new T.Box3()
+    const vertex = new V()
+    const include = (buffer: ArrayLike<number>, i: number) =>
+      points.expandByPoint(vertex.fromArray(buffer, i))
+    const index = this.selected
+    const profile = this.profiles.get(index)
+    if (profile) {
+      for (let i = 0; i < profile.length; i += 3) include(profile, i)
+    } else if (this.display) {
+      const positions = this.display.geometry.getAttribute('position')
+      this.display.sources.forEach((owner, i) => {
+        if (owner === index) include(positions.array, i * 3)
+      })
+    }
+    if (points.isEmpty()) return false
+    this.previous = this.pose()
+    points.getCenter(this.target)
+    const span = Math.max(1, points.getSize(vertex).length())
+    this.extent = { x: span, y: span }
+    this.zoom = 1
+    this.request()
+    return true
+  }
+  plane = false
+  sketchRef = -1
+  showPlanes = false
+  onSketch = false
+  private sketchFace?: number
+  setSketchMode(active: boolean, support?: FaceRef) {
+    this.onSketch = active
+    let key: number | undefined
+    if (active && support) {
+      for (const [id, { face }] of this.frames) {
+        if (face?.owner === support.owner && face.code === support.code) {
+          key = id
+          break
+        }
+      }
+    }
+    if (this.sketchFace === key) return
+    this.sketchFace = key
+    this.highlightPicks()
+  }
+  frames = new Map<number, Frame>()
+  normalFrame?: Frame
+  inspecting = false
+  editing = false
+  waitingEdge = false
+  pickingAxis = false
+  finishEdges?: ModelEdge[]
+  referenceEdges: ModelEdge[] = []
+  chosenEdge?: ModelEdge
+  hotEdge?: ModelEdge
+  profiles = new Map<number, Float64Array>()
+  picks: Pick[] = []
+  faceKey(patch = this.picks.at(-1)?.face) {
+    if (this.assembly || patch == null) return
+    const key = this.part?.mesh.faceKeys[patch]
+    if (key && this.frames.get(key)?.face) return key
+  }
+  get selected() {
+    return this.picks.at(-1)?.id ?? -1
+  }
+  set selected(id: number) {
+    this.setPicks(id === -1 ? [] : [{ id }])
+  }
+  setPicks(picks: Pick[]) {
+    this.picks = picks
+    this.chosenEdge = picks.at(-1)?.edge
+    this.highlightPicks()
+  }
+  private highlightPicks() {
+    if (!this.display) return
+    const { picks, sketchFace } = this
+    const { sources, patches, highlight } = this.display
+    const rows = new Set(picks.filter((p) => !p.edge && p.face == null).map((p) => p.id))
+    const faces = new Set(picks.map((p) => p.face))
+    const all = rows.has(-2)
+    for (let i = 0; i < patches.length; i++) {
+      const on = all || rows.has(sources[i * 3]) || faces.has(patches[i])
+      const support = sketchFace != null && this.part?.mesh.faceKeys[i] === sketchFace
+      highlight.array.fill(on ? 1 : support ? 2 : 0, i * 3, i * 3 + 3)
+    }
+    highlight.needsUpdate = true
+  }
+  get selectingArea() {
+    return this.mode === 'Box' || this.mode === 'Lasso'
+  }
+  marquee: ScreenPoint[] = []
+  mode: Tool = 'Select'
+  shape = 0
+  view = 'Isometric'
+  snap = true
+  dims = true
+  showGrid = false
+  style = 'Shaded + edges'
+  pitch = 1
+  angle = 34
+  elevation = 34
+  target = new V()
+  size = 120
+  scale = 1
+  zoom = 1
+  width = 1
+  height = 1
+  points: T.Vector3[] = []
+  cursor?: T.Vector3
+  extent = { x: 160, y: 95 }
+  scheduled = false
+  constructor(engine: Engine, actions: Interaction) {
+    this.engine = engine
+    this.actions = actions
+    this.scene.add(this.solid, this.line, this.grid, ...this.referenceSheets)
+    this.camera.up.set(0, 0, 1)
+    this.installInput()
+    new ResizeObserver(() => this.resize()).observe(this.canvas)
+  }
+  show(project: Project, part: Part | null, selected: number, fit: boolean) {
+    this.chosenEdge = undefined
+    this.hoverEdge()
+    this.project = project
+    this.frames = part?.frames ?? this.engine.frames
+    this.profiles.clear()
+    if (!this.assembly)
+      project.features.forEach((f, i) => {
+        const frame = this.frames.get(i)
+        if (f.sketch && !f.hidden && frame && !frame.error) {
+          const line = this.engine.outline(f, 0)
+          const m = screenBasis(frame)
+          for (let j = 0; j < line.length; j += 3) new V().fromArray(line, j).applyMatrix4(m).toArray(line, j)
+          this.profiles.set(i, line)
+        }
+      })
+    this.part = part
+    this.line.geometry.dispose()
+    this.solid.geometry.dispose()
+    if (this.shadow) {
+      this.scene.remove(this.shadow)
+      this.shadow.geometry.dispose()
+      this.shadow.material.map?.dispose()
+      this.shadow.material.dispose()
+      this.shadow = undefined
+    }
+    this.display = undefined
+    if (part) {
+      const d = (this.display = displayMesh(part, this.assembly ? this.hidden : undefined))
+      this.solid.geometry = d.geometry
+      this.line.geometry = d.edgeGeometry
+      this.size = Math.max(...part.box.max.map((v, i) => v - part.box.min[i]))
+      this.shadow = contact(part, this.size)
+      this.scene.add(this.shadow)
+    } else this.size = 120
+    this.selected = selected
+    this.points = []
+    this.setHover(-1)
+    if (fit) this.fit()
+    else this.request()
+  }
+  resize() {
+    this.width = this.canvas.clientWidth || 1
+    this.height = this.canvas.clientHeight || 1
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
+    this.renderer.setSize(this.width, this.height, false)
+    this.depth.setSize(this.canvas.width, this.canvas.height)
+    this.fitScale()
+    this.request()
+  }
+  // Reserve the bottom sheet on phones when framing a live preview.
+  bottomInset() {
+    return (this.editing || this.inspecting) && matchMedia('(max-width: 560px)').matches
+      ? this.height * 0.4
+      : 0
+  }
+  // Screen position of the camera target, shared by projection and cursor zoom.
+  cameraCenter(): ScreenPoint {
+    const gutter =
+      (this.inspecting || (this.editing && (this.part || this.profiles.size) && !this.onSketch)) &&
+      this.width > 700
+        ? 100
+        : 0
+    const inset = (this.part ? Math.min(7, this.height * 0.01) : 0) + this.bottomInset() / 2
+    return [this.width / 2 + gutter, this.height / 2 - inset]
+  }
+  fitScale() {
+    const { width: w, height: h } = this
+    const width = (this.editing || this.inspecting) && w > 700 ? w - 400 : w * 0.72
+    const height = Math.min(h * 0.63, Math.max(h - 224, h * 0.46), (h - this.bottomInset()) * 0.78)
+    this.scale = Math.min(width / this.extent.x, height / this.extent.y)
+    if (this.part && this.showPlanes && !this.editing && !this.assembly)
+      this.scale = Math.min(this.scale, (0.31 * Math.min(w, h)) / this.size)
+  }
+  fit() {
+    const a = this.angle * rad,
+      b = this.elevation * rad
+    const right = new V(Math.cos(a), Math.sin(a), 0)
+    const up = new V(-Math.sin(a) * Math.sin(b), Math.cos(a) * Math.sin(b), Math.cos(b))
+    if (this.normalFrame) {
+      right.fromArray(this.normalFrame.u)
+      up.fromArray(this.normalFrame.v)
+    }
+    const part = this.part
+    this.target.set(0, 0, 0)
+    this.extent = { x: 160, y: 95 }
+    if (!part && this.profiles.size && this.mode !== 'Sketch') {
+      const bounds = new T.Box3().expandByPoint(new V())
+      for (const line of this.profiles.values())
+        for (let i = 0; i < line.length; i += 3) bounds.expandByPoint(new V().fromArray(line, i))
+      bounds.getCenter(this.target)
+      const size = bounds.getSize(new V())
+      this.extent = {
+        x: Math.max(1, Math.abs(right.x) * size.x + Math.abs(right.y) * size.y + Math.abs(right.z) * size.z),
+        y: Math.max(1, Math.abs(up.x) * size.x + Math.abs(up.y) * size.y + Math.abs(up.z) * size.z),
+      }
+    }
+    if (part) {
+      this.target
+        .fromArray(part.box.min)
+        .add(new V(...part.box.max))
+        .multiplyScalar(0.5)
+      const verts = part.mesh.vertProperties,
+        pos = new V()
+      const bounds = new T.Box2(),
+        point = new T.Vector2()
+      for (let i = 0; i < verts.length; i += 3) {
+        pos.fromArray(verts, i).sub(this.target)
+        bounds.expandByPoint(point.set(pos.dot(right), pos.dot(up)))
+      }
+      if (this.onSketch) {
+        // Include both the projected world and sketch origins when fitting an offset part.
+        const support = this.frames.get(this.sketchRef)
+        for (const origin of [[0, 0, 0], support?.origin ?? []]) {
+          if (!origin.length) continue
+          pos.fromArray(origin).sub(this.target)
+          bounds.expandByPoint(point.set(pos.dot(right), pos.dot(up)))
+        }
+      }
+      const mid = bounds.getCenter(point)
+      this.target.addScaledVector(right, mid.x).addScaledVector(up, mid.y)
+      this.extent = bounds.getSize(point)
+    }
+    this.zoom = 1
+    this.fitScale()
+    this.request()
+  }
+  normal(index: number) {
+    const frame = this.frames.get(index)
+    if (!frame || frame.error) return this.orient('Top', true)
+    if (index < 0) return this.orient(['Top', 'Front', 'Right'][-index - 1], true)
+    this.normalFrame = frame
+    const [x, y, z] = frame.normal
+    this.angle = Math.atan2(x, -y) / rad
+    this.elevation = Math.asin(T.MathUtils.clamp(z, -1, 1)) / rad
+    this.view = 'Normal'
+    this.fit()
+    if (!this.part) this.target.fromArray(frame.origin)
+    this.request()
+  }
+  orient(name: string, fit = false) {
+    this.previous = this.pose()
+    this.normalFrame = undefined
+    this.view = name
+    ;[this.angle, this.elevation] = views[name]
+    if (fit) this.fit()
+    this.request()
+  }
+  setTool(mode: Tool, shape = 0) {
+    this.hoverEdge()
+    this.mode = mode
+    this.marquee = []
+    this.canvas.classList.toggle('selecting-area', this.selectingArea)
+    this.points = []
+    this.cursor = undefined
+    this.shape = shape
+    this.coordinates()
+    this.setHover(-1)
+    this.canvas.style.cursor = mode === 'Select' ? 'default' : 'crosshair'
+
+    this.request()
+  }
+  setHover(id: number) {
+    const u = this.solid.material.uniforms.hover
+    if (u.value !== id) {
+      u.value = id
+      this.request()
+    }
+  }
+  request() {
+    if (this.scheduled) return
+    this.scheduled = true
+    requestAnimationFrame(() => {
+      this.scheduled = false
+      this.render()
+    })
+  }
+  render() {
+    if (!this.project) return
+    this.fitScale()
+    const { width: w, height: h, camera: cam, angle, elevation, renderer: r, scene, part } = this
+    const a = angle * rad,
+      b = elevation * rad,
+      px = this.zoom * this.scale
+    const range = Math.max(this.size * 8, 1000)
+    const dir = new V(Math.sin(a) * Math.cos(b), -Math.cos(a) * Math.cos(b), Math.sin(b))
+    // Orbit can cross either pole. Grid and shadow visibility depend on
+    // the actual viewing direction, even when the camera is upside down.
+    const altitude = Math.asin(dir.z) / rad
+    cam.position.copy(this.target).addScaledVector(dir, range / 2)
+    cam.up.set(-Math.sin(a) * Math.sin(b), Math.cos(a) * Math.sin(b), Math.cos(b))
+    if (this.normalFrame) cam.up.fromArray(this.normalFrame.v)
+    cam.lookAt(this.target)
+    const [cx, cy] = this.cameraCenter()
+    Object.assign(cam, {
+      left: -cx / px,
+      right: (w - cx) / px,
+      top: cy / px,
+      bottom: (cy - h) / px,
+      near: 0,
+      far: range,
+    })
+    cam.updateProjectionMatrix()
+    cam.updateMatrixWorld()
+    const dark = document.documentElement.dataset.theme === 'dark'
+    if (this.palette !== dark) {
+      this.palette = dark
+      const style = getComputedStyle(document.documentElement)
+      this.axes.forEach((color, i) => {
+        color.setStyle(style.getPropertyValue('--axis-' + 'xyz'[i]).trim())
+        const sheet = this.referenceSheets[2 - i]
+        sheet.material.color.copy(color)
+        sheet.border.material.color.copy(color)
+      })
+    }
+    const m = this.solid.material,
+      u = m.uniforms
+    u.tint.value.fromArray(colors[this.project.material])
+    u.res.value.set(this.canvas.width, this.canvas.height)
+    u.pixel.value = 1 / (px * r.getPixelRatio())
+    u.range.value = range
+    u.ao.value = this.size * 0.085
+    this.solid.visible = !!part
+    this.line.visible = this.grid.visible = false
+    for (const sheet of this.referenceSheets) sheet.visible = false
+    if (this.shadow) this.shadow.visible = false
+    if (part && !this.partHidden && this.display?.sources.length) {
+      scene.overrideMaterial = this.depthMaterial
+      r.setRenderTarget(this.depth)
+      r.render(scene, cam)
+      r.setRenderTarget(null)
+      scene.overrideMaterial = null
+      u.depthMap.value = this.depth.depthTexture
+      this.line.visible = this.style !== 'Shaded'
+      this.line.material.opacity = this.style === 'X-ray' ? 0.48 : 0.69
+      this.line.material.depthTest = this.style !== 'X-ray'
+      this.line.renderOrder = 2
+      this.solid.visible = this.style !== 'X-ray'
+      if (this.shadow)
+        this.shadow.visible = altitude > 1 && this.solid.visible && (!this.assembly || !this.hidden.size)
+    } else this.solid.visible = false
+    const g = this.grid
+    const sketchFrame = this.onSketch ? this.frames.get(this.sketchRef) : undefined
+    g.visible = (this.mode === 'Sketch' || this.showGrid) && (!!sketchFrame || Math.abs(altitude) > 0.3)
+    g.scale.setScalar((Math.max(w, h) / px) * 200 + this.size * 4)
+    g.rotation.set(0, 0, 0)
+    g.position.set(0, 0, part?.box.min[2] ?? 0)
+    if (sketchFrame) {
+      g.position.fromArray(sketchFrame.origin)
+      g.quaternion.setFromRotationMatrix(screenBasis(sketchFrame))
+      g.visible = true
+    }
+    let spacing = 10
+    while (spacing * px > 72) spacing /= 2
+    while (spacing * px < 23) spacing *= 2
+    // Grid coordinates follow the support, e.g. Front is X/Z and Right is Y/Z.
+    const axisTint = (dir: number[]) => {
+      const axis = dir.findIndex((value) => Math.abs(value) > 0.99999)
+      return axis >= 0 ? this.axes[axis] : this.axes[2]
+    }
+    g.material.uniforms.uColor.value.copyLinearToSRGB(axisTint(sketchFrame?.u ?? [1, 0, 0]))
+    g.material.uniforms.vColor.value.copyLinearToSRGB(axisTint(sketchFrame?.v ?? [0, 1, 0]))
+    g.material.uniforms.pitch.value = spacing
+    g.material.uniforms.dark.value = dark
+    g.material.uniforms.fade.value = sketchFrame ? 1 : Math.min(1, Math.abs(altitude) / 15)
+    if (part && !this.assembly && !this.editing && (this.showPlanes || this.plane)) {
+      this.referenceSheets.forEach((sheet, axis) => {
+        const ref = -1 - axis
+        const basis = this.frames.get(ref)
+        if (!basis) return
+        sheet.visible = true
+        sheet.position.fromArray(basis.origin)
+        sheet.quaternion.setFromRotationMatrix(screenBasis(basis))
+        const size = 1.12 * this.size
+        sheet.scale.set(size, size * 0.78, 1)
+        sheet.material.opacity = this.plane && this.sketchRef === ref ? 0.17 : 0.06
+      })
+    }
+    r.render(scene, cam)
+    this.overlays()
+  }
+  projectPoint: ProjectPoint = (point) => {
+    const p = point.clone().project(this.camera)
+    return [((p.x + 1) * this.width) / 2, ((1 - p.y) * this.height) / 2]
+  }
+  overlays() {
+    const { part, project, projectPoint: pp, selected: i, points, mode } = this
+    const f = this.assembly ? undefined : project.features[i]
+    let svg = ''
+    if (!this.assembly && mode !== 'Sketch' && !this.onSketch) {
+      const drawPlane = (index: number, name: string, active: boolean, defaultPlane: boolean) => {
+        const frame = this.frames.get(index)
+        if (!frame || frame.error) return
+        const mat = screenBasis(frame)
+        const span = part ? this.size * (defaultPlane ? 1.12 : 0.8) : 62
+        const h = part ? span * 0.78 : 40
+        const pos = (x: number, y: number, z = 0) => pp(new V(x, y, z).applyMatrix4(mat))
+        const path = [pos(-span, -h), pos(span, -h), pos(span, h), pos(-span, h)]
+        const visible = path.filter(([x, y]) => x > 0 && x < this.width - 44 && y > 22 && y < this.height)
+        const anchor = (visible.length ? visible : path).reduce((p, q) => (p[1] < q[1] ? p : q))
+        const [x, y] = anchor
+        const action = defaultPlane
+          ? 'data-act="' + ['plane', 'front', 'right-view'][-index - 1] + '"'
+          : 'data-act="feature" data-index="' + index + '"'
+        const classes = [
+          'datum',
+          active ? 'picked' : '',
+          part ? 'wire' : '',
+          defaultPlane ? 'principal' : 'construction',
+          this.editing ? 'passive' : '',
+        ].join(' ')
+        svg +=
+          '<g class="' +
+          classes +
+          '" ' +
+          action +
+          '><polygon points="' +
+          path.join(' ') +
+          '"/><text x="' +
+          (x + 5) +
+          '" y="' +
+          (y - 6) +
+          '">' +
+          svgText(name) +
+          '</text>'
+        if (!defaultPlane && active) {
+          const start = pos(0, 0),
+            end = pos(0, 0, span * 0.45)
+          const dx = end[0] - start[0],
+            dy = end[1] - start[1]
+          svg +=
+            '<path d="M' +
+            start +
+            'L' +
+            end +
+            '"/><circle cx="' +
+            start[0] +
+            '" cy="' +
+            start[1] +
+            '" r="3"/>'
+          if (Math.hypot(dx, dy) > 8)
+            svg +=
+              '<path class="normal-tip" transform="translate(' +
+              end +
+              ') rotate(' +
+              Math.atan2(dy, dx) / rad +
+              ')" d="M0 0l-10 -4v8Z"/>'
+        }
+        svg += '</g>'
+      }
+      if ((!project.features.length || this.plane || this.showPlanes) && !this.editing) {
+        for (const axis of [2, 1, 0])
+          drawPlane(
+            -1 - axis,
+            ['Top', 'Front', 'Right'][axis],
+            this.plane && this.sketchRef === -1 - axis,
+            true,
+          )
+      }
+      project.features.forEach((row, j) => {
+        if (row.datum && !row.hidden && (!this.hidden.has(j) || this.editing) && (!this.editing || i === j))
+          drawPlane(
+            j,
+            row.name,
+            this.picks.some((p) => p.id === j),
+            false,
+          )
+      })
+      if (f?.datum === 2 && part && this.editing) {
+        const axis = part.edges.find((edge) => edge.owner === f.reference - 1 && edge.code === f.edge)
+        if (axis) svg += this.outlineEdge(axis, 'chosen-edge')
+      }
+    }
+    for (const [index, outline] of this.profiles) {
+      const active = this.picks.some((p) => p.id === index) || (this.editing && f?.profile === index + 1)
+      if (this.concealed(index) && (!active || (this.hidden.has(index) && !this.editing))) continue
+      const coords = []
+      for (let j = 0; j < outline.length; j += 3) coords.push(pp(new V().fromArray(outline, j)))
+      svg +=
+        '<polygon data-region="' +
+        index +
+        '" class="region ' +
+        (active ? 'picked' : '') +
+        (this.editing ? ' passive' : '') +
+        '" points="' +
+        coords.join(' ') +
+        '"/>'
+    }
+    if (f && this.picks.length === 1 && !f.hidden && mode === 'Select' && this.dims && f.sketch)
+      if (this.frames.has(i))
+        svg += dimensions(f, 0, (p) => pp(p.applyMatrix4(screenBasis(this.frames.get(i)!))))
+    if (f?.profile && part && this.editing && !f.through) {
+      const source = project.features[f.profile - 1]
+      const [x, y] = pp(new V(source.x, source.y, 0).applyMatrix4(screenBasis(this.frames.get(i)!)))
+      const endFrame = this.frames.get(i)!
+      const axis = new V(...endFrame.normal).transformDirection(this.camera.matrixWorldInverse)
+      const sign = f.reverse !== f.cut ? -1 : 1
+      this.dragAxis.set(axis.x, -axis.y).multiplyScalar(sign)
+      if (this.dragAxis.length() < 0.05) this.dragAxis.set(0, -sign)
+      this.dragAxis.normalize()
+      const { x: dx, y: dy } = this.dragAxis
+      const label =
+        Number((f.inch ? this.engine.units(f.depth, false) : f.depth).toFixed(4)) + (f.inch ? ' in' : ' mm')
+      const angle = Math.atan2(dy, dx) / rad
+      const lx = dx * 48 + (dx < -0.4 ? -58 : 58),
+        ly = dy * 48
+      svg +=
+        '<g class="handle" transform="translate(' +
+        x +
+        ' ' +
+        y +
+        ')">' +
+        '<g transform="rotate(' +
+        angle +
+        ')"><path d="M0 0H52"/><circle r="5"/><path d="M43 -7L57 0L43 7Z"/></g>' +
+        '<rect x="' +
+        (lx - 45) +
+        '" y="' +
+        (ly - 12) +
+        '" width="90" height="24" rx="4"/><text x="' +
+        lx +
+        '" y="' +
+        (ly + 4) +
+        '">' +
+        label +
+        '</text>' +
+        '<rect data-handle="depth" x="' +
+        (lx - 60) +
+        '" y="' +
+        (ly - 18) +
+        '" width="120" height="36"><title>Drag depth · Click to reverse</title></rect></g>'
+    }
+    if (
+      part &&
+      f &&
+      this.picks.length === 1 &&
+      this.picks[0].face == null &&
+      !this.chosenEdge &&
+      !f.datum &&
+      !f.dress &&
+      !f.sketch &&
+      !f.profile &&
+      !f.hidden &&
+      this.dims &&
+      mode === 'Select' &&
+      !part.inactive.has(i)
+    ) {
+      const end = part.planes[i + 1]
+      svg = dimensions(f, end, pp)
+    }
+    if (part && this.center) {
+      const [x, y] = pp(new V(...part.centroid))
+      svg +=
+        '<g class="center-mark" transform="translate(' +
+        x +
+        ' ' +
+        y +
+        ')"><circle r="8"/><path d="M0 -13V13M-13 0H13"/><text x="16" y="4">Center of mass</text></g>'
+    }
+    const origin = worldOrigin(this.camera, pp(new V()), !!part && !this.onSketch)
+    svg += mode === 'Sketch' ? this.sketchOverlay(origin) : origin
+    const start = points[0]
+    if (mode === 'Measure' && start && this.cursor) {
+      const end = points[1] ?? this.cursor
+      const a = pp(start),
+        b = pp(end)
+      const delta = end.clone().sub(start)
+      const d = this.engine.distance(delta.x, delta.y, delta.z)
+      svg += `<circle class="dot" cx="${a[0]}" cy="${a[1]}" r="4"/>`
+      svg +=
+        dimension(a, b, -25, d.toFixed(3) + ' mm') + `<circle class="dot" cx="${b[0]}" cy="${b[1]}" r="4"/>`
+      if (points.length === 2)
+        this.actions.report(
+          `${d.toFixed(3)} mm · ΔX ${delta.x.toFixed(2)}   ΔY ${delta.y.toFixed(2)}   ΔZ ${delta.z.toFixed(2)}`,
+        )
+    }
+    if (this.finishEdges) {
+      for (const edge of this.referenceEdges) svg += this.outlineEdge(edge, 'reference-edge')
+    } else if (this.editing && this.chosenEdge) svg += this.outlineEdge(this.chosenEdge, 'reference-edge')
+    else if (mode === 'Select' || this.selectingArea) {
+      for (const { edge } of this.picks) if (edge) svg += this.outlineEdge(edge, 'chosen-edge')
+    }
+    if (this.hotEdge && !this.picks.some((p) => p.edge === this.hotEdge))
+      svg += this.outlineEdge(this.hotEdge, 'hover-edge')
+    if (this.marquee.length)
+      svg += '<polygon class="selection-path" points="' + this.marquee.join(' ') + '"/>'
+    get('guides').innerHTML = svg
+    const { cube, triad } = compass(this.camera)
+    get('cube').innerHTML = cube
+    get('triad').innerHTML = triad
+    get('zoom-level').textContent = Math.round(this.zoom * 100) + '%'
+    get('view-name').textContent = this.view
+  }
+  private sketchOverlay(origin: string) {
+    const { cursor, points, shape } = this
+    const support = this.frames.get(this.sketchRef)
+    if (!support) return origin
+    const basis = screenBasis(support)
+    const project: ProjectPoint = (p) => this.projectPoint(p.clone().applyMatrix4(basis))
+    if (support.face || this.project.features[this.sketchRef]?.face) {
+      const [x, y] = project(new V())
+      origin += `<path class="face-center" d="M${x - 6} ${y}h12M${x} ${y - 6}v12"/>`
+    }
+    const start = points[0]
+    if (this.snap && cursor && !cursor.x && !cursor.y && (!start || start.x || start.y)) {
+      const [x, y] = project(cursor)
+      origin += `<circle class="sketch-snap" cx="${x}" cy="${y}" r="11"/>`
+    }
+    if (!start) return origin
+    let svg = ''
+    if (shape === 4) {
+      const corners = points.map(project)
+      svg += corners
+        .slice(1)
+        .map(([x, y]) => `<circle class="dot" cx="${x}" cy="${y}" r="3"/>`)
+        .join('')
+      if (cursor) corners.push(project(cursor))
+      svg += '<polygon class="preview" points="' + corners.join(' ') + '"/>'
+      this.actions.report(points.length + ' corners · Enter to close · Backspace to undo')
+    } else if (cursor && !start.equals(cursor)) {
+      try {
+        // Preview the same kernel outline that the second click will commit.
+        const profile = this.engine.draw(shape, [start, cursor])
+        const outline = this.engine.outline(feature(profile), 0)
+        const corners = []
+        for (let j = 0; j < outline.length; j += 3) corners.push(project(new V().fromArray(outline, j)))
+        svg += '<polygon class="preview" points="' + corners.join(' ') + '"/>'
+        const w = profile.width.toFixed(2)
+        const size = shape === 1 || shape === 3 ? 'Ø ' + w : w + ' × ' + profile.length.toFixed(2)
+        this.actions.report(size + ' mm · Click to finish')
+      } catch (error) {
+        this.actions.report((error as Error).message)
+      }
+    } else {
+      this.actions.report('First point anchored · Click to finish · Backspace to undo')
+    }
+    return svg + origin + sketchAnchor(project(start))
+  }
+  zoomBy(factor: number, x = 0, y = 0) {
+    const next = T.MathUtils.clamp(this.zoom * factor, 0.08, 40)
+    this.pan(x * (this.zoom / next - 1), y * (this.zoom / next - 1))
+    this.zoom = next
+    this.request()
+  }
+  pan(x: number, y: number) {
+    const diff = new V(-x, y, 0).applyQuaternion(this.camera.quaternion)
+    this.target.addScaledVector(diff, 1 / (this.scale * this.zoom))
+    this.request()
+  }
+  // Pixel-space hit slop stays constant at every zoom. Test occlusion along
+  // the exact candidate ray even if the pointer is just outside the contour.
+  nearestEdge(e: PointerEvent, ray: T.Ray) {
+    if (
+      this.assembly ||
+      this.partHidden ||
+      this.mode !== 'Select' ||
+      !this.part ||
+      (this.editing && !this.waitingEdge)
+    )
+      return
+    const a = new V(),
+      b = new V(),
+      onRay = new V(),
+      point = new V()
+    const probe = new T.Raycaster()
+    let best = ((e.pointerType === 'touch' ? 14 : 7) / (this.scale * this.zoom)) ** 2
+    let chosen: ModelEdge | undefined
+    let depth = Infinity
+    for (const edge of this.finishEdges ?? this.part.edges) {
+      if (this.pickingAxis && (edge.owner >= this.selected || edge.code > 64)) continue
+      const line = edge.segments
+      for (let i = 0; i < line.length; i += 6) {
+        a.fromArray(line, i)
+        b.fromArray(line, i + 3)
+        const d = ray.distanceSqToSegment(a, b, onRay, point)
+        if (d > best + 1e-9) continue
+        const z = onRay.distanceTo(ray.origin)
+        if (d >= best - 1e-9 && z >= depth) continue
+        if (this.style !== 'X-ray') {
+          probe.set(point.clone().sub(onRay).add(ray.origin), ray.direction)
+          probe.far = z - Math.max(this.size * 1e-5, 1e-5)
+          if (probe.intersectObject(this.solid, false).length) continue
+        }
+        best = d
+        depth = z
+        chosen = edge
+      }
+    }
+    return chosen
+  }
+  outlineEdge(edge: ModelEdge, style: string) {
+    const line = edge.segments
+    let path = ''
+    for (let i = 0; i < line.length; i += 6) {
+      path +=
+        'M' +
+        this.projectPoint(new V().fromArray(line, i)) +
+        'L' +
+        this.projectPoint(new V().fromArray(line, i + 3))
+    }
+    return '<path class="edge-highlight ' + style + '" data-edge="' + edge.code + '" d="' + path + '"/>'
+  }
+  hoverEdge(edge?: ModelEdge) {
+    if (this.hotEdge === edge) return
+    this.hotEdge = edge
+    if (this.mode === 'Select') this.canvas.style.cursor = edge ? 'pointer' : 'default'
+    this.request()
+  }
+  // Sketch input is local to its support. The footer always uses the same
+  // world axes as the origin marker, including on offset and angled planes.
+  coordinates(point?: T.Vector3) {
+    const frame = this.mode === 'Sketch' && point ? this.frames.get(this.sketchRef) : undefined
+    const p = point && frame ? point.clone().applyMatrix4(screenBasis(frame)) : point
+    const number = (n = 0) => n.toFixed(2).replace(/^-0\.00$/, '0.00')
+    const label = `X ${number(p?.x)} Y ${number(p?.y)} Z ${number(p?.z)}`
+    const output = get('coords')
+    if (output.textContent !== label) output.textContent = label
+  }
+  pick(e: PointerEvent) {
+    const r = this.canvas.getBoundingClientRect()
+    const x = e.clientX - r.left,
+      y = e.clientY - r.top
+    const ray = new T.Raycaster()
+    ray.setFromCamera(new T.Vector2((x / this.width) * 2 - 1, 1 - (y / this.height) * 2), this.camera)
+    const hit =
+      this.part && !this.partHidden && this.mode !== 'Sketch'
+        ? ray.intersectObject(this.solid, false)[0]
+        : null
+    const id = hit ? this.display!.sources[hit.faceIndex! * 3] : -1
+    const z = this.mode === 'Sketch' ? 0 : (this.part?.box.max[2] ?? 0)
+    const support = this.mode === 'Sketch' ? this.frames.get(this.sketchRef) : undefined
+    const plane = support
+      ? new T.Plane().setFromNormalAndCoplanarPoint(new V(...support.normal), new V(...support.origin))
+      : new T.Plane(new V(0, 0, 1), -z)
+    const p =
+      (this.mode !== 'Sketch' && hit ? hit.point : ray.ray.intersectPlane(plane, new V())) ??
+      this.target.clone()
+    if (support) {
+      p.applyMatrix4(screenBasis(support).invert())
+      p.z = 0
+      // The origin is a distinct picking target with a constant screen radius,
+      // including on offset planes where local zero differs from world zero.
+      const [ox, oy] = this.projectPoint(new V(...support.origin))
+      if (this.snap && Math.hypot(x - ox, y - oy) <= (e.pointerType === 'touch' ? 16 : 9)) p.set(0, 0, 0)
+    }
+    if (this.snap && this.mode !== 'Measure') {
+      p.x = this.engine.snap(p.x, this.pitch)
+      p.y = this.engine.snap(p.y, this.pitch)
+    }
+    return { id, p, hit, edge: this.nearestEdge(e, ray.ray) }
+  }
+  closeOutline() {
+    if (this.points.length < 3) {
+      this.actions.report('Add at least three corners.')
+      return
+    }
+    this.draw(this.points)
+  }
+  draw(pts: T.Vector3[]) {
+    const path = pts.map(({ x, y }) => ({ x, y }))
+    try {
+      this.actions.create(this.engine.draw(this.shape, path))
+    } catch (err) {
+      this.actions.report((err as Error).message)
+    }
+  }
+  click(e: PointerEvent) {
+    const { p, id, hit, edge } = this.pick(e)
+    this.coordinates(p)
+    if (this.mode === 'Select') {
+      const face = hit && !edge && !this.assembly ? this.display?.patches[hit.faceIndex!] : undefined
+      return this.actions.select(edge?.owner ?? id, edge, additive(e), face)
+    }
+    if (this.mode === 'Hole') {
+      if (!hit) return this.actions.report('Pick a point on the part to drill through Z.')
+      const ref = this.project.features.findLastIndex(
+        (f, i) =>
+          !f.datum &&
+          !f.datum &&
+          !f.dress &&
+          !f.sketch &&
+          !f.cut &&
+          !f.hidden &&
+          Math.abs(this.part!.planes[i + 1] - p.z) < 1e-5,
+      )
+      return this.actions.create({
+        shape: 1,
+        width: 8,
+        cut: true,
+        through: true,
+        x: p.x,
+        y: p.y,
+        ...(ref < 0 ? {} : { reference: ref + 1 }),
+      })
+    }
+    if (this.mode === 'Measure') {
+      if (this.points.length === 2) this.points = []
+      this.points.push(p)
+      this.cursor = p
+      this.request()
+      if (this.points.length === 1) this.actions.report('Pick the second point')
+    } else if (this.mode === 'Sketch') {
+      if (this.shape === 4) {
+        if (this.points.length >= 3 && this.points[0].distanceTo(p) * this.scale * this.zoom < 9)
+          this.closeOutline()
+        else if (this.points.length >= 96) this.actions.report('96 corners · Press Enter to close')
+        else {
+          this.points.push(p)
+          this.cursor = p
+          this.request()
+        }
+        return
+      }
+      if (!this.points.length) {
+        this.points = [p]
+        this.cursor = p
+        this.request()
+        return
+      }
+      this.draw([this.points[0], p])
+    }
+  }
+  installInput() {
+    const canvas = this.canvas
+    let start: PointerEvent | undefined,
+      last: PointerEvent | undefined,
+      gesture = '',
+      dragged = false
+    const touch = new Map<number, PointerEvent>()
+    const point = (e: MouseEvent): ScreenPoint => {
+      const r = canvas.getBoundingClientRect()
+      return [e.clientX - r.left, e.clientY - r.top]
+    }
+    const trace = (e: PointerEvent) => {
+      const [x, y] = point(e)
+      const [x0, y0] = this.marquee[0]
+      if (this.mode === 'Box')
+        this.marquee = [
+          [x0, y0],
+          [x, y0],
+          [x, y],
+          [x0, y],
+        ]
+      else this.marquee.push([x, y])
+      this.request()
+    }
+    canvas.oncontextmenu = (e) => e.preventDefault()
+    const wheel = (e: WheelEvent) => {
+      e.preventDefault()
+      const [x, y] = point(e)
+      const [cx, cy] = this.cameraCenter()
+      // Some browsers map Shift + wheel to a horizontal scroll.
+      const delta = e.deltaY || (e.shiftKey ? e.deltaX : 0)
+      const step = e.deltaMode ? 0.045 : 0.0016
+      this.zoomBy(Math.exp(-delta * step), x - cx, y - cy)
+    }
+    canvas.onwheel = get('guides').onwheel = wheel
+    const action = (e: PointerEvent, drag: boolean) =>
+      workbench('viewport-gesture', {
+        mode: this.mode,
+        pointer: {
+          button: e.button,
+          shift: e.shiftKey,
+          ctrl: e.ctrlKey,
+          meta: e.metaKey,
+          touch: e.pointerType === 'touch',
+          drag,
+        },
+      })
+    const moved = (from: PointerEvent, to: PointerEvent) =>
+      Math.hypot(to.clientX - from.clientX, to.clientY - from.clientY) > 4
+    const down = (e: PointerEvent) => {
+      if (e.button === 1) e.preventDefault()
+      gesture = action(e, true)
+      canvas.setPointerCapture(e.pointerId)
+      touch.set(e.pointerId, e)
+      start = last = e
+      dragged = false
+      if (gesture === 'area') this.marquee = [point(e)]
+      if (gesture === 'draw' && !this.points.length) this.cursor = this.pick(e).p
+    }
+    canvas.onpointerdown = down
+    const move = (e: PointerEvent) => {
+      if (touch.size === 2) {
+        const distance = () => {
+          const [a, b] = Array.from(touch.values())
+          return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)
+        }
+        const prev = distance()
+        touch.set(e.pointerId, e)
+        if (prev) this.zoomBy(distance() / prev)
+        start = undefined
+        this.marquee = []
+        return
+      }
+      if (start && last) {
+        if (moved(start, e)) dragged = true
+        if (!dragged) return
+        const dx = e.clientX - last.clientX,
+          dy = e.clientY - last.clientY
+        last = e
+        if (gesture === 'area' && this.marquee.length) return trace(e)
+        if (gesture === 'pan') return this.pan(dx, dy)
+        if (gesture === 'zoom') return this.zoomBy(Math.exp(-dy * 0.01))
+        if (gesture === 'orbit') {
+          this.angle -= dx * 0.4
+          this.elevation = (this.elevation + dy * 0.4) % 360
+          this.normalFrame = undefined
+          this.view = 'Custom'
+          this.hoverEdge()
+          this.setHover(-1)
+          return this.request()
+        }
+        if (gesture !== 'draw') return
+        if (!this.points.length && this.shape !== 4) this.points = [this.pick(start).p]
+      }
+      const { p, id, edge } = this.pick(e)
+      this.coordinates(p)
+      if (!start && this.mode === 'Select') {
+        this.hoverEdge(edge)
+        this.setHover(edge || this.waitingEdge ? -1 : id)
+      }
+      this.cursor = p
+      if (this.points.length || this.mode === 'Sketch') this.request()
+    }
+    canvas.onpointermove = move
+    get('guides').addEventListener('pointerdown', (e) => {
+      if (e.button === 1 || e.button === 2) return down(e)
+      const target = e.target as SVGElement
+      if (e.button !== 0 || e.ctrlKey || e.metaKey || !target.closest('.datum,[data-region]')) return
+      // Keep clicks on their plane or sketch. Transfer capture to the canvas
+      // only after crossing the drag threshold, before the guides redraw.
+      target.setPointerCapture(e.pointerId)
+      const track = (ev: PointerEvent) => {
+        if (ev.pointerId !== e.pointerId || !moved(e, ev)) return
+        down(e)
+        move(ev)
+      }
+      target.addEventListener('pointermove', track)
+      target.addEventListener('lostpointercapture', () => target.removeEventListener('pointermove', track), {
+        once: true,
+      })
+    })
+    canvas.onpointerup = (e) => {
+      touch.delete(e.pointerId)
+      const down = start
+      start = undefined
+      if (!down || down.pointerId !== e.pointerId) return
+      const end = dragged ? gesture : action(down, false)
+      if (end === 'context') {
+        if (down.target !== canvas) {
+          const guide = (down.target as Element).closest<SVGElement>('[data-index],[data-region]')
+          return this.actions.context(e, Number(guide?.dataset.index ?? guide?.dataset.region ?? -1))
+        }
+        const { id, edge, hit } = this.pick(e)
+        const face = hit && !edge && !this.assembly ? this.display?.patches[hit.faceIndex!] : undefined
+        return this.actions.context(e, edge?.owner ?? id, edge, face == null ? '' : 'face', face)
+      }
+      if (end === 'area' && this.marquee.length) {
+        trace(e)
+        const targets = areaPicks(
+          this.marquee,
+          this.renderer,
+          this.camera,
+          this.assembly,
+          this.partHidden ? undefined : this.display,
+          get('guides'),
+        )
+        return this.actions.area(targets, additive(down))
+      }
+      if (end === 'pick' || end === 'draw') this.click(e)
+    }
+    canvas.onpointercancel = (e) => {
+      start = undefined
+      this.marquee = []
+      this.request()
+      touch.delete(e.pointerId)
+    }
+    get('guides').addEventListener('pointermove', (e) => {
+      if (!start) this.coordinates(this.pick(e).p)
+    })
+    get('guides').addEventListener('pointerleave', () => this.coordinates())
+    canvas.onpointerleave = () => {
+      this.coordinates()
+      if (this.mode === 'Sketch') {
+        this.cursor = undefined
+        this.request()
+      }
+      this.hoverEdge()
+      this.setHover(-1)
+    }
+  }
+}

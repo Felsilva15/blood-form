@@ -1,0 +1,223 @@
+import * as T from 'three'
+import type { Part } from './engine.ts'
+
+// Split normals on machined edges while keeping each curved wall smooth.
+// Keep the original triangle order for picking and the untouched mesh for export.
+export function displayMesh(part: Part, hidden?: Set<number>) {
+  const { mesh } = part
+  // Hide triangles only in the display buffers. Preserve Blood's original
+  // occurrence IDs for picking, and keep mass and export on the full mesh.
+  const visible = hidden?.size ? mesh.source.filter((owner) => !hidden.has(owner)) : mesh.source
+  const ids = hidden?.size
+    ? mesh.triVerts.filter((_, i) => !hidden.has(mesh.source[Math.floor(i / 3)]))
+    : mesh.triVerts
+  const vertices: T.Vector3[] = []
+  for (let i = 0; i < mesh.vertProperties.length; i += 3)
+    vertices.push(new T.Vector3().fromArray(mesh.vertProperties, i))
+  const faces: T.Vector3[] = []
+  const adjacent = vertices.map(() => [] as T.Vector3[])
+  const sources = new Float32Array(ids.length)
+  visible.forEach((id, i) => sources.fill(id, i * 3, i * 3 + 3))
+  // Group triangles only across existing smoothed display seams for picking.
+  // These transient IDs never leave the renderer or change the Blood mesh.
+  const patches = Uint32Array.from(visible, (_, i) => i)
+  const patch = (i: number) => {
+    while (patches[i] !== i) i = patches[i] = patches[patches[i]]
+    return i
+  }
+  const edges = new Map<number, number>()
+  const lines: number[] = []
+  for (let i = 0; i < ids.length; i += 3) {
+    const normal = T.Triangle.getNormal(
+      vertices[ids[i]],
+      vertices[ids[i + 1]],
+      vertices[ids[i + 2]],
+      new T.Vector3(),
+    )
+    faces.push(normal)
+    for (let k = 0; k < 3; k++) {
+      const a = ids[i + k],
+        b = ids[i + ((k + 1) % 3)]
+      adjacent[a].push(normal)
+      const edge = Math.min(a, b) * vertices.length + Math.max(a, b)
+      const other = edges.get(edge)
+      if (other == null) edges.set(edge, i)
+      else if (normal.dot(faces[other / 3]) < 0.965) {
+        lines.push(...vertices[a].toArray(), ...vertices[b].toArray())
+      } else if (
+        sources[i] === sources[other] &&
+        (part.assembly || mesh.faceKeys[i / 3] === mesh.faceKeys[other / 3])
+      )
+        patches[patch(i / 3)] = patch(other / 3)
+    }
+  }
+  for (let i = 0; i < patches.length; i++) patches[i] = patch(i)
+  const pos = new Float32Array(ids.length * 3),
+    normals = pos.slice()
+  const sum = new T.Vector3()
+  ids.forEach((id, i) => {
+    vertices[id].toArray(pos, i * 3)
+    const n = faces[Math.floor(i / 3)]
+    sum.set(0, 0, 0)
+    for (const m of adjacent[id]) if (m.dot(n) >= 0.965) sum.add(m)
+    sum.normalize().toArray(normals, i * 3)
+  })
+  const geometry = new T.BufferGeometry()
+  geometry.setAttribute('position', new T.BufferAttribute(pos, 3))
+  geometry.setAttribute('normal', new T.BufferAttribute(normals, 3))
+  geometry.setAttribute('owner', new T.BufferAttribute(sources, 1))
+  const edgeGeometry = new T.BufferGeometry().setAttribute('position', new T.Float32BufferAttribute(lines, 3))
+  const highlight = new T.BufferAttribute(new Uint8Array(ids.length), 1)
+  geometry.setAttribute('highlight', highlight)
+  return { geometry, edgeGeometry, sources, patches, highlight }
+}
+
+export function metal() {
+  return new T.ShaderMaterial({
+    uniforms: {
+      tint: { value: new T.Vector3(1, 1, 1) },
+      depthMap: { value: null as T.DepthTexture | null },
+      res: { value: new T.Vector2() },
+      pixel: { value: 1 },
+      range: { value: 1 },
+      ao: { value: 7 },
+      hover: { value: -1 },
+    },
+    polygonOffset: true,
+    polygonOffsetUnits: 1,
+    polygonOffsetFactor: 1,
+    vertexShader: `
+      attribute float owner, highlight;
+      varying float feature, picked;
+      varying vec3 n, world;
+      void main(){
+        feature=owner;
+        picked=highlight;
+        world=normal;
+        n=normalMatrix*normal;
+        gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);
+      }`,
+    fragmentShader: `
+      varying float feature, picked;
+      varying vec3 n, world;
+      uniform vec3 tint;
+      uniform float hover, pixel, range, ao;
+      uniform vec2 res;
+      uniform sampler2D depthMap;
+      // Orthographic reconstruction in view space. Occlusion is limited
+      // to nearby surfaces, so deep bores do not darken the outer walls.
+      float occlusion(vec3 N){
+        float sum=0.;
+        vec2 dir=vec2(.8,.6);
+        for(int i=0;i<32;i++){
+          float r=(float(i)+1.)/32.;
+          vec2 d=dir*ao*(.04+.96*r*r);
+          vec2 uv=(gl_FragCoord.xy+d/pixel)/res;
+          float dz=(gl_FragCoord.z-texture2D(depthMap,uv).r)*range;
+          vec3 v=vec3(d,dz);
+          float l=length(v);
+          float facing=max(0.,dot(v,N)/l-.085);
+          sum+=facing*(1.-smoothstep(.0,ao*1.65,l));
+          dir=mat2(-.73737,.67549,-.67549,-.73737)*dir;
+        }
+        return clamp(1.-sum*.064,.42,1.);
+      }
+      void main(){
+        vec3 N=normalize(n);
+        vec3 W=normalize(world);
+        float top=max(W.z,0.);
+        float key=dot(N, normalize(vec3(-.54,.71,.55)));
+        float band=N.x*.91-N.y*.16;
+        float high=.155*exp(-45.*pow(abs(band+.31),2.))+.195*exp(-34.*pow(abs(band-.76),2.));
+        float dark=.090*exp(-60.*pow(abs(band-.36),2.));
+        float satin=.54+.21*key+.040*N.z-.075*N.x+(high-dark)*(1.-top);
+        satin=mix(satin,.855+.065*key,top*top);
+        satin+=.09*pow(1.-abs(N.z),3.);
+        vec3 color=vec3(satin-.044,satin-.009,satin+.034)*tint;
+        color*=occlusion(N);
+        if(abs(feature-999.)<.1) color=mix(color,vec3(1.,.49,.1),.62);
+        // Use a lighter tint under the sketch grid than on a selected face.
+        if(picked > .5) color=mix(color,vec3(.08,.44,.98),picked > 1.5 ? .16 : .44);
+        if(picked < .5 && abs(feature-hover)<.1) color=mix(color,vec3(1.,.41,.08),.36);
+        gl_FragColor=vec4(color,1.);
+      }`,
+  })
+}
+
+export function grid() {
+  const mat = new T.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: T.DoubleSide,
+    uniforms: {
+      pitch: { value: 10 },
+      dark: { value: false },
+      fade: { value: 1 },
+      uColor: { value: new T.Color() },
+      vColor: { value: new T.Color() },
+    },
+    vertexShader: `varying vec2 xy;
+      void main(){
+        xy=position.xy*vec2(length(modelMatrix[0].xyz),length(modelMatrix[1].xyz));
+        gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);
+      }`,
+    fragmentShader: `varying vec2 xy;
+      uniform float pitch, fade;
+      uniform vec3 uColor, vColor;
+      uniform bool dark;
+      float line(vec2 p){
+        vec2 d=abs(fract(p+.5)-.5)/fwidth(p);
+        return 1.-min(min(d.x,d.y),1.);
+      }
+      void main(){
+        vec2 p=xy/pitch;
+        vec3 col=dark?vec3(.68,.73,.8):vec3(.37,.44,.52);
+        float a=line(p)*.102+line(p/5.)*.058;
+        vec2 axes=abs(p)/fwidth(p);
+        if(axes.x<1.){col=vColor;a=max(a,.34*(1.-axes.x));}
+        if(axes.y<1.){col=uColor;a=max(a,.34*(1.-axes.y));}
+        gl_FragColor=vec4(col,a*fade);
+      }`,
+  })
+  return new T.Mesh(new T.PlaneGeometry(1, 1), mat)
+}
+
+export function contact(part: Part, size: number) {
+  const canvas = document.createElement('canvas')
+  const n = (canvas.width = canvas.height = 512)
+  const ctx = canvas.getContext('2d')!
+  const { mesh, box } = part
+  const span = size * 1.35
+  const cx = (box.min[0] + box.max[0]) / 2,
+    cy = (box.min[1] + box.max[1]) / 2
+  const v = mesh.vertProperties
+  ctx.beginPath()
+  for (let i = 0; i < mesh.triVerts.length; i += 3) {
+    const a = mesh.triVerts[i] * 3,
+      b = mesh.triVerts[i + 1] * 3,
+      c = mesh.triVerts[i + 2] * 3
+    if ((v[b] - v[a]) * (v[c + 1] - v[a + 1]) >= (v[c] - v[a]) * (v[b + 1] - v[a + 1])) continue
+    for (let k = 0; k < 3; k++) {
+      const idx = mesh.triVerts[i + k] * 3
+      const x = n * (0.5 + (v[idx] - cx) / span),
+        y = n * (0.5 - (v[idx + 1] - cy) / span)
+      if (!k) ctx.moveTo(x, y)
+      else ctx.lineTo(x, y)
+    }
+    ctx.closePath()
+  }
+  ctx.filter = 'blur(11px)'
+  ctx.fill()
+  const m = new T.Mesh(
+    new T.PlaneGeometry(span, span),
+    new T.MeshBasicMaterial({
+      map: new T.CanvasTexture(canvas),
+      color: 0x35475a,
+      transparent: true,
+      opacity: 0.26,
+      depthWrite: false,
+    }),
+  )
+  m.position.set(cx, cy, box.min[2] - size * 0.012)
+  return m
+}

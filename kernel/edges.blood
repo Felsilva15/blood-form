@@ -1,0 +1,260 @@
+namespace bloodform
+
+// References follow the source perimeter order across edits to a sketch.
+// 1..64 top, 101..164 bottom, 201..264 upright, 301/302 tangent rims.
+priv struct EdgeSet {
+    basis: Frame = Frame {}
+    walls: Vec<Plane> = []
+    curved: bool = false
+    cut: bool = false
+    boundaries: Vec<Boundary> = []
+    rims: Vec<RimKey> = []
+}
+@derive(Copy)
+priv struct Finish { owner:u32, distance:f64, rounded:bool }
+
+priv fn edge_set(f:Feature,faces:[Polygon]) -> EdgeSet {
+    let result = EdgeSet { cut:f.cut }
+    if f.draft!=0.0 || f.nx*f.ny!=1 || f.shape>3 || faces.len()<5 { return result }
+    if f.shape==1 || f.shape==2 || (f.shape==0 && f.radius>0.0) {
+        result.curved = true
+    } else if f.bevel==0.0 {
+        for i in 2..faces.len() { result.walls.push(faces[i].plane) }
+    }
+    result
+}
+
+priv fn edge_size(f:Feature) -> f64 { if f.dress==1 { f.radius } else { f.bevel } }
+
+priv fn edge_ref(f:Feature,k:u64) -> EdgeRef {
+    if k==0 { EdgeRef { reference:f.reference,edge:f.edge } } else { f.extra_edges[k-1] }
+}
+
+// Validate the whole group before replay. Distinct sources can use the same
+// perimeter code, but a physical reference can have only one active finish.
+priv fn check_finishes(fs:[Feature]) -> u32 {
+    let used:Map<u64,u64> = Map.new()
+    for i in 0..fs.len() {
+        let f:view Feature = fs[i]
+        let failure = (i.to_u32()+1)*100
+        if f.dress==0 {
+            if !f.extra_edges.is_empty() { return failure+21 }
+            continue
+        }
+        if f.dress>2 || f.profile!=0 || f.sketch || f.cut || f.intersect || f.datum!=0 { return failure+21 }
+        if !edge_size(f).is_finite() || edge_size(f)<0.01 { return failure+22 }
+        for k in 0..(f.extra_edges.len()+1) {
+            let target=edge_ref(f,k)
+            if target.reference==0 || target.reference>i || target.edge==0 || target.edge>65535 { return failure+21 }
+            let src:view Feature=fs[target.reference-1]
+            if src.datum!=0 || src.sketch { return failure+21 }
+            if src.dress==0 {
+                if target.edge>302 { return failure+21 }
+            } else {
+                if target.edge<401 || (target.edge-401)/100>src.extra_edges.len() { return failure+21 }
+                if !f.hidden && src.hidden { return failure+21 }
+            }
+            if f.hidden { continue }
+            let key=target.reference*65536+target.edge
+            if used.lookup(key) is .Some(_) { return failure+23 }
+            used.insert(key,i)
+        }
+    }
+    0
+}
+
+@derive(Copy)
+priv struct EdgeEdit { feature:u64, code:u64, slot:u64, parent:u64 }
+
+priv fn treatments(fs:[Feature],source:u32) -> Vec<EdgeEdit> {
+    let edits:Vec<EdgeEdit> = []
+    for i in (source.to_u64()+1)..fs.len() {
+        let f:view Feature=fs[i]
+        if f.dress==0 || f.hidden { continue }
+        for k in 0..(f.extra_edges.len()+1) {
+            let target=edge_ref(f,k)
+            let ref=target
+            while ref.edge>=401 {
+                ref=edge_ref(fs[ref.reference-1],(ref.edge-401)/100)
+            }
+            if ref.reference==source.to_u64()+1 {
+                edits.push(EdgeEdit { feature:i,code:target.edge,slot:k,parent:target.reference-1 })
+            }
+        }
+    }
+    edits
+}
+
+priv fn clean_push(mut pts:Vec<Point>,p:Point) {
+    if pts.is_empty() || norm(sub(pts[pts.len()-1],p))>TOL { pts.push(p) }
+}
+
+// A convex source clipped by a plane produces one convex cap. Assemble it
+// from the intersections without introducing seams on the neighboring faces.
+priv fn clip_face(f:Polygon,plane:Plane,mut cap:Vec<Point>) -> Vec<Point> {
+    let pts:Vec<Point> = []
+    let p = f.pts[f.pts.len()-1]
+    let a = dot(p,plane.n)-plane.h
+    for q in f.pts {
+        let b = dot(q,plane.n)-plane.h
+        if sign(a)*sign(b)<0 {
+            let mid = add(p,times(sub(q,p),a/(a-b)))
+            clean_push(mut pts,mid)
+        }
+        if sign(b)<=0 { clean_push(mut pts,q) }
+        p = q
+        a = b
+    }
+    for v in pts {
+        if (dot(v,plane.n)-plane.h).abs()>TOL { continue }
+        let found = for prev in cap { if norm(sub(prev,v))<TOL { break true } } else { false }
+        if !found { cap.push(v) }
+    }
+    pts
+}
+
+priv fn trim_corner(mut faces:Vec<Polygon>,plane:Plane,owner:u32) -> bool {
+    let cap:Vec<Point> = []
+    let old = std.mem.take(mut faces)
+    for f in old {
+        let pts = clip_face(f,plane,mut cap)
+        poly(mut faces,move pts,f.owner)
+    }
+    if cap.len()<3 { return false }
+    let center = vec(0.0,0.0,0.0)
+    for q in cap { center=add(center,q) }
+    let origin = times(center,1.0/cap.len().to_f64())
+    let u = unit(sub(cap[0],origin))
+    let v = cross(plane.n,u)
+    cap.sort_by_key { q =>
+        let r = sub(q,origin)
+        (dot(v,r).atan2(dot(u,r))*1e12).round().to_i64()
+    }
+    poly(mut faces,move cap,owner)
+    true
+}
+
+// Chord planes are tangent to the inscribed regular arc at the mid-angles.
+// The endpoints land on both incident faces at the exact tangent locations.
+priv fn dress_line(mut faces:Vec<Polygon>,a:Point,b:Point,p:Point,op:Finish) -> bool {
+    let bisector = unit(add(a,b))
+    let cosine = dot(a,bisector)
+    if cosine<=TOL || cosine>=1.0-TOL { return false }
+    let angle = cosine.acos()
+    let center = sub(p,times(bisector,op.distance/cosine))
+    let tangent = unit(sub(b,a))
+    let segments:u64 = if op.rounded { 32 } else { 1 }
+    let half = angle/segments.to_f64()
+    for k in 0..segments {
+        let theta = (2.0*k.to_f64()+1.0)*half-angle
+        let n = add(times(bisector,theta.cos()),times(tangent,theta.sin()))
+        let h = if op.rounded { dot(center,n)+op.distance*half.cos() }
+                else { dot(p,n)-op.distance*angle.sin() }
+        if !trim_corner(mut faces,Plane { n,h },op.owner) { return false }
+    }
+    true
+}
+
+priv fn dress_prism(mut faces:Vec<Polygon>,fs:[Feature],edits:[EdgeEdit],mut edges:EdgeSet,owner:u32) -> u32 {
+    let corners = faces[0].pts.clone()
+    let bottom = faces[1].pts[0].z
+    let count = edges.walls.len()
+    for edit in edits {
+        let id=edit.feature
+        let f: view Feature = fs[id]
+        let failure = (id.to_u32()+1)*100
+        let op = Finish { owner:packed(edit),distance:edge_size(f),rounded:f.dress==1 }
+        if edit.code>=401 {
+            let status=trim_boundary(mut faces,edges.walls,owner,edit,op)
+            if status!=0 { return failure+status }
+            continue
+        }
+        let i = edit.code%100
+        if i==0 || i>count || edit.code>=300 { return failure+21 }
+        let j = i-1
+        let p = corners[j]
+        let a = edges.walls[j].n
+        let b = vec(0.0,0.0,1.0)
+        if edit.code>=200 { b=edges.walls[(j+count-1)%count].n }
+        else if edit.code>=100 { p.z=bottom; b.z = -1.0 }
+        if !dress_line(mut faces,a,b,p,op) { return failure+22 }
+        // Reject a setback that consumes either original face.
+        for n in [a,b] {
+            let exists = for face in faces { if dot(face.plane.n,n)>1.0-1e-10 { break true } } else { false }
+            if !exists { return failure+22 }
+        }
+    }
+    remember_boundaries(mut faces,mut edges,owner)
+    0
+}
+
+priv fn dress_tool(mut faces:Vec<Polygon>,fs:[Feature],edits:[EdgeEdit],f:Feature,p:Pose,h:Span,id:u32,mut edges:EdgeSet,stock:[Polygon]) -> u32 {
+    if edits.is_empty() { return 0 }
+    if edges.cut { return dress_cut(mut faces,fs,edits,f,p,h,id,mut edges,stock) }
+    if edges.curved { return dress_rims(mut faces,fs,edits,f,p,h,id,1.0,1.0,mut edges) }
+    if edges.walls.is_empty() { return (edits[0].feature.to_u32()+1)*100+21 }
+    dress_prism(mut faces,fs,edits,mut edges,id)
+}
+
+// Recover only surviving hard edges after Boolean evaluation. Shared
+// triangulation lines and the seams of curved walls have no selection ID.
+priv fn identify(set:EdgeSet,a:Point,b:Point) -> u64 {
+    if dot(a,b)>0.9999999 { return 0 }
+    let top = a.z>0.9999999 || b.z>0.9999999
+    let bottom = a.z< -0.9999999 || b.z< -0.9999999
+    if set.curved {
+        // The two boundaries of a pre-existing profile bevel edit the same rim.
+        if (a.z-b.z).abs()<0.2 { return 0 }
+        return if a.z>0.2 || b.z>0.2 { 301 } else { 302 }
+    }
+    for i in 0..set.walls.len() {
+        let n = set.walls[i].n
+        if dot(n,a)<0.9999999 && dot(n,b)<0.9999999 { continue }
+        if top { return i+1 }
+        if bottom { return i+101 }
+        let prev = set.walls[(i+set.walls.len()-1)%set.walls.len()].n
+        if dot(prev,a)>0.9999999 || dot(prev,b)>0.9999999 { return i+201 }
+    }
+    0
+}
+
+priv fn selectable(out:Output,sets:[EdgeSet]) -> Vec<f64> {
+    let lines: Vec<f64> = []
+    let neighbors:Map<u64,u64> = Map.new()
+    let normals:Vec<Point> = []
+    for i in 0..out.owners.len() {
+        let id = out.owners[i]
+        normals.push(vec(0.0,0.0,0.0))
+        if id.to_u64()>=sets.len() { continue }
+        let a = at3(out.mesh.vertices,out.mesh.indices[3*i])
+        let b = at3(out.mesh.vertices,out.mesh.indices[3*i+1])
+        let c = at3(out.mesh.vertices,out.mesh.indices[3*i+2])
+        normals[i]=unit(cross(sub(b,a),sub(c,a)))
+        for j in 0..3u64 {
+            let u = out.mesh.indices[3*i+j]
+            let v = out.mesh.indices[3*i+(j+1)%3]
+            if neighbors.lookup(edge_id(v,u)) is .Some(other) {
+                let next=out.owners[other]
+                let source=std.num.min(id,next)
+                let owner=std.num.max(id,next)
+                let a=if id==owner { normals[i] } else { normals[other] }
+                let b=if id==owner { normals[other] } else { normals[i] }
+                let code=if source==owner {
+                    let s:view EdgeSet=sets[id]
+                    let factor=if s.cut { -1.0 } else { 1.0 }
+                    identify(s,unrotate(s.basis,times(a,factor)),unrotate(s.basis,times(b,factor)))
+                } else if sets[owner].cut {
+                    opening_code(sets[owner],a,b)
+                } else {
+                    let key=boundary_code(sets[source],owner,a,b)
+                    if key==0 { rim_code(sets,owner,a,b,at3(out.mesh.vertices,u)) } else { key }
+                }
+                if code==0 { continue }
+                let p = at3(out.mesh.vertices,u)
+                let q = at3(out.mesh.vertices,v)
+                for x in [owner.to_f64(),code.to_f64(),p.x,p.y,p.z,q.x,q.y,q.z] { lines.push(x) }
+            } else { neighbors.insert(edge_id(u,v),i) }
+        }
+    }
+    lines
+}

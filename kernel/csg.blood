@@ -1,0 +1,163 @@
+namespace bloodform
+
+// Each operand retains its own partition. A point in the accumulated
+// result is classified by visiting operations from newest to oldest.
+@derive(Copy)
+priv struct Branch { divider: Plane, front: u64 = 0, back: u64 = 0 }
+priv struct Operand { nodes: Vec<Branch>, box: Bounds, op: u32 }
+priv struct Model { faces: Vec<Polygon> = [], log: Vec<Operand> = [] }
+priv struct Sides { front: Vec<Polygon> = [], back: Vec<Polygon> = [] }
+priv struct Job { parent: u64, front: bool, items: Vec<Polygon> }
+
+priv fn sign(d: f64) -> i32 {
+    if d > TOL { 1 } else if d < -TOL { -1 } else { 0 }
+}
+
+priv fn bisect(f: Polygon, divider: Plane, mut sides: Sides) {
+    let a: Vec<Point> = []
+    let b: Vec<Point> = []
+    let last = f.pts[f.pts.len()-1]
+    let d = dot(last,divider.n)-divider.h
+    for q in f.pts {
+        let next = dot(q,divider.n)-divider.h
+        if sign(d)*sign(next) < 0 {
+            let p = add(last,times(sub(q,last),d/(d-next)))
+            a.push(p)
+            b.push(p)
+        }
+        if next >= -TOL { a.push(q) }
+        if next <= TOL { b.push(q) }
+        last = q
+        d = next
+    }
+    if a.len() >= 3 { sides.front.push(Polygon { pts: move a, plane:f.plane, owner:f.owner, support:f.support }) }
+    if b.len() >= 3 { sides.back.push(Polygon { pts: move b, plane:f.plane, owner:f.owner, support:f.support }) }
+}
+
+// bias = 0 builds a tree, +/-1 classifies a one-sided surface limit.
+priv fn partition(move items: Vec<Polygon>, divider: Plane, bias: i32) -> Sides {
+    let sides = Sides {}
+    for f in move items {
+        let pos = false
+        let neg = false
+        for q in f.pts {
+            let delta = dot(q,divider.n)-divider.h
+            if delta > TOL { pos = true }
+            if delta < -TOL { neg = true }
+            if pos && neg { break }
+        }
+        if pos && neg { bisect(f,divider,mut sides) }
+        else if pos { sides.front.push(move f) }
+        else if neg { sides.back.push(move f) }
+        else if bias != 0 {
+            if (dot(f.plane.n,divider.n) > 0.0) == (bias > 0) { sides.front.push(move f) }
+            else { sides.back.push(move f) }
+        }
+    }
+    sides
+}
+
+priv fn operand(faces: [Polygon], op: u32) -> Operand {
+    let box = empty_box()
+    let nodes: Vec<Branch> = []
+    let items: Vec<Polygon> = []
+    for f in faces {
+        for p in f.pts { grow(mut box,p) }
+        items.push(f.clone())
+    }
+    let jobs: Vec<Job> = [Job { parent:0,front:false,items:move items }]
+    while jobs.try_pop() is .Some(job) {
+        if job.items.is_empty() { continue }
+        if nodes.len() >= 30000 { nodes.clear(); break }
+        let id = nodes.len()+1
+        let pick = if id <= 2 { 0u64 } else { (id * 34981) % job.items.len() }
+        let divider = job.items[pick].plane
+        nodes.push(Branch { divider })
+        if job.parent != 0 {
+            if job.front { nodes[job.parent-1].front = id }
+            else { nodes[job.parent-1].back = id }
+        }
+        let s = partition(move job.items,divider,0)
+        if !s.front.is_empty() { jobs.push(Job { parent:id,front:true,items:move s.front }) }
+        if !s.back.is_empty() { jobs.push(Job { parent:id,front:false,items:move s.back }) }
+    }
+    Operand { nodes:move nodes,box,op }
+}
+
+// A convex tool has no front children. One separating plane proves
+// the whole patch is outside and prevents needless remote splits.
+priv fn separate3(f: Polygon,nodes: [Branch]) -> bool {
+    for node in nodes {
+        let any = for p in f.pts {
+            if dot(p,node.divider.n) <= node.divider.h+TOL { break true }
+        } else { false }
+        if !any { return true }
+    }
+    false
+}
+
+priv fn classify(move input: Vec<Polygon>, body: Operand, bias: i32) -> Sides {
+    let near: Vec<Polygon> = []
+    let result = Sides {}
+    let convex = for node in body.nodes { if node.front != 0 { break false } } else { true }
+    for f in move input {
+        let box = empty_box()
+        for p in f.pts { grow(mut box,p) }
+        if disjoint(box,body.box) || (convex && separate3(f,body.nodes)) { result.front.push(move f) }
+        else { near.push(move f) }
+    }
+    let jobs: Vec<Job> = [Job { parent:1,front:false,items:move near }]
+    while jobs.try_pop() is .Some(job) {
+        let node = body.nodes[job.parent-1]
+        let s = partition(move job.items,node.divider,bias)
+        if node.front == 0 { result.front.append_move(move s.front) }
+        else if !s.front.is_empty() { jobs.push(Job { parent:node.front,front:true,items:move s.front }) }
+        if node.back == 0 { result.back.append_move(move s.back) }
+        else if !s.back.is_empty() { jobs.push(Job { parent:node.back,front:false,items:move s.back }) }
+    }
+    result
+}
+
+priv fn filter_log(move items: Vec<Polygon>, log: [Operand], inside: bool, bias: i32) -> Vec<Polygon> {
+    let keep: Vec<Polygon> = []
+    let work = move items
+    for j in 0..log.len() {
+        if work.is_empty() { break }
+        let body: view Operand = log[log.len()-j-1]
+        let sides = classify(move work,body,bias)
+        if body.op == 2 {
+            if !inside { keep.append_move(move sides.front) }
+            work = move sides.back
+        } else {
+            if inside == (body.op == 0) { keep.append_move(move sides.back) }
+            work = move sides.front
+        }
+    }
+    if !inside { keep.append_move(move work) }
+    keep
+}
+
+// The old surface wins coincident ties. Retain a new patch only where
+// both sides of its supporting plane have the required old membership.
+priv fn apply_solid(mut model: Model, move tool: Vec<Polygon>,op: u32,_owner: u32) -> u32 {
+    if tool.is_empty() { return 14 }
+    if model.faces.is_empty() && op != 0 { return 15 }
+    let body = operand(tool,op)
+    if body.nodes.is_empty() { return 12 }
+    let old = std.mem.take(mut model.faces)
+    let s = classify(move old,body,if op == 0 { 1 } else { -1 })
+    model.faces = if op == 2 { move s.back } else { move s.front }
+    let one = filter_log(move tool,model.log,op != 0,1)
+    let new_faces = filter_log(move one,model.log,op != 0,-1)
+    if op == 1 {
+        for f in mut new_faces {
+            f.pts.reverse()
+            f.plane = Plane { n:times(f.plane.n,-1.0),h: -f.plane.h }
+        }
+    }
+    model.faces.append_move(move new_faces)
+    model.log.push(move body)
+    if model.faces.is_empty() { return 16 }
+    if model.faces.len() > 100000 { return 12 }
+    0
+}

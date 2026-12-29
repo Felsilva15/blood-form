@@ -1,0 +1,317 @@
+namespace bloodform
+
+// A half-edge is the offset of its start vertex in the indexed triangles.
+// Use indices, not coordinates, so even coincident instances remain separate.
+priv fn step_next(k:u64) -> u64 { if k%3==2 { k-2 } else { k+1 } }
+
+priv struct StepMesh {
+    twin: Vec<u64> = []
+    normals: Vec<Point> = []
+    groups: Vec<u64> = []
+}
+
+priv fn step_index(v:[f64], ids:[u32], mut mesh:StepMesh) -> bool {
+    if ids.is_empty() || ids.len()%3!=0 || v.len()%3!=0 { return false }
+    let directed:Map<u64,u64> = Map.new()
+    for k in 0..ids.len() {
+        let a=ids[k]
+        let b=ids[step_next(k)]
+        if a.to_u64()>=v.len()/3 || a==b { return false }
+        let key=edge_id(a,b)
+        if directed.lookup(key) is .Some(_) { return false }
+        directed.insert(key,k)
+    }
+    for k in 0..ids.len() {
+        let other=directed.lookup(edge_id(ids[step_next(k)],ids[k])) ?? { return false }
+        mesh.twin.push(other)
+        if k%3!=0 { continue }
+        let a=at3(v,ids[k])
+        let n=cross(sub(at3(v,ids[k+1]),a),sub(at3(v,ids[k+2]),a))
+        let length=norm(n)
+        if !length.is_finite() || length<=TOL*TOL { return false }
+        mesh.normals.push(times(n,1.0/length))
+        mesh.groups.push(0)
+    }
+    // A pinched vertex can have paired edges but more than one incident fan.
+    let fans:Set<u32> = Set.new()
+    let visited=0u64
+    for k in 0..ids.len() {
+        if !fans.insert(ids[k]) { continue }
+        let j=k
+        while true {
+            visited+=1
+            j=step_next(mesh.twin[j])
+            if j==k { break }
+        }
+    }
+    visited==ids.len()
+}
+
+@derive(Copy)
+priv struct StepVertex { point:u64, vertex:u64 }
+priv struct StepFile {
+    text:str = ""
+    last:u64 = 16
+    points:Map<u32,StepVertex> = Map.new()
+    edges:Map<u64,u64> = Map.new()
+}
+
+priv fn step_header(mut file:StepFile,stamp:str) {
+    file.text.push("ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('BloodForm faceted solids'),'2;1');\n")
+    file.text.push("FILE_NAME('BloodForm.step','$stamp',(''),(''),'BloodForm','BloodForm','');\n")
+    file.text.push("FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n")
+    file.text.push("#1=APPLICATION_CONTEXT('automotive design');\n#2=APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#1);\n")
+    file.text.push("#3=PRODUCT_CONTEXT('',#1,'mechanical');\n#4=PRODUCT('BloodForm','BloodForm','',(#3));\n")
+    file.text.push("#5=PRODUCT_DEFINITION_FORMATION('','',#4);\n#6=PRODUCT_DEFINITION_CONTEXT('part definition',#1,'design');\n")
+    file.text.push("#7=PRODUCT_DEFINITION('design','',#5,#6);\n#8=PRODUCT_DEFINITION_SHAPE('','',#7);\n")
+    file.text.push("#9=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));\n")
+    file.text.push("#10=(NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($$,.RADIAN.));\n")
+    file.text.push("#11=(NAMED_UNIT(*) SI_UNIT($$,.STERADIAN.) SOLID_ANGLE_UNIT());\n")
+    file.text.push("#12=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-7),#9,'distance_accuracy_value','');\n")
+    file.text.push("#13=(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#12)) GLOBAL_UNIT_ASSIGNED_CONTEXT((#9,#10,#11)) REPRESENTATION_CONTEXT('','3D'));\n")
+    file.text.push("#14=PRODUCT_RELATED_PRODUCT_CATEGORY('part',$$,(#4));\n#15=SHAPE_DEFINITION_REPRESENTATION(#8,#16);\n")
+}
+
+priv fn step_entity(mut file:StepFile,body:str) -> u64 {
+    file.last+=1
+    file.text.push("#${file.last}=$body;\n")
+    file.last
+}
+
+priv fn step_ref(mut list:str,id:u64) {
+    if !list.is_empty() { list.push(",") }
+    list.push("#$id")
+}
+
+priv fn step_real(x:f64) -> str {
+    let value="$x".replace("e","E")
+    if value.contains(".") { return value }
+    if value.contains("E") { return value.replace("E",".E") }
+    "$value."
+}
+
+priv fn step_xyz(p:Point) -> str {
+    "(${step_real(p.x)},${step_real(p.y)},${step_real(p.z)})"
+}
+
+priv fn step_vertex(mut file:StepFile,v:[f64],key:u32) -> StepVertex {
+    if file.points.lookup(key) is .Some(found) { return found }
+    let point=step_entity(mut file,"CARTESIAN_POINT('',${step_xyz(at3(v,key))})")
+    let vertex=step_entity(mut file,"VERTEX_POINT('',#$point)")
+    let result=StepVertex { point,vertex }
+    file.points.insert(key,result)
+    result
+}
+
+// Each pair of incident faces references the same geometric edge twice,
+// once in each direction. Straight lines are bounded by their two vertices.
+priv fn step_edge(mut file:StepFile,v:[f64],a:u32,b:u32) -> u64 {
+    if file.edges.lookup(edge_id(b,a)) is .Some(edge) {
+        return step_entity(mut file,"ORIENTED_EDGE('',*,*,#$edge,.F.)")
+    }
+    let start=step_vertex(mut file,v,a)
+    let end=step_vertex(mut file,v,b)
+    let axis=unit(sub(at3(v,b),at3(v,a)))
+    let direction=step_entity(mut file,"DIRECTION('',${step_xyz(axis)})")
+    let vector=step_entity(mut file,"VECTOR('',#$direction,1.0)")
+    let line=step_entity(mut file,"LINE('',#${start.point},#$vector)")
+    let edge=step_entity(mut file,"EDGE_CURVE('',#${start.vertex},#${end.vertex},#$line,.T.)")
+    file.edges.insert(edge_id(a,b),edge)
+    step_entity(mut file,"ORIENTED_EDGE('',*,*,#$edge,.T.)")
+}
+
+// Flood a plane from one triangle. Test against the original plane throughout
+// the flood so successive small angular changes cannot flatten a curved wall.
+priv fn step_patch(v:[f64],ids:[u32],mut mesh:StepMesh,seed:u64,mut jobs:Vec<u64>) -> Vec<u64> {
+    let n=mesh.normals[seed]
+    let origin=at3(v,ids[seed*3])
+    let patch:Vec<u64>=[seed]
+    mesh.groups[seed]=seed+1
+    let i=0u64
+    while i<patch.len() {
+        let start=patch[i]*3
+        for k in start..(start+3) {
+            let other=mesh.twin[k]
+            let j=other/3
+            if mesh.groups[j]!=0 { continue }
+            let p=at3(v,ids[step_next(step_next(other))])
+            if norm(sub(n,mesh.normals[j]))<TOL && dot(n,sub(p,origin)).abs()<TOL {
+                mesh.groups[j]=seed+1
+                patch.push(j)
+            } else { jobs.push(j) }
+        }
+        i+=1
+    }
+    patch
+}
+
+// Trace the boundary remaining after internal triangulation edges cancel.
+// The signed loop area relative to the outward normal distinguishes holes.
+priv fn step_face(mut file:StepFile,v:[f64],ids:[u32],mesh:StepMesh,patch:[u64],reverse:bool) -> u64 {
+    let n=times(mesh.normals[patch[0]],if reverse { -1.0 } else { 1.0 })
+    let successor:Map<u32,u32> = Map.new()
+    let boundary:Vec<u32>=[]
+    for i in patch {
+        for k in (i*3)..(i*3+3) {
+            if mesh.groups[mesh.twin[k]/3]==patch[0]+1 { continue }
+            let edge=if reverse { mesh.twin[k] } else { k }
+            let a=ids[edge]
+            if successor.lookup(a) is .Some(_) { return 0 }
+            successor.insert(a,ids[step_next(edge)])
+            boundary.push(a)
+        }
+    }
+    let seen:Set<u32> = Set.new()
+    let outer=0u64
+    let holes=""
+    let plane=0u64
+    for first in boundary {
+        if seen.contains(first) { continue }
+        let origin=at3(v,first)
+        let area=0.0
+        let edges=""
+        let a=first
+        while true {
+            if !seen.insert(a) { return 0 }
+            let b=successor.lookup(a) ?? { return 0 }
+            area+=dot(n,cross(sub(at3(v,a),origin),sub(at3(v,b),origin)))
+            step_ref(mut edges,step_edge(mut file,v,a,b))
+            a=b
+            if a==first { break }
+        }
+        if !area.is_finite() || area.abs()<=TOL*TOL { return 0 }
+        let ring_id=step_entity(mut file,"EDGE_LOOP('',($edges))")
+        if area<0.0 {
+            step_ref(mut holes,step_entity(mut file,"FACE_BOUND('',#$ring_id,.T.)"))
+        } else {
+            if outer!=0 { return 0 }
+            outer=step_entity(mut file,"FACE_OUTER_BOUND('',#$ring_id,.T.)")
+            let p=step_vertex(mut file,v,first).point
+            let second=successor.lookup(first) ?? { return 0 }
+            let x=unit(sub(at3(v,second),origin))
+            let axis=step_entity(mut file,"DIRECTION('',${step_xyz(n)})")
+            let ref=step_entity(mut file,"DIRECTION('',${step_xyz(x)})")
+            let placement=step_entity(mut file,"AXIS2_PLACEMENT_3D('',#$p,#$axis,#$ref)")
+            plane=step_entity(mut file,"PLANE('',#$placement)")
+        }
+    }
+    if outer==0 { return 0 }
+    let bounds=if holes.is_empty() { "#$outer" } else { "#$outer,$holes" }
+    step_entity(mut file,"ADVANCED_FACE('',($bounds),#$plane,.T.)")
+}
+
+priv struct StepShell {
+    id:u64 = 0
+    instance:u32
+    patches:Vec<Vec<u64>> = []
+    volume:f64 = 0.0
+    voids:str = ""
+}
+
+// A point on an enclosed shell sees the enclosing shell over a full sphere.
+// Summing signed solid angles avoids ambiguous ray hits on edges or vertices.
+priv fn step_contains(v:[f64],ids:[u32],shell:StepShell,p:Point) -> bool {
+    let total=0.0
+    for patch in shell.patches {
+        for j in patch {
+            let a=unit(sub(at3(v,ids[j*3]),p))
+            let b=unit(sub(at3(v,ids[j*3+1]),p))
+            let c=unit(sub(at3(v,ids[j*3+2]),p))
+            total+=2.0*dot(a,cross(b,c)).atan2(1.0+dot(a,b)+dot(b,c)+dot(c,a))
+        }
+    }
+    (total.abs()-4.0*PI).abs()<0.00001
+}
+
+priv fn step_solids(mut file:StepFile,v:[f64],ids:[u32],owners:[u32],mut mesh:StepMesh) -> bool {
+    if !owners.is_empty() && owners.len()!=mesh.groups.len() { return false }
+    let shells:Vec<StepShell>=[]
+    for seed in 0..mesh.groups.len() {
+        if mesh.groups[seed]!=0 { continue }
+        let jobs:Vec<u64>=[seed]
+        let shell=StepShell { instance:if owners.is_empty() { 0 } else { owners[seed] } }
+        let origin=at3(v,ids[seed*3])
+        while jobs.try_pop() is .Some(i) {
+            if mesh.groups[i]!=0 { continue }
+            let patch=step_patch(v,ids,mut mesh,i,mut jobs)
+            for j in patch {
+                if !owners.is_empty() && owners[j]!=shell.instance { return false }
+                let a=sub(at3(v,ids[j*3]),origin)
+                let b=sub(at3(v,ids[j*3+1]),origin)
+                let c=sub(at3(v,ids[j*3+2]),origin)
+                shell.volume+=dot(a,cross(b,c))/6.0
+            }
+            shell.patches.push(move patch)
+        }
+        if !shell.volume.is_finite() || shell.volume==0.0 { return false }
+        // Each CLOSED_SHELL has outward faces. Reverse inner boundaries here
+        // and apply their negative orientation once, on the void reference.
+        let faces=""
+        for patch in shell.patches {
+            let face=step_face(mut file,v,ids,mesh,patch,shell.volume<0.0)
+            if face==0 { return false }
+            step_ref(mut faces,face)
+        }
+        shell.id=step_entity(mut file,"CLOSED_SHELL('',($faces))")
+        shells.push(move shell)
+    }
+    for i in 0..shells.len() {
+        if shells[i].volume>=0.0 { continue }
+        let point=at3(v,ids[shells[i].patches[0][0]*3])
+        let parent=shells.len()
+        for j in 0..shells.len() {
+            let candidate:view StepShell=shells[j]
+            if candidate.instance!=shells[i].instance || candidate.volume<=-shells[i].volume { continue }
+            if parent<shells.len() && shells[parent].volume<=candidate.volume { continue }
+            if step_contains(v,ids,candidate,point) { parent=j }
+        }
+        if parent==shells.len() { return false }
+        let void_id=step_entity(mut file,"ORIENTED_CLOSED_SHELL('',*,#${shells[i].id},.F.)")
+        step_ref(mut shells[parent].voids,void_id)
+    }
+    let solids=""
+    let count=0u64
+    for shell in shells {
+        if shell.volume<0.0 { continue }
+        count+=1
+        let body=if shell.voids.is_empty() { "MANIFOLD_SOLID_BREP('Solid $count',#${shell.id})" } else {
+            "BREP_WITH_VOIDS('Solid $count',#${shell.id},(${shell.voids}))"
+        }
+        step_ref(mut solids,step_entity(mut file,body))
+    }
+    file.text.push("#16=ADVANCED_BREP_SHAPE_REPRESENTATION('',($solids),#13);\nENDSEC;\nEND-ISO-10303-21;\n")
+    true
+}
+
+// Zero indicates invalid topology. On short buffers return the required
+// length without writing a partial file.
+@export("cad_step")
+pub fn step(v:[f64],ids:[u32],owners:[u32],timestamp:[u8],mut out:[u8]) -> u32 {
+    let stamp=timestamp.to_str() ?? { return 0 }
+    if stamp.len()!=24 || stamp.contains("'") { return 0 }
+    let mesh=StepMesh {}
+    if !step_index(v,ids,mut mesh) { return 0 }
+    let file=StepFile {}
+    step_header(mut file,stamp)
+    if !step_solids(mut file,v,ids,owners,mut mesh) { return 0 }
+    if file.text.len()>out.len() { return file.text.len().to_u32() }
+    std.slice.copy_from(mut out,std.bytes.of_str(file.text)).to_u32()
+}
+
+test "STEP sizes a complete file without emitting partial or open shells" {
+    let f=Feature { width:60.0,length:30.0,depth:10.0 }
+    let m=extrude(f,placement(f,0),heights(f,0.0,0.0,0.0))
+    let stamp=b"2026-01-01T00:00:00.000Z"
+    let bytes:Vec<u8>=[7]
+    let size=step(m.vertices,m.indices,[],stamp,mut bytes)
+    assert size>1 && bytes[0]==7
+    for _ in 1..size.to_u64() { bytes.push(0) }
+    assert step(m.vertices,m.indices,[],stamp,mut bytes)==size
+    let text=bytes.to_str() ?? ""
+    assert text.split("=ADVANCED_FACE(").len()==7
+    assert text.split("=EDGE_CURVE(").len()==13
+    assert text.split("=ORIENTED_EDGE(").len()==25
+    assert step(m.vertices,m.indices[3..],[],stamp,mut bytes)==0
+    assert step(m.vertices,m.indices,[0],stamp,mut bytes)==0
+    assert step(m.vertices,m.indices,[],b"bad",mut bytes)==0
+}

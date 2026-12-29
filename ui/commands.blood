@@ -1,0 +1,98 @@
+namespace workbench
+
+@derive(Copy, std.Json)
+priv struct ViewportPointer {
+    button:i32=0
+    shift:bool=false
+    ctrl:bool=false
+    meta:bool=false
+    drag:bool=true
+    touch:bool=false
+}
+
+// A short press and a drag on the same button can have different actions.
+priv fn viewport_gesture(mode:str,p:ViewportPointer) -> str {
+    if p.button==0 && (mode=="Box" || mode=="Lasso") { return "area" }
+    if !p.drag {
+        return match p.button { 0=>"pick",2=>"context",_=>"ignore" }
+    }
+    if p.button==1 {
+        if !p.shift { return "pan" }
+        return if p.ctrl || p.meta { "zoom" } else { "orbit" }
+    }
+    if p.button!=0 { return "ignore" }
+    if mode=="Sketch" { return "draw" }
+    if p.touch { return "orbit" }
+    "ignore"
+}
+
+test "middle drag controls the camera even while a tool is active" {
+    for mode in ["Select","Measure","Hole","Sketch","Box","Lasso"] {
+        assert viewport_gesture(mode,ViewportPointer { button:1 })=="pan"
+        assert viewport_gesture(mode,ViewportPointer { button:1,shift:true })=="orbit"
+        assert viewport_gesture(mode,ViewportPointer { button:1,shift:true,ctrl:true })=="zoom"
+        assert viewport_gesture(mode,ViewportPointer { button:1,shift:true,meta:true })=="zoom"
+    }
+}
+
+test "left and right mouse buttons never navigate" {
+    assert viewport_gesture("Select",ViewportPointer { drag:false })=="pick"
+    assert viewport_gesture("Select",ViewportPointer { button:2,drag:false })=="context"
+    assert viewport_gesture("Select",ViewportPointer { button:1,drag:false })=="ignore"
+    assert viewport_gesture("Select",ViewportPointer {})=="ignore"
+    assert viewport_gesture("Select",ViewportPointer { shift:true })=="ignore"
+    assert viewport_gesture("Select",ViewportPointer { button:2 })=="ignore"
+    assert viewport_gesture("Select",ViewportPointer { button:2,shift:true,meta:true })=="ignore"
+    assert viewport_gesture("Select",ViewportPointer { touch:true })=="orbit"
+    assert viewport_gesture("Sketch",ViewportPointer {})=="draw"
+    assert viewport_gesture("Box",ViewportPointer { shift:true })=="area"
+}
+
+// The same guard handles shortcuts, toolbar actions and menu choices.
+// Browsing and camera actions never change an open modeling transaction.
+priv fn permit(s:State) -> str {
+    let key = s.name
+    match key {
+        "previous" | "center" | "dismiss" | "home" | "normal" | "fit" | "view" | "in" | "out" | "reset" |
+        "toggle-planes" | "grid" | "snap" | "style" | "dims" | "theme" | "help" | "agent" |
+        "right" | "left" | "stop" | "origin" | "suggest" | "find" => { return "ok" }
+        _ => {}
+    }
+    if s.busy { return "Stop the agent request before editing." }
+    if key=="apply" || key=="discard" || key=="close-studio" || key=="close-assembly" { return "ok" }
+    if !s.preview { return "ok" }
+    let allowed = match s.mode {
+        "Rollback"=>key=="step-next" || key=="step-back" || key=="feature" || key=="history"
+        "Plane" => key=="plane-offset" || key=="plane-angle" || key=="flip-plane"
+        "Sketch" => key=="sketch" || key=="equal" || key=="sketch-stage" || key=="sketch-final"
+        "Section" => key=="slice"
+        "Fillet" | "Chamfer" => key=="repick" || key=="remove-edge"
+        "Insert" => key=="pick-part"
+        "Edit" | "Extrude" => match key {
+            "join" | "cut" | "intersect" | "blind" | "through" | "single" |
+            "one-side" | "symmetric" | "two-sides" | "polar" | "grid-pattern" | "reverse" | "forward" | "array" => true
+            _ => false
+        }
+        _ => false
+    }
+    if allowed { "ok" } else { "Accept or cancel the current edit first." }
+}
+
+test "a pending edit blocks a second feature and export but allows the camera" {
+    let s = State { region_name:"command",mode:"Extrude",name:"sketch",preview:true }
+    assert permit(s)!="ok"
+    s.name = "stl"
+    assert permit(s)!="ok"
+    s.name = "step"
+    assert permit(s)!="ok"
+    s.name = "normal"
+    assert permit(s)=="ok"
+    s.name = "reverse"
+    assert permit(s)=="ok"
+    s.mode = "Agent"
+    assert permit(s)!="ok"
+    s.name = "apply"
+    assert permit(s)=="ok"
+    s.busy = true
+    assert permit(s)!="ok"
+}

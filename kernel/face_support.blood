@@ -1,0 +1,241 @@
+namespace bloodform
+
+// Keep the face identity on the generating polygons, before the Boolean
+// splits them. A new triangulation must not change a feature reference.
+// The first 128 frame slots belong to history. Each source can generate
+// 64 placements, each with its own caps, straight walls and bevels.
+priv fn support_key(owner:u32,code:u32) -> u32 { 129+owner*64000+code }
+
+// Ignore individual facets on smooth profiles. On a rounded rectangle or
+// slot the only straight walls have an axis-aligned normal in profile space.
+priv fn wall_number(f:Feature,p:Pose,n:Point,seq:u32) -> u32 {
+    if f.shape==4 { return seq }
+    if f.shape!=0 && f.shape!=2 && f.shape!=3 { return 0 }
+    let (s,c)=p.angle.sin_cos()
+    let x=c*n.x+s*n.y
+    let y=c*n.y-s*n.x
+    if f.shape==3 {
+        let a=y.atan2(x)
+        let angle=if a<0.0 { a+2.0*PI } else { a }
+        return 1+(angle*f.sides.to_f64()/(2.0*PI)).to_u32()
+    }
+    if x.abs()<TOL { return if y>0.0 { 1 } else { 3 } }
+    if y.abs()<TOL { return if x>0.0 { 4 } else { 2 } }
+    0
+}
+
+priv fn follows_fillet(fs:[Feature],owner:u32,slot:u32) -> bool {
+    if slot==0 { return false }
+    let target=edge_ref(fs[owner],(slot-1).to_u64())
+    while target.edge>=401 {
+        let parent:view Feature=fs[target.reference-1]
+        if parent.dress==1 { return true }
+        target=edge_ref(parent,(target.edge-401)/100)
+    }
+    false
+}
+
+priv fn tag_supports(mut tool:Vec<Polygon>,f:Feature,id:u32,instance:u64,p:Pose,fs:[Feature],mut bevels:Map<u32,u32>) {
+    let offset=instance.to_u32()*1000
+    let seq=0u32
+    for face in mut tool {
+        let n=face.plane.n
+        if face.owner!=id {
+            // Only a straight chamfer produces a plane. Do not offer the
+            // chords of a fillet or conical bevel as sketch supports.
+            let slot=face.support
+            face.support=0
+            if face.owner.to_u64()>=fs.len() || fs[face.owner].dress!=2 { continue }
+            if f.shape==1 || f.shape>=5 { continue }
+            if follows_fillet(fs,face.owner,slot) { continue }
+            if (f.shape==2 || (f.shape==0 && f.radius>0.0)) && wall_number(f,p,n,0)==0 { continue }
+            let k=bevels.lookup(face.owner) ?? 0u32
+            bevels.insert(face.owner,k+1)
+            face.support=support_key(face.owner,201+k)
+        } else if n.x.abs()<TOL && n.y.abs()<TOL {
+            // The cutter's bottom cap becomes an outward-facing floor.
+            let cap:u32=if (n.z>0.0)!=f.cut { 1 } else { 2 }
+            face.support=support_key(id,offset+cap)
+        } else {
+            seq+=1
+            let wall=wall_number(f,p,n,seq)
+            if wall==0 { continue }
+            let base:u32=if n.z.abs()<TOL || f.draft!=0.0 { 10 } else if n.z>0.0 { 200 } else { 300 }
+            face.support=support_key(id,offset+base+wall)
+        }
+    }
+}
+
+// The origin is the center of the surviving extent in face coordinates.
+// Compute the same frame for a selected patch and for a historical sketch.
+priv struct Support {
+    frame:Frame
+    bounds:Bounds
+}
+
+priv fn new_support(plane:Plane) -> Support {
+    let n=plane.n
+    let axis=if n.x.abs()<TOL && n.y.abs()<TOL { vec(0.0,1.0,0.0) } else { vec(0.0,0.0,1.0) }
+    let u=unit(cross(axis,n))
+    let frame=Frame { origin:times(n,plane.h),u,v:cross(n,u),n }
+    Support { frame,bounds:empty_box() }
+}
+
+priv fn include_support(mut support:Support,face:Polygon) {
+    let r=support.frame.clone()
+    if norm(sub(r.n,face.plane.n))>TOL || (dot(r.origin,r.n)-face.plane.h).abs()>TOL {
+        support.frame.error=25
+        return
+    }
+    for p in face.pts { grow(mut support.bounds,unrotate(r,sub(p,r.origin))) }
+}
+
+priv fn centered_support(support:Support) -> Frame {
+    let r=support.frame.clone()
+    let size=sub(support.bounds.hi,support.bounds.lo)
+    if size.x<=TOL || size.y<=TOL { r.error=25; return r }
+    let mid=times(add(support.bounds.lo,support.bounds.hi),0.5)
+    r.origin=world(r,vec(mid.x,mid.y,0.0))
+    r
+}
+
+priv fn sketch_support(faces:[Polygon],f:Feature) -> Frame {
+    if f.reference==0 { return Frame { error:25 } }
+    let key=support_key((f.reference-1).to_u32(),f.face)
+    let patch=Support { frame:Frame { error:25 },bounds:empty_box() }
+    let found=false
+    for face in faces {
+        if face.support!=key { continue }
+        if !found { patch=new_support(face.plane); found=true }
+        include_support(mut patch,face)
+    }
+    centered_support(patch)
+}
+
+priv fn pack_supports(faces:[Polygon]) -> Vec<f64> {
+    let indices:Map<u32,u64>=Map.new()
+    let keys:Vec<u32>=[]
+    let patches:Vec<Support>=[]
+    for face in faces {
+        let key=face.support
+        if key==0 { continue }
+        let i=indices.lookup(key) ?? patches.len()
+        if i==patches.len() {
+            indices.insert(key,i)
+            keys.push(key)
+            patches.push(new_support(face.plane))
+        }
+        include_support(mut patches[i],face)
+    }
+    let out:Vec<f64>=[]
+    for i in 0..keys.len() {
+        let r=centered_support(patches[i])
+        if r.error!=0 { continue }
+        let key=keys[i]
+        out.push(key.to_f64())
+        out.push(((key-129)/64000).to_f64())
+        out.push(((key-129)%64000).to_f64())
+        for p in [r.origin,r.u,r.v,r.n] { out.push(p.x); out.push(p.y); out.push(p.z) }
+    }
+    out
+}
+
+test "a side face sketch cuts inward and its floor can support another sketch" {
+    let fs=[
+        Feature { width:60.0,length:40.0,depth:10.0,x:12.0,y: -4.0 },
+        Feature { sketch:true,reference:1,face:11,width:6.0,length:2.0 },
+        Feature { cut:true,reference:2,profile:2,width:6.0,length:2.0,depth:3.0 },
+        Feature { sketch:true,reference:3,face:1 }
+    ]
+    let history=History {}
+    for i in 0..fs.len() { assert apply_feature(mut history,fs[i],i.to_u32(),fs)==0 }
+    let side:view Frame=history.frames[1]
+    assert norm(sub(side.origin,vec(12.0,16.0,5.0)))<TOL
+    assert norm(sub(side.n,vec(0.0,1.0,0.0)))<TOL
+    assert dot(cross(side.u,side.v),side.n)>0.9999999
+    let floor:view Frame=history.frames[3]
+    assert norm(sub(floor.origin,vec(12.0,13.0,5.0)))<TOL
+    assert norm(sub(floor.n,side.n))<TOL
+    let out=tessellate(history.model.faces)
+    assert (signed_volume(out.mesh.vertices,out.mesh.indices)-23964.0).abs()<TOL
+    assert out.supports.len()==out.owners.len()
+    let index=StepMesh {}
+    assert step_index(out.mesh.vertices,out.mesh.indices,mut index)
+}
+
+test "face support follows a raised cap, is lost when consumed and cannot retarget another owner" {
+    let fs=[
+        Feature { width:60.0,length:40.0,depth:10.0 },
+        Feature { width:15.0,length:15.0,depth:7.0,reference:1,x:8.0 },
+        Feature { sketch:true,reference:2,face:1 },
+        Feature { width:16.0,length:16.0,depth:8.0,reference:2,x:8.0,cut:true },
+        Feature { sketch:true,reference:2,face:1 },
+        Feature { sketch:true,reference:4,face:1 }
+    ]
+    for height in [7.0f64,5.0] {
+        fs[1].depth=height
+        let h=History {}
+        for i in 0..fs.len() { assert apply_feature(mut h,fs[i],i.to_u32(),fs)==0 }
+        assert norm(sub(h.frames[2].origin,vec(8.0,0.0,10.0+height)))<TOL
+        assert h.frames[4].error==25
+        assert h.frames[5].error==0
+        assert norm(sub(h.frames[5].origin,vec(8.0,0.0,2.0+height)))<TOL
+        assert h.inactive.len()==1 && h.inactive[0]==4
+    }
+    assert issue(Feature { sketch:true,face:1 },0)==25
+    assert issue(Feature { reference:1,face:1 },1)==25
+}
+
+test "patterned cylinder caps use distinct stable references and sampled sides have none" {
+    let fs=[
+        Feature { shape:1,width:12.0,depth:4.0,nx:2,dx:30.0 },
+        Feature { sketch:true,reference:1,face:1001 },
+        Feature { sketch:true,reference:1,face:11 }
+    ]
+    let h=History {}
+    for i in 0..fs.len() { assert apply_feature(mut h,fs[i],i.to_u32(),fs)==0 }
+    assert h.frames[1].error==0 && h.frames[2].error==25
+    assert norm(sub(h.frames[1].origin,vec(15.0,0.0,4.0)))<TOL
+    let packed=pack_supports(h.model.faces)
+    assert packed.len()==4*15
+    let out=tessellate(h.model.faces)
+    let unsupported=0u64
+    for key in out.supports {
+        if key==0 { unsupported+=1; continue }
+        assert key>128
+        let valid=for j in 0..4u64 { if packed[j*15]==key.to_f64() { break true } } else { false }
+        assert valid
+    }
+    assert unsupported>0
+}
+
+test "a suppressed face leaves the dependent sketch and pocket inactive" {
+    let fs=[
+        Feature { width:60.0,length:40.0,depth:10.0 },
+        Feature { width:16.0,length:12.0,depth:5.0,reference:1,hidden:true },
+        Feature { sketch:true,reference:2,face:1 },
+        Feature { profile:3,reference:3,cut:true,depth:3.0 }
+    ]
+    let h=History {}
+    for i in 0..fs.len() { assert apply_feature(mut h,fs[i],i.to_u32(),fs)==0 }
+    assert h.frames[2].error==25 && h.frames[3].error==25
+    assert h.inactive.len()==2 && h.inactive[0]==2 && h.inactive[1]==3
+    assert (volume_of(h.model.faces)-24000.0).abs()<TOL
+}
+
+test "a chamfer around a fillet is curved and has no planar chord supports" {
+    let fs=[
+        Feature { width:60.0,length:40.0,depth:12.0 },
+        Feature { dress:1,reference:1,edge:1,radius:3.0 },
+        Feature { dress:2,reference:2,edge:402,bevel:0.5 }
+    ]
+    let h=History {}
+    for i in 0..fs.len() { assert apply_feature(mut h,fs[i],i.to_u32(),fs)==0 }
+    let seen=false
+    for face in h.model.faces {
+        if face.owner==0 { continue }
+        if face.owner==2 { seen=true }
+        assert face.support==0
+    }
+    assert seen
+}

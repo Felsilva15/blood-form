@@ -1,0 +1,182 @@
+namespace bloodform
+
+test "sharp box has outward winding and exact signed volume" {
+    let f = Feature { width: 20.0, length: 10.0, depth: 4.0 }
+    let part = extrude(f, placement(f, 0), heights(f, 0.0, 0.0, 0.0))
+    assert part.vertices.len() == 24
+    assert part.indices.len() == 36
+    assert signed_volume(part.vertices, part.indices) == 800.0
+}
+
+test "circle approximates pi from below within 0.1 percent" {
+    let f = Feature { shape: 1, width: 20.0, depth: 3.0 }
+    let part = extrude(f, placement(f, 0), heights(f, 0.0, 0.0, 0.0))
+    let v = signed_volume(part.vertices, part.indices)
+    assert v > 941.53 && v < 942.478
+}
+
+test "slot has two half circles and a rectangular web" {
+    let f = Feature { shape: 2, width: 30.0, length: 10.0, depth: 2.0, angle: 90.0 }
+    let part = extrude(f, placement(f, 0), heights(f, 0.0, 0.0, 0.0))
+    let v = signed_volume(part.vertices, part.indices)
+    assert v > 556.9 && v < 557.08
+}
+
+test "grid pattern is centered on the sketch" {
+    let f = Feature { x: 10.0, y: -5.0, nx: 2, ny: 3, dx: 12.0, dy: 8.0 }
+    let first = placement(f, 0)
+    let last = placement(f, 5)
+    assert first.x == 4.0 && first.y == -13.0
+    assert last.x == 16.0 && last.y == 3.0
+}
+
+test "blind cuts follow the reference surface and through cuts span the stock" {
+    let f = Feature { cut: true, depth: 3.0, z: -1.0 }
+    let blind = heights(f, 12.0, -3.0, 16.0)
+    assert blind.low == 8.0 && blind.high == 11.0
+    let through = heights(Feature { through: true, ..f }, 12.0, -3.0, 16.0)
+    assert through.low < -3.0 && through.high > 16.0
+}
+
+test "reject zero thickness, collapsed edges and self references" {
+    assert issue(Feature { depth: 0.0 }, 0) != 0
+    assert issue(Feature { width: 8.0, length: 6.0, radius: 4.0 }, 0) != 0
+    assert issue(Feature { depth: 2.0, bevel: 1.0 }, 0) != 0
+    assert issue(Feature { reference: 1 }, 0) != 0
+}
+
+test "STL size, facet count, normal and small buffer handling" {
+    let f = Feature {}
+    let part = extrude(f, placement(f, 0), heights(f, 0.0, 0.0, 0.0))
+    let data = Vec.filled<u8>(684, 0)
+    assert stl(part.vertices, part.indices, mut data) == 684
+    assert data[80] == 12
+    assert data[90] == 128 && data[91] == 63
+    let short = Vec.filled<u8>(10, 0)
+    assert stl(part.vertices, part.indices, mut short) == 0
+}
+
+test "DXF retains true circles and patterns in millimeters" {
+    let f = Feature { shape: 1, width: 8.0, nx: 2 }
+    let d = sketch(f)
+    assert d.contains("9\n$$INSUNITS\n70\n4\n")
+    assert d.split("CIRCLE").len() == 3
+    assert d.ends_with("0\nEOF\n")
+}
+
+test "snap across origin and measure in three axes" {
+    assert snap(-4.4, 0.5) == -4.5
+    assert snap(2.2, 0.0) == 2.2
+    assert distance(3.0, 4.0, 12.0) == 13.0
+}
+
+test "DXF rounded profiles use tangent arcs and entity subclass markers" {
+    let d = sketch(Feature { radius: 2.0 })
+    assert d.contains("100\nAcDbEntity\n8\n0\n100\nAcDbPolyline")
+    assert d.contains("90\n8\n70\n1\n")
+    assert d.split("\n42\n").len() == 5
+    let slot = sketch(Feature { shape: 2 })
+    assert slot.contains("90\n6\n70\n1\n")
+    assert sketch(Feature { shape: 1 }).contains("100\nAcDbCircle\n")
+}
+
+priv fn elbow() -> Feature {
+    Feature {
+        shape: 4, width: 20.0, length: 15.0, depth: 5.0,
+        path: [
+            XY { x: 0.0, y: 0.0 }, XY { x: 20.0, y: 0.0 },
+            XY { x: 20.0, y: 5.0 }, XY { x: 5.0, y: 5.0 },
+            XY { x: 5.0, y: 15.0 }, XY { x: 0.0, y: 15.0 }
+        ]
+    }
+}
+
+test "concave L extrusion is independent of winding, with 20 triangles" {
+    let f = elbow()
+    for _ in 0..2u64 {
+        assert issue(f, 0) == 0
+        let mesh = extrude(f, placement(f, 0), heights(f, 0.0, 0.0, 0.0))
+        assert mesh.indices.len() == 60
+        assert signed_volume(mesh.vertices, mesh.indices) == 750.0
+        let rev: Vec<XY> = []
+        for i in 0..6u64 { rev.push(f.path[5 - i]) }
+        f.path = move rev
+    }
+}
+
+test "polyline rejects intersections, collinear vertices and repeated points" {
+    let f = elbow()
+    f.path[3] = XY { x: 8.0, y: -5.0 }
+    assert issue(f, 0) != 0
+    f.path[3] = XY { x: 20.0, y: 6.0 }
+    assert issue(f, 0) != 0
+    f.path[3] = XY { x: 0.0, y: 0.0 }
+    assert issue(f, 0) != 0
+}
+test "parametric formula rejects zero division and invalid programs" {
+    let out = Vec.filled<f64>(1, 0.0)
+    let tokens: Vec<f64> = [0.0,10.0,0.0,4.0,0.0,2.0,3.0,1.0]
+    assert evaluate(tokens, mut out) == 1
+    assert out[0] == 18.0
+    assert evaluate([0.0,4.0,0.0,0.0,4.0], mut out) == 0
+    assert evaluate([1.0], mut out) == 0
+}
+
+test "a partial circular pattern includes both endpoints but a full circle excludes the seam" {
+    let out = Vec.filled<f64>(4, 0.0)
+    assert pattern(4, 3, 360.0, 0.0, 0.0, 0.0, mut out) == 1
+    assert out[3] == 270.0
+    assert pattern(4, 3, 180.0, 0.0, 0.0, 0.0, mut out) == 1
+    assert out[3] == 180.0
+    assert pattern(1, 1, 360.0, 0.0, 0.0, 0.0, mut out) == 0
+}
+test "horizontal and vertical constraints preserve line length" {
+    let coords: Vec<f64> = [2.0,1.0,5.0,5.0]
+    assert constrain(1,mut coords,0.0) == 1
+    assert coords[2] == 7.0 && coords[3] == 1.0
+    assert constrain(2,mut coords,0.0) == 1
+    assert coords[2] == 2.0 && coords[3] == 6.0
+}
+
+test "Blood performs solid union difference intersection and coplanar ownership" {
+    let a = Feature { width: 10.0, length: 10.0, depth: 10.0 }
+    let b = Feature { x: 6.0, width: 10.0, length: 10.0, depth: 10.0 }
+    let model = Model {}
+    assert apply_solid(mut model, make_tool(a,0),0,0) == 0
+    assert apply_solid(mut model, make_tool(b,1),0,1) == 0
+    assert (volume_of(model.faces) - 1600.0).abs() < 0.00001
+    assert apply_solid(mut model, make_tool(b,2),2,2) == 0
+    assert (volume_of(model.faces) - 1000.0).abs() < 0.00001
+    assert apply_solid(mut model, make_tool(a,3),1,3) == 0
+    assert (volume_of(model.faces) - 600.0).abs() < 0.00001
+}
+
+test "touching block faces disappear and a cutter outside leaves volume unchanged" {
+    let model = Model {}
+    let a = Feature { width: 10.0, length: 10.0, depth: 10.0 }
+    let b = Feature { width: 10.0, length: 10.0, depth: 10.0, z: 10.0 }
+    assert apply_solid(mut model, make_tool(a,0),0,0) == 0
+    assert apply_solid(mut model, make_tool(b,1),0,1) == 0
+    assert (volume_of(model.faces) - 2000.0).abs() < 0.00001
+    let c = Feature { x: 50.0 }
+    assert apply_solid(mut model, make_tool(c,2),1,2) == 0
+    assert (volume_of(model.faces) - 2000.0).abs() < 0.00001
+}
+
+test "a finish groups source-local edge codes under one history owner" {
+    let block=Feature {}
+    let second=Feature { z:6.0 }
+    let finish=Feature { dress:2,bevel:1.0,reference:1,edge:1,extra_edges:[
+        EdgeRef { reference:2,edge:1 },EdgeRef { reference:1,edge:2 }
+    ] }
+    let fs=[block,second,finish]
+    assert check_finishes(fs)==0
+    let first=treatments(fs,0)
+    assert first.len()==2 && first[0].feature==2 && first[1].feature==2
+    assert first[0].code==1 && first[1].code==2
+    assert treatments(fs,1).len()==1
+    fs[2].extra_edges.push(EdgeRef { reference:2,edge:1 })
+    assert check_finishes(fs)==323
+    fs[2].hidden=true
+    assert treatments(fs,0).is_empty() && treatments(fs,1).is_empty()
+}

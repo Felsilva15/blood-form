@@ -1,0 +1,252 @@
+namespace workbench
+
+// Profile and reference are one-based document links. The same links drive
+// the inspector and the dependency navigator, even when a feature is inactive.
+priv fn parent(row:Row,i:u64) -> bool {
+    for target in row.extra_edges { if target.reference.to_u64()==i+1 { return true } }
+    row.profile.to_u64()==i+1 || (row.profile==0 && row.reference.to_u64()==i+1)
+}
+priv fn nav_row(s:State,i:u64) -> str {
+    let row:view Row=s.rows[i]
+    let cls=if row.hidden { "muted" } else { "" }
+    control("class=\"link-row $cls\" data-act=\"trace$i\"",row.name,Control { lead:glyph(symbol(row)), ellipsis:true, tail:glyph("next") })
+}
+priv fn dependencies(s:State) -> str {
+    if !selected(s) { return "" }
+    let index=s.selected.to_u64()
+    let row:view Row=s.rows[index]
+    let out="<div class=\"editor-title\"><strong class=\"ellipsis\">Dependencies of ${escape(row.name)}</strong>${button("dismiss","",Caption { icon:"close", help:"Close dependencies" })}</div><div class=\"links\"><h4>Depends on</h4>"
+    let parents=0u32
+    for j in 0..index {
+        if parent(row,j) { out.push(nav_row(s,j)); parents+=1 }
+    }
+    if parents==0 {
+        let label=if row.sketch || row.datum==1 { plane_name(s,-1-row.support.to_i32()) } else { "No earlier feature" }
+        out.push("<p>$label</p>")
+    }
+    out.push("<div class=\"link-current\">${glyph(symbol(row))}<b class=\"ellipsis\">${escape(row.name)}</b>")
+    if !row.hidden { out.push(button("edit","Edit",Caption { icon:"pencil", help:"Edit this feature" })) }
+    out.push("</div><h4>Used by</h4>")
+    let children=0u32
+    for j in (index+1)..s.rows.len() {
+        if parent(s.rows[j],index) { out.push(nav_row(s,j)); children+=1 }
+    }
+    if children==0 { out.push("<p>No dependent features</p>") }
+    out.push("</div>")
+    out
+}
+priv fn history_panel(s:State) -> str {
+    let end=s.rows.len()
+    let count=s.limit.to_u64()
+    let where_at=if count==0 { "Before first feature" } else { escape(s.rows[count-1].name) }
+    let out="<div class=\"editor-title\"><strong>Rollback</strong>${button("discard","",Caption { icon:"close", help:"Exit rollback (Esc)" })}</div>"
+    out.push("<div class=\"links\"><div class=\"stat\">After<span>$count / $end</span></div><b class=\"ellipsis\">$where_at</b>")
+    out.push(slider(count,end))
+    out.push("<div class=\"steps\">${choice("step-back","Previous",Caption { icon:"undo", help:"" },count==0)}${choice("step-next","Next",Caption { icon:"redo", help:"" },count>=end)}</div>")
+    out.push("<p>Preview earlier geometry. Editing resumes at the end of history.</p>${button("discard","Roll to end",Caption { icon:"history", help:"Restore all features" })}</div>")
+    out
+}
+priv fn filter_menu(assembly:bool) -> str {
+    let out=item("filter0","All","layers")
+    out.push(item("filter1","Name","rename"))
+    if !assembly {
+        out.push(item("filter2","Type","box"))
+        out.push(item("filter3","Errors","warning"))
+        out.push(item("filter4","Warnings","warning"))
+        out.push(item("filter8","Folder","open"))
+    }
+    out.push(item("filter5","Suppressed","pause"))
+    out.push(item("filter6","Hidden","off"))
+    out.push(item("filter7","Shown","eye"))
+    out
+}
+priv fn matches(s:State,i:u64) -> bool {
+    let q=s.query.lower()
+    let f:view Row=s.rows[i]
+    let name=f.name.lower()
+    let kind=feature_kind(f).lower()
+    let hidden=s.concealed.contains(i.to_u32())
+    let issue=i<s.issues.len() && s.issues[i]!=0
+    let key=q.split(" ")[0]
+    let text=q.replace("$key ","")
+    let arg=if q==key { "" } else { text }
+    match key {
+        ":errors"=>issue && !f.hidden && name.contains(arg)
+        ":warnings"=>s.warnings.contains(i.to_u32()) && !issue && name.contains(arg)
+        ":suppressed"=>f.hidden && name.contains(arg)
+        ":hidden"=>hidden && name.contains(arg)
+        ":shown"=>!hidden && !f.hidden && name.contains(arg)
+        ":type"=>kind.contains(arg)
+        ":name"=>name.contains(arg)
+        ":folder"=>f.folder!="" && f.folder.lower().contains(arg)
+        _=>name.contains(q) || kind.contains(q) || f.folder.lower().contains(q)
+    }
+}
+priv fn folder_form(s:State) -> str {
+    let out="<form>${heading("Organize feature")}<p>Use the same name on adjacent features to group them. Clear the name to remove the feature from its folder.</p>"
+    out.push(entry("Folder name",Entry { attrs:"list=\"folders\" maxlength=\"64\"",placeholder:"Folder name", value:s.name.clone() }))
+    out.push("<datalist id=\"folders\">")
+    for f in s.rows { if f.folder!="" { out.push("<option value=\"${escape(f.folder)}\"></option>") } }
+    out.push("</datalist>${form_actions("Cancel","Apply")}</form>")
+    out
+}
+priv fn assembly_info(s:State) -> str {
+    let out="<div class=\"editor-title\"><strong>Bill of materials</strong>${button("dismiss","",Caption { icon:"close", help:"Close bill of materials" })}</div><div class=\"links\">"
+    let qty=0u32
+    for f in s.rows { if !f.hidden { qty+=1 } }
+    out.push("<div class=\"stat\"><b>Item</b><b>Qty</b></div><div class=\"stat\">Part 1<b>$qty</b></div><div class=\"stat\">Material<b>${escape(s.name)}</b></div>")
+    out.push("<p>Suppressed instances are excluded. Hidden instances still count.</p>")
+    out.push(button("studio","Open Part Studio 1",Caption { icon:"box", help:"Open source part" }))
+    out.push(button("bom-export","Download CSV",Caption { icon:"download", help:"Export this list" }))
+    out.push("</div>")
+    out
+}
+priv fn bom_csv(s:State) -> str {
+    let qty=0u32
+    for f in s.rows { if !f.hidden { qty+=1 } }
+    "Item,Part,Material,Quantity\r\n1,Part 1,${s.name},$qty\r\n"
+}
+priv fn selection_hint(s:State) -> str {
+    if s.mode=="Box" || s.mode=="Lasso" { return "${s.mode} selection · Drag to select · Ctrl or Shift to add · Esc to cancel" }
+    if s.edge_count>1 { return "${s.picks.len()} selected · ${s.edge_count} edges for Fillet or Chamfer · Esc to clear" }
+    if s.picks.len()>1 { return "${s.picks.len()} selected · Tools use the last pick · Esc to clear" }
+    if s.face_selected {
+        if s.face_code==0 { return "Face selected · Choose a planar face to sketch" }
+        return "Face selected · ${face_name(s,s.face_owner,s.face_code)} · Sketch or Pocket"
+    }
+    "Select"
+}
+priv fn selection_tools(s:State) -> str {
+    let out="${rule()}${item("box-select","Box selection","marquee")}${item("lasso-select","Lasso selection","lasso")}"
+    if !s.picks.is_empty() { out.push(item("select","Clear selection","close")) }
+    out
+}
+priv fn contextual(s:State) -> str {
+    let out=""
+    if s.name=="tab-studio" || s.name=="tab-assembly" {
+        let studio=s.name=="tab-studio"
+        let key=if studio { "studio" } else { "assembly" }
+        let title=if studio { "Part Studio 1" } else { "Assembly 1" }
+        return "${item(key,title,"box")}${item("close-$key","Close tab","close")}${item(if studio { "close-assembly" } else { "close-studio" },"Close other tab","layers")}"
+    }
+    if s.name=="part" {
+        out.push(item("insert","Insert into assembly","plus"))
+        out.push(item("mass","Mass properties","sliders"))
+        out.push(item("material-settings","Assign material","box"))
+        out.push(item("step","Export STEP","download"))
+        out.push(item("stl","Export STL","download"))
+        out.push("${rule()}")
+        out.push(item("hide-part",if s.part_hidden { "Show part" } else { "Hide part" },"eye"))
+    } else if s.name=="face" && s.face_code!=0 {
+        out.push(item("sketch","Sketch on face","sketch"))
+        out.push(item("pocket","Pocket","pocket"))
+        out.push(item("normal","View normal to","plane"))
+        out.push(rule())
+        out.push(item("edit","Edit feature","pencil"))
+        out.push(item("measure","Measure","measure"))
+    } else if s.name=="edge" {
+        out.push(item("fillet","Fillet","radius"))
+        out.push(item("chamfer","Chamfer","tangent"))
+        if s.tool_id>0 && s.tool_id<=64 { out.push(item("datum","Plane","plane")) }
+        out.push(item("measure","Measure","measure"))
+    } else if s.name!="canvas" && selected(s) {
+        let i=s.selected.to_u64()
+        let f:view Row=s.rows[i]
+        let hide=s.concealed.contains(i.to_u32())
+        if s.assembly {
+            out.push(choice("edit","Transform",Caption { icon:"move", help:"" },f.fixed || f.hidden))
+            if i>0 { out.push(choice("fasten",if f.parent>0 { "Edit fastened mate" } else { "Fastened mate" },Caption { icon:"links", help:"" },f.hidden || f.fixed)) }
+            out.push(choice("fix",if f.fixed { "Unfix" } else { "Fix" },Caption { icon:"pin", help:"" },f.parent>0))
+            out.push(item("copy-instance","Copy instance","copy"))
+            out.push("${rule()}")
+            out.push(choice("visibility",if hide { "Show" } else { "Hide" },Caption { icon:"eye", help:"" },f.hidden))
+            out.push(choice("isolate","Isolate",Caption { icon:"aim", help:"" },f.hidden))
+            out.push(item("show-all","Show all","layers"))
+            out.push(item("center","Show center of mass",check(s.center)))
+            out.push(item("studio","Switch to Part Studio 1","box"))
+        } else {
+            out.push(choice("edit","Edit",Caption { icon:"pencil", help:"" },f.hidden))
+            if f.profile!=0 && f.profile.to_u64()<=s.rows.len() {
+                out.push(item("edit-source","Edit ${s.rows[f.profile-1].name}","sketch"))
+            }
+            out.push(item("rename-feature","Rename","rename"))
+            out.push(item("folder","Add to folder","open"))
+            if f.dress==0 { out.push(item("duplicate",if f.sketch { "Copy sketch" } else { "Duplicate" },"copy")) }
+            if f.sketch || f.datum!=0 {
+                out.push(choice("normal","View normal to",Caption { icon:"plane", help:"N" },f.hidden))
+                out.push(choice("visibility",if hide { "Show" } else { "Hide" },Caption { icon:"eye", help:"" },f.hidden))
+            }
+            if f.sketch { out.push(item("dxf","Export DXF","download")) }
+            if f.sketch || f.profile!=0 { out.push(item("show-dims","Show dimensions","measure")) }
+            out.push("${rule()}")
+            out.push(item("dependencies","Show dependencies","links"))
+            out.push(item("rollback","Roll to here","history"))
+        }
+        out.push(item("suppress",if f.hidden { "Unsuppress" } else { "Suppress" },"pause"))
+        out.push(choice("zoom-selection","Zoom to selection",Caption { icon:"fit", help:"" },f.hidden))
+        out.push("${rule()}${item("delete","Delete","trash")}${selection_tools(s)}")
+        return out
+    } else {
+        out.push(item("show-all","Show all","eye"))
+        if !s.assembly { out.push(item("toggle-planes","Reference planes",check(s.show_planes))) }
+    }
+    out.push(choice("fit","Zoom to fit",Caption { icon:"fit", help:"F" },false))
+    out.push(choice("home","Isometric",Caption { icon:"home", help:"H" },false))
+    out.push(selection_tools(s))
+    out
+}
+test "context menus distinguish edge, assembly and background" {
+    let s=State {region_name:"context",name:"edge"}
+    assert contextual(s).contains("Fillet")
+    s.name="canvas"
+    assert !contextual(s).contains("Delete")
+    assert contextual(s).contains("Zoom to fit")
+    assert contextual(s).contains("Box selection")
+    assert contextual(s).contains("Lasso selection")
+    s.picks=[0,0]
+    assert selection_hint(s).contains("2 selected")
+    assert contextual(s).contains("Clear selection")
+    s.name="tab-studio"
+    assert contextual(s).contains("close-studio")
+}
+
+priv fn named_views(s:State) -> str {
+    let out="${heading("Named views")}<p>Save the current camera for this session. Enter an existing name to update a view.</p>"
+    for i in 0..s.names.len() {
+        let label=escape(s.names[i])
+        out.push("<div class=\"saved-view\">")
+        out.push(control("data-camera=\"$i\"",s.names[i],Control { lead:glyph("camera"),ellipsis:true }))
+        out.push(control("title=\"Delete $label\" data-camera=\"$i\" data-remove","",Control { lead:glyph("trash") }))
+        out.push("</div>")
+    }
+    if s.names.len()>=32 { out.push("<p>32 views saved. Remove a view before adding another.</p>") }
+    out.push("<form>")
+    out.push(entry("View name",Entry { placeholder:"View name",attrs:"required maxlength=\"64\"" }))
+    out.push("${form_actions("Close","Save view")}</form>")
+    out
+}
+
+priv fn mate_links(s:State) -> str {
+    let count=0u32
+    let links=""
+    for i in 0..s.rows.len() {
+        let f:view Row=s.rows[i]
+        if f.parent==0 { continue }
+        count+=1
+        let label="Fastened · ${i+1} to ${f.parent}"
+        links.push(button("mate$i",label,Caption { icon:"links", help:"Edit origin offsets" }))
+    }
+    "<div class=\"section-title\">Mate features ${badge("$count")}</div><div class=\"mates\">$links</div>"
+}
+priv fn mate_input(s:State) -> str {
+    let i=s.selected.to_u64()
+    let row:view Row=s.rows[i]
+    let out="<div class=\"reference\">${glyph("links")}${escape(row.name)} · Origin</div>"
+    let options=option("0","Free placement",row.parent==0)
+    for j in 0..i {
+        options.push(option("${j+1}","${s.rows[j].name} · Origin",j+1==row.parent.to_u64()))
+    }
+    out.push(select_field("parent",SelectLabel { text:"Fasten to",name:"Fasten to" },options))
+    if row.parent>0 { out.push("<p>Offsets follow the parent’s axes. Choose Free placement to detach at the current position.</p>") }
+    out
+}

@@ -1,0 +1,241 @@
+namespace workbench
+
+priv fn value(s:State,key:str) -> str { s.values.lookup(key) ?? "" }
+priv fn mm(s:State,key:str,label:str) -> str { field(key,label,Quantity { value:value(s,key), unit:"mm" }) }
+
+priv fn size_fields(s:State,f:Row) -> str {
+    let wide = f.shape==0 || f.shape==2 || f.shape==4 || f.shape==5
+    let out = mm(s,"width",if wide { "Width" } else { "Diameter" })
+    if wide && !f.equal { out.push(mm(s,"length","Length")) }
+    if f.shape==3 { out.push(field("sides","Sides",Quantity { value:value(s,"sides"), unit:"" })) }
+    if f.shape==6 { out.push(mm(s,"length","Top diameter")) }
+    if f.shape==8 { out.push(mm(s,"length","Inner diameter")) }
+    if !f.sketch && !f.through && f.shape!=7 { out.push(mm(s,"depth",if f.cut { "Depth" } else { "Height" })) }
+    if f.shape==0 { out.push(mm(s,"radius","Corner radius")) }
+    if !f.sketch && !f.through && f.shape<4 { out.push(mm(s,"bevel","Chamfer")) }
+    out
+}
+priv fn placement_fields(s:State,f:Row) -> str {
+    let out = mm(s,"x","Center X")
+    out.push(mm(s,"y","Center Y"))
+    if !f.sketch && !f.through {
+        let options=option("0","XY plane",f.reference==0)
+        for j in 0..s.selected.to_u64() {
+            if s.rows[j].datum!=0 || s.rows[j].dress!=0 { continue }
+            options.push(option("${j+1}",s.rows[j].name,j+1==f.reference.to_u64()))
+        }
+        out.push(select_field("reference",SelectLabel { text:"From",name:"From plane" },options))
+        out.push(mm(s,"z","Z offset"))
+    }
+    if f.shape!=1 { out.push(field("angle","Rotation",Quantity { value:value(s,"angle"), unit:"°" })) }
+    out
+}
+priv fn repeat_fields(s:State,f:Row) -> str {
+    let out = "<div class=\"segments\">"
+    out.push(segment("single","None",!patterned(f)))
+    out.push(segment("grid-pattern","Grid",patterned(f)&&!f.polar))
+    out.push(segment("polar","Circular",f.polar))
+    out.push("</div>")
+    if patterned(f) {
+        out.push(field("nx",if f.polar { "Count" } else { "Columns" },Quantity { value:value(s,"nx"), unit:"" }))
+        if f.polar { out.push(mm(s,"dx","Radius")) }
+        else {
+            out.push(field("ny","Rows",Quantity { value:value(s,"ny"), unit:"" }))
+            out.push(mm(s,"dx","X spacing"))
+            out.push(mm(s,"dy","Y spacing"))
+        }
+    }
+    out
+}
+priv fn editor_title(title:str,ok:bool) -> str {
+    let accept=control("data-act=\"apply\" title=\"Accept (Enter)\" aria-label=\"Accept\" class=\"accept\"","",Control { disabled:!ok,lead:glyph("tick"),variant:.Default })
+    "<div class=\"editor-title\">${card_title(title)}$accept${button("discard","",Caption { icon:"close", help:"Cancel (Esc)" })}</div><div id=\"error\" role=\"alert\"></div>"
+}
+
+priv fn instance_editor(s:State) -> str {
+    let out = editor_title(if s.mode=="Insert" { "Insert part" } else if s.mode=="Mate" { "Fastened mate" } else { "Transform instance" },selected(s))
+    out.push("<div class=\"section\"><div class=\"sub\">Part Studio 1</div>")
+    if !s.has_part { out.push("<p>Extrude a profile in Part Studio 1 first.</p>") }
+    else {
+        if !selected(s) { out.push(button("pick-part","Part 1",Caption { icon:"box", help:"Insert a linked instance" })) }
+        if selected(s) {
+            out.push("<div class=\"fields\">")
+            if s.selected>0 { out.push(mate_input(s)) }
+            out.push(mm(s,"x","X offset"))
+            out.push(mm(s,"y","Y offset"))
+            out.push(mm(s,"z","Z offset"))
+            out.push(field("angle","Rotation Z",Quantity { value:value(s,"angle"), unit:"°" }))
+            out.push("</div>")
+        }
+    }
+    out.push("</div>")
+    out
+}
+
+priv fn inspector(s:State) -> str {
+    if s.mode=="Rollback" { return history_panel(s) }
+    if s.mode=="Plane" && selected(s) { return plane_editor(s,s.rows[s.selected.to_u64()]) }
+    if s.mode=="Fillet" || s.mode=="Chamfer" { return edge_editor(s) }
+    if s.mode=="Section" {
+        let out = "<div class=\"editor-title\"><strong>Section view</strong>${button("discard","",Caption { icon:"close", help:"Exit section view (Esc)" })}</div><div id=\"error\" role=\"alert\"></div>"
+        let axis = value(s,"axis")
+        out.push("<div class=\"section\"><div class=\"segments\">${segment("slice0","X",axis=="0")}${segment("slice1","Y",axis=="1")}${segment("slice2","Z",axis=="2")}</div>")
+        out.push("<div class=\"fields\">${field("percent","Position",Quantity { value:value(s,"percent"), unit:"%" })}</div><p>Statistics describe the visible section. Close to restore the complete part.</p></div>")
+        return out
+    }
+    if s.assembly { return instance_editor(s) }
+    if !selected(s) {
+        let out = editor_title(s.name,false)
+        let guide = if s.tool_id<0 { if s.face_code!=0 { "Choose a profile to draw on this face." } else { "Choose a profile, or select a planar face to change the support." } }
+            else if s.tool_id==4 { "Click each corner, then click the first point or press Enter to close." }
+            else { "Click to anchor the first point, then click again to finish. With Snap on, click near the origin to start at zero." }
+        let support=if s.face_code!=0 { escape(face_name(s,s.face_owner,s.face_code)) } else { plane_name(s,s.sketch_ref) }
+        out.push("<div class=\"section\"><div class=\"reference\">${glyph("plane")}$support</div><p>$guide</p></div>")
+        if s.pocket_sketch { out.push("<p>Accept the sketch to set the pocket depth.</p>") }
+        return out
+    }
+    let f: view Row = s.rows[s.selected.to_u64()]
+    let out = editor_title(f.name,true)
+    if f.sketch {
+        let source=if f.reference>0 { f.reference.to_i32()-1 } else { -1-f.support.to_i32() }
+        let support=if f.face!=0 { escape(face_name(s,source,f.face)) } else { plane_name(s,source) }
+        out.push("<div class=\"section\"><div class=\"reference\">${glyph("plane")}$support · ${shape(f.shape)}</div>")
+        if s.pocket_sketch { out.push("<p>Accept the sketch to set the pocket depth.</p>") }
+        out.push("<div class=\"fields\">${size_fields(s,f)}${supports(s,f)}</div></div>")
+        if f.shape==0 {
+            out.push("<div class=\"section\"><div class=\"segments\">${segment("equal","Equal sides",f.equal)}</div>")
+            if f.equal { out.push("<p>Width drives both sides of this rectangle.</p>") }
+            out.push("</div>")
+        }
+        out.push(section("position","Position",s.position,placement_fields(s,f)))
+        if s.selected.to_u64()+1<s.rows.len() {
+            out.push("<div class=\"section\"><div class=\"segments\">${segment("sketch-stage","At sketch",!s.final_view)}${segment("sketch-final","Final",s.final_view)}</div></div>")
+        }
+        return out
+    }
+    out.push("<div class=\"section\">")
+    if f.profile>0 && f.profile.to_u64()<=s.rows.len() {
+        let ref = escape(s.rows[f.profile.to_u64()-1].name)
+        out.push("<div class=\"reference\">${glyph("sketch")}$ref · Region 1</div>")
+    }
+    out.push("<div class=\"segments\">")
+    out.push(segment("join","Join",!f.cut&&!f.intersect))
+    out.push(segment("cut","Cut",f.cut))
+    out.push(segment("intersect","Intersect",f.intersect))
+    out.push("</div>")
+    if f.cut {
+        out.push("<div class=\"fields\"><div class=\"segments\">")
+        out.push(segment("blind","Blind",!f.through))
+        out.push(segment("through","Through all",f.through))
+        out.push("</div></div>")
+    }
+    if f.profile>0 {
+        let unit = if f.inch { "in" } else { "mm" }
+        out.push("<div class=\"fields\">")
+        if !f.through {
+            let units="${option("mm","Millimeters",!f.inch)}${option("in","Inches",f.inch)}"
+            out.push(select_field("inch",SelectLabel { text:"Units",name:"Units" },units))
+            out.push(field("depth","Depth",Quantity { value:value(s,"depth"), unit:unit.clone() }))
+            out.push("<div class=\"segments\">${segment("forward","Forward",!f.reverse)}${segment("reverse","Reverse",f.reverse)}</div>")
+            let one=if f.cut { "One side" } else { "Blind" }
+            out.push("<div class=\"segments\">${segment("one-side",one,!f.symmetric && f.second==0.0)}${segment("symmetric","Symmetric",f.symmetric)}${segment("two-sides","Two sides",f.second>0.0)}</div>")
+            if f.second>0.0 { out.push(field("second","Second depth",Quantity { value:value(s,"second"), unit:unit.clone() })) }
+            out.push(field("z","Starting offset",Quantity { value:value(s,"z"), unit:unit.clone() }))
+            if f.shape<4 {
+                if !f.symmetric && f.second==0.0 { out.push(field("draft","Draft angle",Quantity { value:value(s,"draft"), unit:"°" })) }
+                out.push(mm(s,"bevel","Chamfer"))
+            }
+        }
+        out.push("</div></div>")
+    } else {
+        out.push("</div>")
+        out.push(section("size","Dimensions",s.size,size_fields(s,f)))
+        out.push(section("position","Position",s.position,placement_fields(s,f)))
+    }
+    out.push(section("pattern","Pattern",s.pattern,repeat_fields(s,f)))
+    out
+}
+
+priv fn agent(s:State) -> str {
+    let out = "<div class=\"chat-head\">${glyph("agent")}<strong>Design agent</strong>"
+    out.push(badge(if s.ready { "Connected" } else if s.online { "Unavailable" } else { "Local server required" }))
+    out.push("</div><div id=\"conversation\">")
+    if s.messages.is_empty() {
+        out.push("<p>What would you like to build?</p><div class=\"explain\">Describe a part or an edit. Inspect the proposed model before applying it.</div>")
+        if selected(s) { out.push(button("suggest0","Adjust the selected feature",Caption { icon:"sliders", help:"Draft a request" })) }
+        out.push(button("suggest1","Design a mounting plate",Caption { icon:"plate", help:"Draft a request" }))
+        if !s.rows.is_empty() { out.push(button("suggest2","Review dimensions",Caption { icon:"measure", help:"Draft a request" })) }
+    }
+    for m in s.messages {
+        let who = if m.user { "user" } else { "answer" }
+        out.push("<div class=\"bubble $who\">${escape(m.text)}</div>")
+    }
+    out.push("<div class=\"agent-status\">${escape(s.status)}</div></div>")
+    if s.preview {
+        out.push("<div class=\"decide\">${button("discard","Discard",Caption { icon:"", help:"Discard proposal" })}${button("apply","Apply changes",Caption { icon:"tick", help:"Apply in one undo step" })}</div>")
+    }
+    if !s.ready { out.push("<p class=\"notice\">Set <code>BLOODFORM_AGENT_BIN</code> in your local environment, sign in to the CLI and run <code>pnpm dev</code>.</p>") }
+    let disabled=!s.ready || s.busy
+    out.push("<form id=\"ask\">")
+    out.push(entry("Ask Agent",Entry { attrs:"maxlength=\"4000\"",placeholder:"Describe a part or change…",multiline:true,disabled }))
+    out.push("<div>")
+    if selected(s) { out.push("<span class=\"ellipsis\">${escape(s.rows[s.selected.to_u64()].name)}</span>") }
+    if s.busy { out.push(control("type=\"button\" data-act=\"stop\" title=\"Stop\"","",Control { lead:glyph("close") })) }
+    else { out.push(control("class=\"primary\" title=\"Send to Agent\"","",Control { variant:.Default, lead:glyph("send"), disabled })) }
+    out.push("</div></form>")
+    out
+}
+
+priv fn edge_label(code:u32) -> str {
+    if code>=401 { return "Boundary ${code-400}" }
+    if code==301 { return "Top rim" }
+    if code==302 { return "Bottom rim" }
+    if code>200 { return "Vertical edge ${code-200}" }
+    if code>100 { return "Bottom edge ${code-100}" }
+    "Top edge $code"
+}
+priv fn edge_row(s:State,target:EdgeRef,index:u64) -> str {
+    let label = escape(s.rows[target.reference.to_u64()-1].name)
+    let name = edge_label(target.edge)
+    let remove=control("data-act=\"remove-edge$index\" aria-label=\"Remove $name from $label\" title=\"Remove $name\"","",Control { lead:glyph("close") })
+    "<li class=\"reference\">${glyph("aim")}<span>$label · $name</span>$remove</li>"
+}
+priv fn edge_editor(s:State) -> str {
+    let out = editor_title(s.name,selected(s))
+    out.push("<div class=\"section\">")
+    if !selected(s) {
+        out.push("<div class=\"reference\">${glyph("aim")}Select an edge</div>")
+        out.push("<p>Click one or more highlighted edges or rims to preview the result.</p>")
+    } else {
+        let f:view Row = s.rows[s.selected.to_u64()]
+        let count=f.extra_edges.len()+1
+        let reset=if count==1 { "Change edge" } else { "Clear all" }
+        let change=button("repick",reset,Caption { icon:"",help:"Clear the selection and pick new edges" })
+        out.push("<div class=\"edge-heading\">Edges ${badge("$count")}$change</div>")
+        out.push("<ul class=\"finish-edges\" aria-label=\"Selected edges\">")
+        out.push(edge_row(s,EdgeRef{reference:f.reference,edge:f.edge},0))
+        for k in 0..f.extra_edges.len() { out.push(edge_row(s,f.extra_edges[k],k+1)) }
+        out.push("</ul><p>Click an edge to add or remove it.</p><div class=\"fields\">")
+        if f.dress==1 { out.push(mm(s,"radius","Radius")) }
+        else { out.push(mm(s,"bevel","Distance")) }
+        out.push("</div>")
+    }
+    out.push("</div>")
+    out
+}
+
+test "the edge editor lists every source and offers a single shared size" {
+    let a=Row { name:"Base", shape:0, cut:false, intersect:false, through:false, hidden:false, polar:false, nx:1, ny:1, reference:0 }
+    let b=a.clone()
+    b.name="Boss"
+    let f=a.clone()
+    f.dress=1
+    f.reference=1
+    f.edge=2
+    f.extra_edges=[EdgeRef { reference:2,edge:301 }]
+    assert parent(f,0) && parent(f,1)
+    let s=State { region_name:"properties",mode:"Fillet",name:"Fillet 1",selected:2,rows:[a,b,f] }
+    let html=panel(s)
+    assert html.contains("Base · Top edge 2") && html.contains("Boss · Top rim")
+    assert html.contains("remove-edge1") && html.contains("Radius") && html.contains("Clear all")
+}
