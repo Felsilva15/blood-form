@@ -212,6 +212,8 @@ Open **Design** and click **×** beside a view to close it. Choose its name in t
 
 ## Controls
 
+On a touchscreen, tap to select. In Select mode, drag one finger to orbit or press and hold for the context menu. Drag two fingers together to pan, or pinch to zoom around the point between them. Both gestures work while sketching. Tap two opposite corners to draw a rectangle.
+
 On macOS, use **⌘** in place of **Ctrl**. Press **P** or **?** to open **File → Controls & shortcuts**. The mouse icon in the viewport opens the same guide.
 
 | Action | Mouse or keyboard |

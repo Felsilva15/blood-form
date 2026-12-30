@@ -1,6 +1,21 @@
 import * as T from 'three'
 import type { Part } from './engine.ts'
 
+// Some devices can allocate a WebGL 2 drawing buffer only without multisampling.
+export function createRenderer(canvas = document.createElement('canvas')) {
+  const context =
+    canvas.getContext('webgl2', { alpha: true, antialias: true }) ??
+    canvas.getContext('webgl2', { alpha: true, antialias: false })
+  if (!context)
+    throw new Error('WebGL 2 is unavailable. Open this page directly in a browser that supports WebGL 2.')
+  return new T.WebGLRenderer({
+    canvas,
+    context,
+    alpha: true,
+    antialias: context.getContextAttributes()?.antialias,
+  })
+}
+
 // Split normals on machined edges while keeping each curved wall smooth.
 // Keep the original triangle order for picking and the untouched mesh for export.
 export function displayMesh(part: Pick<Part, 'assembly' | 'mesh'>, hidden?: Set<number>) {

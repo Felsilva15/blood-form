@@ -686,7 +686,8 @@ section.section {
   text-align: center;
   width: 100%;
   pointer-events: none;
-  color: var(--muted);
+  /* The BloodUI palette arrives after the workbench module loads. */
+  color: var(--muted, var(--faint));
   padding: 16px;
 }
 footer {

@@ -8,6 +8,8 @@ priv struct ViewportPointer {
     meta:bool=false
     drag:bool=true
     touch:bool=false
+    contacts:i32=1
+    hold:bool=false
     alt:bool=false
     empty:bool=false
     preview:bool=false
@@ -18,6 +20,10 @@ priv struct ViewportPointer {
 
 // A short press and a drag on the same button can have different actions.
 priv fn viewport_gesture(mode:str,p:ViewportPointer) -> str {
+    if p.touch {
+        if p.contacts==2 { return "pan-zoom" }
+        if p.hold && mode=="Select" && !p.preview { return "context" }
+    }
     if !p.drag {
         return match p.button { 0=>"pick",2=>"context",_=>"ignore" }
     }
@@ -36,6 +42,16 @@ priv fn viewport_gesture(mode:str,p:ViewportPointer) -> str {
         return "box"
     }
     "ignore"
+}
+
+test "two fingers navigate in every tool and holding opens menus only when selecting" {
+    for mode in ["Select","Sketch","Measure","Hole","Box","Lasso"] {
+        assert viewport_gesture(mode,ViewportPointer { touch:true, contacts:2 })=="pan-zoom"
+    }
+    assert viewport_gesture("Select",ViewportPointer { touch:true, hold:true, drag:false })=="context"
+    assert viewport_gesture("Select",ViewportPointer { touch:true, hold:true, drag:false, preview:true })=="pick"
+    assert viewport_gesture("Sketch",ViewportPointer { touch:true, hold:true, drag:false })=="pick"
+    assert viewport_gesture("Sketch",ViewportPointer { touch:true })=="draw"
 }
 
 priv fn box_direction(p:ViewportPointer) -> str {

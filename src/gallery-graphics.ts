@@ -1,11 +1,11 @@
 import * as T from 'three'
-import { displayMesh, metal, contact, materialTint } from './solid.ts'
+import { createRenderer, displayMesh, metal, contact, materialTint } from './solid.ts'
 import type { Preview } from './gallery-bridge.ts'
 
 // Use one shared WebGL context. Thumbnails are snapshots of unmodified
 // Blood buffers. The detail canvas can orbit without re-evaluating a part.
 export function renderer() {
-  const r = new T.WebGLRenderer({ antialias: true, alpha: true })
+  const r = createRenderer()
   const depth = new T.WebGLRenderTarget(1, 1)
   depth.depthTexture = new T.DepthTexture(1, 1)
   const finish = metal()

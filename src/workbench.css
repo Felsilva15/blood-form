@@ -870,6 +870,16 @@ div.rollback-line:after {
   stroke: var(--bg);
   stroke-width: 3;
 }
+@media (any-pointer: coarse) {
+  .touch-help {
+    margin: 0 0 12px;
+  }
+}
+@media not all and (any-pointer: coarse) {
+  .touch-help {
+    display: none;
+  }
+}
 @media (hover: none) {
   .row [data-act='more'] {
     opacity: 1;

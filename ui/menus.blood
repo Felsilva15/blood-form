@@ -135,6 +135,7 @@ priv fn rename(s:State) -> str {
 }
 priv fn help() -> str {
     let out = heading("Controls & shortcuts")
+    out.push("<p class=\"touch-help\"><strong>Touch</strong> · Tap to select. In Select mode, drag one finger to orbit or press and hold for the menu. Drag two fingers to pan or pinch to zoom, even while sketching.</p>")
     let labels = ["Zoom","Orbit","Pan","Zoom toward the cursor","Select","Context menu","Copy a feature","Normal / Fit / Isometric","Sketch / Extrude","Hole / Measure","Accept / Cancel","Toggle grid","Undo / Redo","Search tools"]
     let keys = ["Shift + Ctrl/Cmd + middle drag","Shift + middle drag","Middle drag","Wheel","Left click","Right click","Ctrl + drag in tree","N / F / H","S / E","D / M","Enter / Esc","G","⌘Z / ⇧⌘Z","/"]
     for i in 0..labels.len() {

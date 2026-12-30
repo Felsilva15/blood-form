@@ -2,7 +2,7 @@ import './origin.css'
 import * as T from 'three'
 import { render as workbench } from './panels'
 import { additive, areaPicks, type Pick, type ScreenPoint } from './selection'
-import { contact, displayMesh, grid, metal, materialTint } from './solid'
+import { contact, createRenderer, displayMesh, grid, metal, materialTint } from './solid'
 import { viewCube, dimension, dimensions, sketchAnchor, worldOrigin, type ProjectPoint } from './overlays'
 import type { Part, Engine, ModelEdge, Frame, FaceRef } from './engine'
 import { feature, type Project, type Feature } from './project'
@@ -45,7 +45,7 @@ const get = (id: string) => document.getElementById(id)!
 
 export class Viewport {
   canvas = get('scene') as HTMLCanvasElement
-  renderer = new T.WebGLRenderer({ canvas: this.canvas, antialias: true, alpha: true })
+  renderer = createRenderer(this.canvas)
   scene = new T.Scene()
   depth = new T.WebGLRenderTarget(1, 1, { depthTexture: new T.DepthTexture(1, 1) })
   depthMaterial = new T.MeshDepthMaterial()
@@ -1159,12 +1159,16 @@ export class Viewport {
           button: number
           gesture: string
           dragged: boolean
+          draft?: { point: T.Vector3; hint: string }
           angle: number
           elevation: number
           pivot?: ReturnType<Viewport['orbitPivot']>
         }
       | undefined
     const touch = new Map<number, ViewInput>()
+    let navigating = false
+    let holdTimer = 0
+    let heldPointer: number | undefined
     const point = (e: MouseEvent): ScreenPoint => {
       const r = canvas.getBoundingClientRect()
       return [e.clientX - r.left, e.clientY - r.top]
@@ -1188,6 +1192,12 @@ export class Viewport {
       this.request()
     }
     canvas.oncontextmenu = (e) => e.preventDefault()
+    guides.addEventListener('contextmenu', (e) => {
+      // Android can also send a native menu event during the same hold.
+      if (e.pointerType !== 'touch' || !touch.has(e.pointerId)) return
+      e.preventDefault()
+      e.stopPropagation()
+    })
     canvas.onauxclick = guides.onauxclick = (e) => {
       if (e.button === 1) e.preventDefault()
     }
@@ -1201,7 +1211,7 @@ export class Viewport {
       this.zoomBy(Math.exp(-delta * step), x - cx, y - cy)
     }
     canvas.onwheel = guides.onwheel = wheel
-    const action = (e: ViewInput, button: number, drag: boolean) => {
+    const action = (e: ViewInput, button: number, drag: boolean, hold = false) => {
       const underCursor =
         drag && button === 0 && (e.ctrlKey || e.metaKey) && e.target === canvas ? this.pick(e) : undefined
       const pointer = {
@@ -1213,6 +1223,8 @@ export class Viewport {
         empty: !!underCursor && !underCursor.hit && !underCursor.edge,
         preview: this.editing || this.onSketch || this.waitingEdge,
         touch: e.pointerType === 'touch',
+        contacts: touch.size,
+        hold,
         drag,
       }
       const gesture = workbench('viewport-gesture', { mode: this.mode, pointer })
@@ -1221,8 +1233,17 @@ export class Viewport {
       return gesture
     }
     const moved = (from: ViewInput, to: ViewInput) =>
-      Math.hypot(to.clientX - from.clientX, to.clientY - from.clientY) > 4
+      Math.hypot(to.clientX - from.clientX, to.clientY - from.clientY) >
+      (from.pointerType === 'touch' ? 8 : 4)
     const reset = () => {
+      clearTimeout(holdTimer)
+      // A drag can become a pinch before its first sketch point is committed.
+      if (press?.draft && this.points[0] === press.draft.point) {
+        this.points = []
+        this.cursor = undefined
+        this.actions.report(press.draft.hint)
+        this.request()
+      }
       press = undefined
       indicator.textContent = ''
       if (this.marquee.length) {
@@ -1232,6 +1253,7 @@ export class Viewport {
     }
     const cancel = () => {
       touch.clear()
+      heldPointer = undefined
       reset()
     }
     this.cancelDrag = cancel
@@ -1239,28 +1261,55 @@ export class Viewport {
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) cancel()
     })
-    canvas.onpointercancel = canvas.onlostpointercapture = (e) => {
+    const cancelPointer = (e: PointerEvent) => {
       touch.delete(e.pointerId)
       if (press?.start.pointerId === e.pointerId) reset()
     }
+    // A guide can disappear on redraw before the browser cancels its touch.
+    window.addEventListener('pointercancel', cancelPointer, true)
+    canvas.onlostpointercapture = cancelPointer
+    const capture = (id: number) => {
+      try {
+        canvas.setPointerCapture(id)
+      } catch (err) {
+        // Window listeners can still finish the drag if capture is unavailable.
+        if (!(err instanceof DOMException || err instanceof TypeError)) throw err
+      }
+    }
+    const context = (start: ViewInput, e: ViewInput) => {
+      if (start.target !== canvas) {
+        const guide = (start.target as Element).closest<SVGElement>('[data-index],[data-region]')
+        return this.actions.context(e, Number(guide?.dataset.index ?? guide?.dataset.region ?? -1))
+      }
+      const { id, edge, hit } = this.pick(e)
+      const face = hit && !edge && !this.assembly ? this.display?.patches[hit.faceIndex!] : undefined
+      this.actions.context(e, edge?.owner ?? id, edge, face == null ? '' : 'face', face)
+    }
+    // Chrome sends a click after the held finger lifts. Don't dismiss the
+    // menu or activate the plane underneath it with that same press.
+    get('work').addEventListener('click', (e) => {
+      if (heldPointer == null || e.pointerId !== heldPointer) return
+      heldPointer = undefined
+      e.stopPropagation()
+    })
     const down = (e: ViewInput, button = e.button) => {
       indicator.textContent = ''
+      heldPointer = undefined
       if (button === 1 || e.pointerType === 'touch') e.preventDefault()
       if (e.pointerType === 'touch' && e.pointerId != null) {
         if (press && press.start.pointerType !== 'touch') return
         touch.set(e.pointerId, e)
-      } else touch.clear()
-      if (e.pointerId != null) {
-        // Capture also tracks outside the window. If unavailable, the window
-        // listeners below can still finish this drag anywhere on the page.
-        try {
-          canvas.setPointerCapture(e.pointerId)
-        } catch (err) {
-          if (!(err instanceof DOMException || err instanceof TypeError)) throw err
+        if (touch.size > 1) {
+          reset()
+          // SVG guides are replaced on redraw. Keep both fingers on the canvas.
+          for (const id of touch.keys()) capture(id)
+          if (touch.size === 2) navigating = action(e, button, true) === 'pan-zoom'
+          return
         }
-      }
+      } else touch.clear()
+      // A single touch on a guide retains implicit capture for its native click.
+      if (e.pointerId != null && (!touch.size || e.target === canvas)) capture(e.pointerId)
       if (press) reset()
-      if (touch.size > 1) return
       const gesture = action(e, button, true)
       press = {
         start: e,
@@ -1271,19 +1320,36 @@ export class Viewport {
         angle: this.angle,
         elevation: this.elevation,
       }
+      if (touch.size) {
+        holdTimer = window.setTimeout(() => {
+          if (press?.start !== e || press.dragged || action(e, button, false, true) !== 'context') return
+          heldPointer = e.pointerId
+          press = undefined
+          context(e, e)
+        }, 500)
+      }
       if (gesture === 'draw' && !this.points.length) this.cursor = this.pick(e).p
     }
     canvas.onpointerdown = down
     const move = (e: ViewInput) => {
-      if (touch.size === 2 && e.pointerId != null && touch.has(e.pointerId)) {
-        const distance = () => {
-          const [a, b] = Array.from(touch.values())
-          return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)
-        }
-        const prev = distance()
+      if (e.pointerId != null && touch.has(e.pointerId)) {
+        const previous = touch.get(e.pointerId)!
+        // Keep the first finger current even before a second one lands.
         touch.set(e.pointerId, e)
-        if (prev) this.zoomBy(distance() / prev)
-        return
+        if (touch.size === 2 && navigating) {
+          const [a, b] = touch.values()
+          const other = a === e ? b : a
+          const distance = (p: ViewInput) => Math.hypot(p.clientX - other.clientX, p.clientY - other.clientY)
+          const before = distance(previous)
+          const after = distance(e)
+          const [x, y] = point(previous)
+          const [u, v] = point(other)
+          const [cx, cy] = this.cameraCenter()
+          if (before && after) this.zoomBy(after / before, (x + u) / 2 - cx, (y + v) / 2 - cy)
+          // Each pointer event moves just one end of the pair.
+          this.pan((e.clientX - previous.clientX) / 2, (e.clientY - previous.clientY) / 2)
+        }
+        if (!press) return
       }
       if (press) {
         const { start, last, button } = press
@@ -1292,6 +1358,8 @@ export class Viewport {
           if (button === 1) {
             if (e.clientX === start.clientX && e.clientY === start.clientY) return
           } else if (!moved(start, e)) return
+          if (start.pointerType === 'touch' && start.target !== canvas && e.pointerId != null)
+            capture(e.pointerId)
           // Resolve camera modifiers at first motion, then keep that action until release.
           if (
             (button === 1 || button === 2) &&
@@ -1334,7 +1402,11 @@ export class Viewport {
           return this.request()
         }
         if (gesture !== 'draw') return
-        if (!this.points.length && this.shape !== 4) this.points = [this.pick(start).p]
+        if (!this.points.length && this.shape !== 4) {
+          const point = this.pick(start).p
+          press.draft = { point, hint: get('message').querySelector('span')!.textContent }
+          this.points = [point]
+        }
       }
       const { p, id, edge } = this.pick(e)
       this.coordinates(p)
@@ -1372,6 +1444,7 @@ export class Viewport {
       if (e.button === 1 || e.button === 2) return down(e)
       const target = (e.target as SVGElement).closest<SVGElement>('.datum,[data-region]')
       if (e.button !== 0 || !target) return
+      if (e.pointerType === 'touch') return down(e)
       // Keep clicks on their plane or sketch. Transfer capture to the canvas
       // only after crossing the drag threshold, before the guides redraw.
       target.setPointerCapture(e.pointerId)
@@ -1398,17 +1471,11 @@ export class Viewport {
       )
         move(e)
       const end = press.dragged ? press.gesture : action(down, button, false)
+      clearTimeout(holdTimer)
       press = undefined
       indicator.textContent = ''
-      if (end === 'context') {
-        if (down.target !== canvas) {
-          const guide = (down.target as Element).closest<SVGElement>('[data-index],[data-region]')
-          return this.actions.context(e, Number(guide?.dataset.index ?? guide?.dataset.region ?? -1))
-        }
-        const { id, edge, hit } = this.pick(e)
-        const face = hit && !edge && !this.assembly ? this.display?.patches[hit.faceIndex!] : undefined
-        return this.actions.context(e, edge?.owner ?? id, edge, face == null ? '' : 'face', face)
-      }
+      if (end === 'context') return context(down, e)
+      if (end === 'pick' && down.target !== canvas) return
       if ((end === 'box' || end === 'area') && this.marquee.length) {
         if (end === 'area') trace(e, end)
         const targets = areaPicks(
