@@ -1,20 +1,37 @@
 # Publishing BloodForm
 
-Pushing to `main` starts [Deploy BloodForm](https://github.com/Felsilva15/blood-form/actions/workflows/deploy.yml).
-GitHub Actions compiles the Blood kernel and UI, checks both policies and runs the model and Chrome tests.
-A failed build leaves the previous site in place. When builds overlap, only the current head of `main` can publish.
+Push to [`main`](https://github.com/Felsilva15/blood-form/tree/main) to update
+[BloodForm](https://bloodform.silvafelipe.dev/). Hostinger watches that branch directly through
+its GitHub connection. Leave the old GitHub Actions workflow disabled.
 
-The publish job copies the tested workbench, gallery, offline ZIP, licenses and source commit ID to the
-`hostinger` branch. Hostinger watches this branch through its GitHub connection for
-`bloodform.silvafelipe.dev` and publishes its root to that site's `public_html`.
-Keep this branch separate from `main`. It contains generated files only.
-No hosting credentials or local agent configuration are needed in GitHub.
+## Hostinger settings
 
-The workflow compares the public files against the release. After the first automatic release,
-[version.txt](https://bloodform.silvafelipe.dev/version.txt) identifies the deployed source commit.
-If verification fails after a push to `hostinger`, check the site's **Advanced → GIT** deployment logs.
-Run the workflow on `main` to retry the current release. To roll back, revert the affected change on
-`main` and push the revert.
+| Setting          | Value                                 |
+| ---------------- | ------------------------------------- |
+| Repository       | `Felsilva15/blood-form`               |
+| Branch           | `main`, automatic deployments enabled |
+| Framework        | Vite                                  |
+| Node.js          | 24                                    |
+| Package manager  | pnpm                                  |
+| Project root     | Repository root                       |
+| Build script     | `build:hostinger`                     |
+| Output directory | `site`                                |
 
-To temporarily run builds without publishing, set the GitHub Actions repository variable
-`BLOODFORM_DEPLOYMENTS_PAUSED` to `true`. Delete the variable to resume deployment on the next push.
+Hostinger installs dependencies from the lockfile and runs [the build script](../scripts/hostinger.sh).
+The Linux x64 build verifies the SHA-256 checksums of Blood 0.0.25 and the Zig 0.15.2 toolchain.
+Blood compiles the kernel and workbench from source using the bundled Clang and WebAssembly linker.
+The build runs Blood checks and lint, both module policy checks, TypeScript checks, and the model
+and export tests against the compiled modules. Run `pnpm verify` locally for native Blood tests and
+the full Chrome suite.
+
+Hostinger publishes the workbench, [gallery](https://bloodform.silvafelipe.dev/gallery/),
+[offline ZIP](https://bloodform.silvafelipe.dev/BloodForm.zip), licenses and
+[version file](https://bloodform.silvafelipe.dev/version.txt) from `site/`.
+The version is the Git commit when the build has Git metadata, or the workbench SHA-256 checksum
+for an archive build. The optional local design agent stays on the development server.
+
+## Checking a release
+
+In Hostinger, open the deployments for `bloodform.silvafelipe.dev` and check the commit and build log.
+A failed build leaves the last successful release live. Retry a transient failure from Hostinger.
+To undo a published change, revert that commit on `main` and push the revert.
