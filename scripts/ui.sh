@@ -7,7 +7,7 @@ export BLOOD_WASM_LD="$PWD/scripts/link.sh"
 cd ui
 blood pkg fetch
 blood check
-sh ../scripts/test-blood.sh
+if [ "${1:-}" != --wasm-only ]; then sh ../scripts/test-blood.sh; fi
 blood lint
 blood build workbench --target wasm32-unknown-unknown --emit cdylib -o ../src/workbench.wasm
 cd ..
