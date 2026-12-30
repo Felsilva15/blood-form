@@ -1,0 +1,59 @@
+<html lang="en" data-color-mode="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>Blood Review</title>
+  <style>/* styles */</style>
+</head>
+<body>
+  <header>
+    <button id="nav" title="Toggle files" aria-expanded="true" aria-controls="sidebar" data-icon="panel"></button>
+    <h1><svg aria-hidden="true" viewBox="0 0 28 32"><path fill="#f34c60" d="M14 1C12 5 2 15 2 20a12 12 0 0 0 24 0C26 15 16 5 14 1Z"/><path d="m11 15-4 4 4 4m6-8 4 4-4 4" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>Blood Review</h1>
+    <span id="repo"></span>
+    <span id="revision" data-icon="commit"></span>
+    <span id="subject"></span>
+    <button id="open" data-icon="open" title="Open local Blood files">Open files</button>
+    <input hidden id="local" type="file" multiple accept=".blood">
+    <button id="theme" title="Toggle theme"></button>
+  </header>
+  <main>
+    <aside id="sidebar">
+      <section class="files">
+        <div id="tabs">
+          <button id="changes" aria-pressed="true">Changes <small></small></button>
+          <button id="all" aria-pressed="false">Files <small></small></button>
+        </div>
+        <label id="search" data-icon="search">
+          <input id="filter" type="search" aria-label="Filter files" autocomplete="off" placeholder="Filter files">
+          <kbd>/</kbd>
+        </label>
+        <nav id="tree" aria-label="Blood files"></nav>
+      </section>
+      <section class="outline">
+        <h2>Symbols</h2>
+        <nav id="symbols" aria-label="Jump to a symbol"></nav>
+      </section>
+    </aside>
+    <article aria-label="Code">
+      <div id="toolbar">
+        <div id="name"></div>
+        <button id="previous" title="Previous change" data-icon="up"></button>
+        <button id="next" title="Next change" data-icon="down"></button>
+        <div id="modes" role="group" aria-label="View">
+          <button data-mode="split" data-icon="split">Split</button>
+          <button data-mode="unified" data-icon="unified">Unified</button>
+          <button data-mode="source" data-icon="code">Source</button>
+        </div>
+        <button id="wrap" aria-pressed="true" title="Wrap long lines" data-icon="wrap"></button>
+        <button id="copy" title="Copy source" data-icon="copy"></button>
+      </div>
+      <div id="columns"></div>
+      <div id="code" tabindex="0" aria-label="Source lines"></div>
+    </article>
+  </main>
+  <div id="notice" role="status"></div>
+  <script type="application/json" id="data">/* snapshot */</script>
+  <script>/* scripts */</script>
+</body>
+</html>

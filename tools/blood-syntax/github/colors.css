@@ -1,0 +1,102 @@
+:root {
+  --blood-keyword: #b51f38;
+  --blood-operator: #ac2e44;
+  --blood-type: #09665d;
+  --blood-function: #6636ad;
+  --blood-field: #075d99;
+  --blood-constant: #035ab5;
+  --blood-number: #064f9c;
+  --blood-string: #0a477f;
+  --blood-escape: #934100;
+  --blood-comment: #586474;
+  --blood-attribute: #924207;
+  --blood-namespace: #95470b;
+  --blood-interpolation: #9b4100;
+}
+:root[data-color-mode='dark'],
+:root[data-color-mode='auto'][data-dark-theme^='dark']:not([data-light-theme]) {
+  --blood-keyword: #ff8884;
+  --blood-operator: #ff9993;
+  --blood-type: #6bd6c4;
+  --blood-function: #d2a8ff;
+  --blood-field: #96caff;
+  --blood-constant: #79c0ff;
+  --blood-number: #81c2ff;
+  --blood-string: #a5d6ff;
+  --blood-escape: #ffb974;
+  --blood-comment: #9aa9b9;
+  --blood-attribute: #ffc17e;
+  --blood-namespace: #ffba76;
+  --blood-interpolation: #ffc077;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-color-mode]),
+  :root[data-color-mode='auto'][data-dark-theme^='dark'] {
+    --blood-keyword: #ff8884;
+    --blood-operator: #ff9993;
+    --blood-type: #6bd6c4;
+    --blood-function: #d2a8ff;
+    --blood-field: #96caff;
+    --blood-constant: #79c0ff;
+    --blood-number: #81c2ff;
+    --blood-string: #a5d6ff;
+    --blood-escape: #ffb974;
+    --blood-comment: #9aa9b9;
+    --blood-attribute: #ffc17e;
+    --blood-namespace: #ffba76;
+    --blood-interpolation: #ffc077;
+  }
+}
+
+.blood-keyword,
+::highlight(blood-keyword) {
+  color: var(--blood-keyword);
+}
+.blood-operator,
+::highlight(blood-operator) {
+  color: var(--blood-operator);
+}
+.blood-type,
+::highlight(blood-type) {
+  color: var(--blood-type);
+}
+.blood-function,
+::highlight(blood-function) {
+  color: var(--blood-function);
+}
+.blood-field,
+::highlight(blood-field) {
+  color: var(--blood-field);
+}
+.blood-constant,
+::highlight(blood-constant) {
+  color: var(--blood-constant);
+}
+.blood-number,
+::highlight(blood-number) {
+  color: var(--blood-number);
+}
+.blood-string,
+::highlight(blood-string) {
+  color: var(--blood-string);
+}
+.blood-escape,
+::highlight(blood-escape) {
+  color: var(--blood-escape);
+}
+.blood-comment,
+::highlight(blood-comment) {
+  color: var(--blood-comment);
+}
+.blood-attribute,
+::highlight(blood-attribute) {
+  color: var(--blood-attribute);
+}
+.blood-namespace,
+::highlight(blood-namespace) {
+  color: var(--blood-namespace);
+}
+.blood-interpolation,
+::highlight(blood-interpolation) {
+  color: var(--blood-interpolation);
+}

@@ -1,0 +1,4 @@
+{
+  "scopeName": "source.blood-lock",
+  "patterns": [{ "include": "source.blood" }]
+}

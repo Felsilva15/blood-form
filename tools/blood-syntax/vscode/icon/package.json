@@ -1,0 +1,37 @@
+{
+  "name": "blood-file-icon",
+  "displayName": "Blood File Icon",
+  "description": "Show a crimson drop for .blood files and a padlock with a drop for package.lock.",
+  "version": "1.2.0",
+  "publisher": "felsilva15",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Felsilva15/blood-form.git",
+    "directory": "tools/blood-syntax/vscode/icon"
+  },
+  "engines": { "vscode": "^1.70.0" },
+  "categories": ["Programming Languages"],
+  "contributes": {
+    "languages": [
+      {
+        "id": "blood",
+        "icon": { "light": "./blood.svg", "dark": "./blood.svg" }
+      },
+      {
+        "id": "blood-lock",
+        "aliases": ["Blood Lockfile"],
+        "filenames": ["package.lock"],
+        "configuration": "./blood-lock.configuration.json",
+        "icon": { "light": "./blood-lock.svg", "dark": "./blood-lock.svg" }
+      }
+    ],
+    "grammars": [
+      {
+        "language": "blood-lock",
+        "scopeName": "source.blood-lock",
+        "path": "./blood-lock.tmLanguage.json"
+      }
+    ]
+  }
+}

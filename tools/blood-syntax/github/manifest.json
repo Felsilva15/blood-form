@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "Blood Syntax for GitHub",
+  "version": "1.0.0",
+  "description": "Color Blood source files and both sides of GitHub diffs locally without changing the code.",
+  "minimum_chrome_version": "105",
+  "content_scripts": [
+    {
+      "matches": ["https://github.com/*"],
+      "css": ["colors.css"],
+      "js": ["blood.js", "content.js"]
+    }
+  ]
+}

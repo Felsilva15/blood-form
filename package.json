@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "blood:review": "node tools/blood-syntax/review.mjs",
     "dev": "pnpm kernel && pnpm ui:build && vite --host 127.0.0.1",
     "kernel": "sh scripts/kernel.sh",
     "build": "pnpm kernel && pnpm ui:build && tsc --noEmit && vite build && node scripts/gallery.mjs",

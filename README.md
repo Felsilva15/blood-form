@@ -151,6 +151,8 @@ Review the [feature coverage table](docs/coverage.md) for operation-specific lim
 
 ## Development
 
+Run `pnpm blood:review` to read the latest commit in a [syntax-highlighted Blood viewer](tools/blood-syntax/). The guide also covers GitHub diffs in Chrome and the VS Code grammar.
+
 The [engineering requirements](AGENTS.md) define the responsibilities of the Blood packages and the browser host. External CAD projects are for reference only.
 
 | Component | Responsibilities |
