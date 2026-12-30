@@ -1,5 +1,5 @@
 import * as T from 'three'
-import { displayMesh, metal, contact } from './solid.ts'
+import { displayMesh, metal, contact, materialTint } from './solid.ts'
 import type { Preview } from './gallery-bridge.ts'
 
 // Use one shared WebGL context. Thumbnails are snapshots of unmodified
@@ -26,7 +26,8 @@ export function renderer() {
   light.position.set(-2, -3, 5)
   stage.add(light, new T.HemisphereLight(0xf4faff, 0xb7c0d2, 1.8))
 
-  return function prepare(view: Preview) {
+  return function prepare(view: Preview, material: keyof typeof materialTint = 'Aluminum') {
+    const tint = new T.Vector3(0.92, 0.97, 1.02).multiply(new T.Vector3(...materialTint[material]))
     const body = 'mesh' in view
     const group = new T.Group()
     const g = body ? displayMesh(view) : null
@@ -128,7 +129,7 @@ export function renderer() {
         u.res.value.set(width, height)
         u.depthMap.value = depth.depthTexture
         u.ao.value = 0.053 * size
-        u.tint.value.set(0.92, 0.97, 1.02)
+        u.tint.value.copy(tint)
       }
       r.render(stage, camera)
       canvas.width = width

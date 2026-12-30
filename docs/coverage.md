@@ -13,7 +13,7 @@
 | 14 | Dimensions | Limited to driving profile parameters and position |
 | 15 | Constraints | Equal sides for rectangles. [Polyline constraints](constraints.md) include horizontal, vertical, length, pin, parallel, perpendicular and equal length |
 | 16 | Plane | Top, Front, Right, signed offsets and line-angle planes about a selectable straight top edge. Includes normal reversal, repair and linked sketches |
-| 17–19 | Axis, Coordinate System, Point | World XYZ marker and live coordinates available. User-defined axes, coordinate systems and points are missing |
+| 17–19 | Axis, Coordinate System, Point | World origin and live coordinates available. User-defined axes, coordinate systems and points are missing |
 | 20–23 | Block, Cylinder, Cone, Sphere | Available under Solid. Cone also supports a frustum |
 | 24 | Extrude | Linked sketch, forward or reverse, inches or mm, starting offset, blind, symmetric or two depths, join, cut and intersection |
 | 25 | Revolve | Select one sketch and use Solid → Revolve. Partial or full turn around a local Y-parallel axis. A straight profile edge may lie on the axis |

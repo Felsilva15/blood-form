@@ -1,0 +1,32 @@
+namespace workbench
+
+// The tooth sketch uses four vertices per tooth, with the tip centered on
+// the pitch station. This is a simplified straight-sided display gear.
+priv fn gear_sample(mut doc:SampleProject) {
+    doc.material="Brass"
+    let teeth:Vec<Corner>=[]
+    let pitch=3.141592653589793/12.0
+    for i in 0..24u32 {
+        for fraction in [-0.32f64,-0.15,0.15,0.32] {
+            let angle=(i.to_f64()+fraction)*pitch
+            let radius=if fraction.abs()>0.2 { 43.0 } else { 52.0 }
+            teeth.push(Corner { x:radius*angle.cos(),y:radius*angle.sin() })
+        }
+    }
+    let diameter=104.0*(0.15*pitch).cos()
+    doc.features=[
+        SampleFeature { name:"Tooth outline",shape:4,sketch:true,width:diameter,length:diameter,path:move teeth },
+        SampleFeature { name:"Gear blank",profile:1,depth:12.0 },
+        SampleFeature { name:"Web recess",reference:2,shape:1,width:74.0,cut:true,depth:4.5,bevel:0.75 },
+        SampleFeature { name:"Hub",reference:3,shape:1,width:32.0,depth:13.0,bevel:1.2 },
+        SampleFeature { name:"Shaft bore",reference:4,shape:1,width:16.0,cut:true,through:true },
+        SampleFeature { name:"Keyway",reference:4,x:8.0,width:5.0,length:5.0,cut:true,through:true },
+        SampleFeature { name:"Spoke windows",reference:3,shape:4,width:14.0,length:23.0,nx:6,polar:true,dx:26.5,
+            cut:true,through:true,path:[
+                Corner { x:0.0,y: -5.0 },Corner { x:2.0,y: -7.0 },Corner { x:10.5,y: -11.5 },
+                Corner { x:12.0,y: -11.5 },Corner { x:13.0,y: -9.0 },Corner { x:14.0,y: -4.5 },
+                Corner { x:14.0,y:4.5 },Corner { x:13.0,y:9.0 },Corner { x:12.0,y:11.5 },
+                Corner { x:10.5,y:11.5 },Corner { x:2.0,y:7.0 },Corner { x:0.0,y:5.0 }
+            ] }
+    ]
+}

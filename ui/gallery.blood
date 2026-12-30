@@ -216,6 +216,7 @@ priv fn gallery_group(cases:[CaseRow],group:str) -> bool {
 }
 
 priv fn gallery_event(input:GalleryInput,mut s:GalleryState) -> str {
+    if input.event=="theme" { return "theme" }
     if input.event=="run" && !s.running {
         s=GalleryState { running:true,group:s.group.clone(),query:s.query.clone(),
             status:s.status.clone(),output:s.output.clone() }
@@ -288,6 +289,10 @@ priv fn gallery_reply(input:GalleryInput) -> GalleryReply {
     let effect=gallery_event(input,mut s)
     let reply=GalleryReply { selected:s.selected,azimuth:s.azimuth,elevation:s.elevation,state:move s,effect:move effect }
     match reply.effect {
+        "theme"=>{
+            reply.html=":root{${scheme_tokens(.Light)}}"
+            reply.html.push("@media (prefers-color-scheme: dark){:root{${scheme_tokens(.Dark)}}}")
+        }
         "run" | "page"=>{ reply.html=report_page(reply.state,input.cases) }
         "list"=>{ reply.html=case_list(reply.state,input.cases) }
         "inspect"=>{ reply.html=case_detail(input.cases[reply.selected]) }
@@ -308,6 +313,14 @@ pub fn render_gallery(input:[u8],mut out:[u8]) -> u32 {
     let reply=std.json.encode(gallery_reply(event))
     if reply.len()>out.len() { return reply.len().to_u32() }
     std.slice.copy_from(mut out,std.bytes.of_str(reply)).to_u32()
+}
+
+test "the gallery follows system appearance using the workbench palettes" {
+    let theme=gallery_reply(GalleryInput {event:"theme"})
+    assert theme.html.contains(scheme_tokens(.Light))
+    assert theme.html.contains("@media (prefers-color-scheme: dark)")
+    assert theme.html.contains(scheme_tokens(.Dark))
+    assert !theme.state.running
 }
 
 test "the gallery filters status and escapes case data" {

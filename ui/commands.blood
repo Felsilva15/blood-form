@@ -142,7 +142,7 @@ priv fn permit(s:State) -> str {
     match key {
         "previous" | "center" | "dismiss" | "home" | "normal" | "fit" | "view" | "in" | "out" | "reset" |
         "toggle-planes" | "grid" | "snap" | "style" | "dims" | "theme" | "help" | "agent" |
-        "right" | "left" | "stop" | "origin" | "suggest" | "find" => { return "ok" }
+        "right" | "left" | "stop" | "origin" | "suggest" | "find" | "filter" => { return "ok" }
         _ => {}
     }
     if s.busy { return "Stop the agent request before editing." }

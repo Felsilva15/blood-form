@@ -32,7 +32,7 @@ for (const [name, label, value] of [
   test(name + ' previews and keeps its history after a save', async ({ page }) => {
     await setup(page)
     await page.getByText('Body tools', { exact: true }).click()
-    await page.getByText(name, { exact: true }).click()
+    await page.locator('#menu').getByText(name, { exact: true }).click()
     const field = number(page, label)
     await field.fill(value)
     await expect(button(page, 'Accept')).toBeEnabled()
@@ -50,7 +50,7 @@ for (const [name, label, value] of [
 ]) {
   test(name + ' previews a linked section and reloads the station data', async ({ page }) => {
     await setup(page, true)
-    await page.getByText(name, { exact: true }).click()
+    await page.locator('#menu').getByText(name, { exact: true }).click()
     const field = number(page, label)
     await field.fill(value)
     if (name !== 'Screw sweep') {

@@ -102,11 +102,10 @@ export function sketchAnchor(point: P) {
     <path d="M0 -9L9 0L0 9L-9 0Z"/><circle r="4.6"/></g>`
 }
 
-export function compass(camera: OrthographicCamera) {
+export function viewCube(camera: OrthographicCamera) {
   const q = camera.quaternion.clone().invert()
   const axes = basis.map((v) => v.clone().applyQuaternion(q))
-  let cube = '',
-    triad = ''
+  let cube = ''
   for (let i = 0; i < 6; i++) {
     const z = axes[i % 3].clone().multiplyScalar(i < 3 ? 1 : -1)
     if (z.z < 0.005) continue
@@ -116,15 +115,5 @@ export function compass(camera: OrthographicCamera) {
     cube += `<g transform="matrix(${trans.join(' ')})" data-view="${faces[i]}" style="--side:${i % 3}">
       <rect x="-23" y="-23" width="46" height="46" rx="2"/><text y="3">${faces[i].toUpperCase()}</text></g>`
   }
-  for (const i of [0, 1, 2].sort((a, b) => axes[a].z - axes[b].z)) {
-    const d = axes[i],
-      u = d.x,
-      v = -d.y
-    if (Math.hypot(u, v) < 0.15) continue
-    const color = axisColors[i]
-    triad += `<g fill="${color}"><path stroke="${color}" stroke-width="2" d="M0 0L${u * 31} ${v * 31}"/>
-      <circle cx="${u * 31}" cy="${v * 31}" r="2.8"/>
-      <text x="${u * 43}" y="${v * 43 + 4}">${'XYZ'[i]}</text></g>`
-  }
-  return { cube, triad: triad + '<circle r="3.4" fill="#838c99"/>' }
+  return cube
 }

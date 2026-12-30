@@ -96,7 +96,6 @@ priv fn assembly_info(s:State) -> str {
     for f in s.rows { if !f.hidden { qty+=1 } }
     out.push("<div class=\"stat\"><b>Item</b><b>Qty</b></div><div class=\"stat\">Part 1<b>$qty</b></div><div class=\"stat\">Material<b>${escape(s.name)}</b></div>")
     out.push("<p>Suppressed instances are excluded. Hidden instances still count.</p>")
-    out.push(button("studio","Open Part Studio 1",Caption { icon:"box", help:"Open source part" }))
     out.push(button("bom-export","Download CSV",Caption { icon:"download", help:"Export this list" }))
     out.push("</div>")
     out
@@ -123,14 +122,7 @@ priv fn selection_tools(s:State) -> str {
 }
 priv fn contextual(s:State) -> str {
     let out=""
-    if s.name=="tab-studio" || s.name=="tab-assembly" {
-        let studio=s.name=="tab-studio"
-        let key=if studio { "studio" } else { "assembly" }
-        let title=if studio { "Part Studio 1" } else { "Assembly 1" }
-        return "${item(key,title,"box")}${item("close-$key","Close tab","close")}${item(if studio { "close-assembly" } else { "close-studio" },"Close other tab","layers")}"
-    }
     if s.name=="part" {
-        out.push(item("insert","Insert into assembly","plus"))
         out.push(item("mass","Mass properties","sliders"))
         out.push(item("material-settings","Assign material","box"))
         out.push(item("step","Export STEP","download"))
@@ -163,7 +155,6 @@ priv fn contextual(s:State) -> str {
             out.push(choice("isolate","Isolate",Caption { icon:"aim", help:"" },f.hidden))
             out.push(item("show-all","Show all","layers"))
             out.push(item("center","Show center of mass",check(s.center)))
-            out.push(item("studio","Switch to Part Studio 1","box"))
         } else {
             out.push(choice("edit","Edit",Caption { icon:"pencil", help:"" },f.hidden))
             if f.profile!=0 && f.profile.to_u64()<=s.rows.len() {
@@ -206,8 +197,6 @@ test "context menus distinguish edge, assembly and background" {
     s.picks=[0,0]
     assert selection_hint(s).contains("2 selected")
     assert contextual(s).contains("Clear selection")
-    s.name="tab-studio"
-    assert contextual(s).contains("close-studio")
 }
 
 priv fn named_views(s:State) -> str {

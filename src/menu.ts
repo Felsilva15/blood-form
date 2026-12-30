@@ -106,7 +106,12 @@ export function menuKey(e: KeyboardEvent) {
   return true
 }
 
-export function menu(btn: HTMLElement, v: Viewport, run: Run) {
+export function menu(
+  btn: HTMLElement,
+  v: Viewport,
+  run: Run,
+  workspaces: { studio_open: boolean; assembly_open: boolean },
+) {
   const kind = btn.dataset.menu!
   const open = btn.getAttribute('aria-expanded') === 'true'
   hideMenu()
@@ -114,6 +119,7 @@ export function menu(btn: HTMLElement, v: Viewport, run: Run) {
   const f = v.project.features[v.selected]
   const m = pop()
   m.innerHTML = render('menu', {
+    ...workspaces,
     name: kind,
     assembly: v.assembly,
     center: v.center,
@@ -149,6 +155,8 @@ export function menu(btn: HTMLElement, v: Viewport, run: Run) {
     if (choice.hasAttribute('aria-controls')) return expand(choice, e.detail ? 'click' : 'key')
     hideMenu()
     run(choice.dataset.choice!)
+    if (kind === 'workspaces' && !e.detail && !document.querySelector('dialog[open]'))
+      document.querySelector<HTMLButtonElement>('[data-menu=workspaces]')?.focus({ preventScroll: true })
   }
 }
 export const views = ['Isometric', 'Top', 'Front', 'Right', 'Back', 'Left', 'Bottom', 'Dimetric', 'Trimetric']

@@ -7,7 +7,7 @@ import { once } from 'node:events'
 import { createServer } from 'node:net'
 import { pickPoint } from './fixture-picks'
 import { extrusion, planeProject } from './fixtures.ts'
-import { openProject } from './open-project.ts'
+import { openProject, workspacePicker } from './open-project.ts'
 
 // Only this child server sees the deterministic CLI. No external requests.
 test('Design agent transport, Blood diagnostic retry, approval, undo, and discard', async ({ page }) => {
@@ -112,7 +112,7 @@ fs.writeFileSync('proposal.json',JSON.stringify({summary:corrected?'Corrected de
     const studio = await saved()
     for (const action of ['discard', 'apply']) {
       await insert()
-      await expect(page.locator('#tree-title')).toHaveText('Assembly 1')
+      await expect(workspacePicker(page).locator('span')).toHaveText('Assemble')
       await expect(page.locator('#tree .row')).toHaveCount(1)
       await expect(page.locator('#details')).toContainText('2 cm³')
       expect(await saved()).toEqual(studio)
@@ -121,11 +121,11 @@ fs.writeFileSync('proposal.json',JSON.stringify({summary:corrected?'Corrected de
         expect(await saved()).toEqual({ ...studio, instances: [{ x: 0, y: 0, z: 0, angle: 0 }] })
         await page.locator('[data-act=undo]').click()
       }
-      await expect(page.locator('#tree-title')).toHaveText('Part Studio 1')
+      await expect(workspacePicker(page).locator('span')).toHaveText('Model')
       expect(await saved()).toEqual(studio)
     }
     await page.locator('[data-act=redo]').click()
-    await expect(page.locator('#tree-title')).toHaveText('Assembly 1')
+    await expect(workspacePicker(page).locator('span')).toHaveText('Assemble')
     await expect(page.locator('#tree .row')).toHaveCount(1)
     await chat.fill('Add a fastened copy at 60 mm.')
     await chat.press('Enter')

@@ -85,7 +85,15 @@ priv fn control(bind:str, text:str, c:Control) -> str {
     let attr=if disabled { " disabled" } else { "" }
     let attrs=if disabled { bind.clone() } else { action_id(v,i) }
     let label=if i<v.decl.len() { node_text(v,i) } else { copy_text(v,0) }
-    let selected=if tag=="tab" || tag=="toggle" { " aria-pressed=\"${marked(v,ui.CHECKED)}\"" } else { "" }
+    let selected=match tag {
+        "tab" => {
+            let on=marked(v,ui.CHECKED)
+            let index=if on { "0" } else { "-1" }
+            " role=\"tab\" aria-selected=\"$on\" tabindex=\"$index\""
+        }
+        "toggle" => " aria-pressed=\"${marked(v,ui.CHECKED)}\""
+        _ => ""
+    }
     let popup=if tag=="menu-trigger" { " aria-controls=\"menu\" aria-expanded=\"${marked(v,ui.EXPANDED)}\"" } else { "" }
     let body=if c.ellipsis { "<span class=\"ellipsis\">$label</span>" } else if c.wrap { "<span>$label</span>" } else { label }
     let extra=if !c.shortcut.is_empty() { "<small>${copy_text(v,1)}</small>" } else { "" }
@@ -213,7 +221,7 @@ test "BloodUI controls expose actions, checked state and disabled state" {
     let attrs="data-act=\"select\""
     let tab=control(attrs,"Assembly 1",Control { kind:.Tab,active:true })
     assert tab.contains(attrs)
-    assert tab.contains("aria-pressed=\"true\"")
+    assert tab.contains("aria-selected=\"true\"")
     assert control(attrs,"Sketch",Control { kind:.Toggle }).contains("aria-pressed=\"false\"")
     let disabled=control(attrs,"OK",Control { disabled:true })
     assert disabled.contains(attrs)

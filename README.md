@@ -14,6 +14,8 @@ BloodForm is an independent, experimental community project. Its CAD kernel, tes
 
 If you already have `BloodForm.html`, open it in a browser with WebGL 2 support. It includes both compiled Blood modules, the renderer, and the icons. You can model offline without an account.
 
+Open [**Home**](docs/home.png) with the house icon at the top left. From **Projects**, choose **Design (mm)** or **Design (in)** for the extrusion units, open a file, or try one of six editable samples. On narrow screens, expand **Actions** for the sidebar commands. Try the centrifugal impeller, machinist’s vise, five-link clevis chain, air-cooled cylinder, brass drive gear or twisted transition duct. Each opens with an editable history. Press **Esc** or click the arrow beside the document name to return to the same camera view.
+
 ### Run from source
 
 Install Node.js 24 or later, pnpm, Blood 0.0.25 with its standard library, Clang, and LLVM's `wasm-ld`. Make the compiler and linker available on your `PATH` or place them in `.tools/bin/`.
@@ -41,13 +43,25 @@ For free-form modeling, filter by **Patch solids** to inspect **Domed block** an
 
 ## Modeling
 
+Open **Design**, the first icon in the modeling toolbar, to switch between **Model** and **Assemble** in the same document. **Home → New assembly** starts a separate blank document.
+
+Select a ribbon tab to change the tools below it. [**Insert**](docs/insert.png) adds solids and sketch-based features in Model. **Inspect** shows measurement tools, **Manage** handles project files and exports, and **View** controls the camera and display. Select the first tab to return to the active mode’s tools. Use **/** or **Search commands** at the top right to find a tool.
+
+The file controls are at the top left. Click **+** at the bottom left to add a numbered **Part Studio**. **Home → New assembly** opens an assembly tab. Each project has its own history and camera. Use the pencil on the active tab to rename it. The browser restores open projects and the active tab on reload. **File → Save project** downloads the active project only.
+
+![Open Part Studios and an assembly in the bottom bar](docs/projects.png)
+
+The bottom right shows **Agent**, appearance settings and the current tool status.
+
+The **Model browser** docks on the left. Type in the filter above the feature history or use the filter icon to pick a category. **Parts** and model details stay at the bottom while you scroll. Drag the right edge to resize the sidebar or collapse it for more drawing space.
+
 ### Create a part and a linked instance
 
-1. Choose **File → New part**. Select **Top** in the feature tree and choose **Sketch**. The view aligns with the sketch plane.
+1. Click **+** to the left of the document name in the bottom bar or choose **File → New part**. Select **Top** under **Origin** in the Browser and choose **New Sketch**. The view aligns with the sketch plane.
 2. Choose **Rectangle**. With **Snap** enabled, click near the origin to place the first corner, then click the opposite corner. Set **Width** to **80 mm** and **Length** to **40 mm**. Click the green check to accept the sketch.
 3. Select the shaded region, choose **Extrude**, and accept the default depth of **1 in**.
 4. Double-click **Extrude 1** and change **Depth** to **2 in**. The preview should show a volume of **162.56 cm³**. Accept the edit.
-5. Open **Assembly 1**, choose **Insert → Part 1**, and accept the placement. Return to **Part Studio 1** to edit the source part.
+5. Choose **Design → Assemble**, select **Insert → Part 1**, and accept the placement. Return to **Design → Model** to edit the source part.
 
 | Sketch on the Top plane | Preview the extrusion |
 | --- | --- |
@@ -91,7 +105,9 @@ Selectable edges turn orange on hover. They include hole rims, pocket openings, 
 
 ## Files and exports
 
-Use **File → Save project** to download an editable `.bloodform` file with feature history, assembly placements, and mates. **File → Open project…** accepts valid v1 projects up to 1 MB, including `.bloodcraft`, `.bloodcad`, and `.json` files.
+Use **Home → Save** or **File → Save project** to download an editable `.bloodform` file with feature history, assembly placements, and mates. **File → Open project…** accepts valid v1 projects up to 1 MB, including `.bloodcraft`, `.bloodcad`, and `.json` files.
+
+**Home → Save As** downloads a named copy without renaming the active design. **Home → Design properties** shows the material, default extrusion units, feature count and instance count.
 
 ### Export geometry
 
@@ -111,7 +127,9 @@ BloodForm autosaves one project per server address and port when browser storage
 
 On the same address and port, BloodForm can copy a previous v1 autosave and theme while preserving the original data and any newer project.
 
-Closing workspace tabs preserves the document. **File → Clear local document…** removes the autosave and resets session history after confirmation. Downloaded files and appearance settings remain intact.
+**Home → Recent projects** keeps local copies of up to six projects you open or save. **Recover** reopens the last nonempty project you replaced in this tab. Browser storage limits can reduce how many copies survive a reload.
+
+Open **Design** and click **×** beside a view to close it. Choose its name in the same menu to reopen it. Closing a view preserves the document. **File → Clear local document…** removes the autosave, its matching recent entry and the recovery copy, then resets session history after confirmation. Downloaded files and appearance settings remain intact.
 
 ## Controls
 
@@ -135,9 +153,9 @@ On macOS, use **⌘** in place of **Ctrl**. Press **P** or **?** to open **File 
 
 Box and lasso selection include visible faces, sketch regions, and assembly instances. Fillet and Chamfer use all selected edges. Other editing tools use the last item selected.
 
-**File → Appearance** controls the theme, dimensions, and grid.
+The workbench starts in dark mode with the grid visible. The gear menu and **File → Appearance** provide the same theme, dimension and grid settings. BloodForm keeps your saved theme.
 
-The [reference planes](docs/planes.png) are color-coded by their normal axes. **Right** corresponds to X (red), **Front** to Y (green), and **Top** to Z (blue). The XYZ marker and status bar use world coordinates in millimeters. The small cross on a sketch marks its local origin, which can differ from world zero.
+The [reference planes](docs/planes.png) are color-coded by their normal axes. **Right** corresponds to X (red), **Front** to Y (green), and **Top** to Z (blue). The X, Y and Z arrows meet at world zero and rotate with the model. Use the view cube at the top right to align the camera. The status bar shows world coordinates in millimeters. The small cross on a sketch marks its local origin, which can differ from world zero.
 
 ## Limitations
 
@@ -159,7 +177,7 @@ The [engineering requirements](AGENTS.md) define the responsibilities of the Blo
 | --- | --- |
 | [CAD kernel](kernel/) | Profile construction, feature evaluation, solid operations, topology, assembly placement, measurements, sectioning, and file conversion |
 | [Test gallery](kernel/gallery/) | Case definitions, geometry checks, expected rejections, file validation and project serialization. The [BloodUI gallery](ui/gallery.blood) handles filtering, selection, camera controls and download commands. |
-| [Workbench UI](ui/) | Commands, interaction modes, history, menus, inspectors, the agent panel, the [DOM adapter](ui/dom.blood), and [theme tokens](ui/theme.blood) |
+| [Workbench UI](ui/) | [Home](ui/home.blood), [sample projects](ui/home_samples.blood), [Ribbon](ui/ribbon.blood), [Browser](ui/browser.blood), commands, interaction modes, menus, inspectors, the agent panel, the [DOM adapter](ui/dom.blood), and [theme tokens](ui/theme.blood) |
 | [TypeScript host](src/) | Browser events, file access, local storage, viewport rendering, and picking |
 
 ### Build and test

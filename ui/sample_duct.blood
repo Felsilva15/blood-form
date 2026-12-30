@@ -1,0 +1,49 @@
+namespace workbench
+
+// Cut back each corner of a rectangular section to give the twist eight faces.
+priv fn duct_profile(width:f64,length:f64,trim:f64) -> Vec<Corner> {
+    let a=width/2.0
+    let b=length/2.0
+    let path:Vec<Corner>=[
+        Corner { x: -a+trim,y: -b },Corner { x:a-trim,y: -b },
+        Corner { x:a,y: -b+trim },Corner { x:a,y:b-trim },
+        Corner { x:a-trim,y:b },Corner { x: -a+trim,y:b },
+        Corner { x: -a,y:b-trim },Corner { x: -a,y: -b+trim }
+    ]
+    path
+}
+
+// Both lofts share the same stations. Extend the bore past both flange
+// faces while keeping the waist at Z = 50 mm in the world frame.
+priv fn duct_rail(extra:f64) -> Vec<Station> {
+    let stations:Vec<Station>=[
+        Station { z:12.0+extra },
+        Station { x:1.0,z:28.0+extra,angle:15.0,scale:0.92 },
+        Station { x:4.0,y:2.0,z:50.0+extra,angle:45.0,scale:0.75 },
+        Station { x:7.0,y:4.0,z:72.0+extra,angle:75.0,scale:0.86 },
+        Station { x:8.0,y:4.0,z:88.0+extra,angle:90.0,scale:0.9 },
+        Station { x:8.0,y:4.0,z:100.0+2.0*extra,angle:90.0,scale:0.9 }
+    ]
+    stations
+}
+
+priv fn duct_sample(mut doc:SampleProject) {
+    doc.material="Aluminum"
+    doc.features=[
+        SampleFeature { name:"Inlet flange",folder:"Inlet",width:106.0,length:72.0,depth:7.0,radius:9.0,bevel:1.2 },
+        SampleFeature { name:"Inlet bolt holes",folder:"Inlet",reference:1,shape:1,width:9.0,depth:9.0,cut:true,nx:2,ny:2,dx:88.0,dy:54.0 },
+        SampleFeature { name:"Inlet collar",folder:"Inlet",reference:1,width:83.0,length:49.0,depth:4.0,radius:8.0,bevel:1.25 },
+
+        SampleFeature { name:"Outer section",folder:"Transition",sketch:true,shape:4,width:78.0,length:44.0,path:duct_profile(78.0,44.0,6.0) },
+        SampleFeature { name:"Quarter-turn loft",folder:"Transition",profile:4,form:5,rail:duct_rail(0.0) },
+
+        SampleFeature { name:"Outlet collar",folder:"Outlet",x:8.0,y:4.0,z:89.0,width:45.0,length:76.0,depth:4.0,radius:7.0,bevel:1.25 },
+        SampleFeature { name:"Outlet flange",folder:"Outlet",x:8.0,y:4.0,z:93.0,width:68.0,length:100.0,depth:7.0,radius:9.0,bevel:1.2 },
+        SampleFeature { name:"Outlet bolt holes",folder:"Outlet",reference:7,x:8.0,y:4.0,shape:1,width:8.0,depth:9.0,cut:true,nx:2,ny:2,dx:50.0,dy:82.0 },
+        SampleFeature { name:"Counterbores",folder:"Outlet",reference:7,x:8.0,y:4.0,shape:1,width:13.0,depth:3.0,cut:true,nx:2,ny:2,dx:50.0,dy:82.0 },
+        SampleFeature { name:"Sealing lip",folder:"Outlet",reference:7,x:8.0,y:4.0,width:38.0,length:69.0,depth:3.0,radius:6.0,bevel:1.0 },
+
+        SampleFeature { name:"Inner section",folder:"Air passage",sketch:true,shape:4,z: -4.0,width:68.0,length:34.0,path:duct_profile(68.0,34.0,3.0) },
+        SampleFeature { name:"Through loft",folder:"Air passage",profile:11,form:5,rail:duct_rail(4.0),cut:true }
+    ]
+}

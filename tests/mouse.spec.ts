@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { pickPoint } from './fixture-picks'
 import { extrusion, fastenedPair } from './fixtures.ts'
-import { openProject } from './open-project.ts'
+import { openProject, switchWorkspace } from './open-project.ts'
 
 const button = (p: Page, name: string) => p.getByRole('button', { name, exact: true })
 const selection = (p: Page) => p.locator('#tree .row.chosen')
@@ -31,7 +31,7 @@ async function origin(page: Page) {
 async function pan(page: Page) {
   const { x, y } = await origin(page)
   await middleDrag(page)
-  await expect.poll(() => origin(page)).toEqual({ x: x + 68, y: y + 33 })
+  await expect.poll(() => origin(page)).toEqual({ x: x + 68, y: expect.closeTo(y + 33, 3) })
 }
 async function area(page: Page, mode: 'Box' | 'Lasso') {
   await page.mouse.click(380, 176, { button: 'right' })
@@ -333,9 +333,10 @@ test('direct box drag distinguishes full containment from crossing and cancels o
   await expect(page.locator('.selection-path.crossing')).toBeVisible()
   await page.mouse.up()
   await expect(page.locator('#message')).toContainText('Face selected')
-  await page.mouse.move(390, 142)
+  const work = (await page.locator('#work').boundingBox())!
+  await page.mouse.move(work.x + 120, work.y + 20)
   await page.mouse.down()
-  await page.mouse.move(500, 200)
+  await page.mouse.move(work.x + 240, work.y + 120)
   await expect(page.locator('.selection-path')).toBeVisible()
   await page.keyboard.press('Escape')
   await page.mouse.up()
@@ -344,9 +345,9 @@ test('direct box drag distinguishes full containment from crossing and cancels o
   await page.keyboard.press('Escape')
   await drag(page, 'left', 45, 47)
   await expect(selection(page)).toHaveCount(0)
-  await page.mouse.move(260, 100)
+  await page.mouse.move(work.x + 20, work.y + 20)
   await page.mouse.down()
-  await page.mouse.move(1290, 765)
+  await page.mouse.move(work.x + work.width - 75, work.y + work.height - 55)
   await page.mouse.up()
   await expect(page.locator('#message')).toContainText('Face selected')
 })
@@ -470,10 +471,10 @@ test('middle drag pans and Shift + middle drag orbits over planes and during a s
 test('Ctrl and Shift independently toggle two faces and two edges of one feature', async ({ page }) => {
   await load(page)
   const message = page.locator('#message')
-  await page.mouse.click(850, 320)
+  await page.mouse.click(...(await pickPoint(page, 'topFace')))
   await expect(message).toContainText('Face selected')
   await page.keyboard.down('Control')
-  await page.mouse.click(850, 500)
+  await page.mouse.click(...(await pickPoint(page, 'frontFace')))
   await expect(message).toContainText('2 selected')
   await page.mouse.click(...(await pickPoint(page, 'top3')))
   await page.keyboard.up('Control')
@@ -483,8 +484,8 @@ test('Ctrl and Shift independently toggle two faces and two edges of one feature
   await expect(page.locator('.chosen-edge')).toHaveCount(2)
   await page.mouse.click(...(await pickPoint(page, 'vertical1')))
   await expect(page.locator('.chosen-edge')).toHaveCount(1)
-  await page.mouse.click(850, 500)
-  await page.mouse.click(850, 320)
+  await page.mouse.click(...(await pickPoint(page, 'frontFace')))
+  await page.mouse.click(...(await pickPoint(page, 'topFace')))
   await page.keyboard.up('Shift')
   await expect(message).toContainText('Top edge 3')
   await expect(selection(page)).toHaveText('Extrude 1')
@@ -545,7 +546,7 @@ test('assembly box and freehand lasso select visible occurrences, including addi
 }) => {
   await openProject(page, fastenedPair())
   await expect(page.locator('#parts .count')).toHaveText('1')
-  await button(page, 'Assembly 1').click()
+  await switchWorkspace(page, 'Assemble')
   await area(page, 'Box')
   await page.mouse.move(730, 440)
   await page.mouse.down()
@@ -664,7 +665,7 @@ test('preselected edges share a fillet, one undo and a persistent editable histo
   await expect(page.locator('#details')).toContainText('162.56 cm³')
   await page.getByTitle('Restore Fillet 1').click()
   const volume = await page.locator('#details').innerText()
-  await button(page, 'Assembly 1').click()
+  await switchWorkspace(page, 'Assemble')
   await expect(page.locator('#details')).toContainText(volume.match(/\d+\.\d+ cm³/)![0])
 })
 
@@ -712,7 +713,7 @@ test('pick and toggle chamfer edges in the live preview and reject invalid group
 
 test('right-click on a selected edge keeps the set and ignores selected faces', async ({ page }) => {
   await load(page)
-  await page.mouse.click(850, 320)
+  await page.mouse.click(...(await pickPoint(page, 'topFace')))
   await page.keyboard.down('Shift')
   await page.mouse.click(...(await pickPoint(page, 'top3')))
   await page.mouse.click(...(await pickPoint(page, 'vertical1')))

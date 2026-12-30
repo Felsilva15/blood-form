@@ -1,0 +1,29 @@
+namespace workbench
+
+// Home is a temporary view of the open document, independent of CAD tools.
+priv fn home_route(s:State) -> str {
+    match s.name {
+        "home-screen"=>if s.mode=="editor" { "start" } else { "editor" }
+        "home-start"=>"start"
+        "home-new"=>"new"
+        "home-properties"=>"properties"
+        "home-export"=>"export"
+        "home-preferences"=>"preferences"
+        "home-about"=>"about"
+        _=>"editor"
+    }
+}
+
+priv fn save_copy(s:State) -> str {
+    let input=entry("File name",Entry { attrs:"maxlength=\"64\" required",value:s.name.clone() })
+    "<form>${heading("Save As")}${input}${form_actions("Cancel","Save copy")}</form>"
+}
+
+test "Home can return directly to a design from any panel" {
+    let s=State { region_name:"home-route",name:"home-screen",mode:"editor" }
+    assert home_route(s)=="start"
+    s.mode="preferences"
+    assert home_route(s)=="editor"
+    s.name="home-back"
+    assert home_route(s)=="editor"
+}

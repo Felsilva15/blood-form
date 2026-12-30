@@ -1,0 +1,95 @@
+namespace workbench
+
+// Home cards open ordinary v1 documents. The preview and the editor both
+// rebuild these same features with the Blood kernel.
+@derive(std.Json)
+priv struct SampleFeature {
+    name:str, folder:str=""
+    path:Vec<Corner> = [], rail:Vec<Station> = []
+    support:u32=0, form:u32=0
+    shape:u32=0, sketch:bool=false, profile:u32=0, reference:u32=0
+    width:f64=30.0, length:f64=20.0, depth:f64=8.0
+    radius:f64=0.0, bevel:f64=0.0, sides:u32=6
+    x:f64=0.0, y:f64=0.0, z:f64=0.0, angle:f64=0.0
+    cut:bool=false, through:bool=false, hidden:bool=false
+    polar:bool=false, nx:u32=1, ny:u32=1, dx:f64=20.0, dy:f64=20.0
+}
+
+@derive(Copy, std.Json)
+priv struct SampleInstance {
+    x:f64=0.0, y:f64=0.0, z:f64=0.0, angle:f64=0.0
+    fixed:bool=false, parent:u32=0
+}
+
+@derive(std.Json)
+priv struct SampleProject {
+    version:u32=1
+    name:str
+    extrusion_unit:str="mm"
+    start_in_assembly:bool=false
+    material:str="Aluminum"
+    features:Vec<SampleFeature>=[]
+    instances:Vec<SampleInstance>=[]
+}
+
+priv fn home_document(action:str) -> str {
+    let project=match action {
+        "home-new-assembly"=>SampleProject { name:"Untitled assembly",start_in_assembly:true }
+        "home-inch"=>SampleProject { name:"Untitled design",extrusion_unit:"in" }
+        "home-mm"=>SampleProject { name:"Untitled design" }
+        _=>return ""
+    }
+    std.json.encode(project)
+}
+
+// Each card specifies the camera for its preview in radians. The workbench
+// still opens the model in its standard isometric view.
+priv struct SampleCard {
+    title:str, description:str
+    azimuth:f64=0.63, elevation:f64=0.63
+}
+
+priv fn sample_card(index:u32) -> SampleCard {
+    match index {
+        0=>SampleCard { title:"Centrifugal impeller",description:"Eleven curved vanes around a stepped hub with a keyed bore.",azimuth:0.36,elevation:0.79 }
+        1=>SampleCard { title:"Machinist’s vise",description:"Serrated jaws, a slotted bed and a sliding T-handle.",azimuth:0.60,elevation:0.56 }
+        2=>SampleCard { title:"Clevis chain",description:"Five interleaved steel links with hollow hex-drive pivots.",azimuth:0.42,elevation:0.79 }
+        3=>SampleCard { title:"Air-cooled cylinder",description:"A stepped cylinder bore, five cooling fins and four stud holes.",azimuth:0.52,elevation:0.51 }
+        4=>SampleCard { title:"Brass drive gear",description:"A 24-tooth wheel with a relieved web and keyed shaft seat.",azimuth:0.42,elevation:0.70 }
+        5=>SampleCard { title:"Twisted transition duct",description:"A hollow quarter-turn loft with drilled flanges and a sealing lip.",azimuth:0.82,elevation:0.50 }
+        _=>SampleCard { title:"",description:"" }
+    }
+}
+
+priv fn home_sample(index:u32) -> str {
+    let doc=SampleProject { name:sample_card(index).title }
+    match index {
+        0=>impeller_sample(mut doc)
+        1=>vise_sample(mut doc)
+        2=>chain_sample(mut doc)
+        3=>cylinder_sample(mut doc)
+        4=>gear_sample(mut doc)
+        5=>duct_sample(mut doc)
+        _=>return ""
+    }
+    std.json.encode(doc)
+}
+
+test "Home examples retain their editable histories and assembly references" {
+    for i in 0..6u32 {
+        let doc=std.json.decode<SampleProject>(home_sample(i))?
+        assert doc.name==sample_card(i).title
+        assert doc.start_in_assembly==(i==2)
+        assert !sample_card(i).description.is_empty()
+        assert doc.version==1 && doc.features.len()>=6
+        for j in 0..doc.features.len() {
+            let f:view SampleFeature=doc.features[j]
+            assert f.reference.to_u64()<=j && f.profile.to_u64()<=j
+        }
+        if i==2 {
+            assert doc.instances.len()==5 && doc.instances[0].fixed
+            assert doc.instances[1].parent==1
+        } else { assert doc.instances.is_empty() }
+    }
+    assert home_sample(6).is_empty()
+}

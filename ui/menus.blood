@@ -28,6 +28,12 @@ priv fn has_profile(s:State) -> bool {
     let f:view Row=s.rows[s.selected.to_u64()]
     f.datum==0 && f.dress==0 && f.shell_kind==0 && f.transform==0 && (f.profile!=0 || f.shape<=5 || f.shape==8)
 }
+priv fn preferences(s:State) -> str {
+    let out=options("theme",["System","Light","Dark"],value(s,"theme"))
+    out.push(rule())
+    out.push(display_toggles(s))
+    out
+}
 priv fn file_menu(s:State) -> str {
     let out=item("new","New part","new")
     out.push(choice("open","Open project…",Caption { icon:"open",help:"⌘O" },false))
@@ -45,25 +51,73 @@ priv fn file_menu(s:State) -> str {
     out.push(item("clear-local","Clear local document…","trash"))
     out.push(rule())
     out.push(choice("help","Controls & shortcuts",Caption { icon:"help",help:"?" },false))
-    out.push(control("class=\"menu-item\" data-choice=\"appearance\" aria-controls=\"appearance-options\" aria-expanded=\"false\"","Appearance",
-        Control { kind:.Item,lead:glyph("settings"),tail:glyph("next") }))
-    out.push("<div class=\"floating submenu\" id=\"appearance-options\" role=\"group\" aria-label=\"Appearance settings\" hidden>")
-    out.push(options("theme",["System","Light","Dark"],value(s,"theme")))
-    out.push(rule())
-    out.push(display_toggles(s))
-    out.push("</div>")
+    out.push(nested_menu("appearance","Appearance",Submenu { icon:"settings",body:preferences(s) }))
     out
 }
+priv fn workspace_option(s:State,assembly:bool) -> str {
+    let key=if assembly { "assembly" } else { "studio" }
+    let open=if assembly { s.assembly_open } else { s.studio_open }
+    let active=open && s.assembly==assembly
+    let mark=if active { glyph("tick") } else if !open { glyph("plus") } else { "" }
+    control("class=\"menu-item workspace-option\" data-choice=\"$key\" aria-pressed=\"$active\"",workspace_name(assembly),
+        Control { kind:.Item,lead:glyph(workspace_icon(assembly)),tail:mark })
+}
+
+priv fn workspace_menu(s:State) -> str {
+    // Keep the two navigation choices first in keyboard order.
+    let out="<strong class=\"workspace-heading\">Design</strong>"
+    out.push(workspace_option(s,false))
+    out.push(workspace_option(s,true))
+    for assembly in [false,true] {
+        if (assembly && !s.assembly_open) || (!assembly && !s.studio_open) { continue }
+        let key=if assembly { "assembly" } else { "studio" }
+        let label=workspace_name(assembly)
+        out.push(control("class=\"workspace-close\" data-choice=\"close-$key\" title=\"Close $label\" aria-label=\"Close $label\"","",
+            Control { kind:.Item,lead:glyph("close") }))
+    }
+    out
+}
+
+// Insert, the Solid menu and search share the same action IDs.
+priv fn primitives(buttons:bool) -> str {
+    let names=["Block","Cylinder","Cone","Sphere","Tube","Slot","Polygon prism","Elliptical prism"]
+    let icons=["box","cylinder","cone","sphere","hole","slot","polygon","ellipse"]
+    let solids=["solid","cylinder","cone","sphere","tube","slot-solid","polygon-solid","ellipse-solid"]
+    let actions=["add0","add1","add6","add7","add8","add2","add3","add5"]
+    let out=""
+    for i in 0..names.len() {
+        if buttons { out.push(button(actions[i],names[i],Caption { icon:"cad-${solids[i]}",help:"Insert ${names[i]}" })) }
+        else { out.push(item(actions[i],names[i],icons[i])) }
+    }
+    out
+}
+
+priv struct Submenu { icon:str, body:str }
+priv fn nested_menu(key:str,label:str,panel:Submenu) -> str {
+    let out=control("class=\"menu-item\" data-choice=\"$key\" aria-controls=\"$key-options\" aria-expanded=\"false\"",label,
+        Control { kind:.Item,lead:glyph(panel.icon),tail:glyph("next") })
+    out.push("<div class=\"floating submenu\" id=\"$key-options\" role=\"group\" aria-label=\"$label\" hidden>${panel.body}</div>")
+    out
+}
+priv fn orientations(s:State) -> str {
+    options("view",["Isometric","Top","Front","Right","Back","Left","Bottom","Dimetric","Trimetric"],value(s,"view"))
+}
+priv fn display_styles(s:State) -> str {
+    options("style",["Shaded + edges","Shaded","X-ray"],value(s,"style"))
+}
 priv fn popup(s:State) -> str {
-    let solid = "${item("add0","Block","box")}${item("add1","Cylinder","cylinder")}${item("add6","Cone","cone")}${item("add7","Sphere","sphere")}${item("add8","Tube","hole")}${item("add2","Slot","slot")}${item("add3","Polygon prism","polygon")}${item("add5","Elliptical prism","ellipse")}"
     match s.name {
+        "orientation"=>orientations(s)
+        "styles"=>display_styles(s)
+        "preferences"=>preferences(s)
+        "workspaces"=>workspace_menu(s)
         "filters"=>filter_menu(s.assembly)
         "file"=>file_menu(s)
         "material"=> options("material",["Aluminum","Steel","Brass","Graphite"],value(s,"material"))
-        "views"=> "${options("view",["Isometric","Top","Front","Right","Back","Left","Bottom","Dimetric","Trimetric"],value(s,"view"))}${rule()}${item("previous","Previous view","undo")}${item("fit","Zoom to fit","fit")}${item("named","Named views","camera")}"
-        "solids"=> "$solid${rule()}${form_commands(false)}${rule()}${body_commands(false,s.has_part)}"
-        "add"=>"${item("sketch","Sketch","sketch")}${solid}${rule()}${form_commands(false)}${rule()}${body_commands(false,s.has_part)}${rule()}${choice("hole","Hole",Caption { icon:"hole", help:"D" },!s.has_part)}"
-        "display"=>"${item("show-all","Show all","eye")}${item("center","Center of mass",check(s.center))}${rule()}${options("style",["Shaded + edges","Shaded","X-ray"],value(s,"style"))}${rule()}${display_toggles(s)}"
+        "views"=> "${orientations(s)}${rule()}${item("previous","Previous view","undo")}${item("fit","Zoom to fit","fit")}${item("named","Named views","camera")}"
+        "solids"=> "${primitives(false)}${rule()}${form_commands(false)}${rule()}${body_commands(false,s.has_part)}"
+        "add"=>"${item("sketch","Sketch","sketch")}${primitives(false)}${rule()}${form_commands(false)}${rule()}${body_commands(false,s.has_part)}${rule()}${choice("hole","Hole",Caption { icon:"hole", help:"D" },!s.has_part)}"
+        "display"=>"${item("show-all","Show all","eye")}${item("center","Center of mass",check(s.center))}${rule()}${display_styles(s)}${rule()}${display_toggles(s)}"
         "snap"=>options("snap",["Snap off","0.1 mm","0.5 mm","1 mm","5 mm","10 mm"],value(s,"snap"))
         _=>""
     }
@@ -140,4 +194,11 @@ test "BloodUI keeps menus inside the viewport at the bottom right corner" {
     assert menu_placement(a)=="588,454"
     a.pointer=true
     assert menu_placement(a)=="580,460"
+}
+
+test "View tab menus offer orientation and display choices" {
+    let s=State { region_name:"menu",name:"orientation" }
+    assert popup(s).contains("Front")
+    s.name="styles"
+    assert popup(s).contains("X-ray")
 }

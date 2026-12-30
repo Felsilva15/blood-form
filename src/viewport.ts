@@ -2,8 +2,8 @@ import './origin.css'
 import * as T from 'three'
 import { render as workbench } from './panels'
 import { additive, areaPicks, type Pick, type ScreenPoint } from './selection'
-import { contact, displayMesh, grid, metal } from './solid'
-import { compass, dimension, dimensions, sketchAnchor, worldOrigin, type ProjectPoint } from './overlays'
+import { contact, displayMesh, grid, metal, materialTint } from './solid'
+import { viewCube, dimension, dimensions, sketchAnchor, worldOrigin, type ProjectPoint } from './overlays'
 import type { Part, Engine, ModelEdge, Frame, FaceRef } from './engine'
 import { feature, type Project, type Feature } from './project'
 
@@ -30,12 +30,7 @@ const views: Record<string, number[]> = {
   Left: [-90, 0],
   Bottom: [0, -90],
 }
-const colors = {
-  Aluminum: [1, 1, 1],
-  Steel: [0.78, 0.82, 0.88],
-  Brass: [1.1, 0.86, 0.49],
-  Graphite: [0.45, 0.46, 0.49],
-}
+const darkLighting = new V(0.86, 0.837, 0.83)
 type Tool = 'Box' | 'Lasso' | 'Select' | 'Measure' | 'Sketch' | 'Hole'
 // A native mouse sequence can arrive without a matching PointerEvent.
 type ViewInput = MouseEvent & { pointerType?: string; pointerId?: number }
@@ -77,10 +72,7 @@ export class Viewport {
     return Object.assign(face, { border })
   })
   solid = new T.Mesh(new T.BufferGeometry(), metal())
-  line = new T.LineSegments(
-    new T.BufferGeometry(),
-    new T.LineBasicMaterial({ transparent: true, opacity: 0.68, color: 0x273343 }),
-  )
+  line = new T.LineSegments(new T.BufferGeometry(), new T.LineBasicMaterial({ transparent: true }))
   shadow?: ReturnType<typeof contact>
   display?: ReturnType<typeof displayMesh>
   part: Part | null = null
@@ -227,7 +219,7 @@ export class Viewport {
   view = 'Isometric'
   snap = true
   dims = true
-  showGrid = false
+  showGrid = true
   style = 'Shaded + edges'
   pitch = 1
   angle = 34
@@ -306,19 +298,27 @@ export class Viewport {
       ? this.height * 0.4
       : 0
   }
+  // At intermediate widths the panel is still beside the drawing. Keep
+  // the target centered in the remaining space, even when drawing a sketch.
+  private sideInset() {
+    if (!(this.editing || this.inspecting) || this.bottomInset()) return 0
+    if (this.width <= 700) return 260
+    if (this.inspecting || ((this.part || this.profiles.size) && !this.onSketch)) return 200
+    return 0
+  }
   // Screen position of the camera target, shared by projection and cursor zoom.
   cameraCenter(): ScreenPoint {
-    const gutter =
-      (this.inspecting || (this.editing && (this.part || this.profiles.size) && !this.onSketch)) &&
-      this.width > 700
-        ? 100
-        : 0
+    const gutter = this.sideInset() / 2
     const inset = (this.part ? Math.min(7, this.height * 0.01) : 0) + this.bottomInset() / 2
     return [this.width / 2 + gutter, this.height / 2 - inset]
   }
   fitScale() {
     const { width: w, height: h } = this
-    const width = (this.editing || this.inspecting) && w > 700 ? w - 400 : w * 0.72
+    const available = w - this.sideInset()
+    const width =
+      (this.editing || this.inspecting) && !this.bottomInset()
+        ? Math.max(w - 400, available * 0.72)
+        : available * 0.72
     const height = Math.min(h * 0.63, Math.max(h - 224, h * 0.46), (h - this.bottomInset()) * 0.78)
     this.scale = Math.min(width / this.extent.x, height / this.extent.y)
     if (this.part && this.showPlanes && !this.editing && !this.assembly)
@@ -458,6 +458,11 @@ export class Viewport {
     if (this.palette !== dark) {
       this.palette = dark
       const style = getComputedStyle(document.documentElement)
+      // These shaders write display RGB directly, just like the sketch axes.
+      const tint = (token: string) =>
+        new T.Color().setStyle(style.getPropertyValue(token).trim()).convertLinearToSRGB()
+      this.solid.material.uniforms.selectionColor.value.copy(tint('--accent'))
+      this.grid.material.uniforms.gridColor.value.copy(tint('--muted'))
       this.axes.forEach((color, i) => {
         color.setStyle(style.getPropertyValue('--axis-' + 'xyz'[i]).trim())
         const sheet = this.referenceSheets[2 - i]
@@ -467,7 +472,8 @@ export class Viewport {
     }
     const m = this.solid.material,
       u = m.uniforms
-    u.tint.value.fromArray(colors[this.project.material])
+    u.tint.value.fromArray(materialTint[this.project.material])
+    if (dark) u.tint.value.multiply(darkLighting)
     u.res.value.set(this.canvas.width, this.canvas.height)
     u.pixel.value = 1 / (px * r.getPixelRatio())
     u.range.value = range
@@ -484,7 +490,8 @@ export class Viewport {
       scene.overrideMaterial = null
       u.depthMap.value = this.depth.depthTexture
       this.line.visible = this.style !== 'Shaded'
-      this.line.material.opacity = this.style === 'X-ray' ? 0.48 : 0.69
+      this.line.material.color.setHex(dark ? (this.style === 'X-ray' ? 0xb8c8dc : 0x151a21) : 0x273343)
+      this.line.material.opacity = this.style === 'X-ray' ? 0.52 : dark ? 0.88 : 0.69
       this.line.material.depthTest = this.style !== 'X-ray'
       this.line.renderOrder = 2
       this.solid.visible = this.style !== 'X-ray'
@@ -503,8 +510,8 @@ export class Viewport {
       g.visible = true
     }
     let spacing = 10
-    while (spacing * px > 72) spacing /= 2
-    while (spacing * px < 23) spacing *= 2
+    while (spacing * px > 36) spacing /= 2
+    while (spacing * px < 18) spacing *= 2
     // Grid coordinates follow the support, e.g. Front is X/Z and Right is Y/Z.
     const axisTint = (dir: number[]) => {
       const axis = dir.findIndex((value) => Math.abs(value) > 0.99999)
@@ -513,7 +520,8 @@ export class Viewport {
     g.material.uniforms.uColor.value.copyLinearToSRGB(axisTint(sketchFrame?.u ?? [1, 0, 0]))
     g.material.uniforms.vColor.value.copyLinearToSRGB(axisTint(sketchFrame?.v ?? [0, 1, 0]))
     g.material.uniforms.pitch.value = spacing
-    g.material.uniforms.dark.value = dark
+    g.material.uniforms.sketch.value = !!sketchFrame
+    g.material.uniforms.pixelRatio.value = r.getPixelRatio()
     g.material.uniforms.fade.value = sketchFrame ? 1 : Math.min(1, Math.abs(altitude) / 15)
     if (part && !this.assembly && !this.editing && (this.showPlanes || this.plane)) {
       this.referenceSheets.forEach((sheet, axis) => {
@@ -757,9 +765,7 @@ export class Viewport {
       svg +=
         '<polygon class="selection-path ' + this.marqueeKind + '" points="' + this.marquee.join(' ') + '"/>'
     get('guides').innerHTML = svg
-    const { cube, triad } = compass(this.camera)
-    get('cube').innerHTML = cube
-    get('triad').innerHTML = triad
+    get('cube').innerHTML = viewCube(this.camera)
     get('zoom-level').textContent = Math.round(this.zoom * 100) + '%'
     get('view-name').textContent = this.view
   }

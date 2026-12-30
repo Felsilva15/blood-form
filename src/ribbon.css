@@ -1,0 +1,451 @@
+header {
+  flex: none;
+  position: relative;
+  z-index: 4;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+  flex-direction: column;
+  align-items: stretch;
+}
+.project-bar,
+.footer-actions,
+#command,
+#tools,
+.ribbon-panel {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.project-bar {
+  position: relative;
+  background: var(--bg);
+  height: 32px;
+  padding-inline: 8px;
+}
+.footer-actions {
+  flex: none;
+  margin-left: auto;
+  gap: 3px;
+  color: var(--ink);
+}
+.brand {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  gap: 6px;
+  font:
+    700 13px system-ui,
+    sans-serif;
+  letter-spacing: -0.35px;
+}
+.brand::before {
+  content: '';
+  width: 19px;
+  height: 21px;
+  background: url('../brand/mark.svg?inline') center / contain no-repeat;
+}
+[data-theme='dark'] .brand::before {
+  filter: brightness(1.3);
+}
+.project-bar button,
+.footer-actions button {
+  flex: none;
+  font-size: 12.5px;
+  min-height: 28px;
+  padding: 4px 8px;
+  gap: 5px;
+  border-radius: 4px;
+}
+.project-bar button svg,
+.footer-actions button svg,
+#find svg {
+  width: 14px;
+  height: 14px;
+}
+.project-bar .file svg {
+  width: 11px;
+}
+.project-bar > i {
+  height: 16px;
+  margin: 0 5px;
+}
+footer {
+  padding-inline: 8px;
+}
+#status {
+  flex: none;
+  max-width: 24vw;
+  padding-left: 12px;
+  border-left: 1px solid var(--line);
+  margin-right: 4px;
+}
+#status em {
+  flex: none;
+}
+#status span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#command {
+  height: 78px;
+  padding: 0 8px;
+  border-top: 1px solid var(--line);
+  background: var(--bg);
+}
+#tools {
+  height: 100%;
+  gap: 10px;
+  flex: 1;
+}
+.ribbon-panel {
+  flex: 1;
+  height: 100%;
+  flex-direction: column;
+  align-items: stretch;
+}
+.workspace-picker {
+  flex: none;
+  position: relative;
+  flex-direction: column;
+  width: 74px;
+  height: calc(100% - 10px);
+  padding: 2px;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--soft);
+  border: 1px solid var(--line);
+}
+.workspace-picker > span {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+.workspace-picker > svg:first-child {
+  width: 27px;
+  height: 27px;
+}
+.workspace-picker > svg:last-child {
+  position: absolute;
+  top: 7px;
+  right: 5px;
+  width: 12px;
+  height: 12px;
+}
+#menu:has(> .workspace-option) {
+  display: grid;
+  grid-template-columns: minmax(152px, 1fr) auto;
+  gap: 3px;
+}
+#menu .workspace-heading {
+  grid-column: 1 / -1;
+  padding: 4px 10px 7px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+}
+#menu .workspace-option {
+  grid-column: 1;
+  min-height: 36px;
+  white-space: nowrap;
+}
+#menu .workspace-option[aria-pressed='true'] {
+  color: var(--brand-ink);
+  background: var(--brand-wash);
+  font-weight: 600;
+}
+#menu .workspace-option .cad-icon {
+  width: 21px;
+  height: 21px;
+}
+#menu .workspace-option svg + svg {
+  margin-left: auto;
+  color: var(--brand-ink);
+}
+#menu .workspace-close {
+  grid-column: 2;
+  padding: 6px 9px;
+  color: var(--muted);
+}
+#menu [data-choice='close-studio'] {
+  grid-row: 2;
+}
+#menu [data-choice='close-assembly'] {
+  grid-row: 3;
+}
+#menu .workspace-close:hover {
+  color: var(--danger);
+}
+.ribbon-menus,
+.ribbon-groups {
+  display: flex;
+  align-items: center;
+  overflow: auto hidden;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: none;
+}
+.ribbon-menus {
+  height: 29px;
+  flex: none;
+  box-shadow: inset 0 -1px var(--line);
+  min-width: 0;
+  gap: 4px;
+}
+.ribbon-menus button {
+  flex: none;
+  height: 100%;
+  padding: 0 12px;
+  font-size: 12.5px;
+  font-weight: 500;
+  border-radius: 4px 4px 0 0;
+}
+.ribbon-menus [aria-selected='true'] {
+  color: var(--brand-ink);
+  font-weight: 650;
+  background: var(--brand-wash);
+  box-shadow: inset 0 -2px var(--brand-ink);
+}
+
+#find {
+  flex: none;
+  margin-left: auto;
+  min-height: 24px;
+  padding: 0 7px;
+  gap: 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 12px;
+}
+#find kbd {
+  margin-left: 6px;
+}
+#find:hover {
+  color: var(--ink);
+  border-color: var(--brand-ink);
+}
+.ribbon-groups {
+  flex: 1;
+  container: commands / size;
+  min-height: 0;
+}
+.command-group {
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding: 0 5px;
+  border-left: 1px solid var(--line);
+}
+.ribbon-groups .command-group:first-child {
+  border: 0;
+  padding-left: 0;
+}
+.ribbon-groups button {
+  flex: none;
+  position: relative;
+  flex-direction: column;
+  height: 42px;
+  gap: 1px;
+  min-width: 56px;
+  font-size: 11.5px;
+  border-radius: 5px;
+  padding: 1px 7px;
+}
+#tools button:focus-visible {
+  outline-offset: -2px;
+}
+#tools button[aria-expanded='true'],
+#tools button:hover:not(:disabled) {
+  background: var(--brand-wash);
+  color: var(--brand-ink);
+}
+#tools .workspace-picker:hover,
+#tools .workspace-picker[aria-expanded='true'] {
+  box-shadow: inset 0 0 0 1px var(--brand-ink);
+}
+.ribbon-groups button.active + button.active {
+  margin-left: 3px;
+}
+.ribbon-groups button > svg:first-child {
+  width: 23px;
+  height: 23px;
+  color: var(--brand-ink);
+}
+.ribbon-groups button > svg:last-child {
+  position: absolute;
+  bottom: 4px;
+  right: 2px;
+  width: 11px;
+  height: 12px;
+}
+.ribbon-groups button[data-menu] span {
+  padding-right: 7px;
+}
+/* Let the available command area determine whether captions fit. */
+@container commands (max-width: 970px) {
+  .command-group {
+    padding: 0 3px;
+  }
+  .ribbon-groups button {
+    min-width: 44px;
+    padding-inline: 3px;
+    font-size: 11px;
+  }
+}
+@container commands (max-width: 760px) or (max-height: 41px) {
+  .ribbon-groups button {
+    min-width: 0;
+    height: 32px;
+    width: clamp(24px, 6cqi, 44px);
+    padding: 0;
+  }
+  .ribbon-groups button > span {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  .ribbon-groups button[data-menu] {
+    padding-right: 7px;
+    width: clamp(31px, 7cqi, 51px);
+  }
+  .ribbon-groups button > svg:last-child {
+    bottom: 10px;
+    right: 0;
+  }
+}
+@container commands (max-width: 540px) {
+  .command-group {
+    padding: 0 1px;
+  }
+  .ribbon-groups button > svg:first-child {
+    width: 21px;
+    height: 21px;
+  }
+}
+#camera {
+  bottom: 12px;
+  border-radius: 8px;
+  padding: 3px;
+}
+#camera button {
+  height: 29px;
+  padding: 5px 7px;
+}
+#message {
+  bottom: 62px;
+}
+.orientation {
+  top: 12px;
+  right: 14px;
+}
+#cube {
+  width: 70px;
+  height: 70px;
+}
+#work {
+  container: workspace / inline-size;
+}
+@media (max-width: 1099px) {
+  :root {
+    --left: 210px;
+  }
+}
+@media (max-width: 800px) {
+  #status {
+    gap: 5px;
+    padding-left: 6px;
+    margin-right: 0;
+  }
+  .project-bar {
+    padding-inline: 4px;
+  }
+  .project-bar button,
+  .footer-actions button {
+    padding: 4px 6px;
+  }
+  #command {
+    height: 68px;
+    padding-inline: 4px;
+  }
+  #tools {
+    gap: 5px;
+  }
+  .workspace-picker {
+    width: 62px;
+    gap: 2px;
+    font-size: 11px;
+  }
+  .workspace-picker > svg:first-child {
+    width: 22px;
+    height: 22px;
+  }
+  .ribbon-menus {
+    gap: 0;
+  }
+  .ribbon-menus button {
+    padding: 0 8px;
+    font-size: 12px;
+  }
+  .ribbon-groups button {
+    width: 37px;
+  }
+  .ribbon-groups button[data-menu] {
+    width: 43px;
+  }
+}
+@media (min-width: 561px) {
+  @container workspace (max-width: 915px) {
+    #work:has(:is(#properties, #inspect):not([hidden])) #camera {
+      left: min(calc(50% + 130px), 100% - 165px);
+    }
+  }
+}
+@media (max-width: 560px) {
+  .project-bar [data-act='undo'] {
+    margin-left: auto;
+  }
+  #find {
+    margin-left: 6px;
+    padding: 0 5px;
+  }
+  #find span,
+  #find kbd {
+    display: none;
+  }
+  .ribbon-menus button {
+    padding: 0 clamp(3px, calc(5vw - 13px), 7px);
+    font-size: 11.5px;
+  }
+  #camera {
+    bottom: 8px;
+  }
+  #work:has(:is(#properties, #inspect):not([hidden])) #camera {
+    right: 6px;
+    bottom: 7px;
+    left: auto;
+    transform: none;
+    flex-direction: column;
+  }
+  #message {
+    bottom: auto;
+  }
+  #cube {
+    width: 55px;
+    height: 55px;
+  }
+  .orientation {
+    top: 4px;
+    right: 4px;
+  }
+}
+@media (max-width: 319px) {
+  .brand span {
+    display: none;
+  }
+}

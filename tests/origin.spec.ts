@@ -4,10 +4,10 @@ import { resolve } from 'node:path'
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
 const center = (page: Page, selector = '.world-origin .zero') =>
-  page.locator('#work').evaluate((work, query) => {
+  page.locator('main').evaluate((workspace, query) => {
     // The guides SVG is redrawn each frame. Read the current node and its
     // bounds together, so the position cannot come from a detached marker.
-    const box = work.querySelector(query)!.getBoundingClientRect()
+    const box = workspace.querySelector(query)!.getBoundingClientRect()
     return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
   }, selector)
 const zero = 'X 0.00 Y 0.00 Z 0.00'
@@ -21,8 +21,9 @@ test.beforeEach(async ({ page }) => {
 })
 
 test('blank canvas centers world zero and colors planes by their normal in both themes', async ({ page }) => {
-  expect(await center(page)).toEqual(await center(page, '#scene'))
+  expect(await center(page)).toEqual(await center(page, '#work'))
   await expect(page.locator('.world-origin text')).toHaveText(['X', 'Y', 'Z'])
+  await expect(page.locator('#triad')).toHaveCount(0)
   await expect(page.locator('footer #coords')).toHaveText(zero)
   await expect(page.locator('footer #coords')).toBeVisible()
   for (const scheme of ['Light', 'Dark']) {
@@ -51,6 +52,18 @@ test('blank canvas centers world zero and colors planes by their normal in both 
   }
   await button(page, 'Top').click()
   await expect(page.locator('.datum.picked polygon')).toHaveCSS('stroke-width', '2.5px')
+})
+
+test('the origin axes follow the camera without intercepting picks', async ({ page }) => {
+  const axes = page.locator('.world-origin')
+  await expect(axes).toHaveCSS('pointer-events', 'none')
+  await expect(axes.locator('[data-axis] > circle')).toHaveCount(0)
+  await page.locator('#cube [data-view=Top]').click()
+  await expect(axes.locator('[data-axis=Z] > circle')).toBeVisible()
+  await expect(axes.locator('[data-axis] text')).toHaveText(['X', 'Y', 'Z'])
+  const origin = await center(page)
+  expect((await center(page, '[data-axis=X] text')).x).toBeGreaterThan(origin.x)
+  expect((await center(page, '[data-axis=Y] text')).y).toBeLessThan(origin.y)
 })
 
 test('first click snaps to zero and stays anchored through pan until the second click', async ({ page }) => {
@@ -116,11 +129,11 @@ test('small screens keep world coordinates below the canvas and clear them when 
   await page.setViewportSize({ width: 390, height: 770 })
   const coords = page.locator('footer #coords')
   await expect(coords).toBeInViewport({ ratio: 1 })
-  await expect.poll(() => center(page)).toEqual(await center(page, '#scene'))
+  await expect.poll(() => center(page)).toEqual(await center(page, '#work'))
   const { x, y } = await center(page)
   await page.mouse.move(x + 24, y - 33)
   await expect(coords).not.toHaveText(zero)
   await page.mouse.move(2, 5)
   await expect(coords).toHaveText(zero)
-  await expect(page.locator('#tabs')).toBeInViewport({ ratio: 1 })
+  await expect(page.locator('footer')).toBeInViewport({ ratio: 1 })
 })

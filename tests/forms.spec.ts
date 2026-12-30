@@ -21,7 +21,7 @@ for (const [name, field, value, volume] of [
       await openProject(page, { ...empty(), name: 'Section test', features: [sketch] })
       await button('Section sketch').click()
       await button('Solid').click()
-      await page.getByText(name, { exact: true }).click()
+      await page.locator('#menu').getByText(name, { exact: true }).click()
       await expect(input).toBeVisible()
       if (name === 'Revolve') {
         await input.fill('0')

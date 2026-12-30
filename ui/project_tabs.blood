@@ -1,0 +1,121 @@
+namespace workbench
+
+priv fn project_tabs(s:State) -> str {
+    let out=""
+    for i in 0..s.names.len() {
+        let active=i.to_i32()==s.selected
+        let assembly=value(s,"assembly$i")=="true"
+        let icon=if assembly { "cad-assembly" } else { "cad-solid" }
+        let kind=if assembly { "Assembly" } else { "Part studio" }
+        let label=escape(s.names[i])
+        let id=if active { " id=\"doc-name\"" } else { "" }
+        out.push("<div class=\"project-tab\" role=\"presentation\">")
+        out.push(control("data-act=\"project-tab$i\" title=\"$label\" aria-description=\"$kind\"",s.names[i],
+            Control { kind:.Tab,active,lead:"${glyph(icon)}<span class=\"ellipsis\"$id>",tail:"</span>" }))
+        if active {
+            out.push("<span id=\"saved\" hidden title=\"Saved in this browser\">${glyph("check")}</span>")
+            out.push(control("data-act=\"rename\" title=\"Rename project\" aria-label=\"Rename project\"","",Control { lead:glyph("pencil") }))
+            if s.names.len()>1 {
+                out.push(control("data-act=\"close-project$i\" title=\"Close $label\" aria-label=\"Close $label\"","",Control { lead:glyph("close") }))
+            }
+        }
+        out.push("</div>")
+    }
+    out
+}
+
+test "only the active project exposes actions and the last project stays open" {
+    let s=State { region_name:"project-tabs",names:["Part Studio 1"],selected:0 }
+    let one=project_tabs(s)
+    assert one.contains("id=\"doc-name\">Part Studio 1</span>")
+    assert one.contains("data-act=\"rename\"")
+    assert !one.contains("close-project")
+    s.names.push("Frame & pin")
+    s.values.insert("assembly1","true")
+    s.selected=1
+    let two=project_tabs(s)
+    assert two.contains("data-act=\"project-tab0\"") && two.contains("cad-solid")
+    assert two.contains("data-act=\"project-tab1\"") && two.contains("cad-assembly")
+    assert two.contains("id=\"doc-name\">Frame &amp; pin</span>")
+    assert two.contains("data-act=\"close-project1\"") && !two.contains("close-project0")
+}
+
+// Host storage holds the projects. Blood decides which one to open and
+// how to name new studios without overwriting a user-supplied name.
+priv fn numbered_project(names:[str],base:str) -> str {
+    let n=1u64
+    while n<=names.len()+1 {
+        let name="$base $n"
+        let used=for existing in names {
+            if existing==name { break true }
+        } else { false }
+        if !used { return name }
+        n+=1
+    }
+    base.clone()
+}
+
+@derive(std.Json)
+priv struct TabChange {
+    select:i32= -1
+    add:str=""
+    rename:str=""
+    close:bool=false
+}
+
+priv fn project_change(s:State) -> TabChange {
+    let count=s.names.len().to_i32()
+    if s.selected<0 || s.selected>=count { return TabChange {} }
+    match s.name {
+        "add-studio" | "home-new-assembly"=>{
+            let names=s.names.clone()
+            let change=TabChange { select:count }
+            if count==1 && names[0]=="Untitled part" {
+                change.rename="Part Studio 1"
+                names[0]=change.rename.clone()
+            }
+            change.add=numbered_project(names,if s.name=="add-studio" { "Part Studio" } else { "Assembly" })
+            change
+        }
+        "open-project"=>{
+            // An untouched startup tab is a placeholder, never a user document.
+            let fresh=count==1 && s.names[0]=="Untitled part" && value(s,"fresh")=="true"
+            TabChange { select:if fresh { s.selected } else { count } }
+        }
+        "project-tab"=>{
+            if s.tool_id<0 || s.tool_id>=count || s.tool_id==s.selected { return TabChange {} }
+            TabChange { select:s.tool_id }
+        }
+        "close-project"=>{
+            if count<2 || s.tool_id!=s.selected { return TabChange {} }
+            let next=if s.selected+1<count { s.selected+1 } else { s.selected-1 }
+            TabChange { select:next,close:true }
+        }
+        _=>TabChange {}
+    }
+}
+
+priv fn close_project(s:State) -> str {
+    let out=heading("Close project?")
+    out.push("<p>Closing <strong>${escape(s.name)}</strong> removes it and its undo history from the open projects. Save a copy first to keep your edits.</p><div class=\"group\">")
+    out.push(push_button("id=\"cancel\" autofocus","Cancel"))
+    out.push(control("class=\"danger\" id=\"close-project\"","Close project",Control { variant:.Destructive }))
+    out.push("</div>")
+    out
+}
+
+test "new studios and assemblies get separate numbers and closures select a neighbor" {
+    let s=State { region_name:"project-change",name:"add-studio",names:["Untitled part"],selected:0 }
+    let add=project_change(s)
+    assert add.rename=="Part Studio 1" && add.add=="Part Studio 2" && add.select==1
+    s.names=["Part Studio 1","Housing","Part Studio 2"]
+    s.selected=2
+    assert project_change(s).add=="Part Studio 3"
+    s.name="home-new-assembly"
+    assert project_change(s).add=="Assembly 1"
+    s.name="close-project"
+    s.tool_id=2
+    assert project_change(s).select==1
+    s.tool_id=1
+    assert project_change(s).select== -1
+}

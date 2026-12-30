@@ -40,11 +40,26 @@ try {
   await button('Appearance').click()
   await button('Dark').click()
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
-  await page.mouse.move(10, 11)
+  await button('Home').click()
+  await page.mouse.move(360, 12)
+  await expect(page.locator('#home-screen canvas[data-sample]')).toHaveCount(6)
+  await page.waitForFunction(() =>
+    [...document.querySelectorAll<HTMLCanvasElement>('#home-screen canvas[data-sample]')].every(
+      (canvas) => canvas.width === canvas.clientWidth * 2 && canvas.height === canvas.clientHeight * 2,
+    ),
+  )
+  await page.screenshot({ path: 'docs/home.png', animations: 'disabled' })
+  await button('Home').click()
+  await page.mouse.move(360, 12)
   await expect(page.locator('.datum.principal')).toHaveCount(3)
   await expect(page.locator('.world-origin text')).toHaveText(['X', 'Y', 'Z'])
+  await expect(page.locator('#triad')).toHaveCount(0)
   await expect(page.locator('#coords')).toHaveText('X 0.00 Y 0.00 Z 0.00')
   await page.screenshot({ path: 'docs/planes.png', animations: 'disabled' })
+  await page.getByRole('tab', { name: 'Insert' }).click()
+  await page.mouse.move(360, 12)
+  await page.locator('header').screenshot({ path: 'docs/insert.png', animations: 'disabled' })
+  await page.getByRole('tab', { name: 'Model' }).click()
   await page.locator('.planes [data-act=plane]').click()
   await button('Sketch').click()
   await button('Normal to').click()
@@ -63,7 +78,7 @@ try {
   await openProject(page, housing())
   await expect(page.locator('#tree .row')).toHaveCount(8)
   await expect(page.locator('#parts .count')).toHaveText('1')
-  await page.mouse.move(10, 11)
+  await page.mouse.move(360, 12)
   await expect(page.locator('#toast')).toBeHidden()
   await page.screenshot({ path: 'docs/BloodForm.png', animations: 'disabled' })
   await button('File').click()
@@ -72,12 +87,12 @@ try {
   await openProject(page, extrusion())
   await button('Extrude 1').dblclick()
   await expect(page.getByRole('spinbutton', { name: 'Depth' })).toHaveValue('2.00')
-  await page.mouse.move(5, 5)
+  await page.mouse.move(360, 12)
   await page.screenshot({ path: 'docs/extrude.png', animations: 'disabled' })
   await page.keyboard.press('Escape')
   await page.locator('#cube [data-view=Top]').click()
   await expect(page.locator('#view-name')).toHaveText('Top')
-  const canvas = (await page.locator('#scene').boundingBox())!
+  const canvas = (await page.locator('#work').boundingBox())!
   await page.mouse.click(canvas.x + canvas.width / 2 + 65, canvas.y + canvas.height / 2 + 36)
   await button('Pocket').click()
   await button('Center rectangle').click()
@@ -89,8 +104,19 @@ try {
   await button('Accept').click()
   await expect(page.locator('#tools .active')).toHaveText('Pocket')
   await expect(page.locator('#view-name')).toHaveText('Isometric')
-  await page.mouse.move(5, 5)
+  await page.mouse.move(360, 12)
   await page.screenshot({ path: 'docs/pocket.png', animations: 'disabled' })
+
+  // Show the project strip with both types of document in a clean session.
+  const studio = await browser.newPage({ viewport: { width: 1536, height: 864 } })
+  await studio.context().setOffline(true)
+  await studio.goto(pathToFileURL(resolve('dist/BloodForm.html')).href)
+  for (let i = 0; i < 3; i++) await studio.locator('footer [data-act=add-studio]').click()
+  await studio.locator('[data-act=home-screen]').click()
+  await studio.locator('[data-act=home-new-assembly]').click()
+  await studio.getByRole('tab', { name: 'Part Studio 4' }).click()
+  await studio.mouse.move(360, 12)
+  await studio.locator('footer').screenshot({ path: 'docs/projects.png', animations: 'disabled' })
 } finally {
   await browser.close()
 }

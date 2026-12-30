@@ -21,6 +21,8 @@ export type Instance = {
 }
 export type Project = {
   version: 1
+  extrusion_unit?: 'mm' | 'in'
+  start_in_assembly?: boolean
   name: string
   material: (typeof finishes)[number]
   features: Feature[]
@@ -129,6 +131,8 @@ export function readProject(text: string): Project {
   const raw = JSON.parse(text)
   if (
     raw?.version !== 1 ||
+    (raw.extrusion_unit !== undefined && !['mm', 'in'].includes(raw.extrusion_unit)) ||
+    (raw.start_in_assembly !== undefined && typeof raw.start_in_assembly !== 'boolean') ||
     !finishes.includes(raw.material) ||
     !Array.isArray(raw.features) ||
     raw.features.length > 128 ||
@@ -292,6 +296,8 @@ export function readProject(text: string): Project {
     throw invalid
   return {
     version: 1,
+    ...(raw.extrusion_unit ? { extrusion_unit: raw.extrusion_unit } : {}),
+    ...(raw.start_in_assembly ? { start_in_assembly: true } : {}),
     name: raw.name,
     material: raw.material,
     features,

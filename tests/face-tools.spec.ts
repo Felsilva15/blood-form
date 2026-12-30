@@ -43,7 +43,7 @@ test('select a top face, sketch on it, pocket inward, edit the depth and sketch 
   page,
 }) => {
   await lookAt(page, 'Top')
-  const { x, y } = await center(page, '#scene')
+  const { x, y } = await center(page, '#work')
   await page.mouse.click(x + 65, y + 36)
   await expect(page.locator('#message')).toContainText('Top face')
   await btn(page, 'Sketch').click()
@@ -83,7 +83,7 @@ test('select a top face, sketch on it, pocket inward, edit the depth and sketch 
 
 test('Pocket on a side face starts a sketch and carries the local frame into the cut', async ({ page }) => {
   await lookAt(page, 'Right')
-  const { x, y } = await center(page, '#scene')
+  const { x, y } = await center(page, '#work')
   await page.mouse.click(x + 40, y + 24, { button: 'right' })
   await page.locator('#menu [data-choice=pocket]').click()
   await expect(page.locator('#properties')).toContainText('Side face')
@@ -105,7 +105,7 @@ test('choosing the support after starting Sketch allows a through pocket and pro
 }) => {
   await btn(page, 'Sketch').click()
   await expect(page.locator('#view-name')).toHaveText('Top')
-  const { x, y } = await center(page, '#scene')
+  const { x, y } = await center(page, '#work')
   await page.mouse.click(x + 65, y + 36)
   await expect(page.locator('#properties')).toContainText('Extrude 1 · Top face')
   await drawProfile(page)
@@ -127,8 +127,8 @@ test('a second finish picks a newly created chamfer boundary and survives reload
   await field(page, 'Distance').fill('5')
   await accept(page)
   await lookAt(page, 'Top')
-  const { x, y } = await center(page, '#scene')
-  const w = (await page.locator('#scene').boundingBox())!.width
+  const { x, y } = await center(page, '#work')
+  const w = (await page.locator('#work').boundingBox())!.width
   // On this fitted 80 x 40 block the chamfer starts 5 mm inside the near side.
   const position = y - 7 + (0.72 * w * 15) / 80
   await page.mouse.move(x, position)
@@ -146,8 +146,8 @@ test('a second finish picks a newly created chamfer boundary and survives reload
 
 test('drill a hole and chamfer the selected upper rim', async ({ page }) => {
   await lookAt(page, 'Top')
-  const { x, y } = await center(page, '#scene')
-  const scale = (0.72 * (await page.locator('#scene').boundingBox())!.width) / 80
+  const { x, y } = await center(page, '#work')
+  const scale = (0.72 * (await page.locator('#work').boundingBox())!.width) / 80
   await btn(page, 'Hole').click()
   await page.mouse.click(x + 10 * scale, y - 7)
   await accept(page)
@@ -163,8 +163,8 @@ test('drill a hole and chamfer the selected upper rim', async ({ page }) => {
 
 test('select and fillet the opening of a pocket', async ({ page }) => {
   await lookAt(page, 'Top')
-  const { x, y } = await center(page, '#scene')
-  const scale = (0.72 * (await page.locator('#scene').boundingBox())!.width) / 80
+  const { x, y } = await center(page, '#work')
+  const scale = (0.72 * (await page.locator('#work').boundingBox())!.width) / 80
   await page.mouse.click(x - 85, y - 55)
   await btn(page, 'Pocket').click()
   await drawProfile(page)
@@ -185,8 +185,8 @@ test('the exposed end of a fillet accepts a chamfer', async ({ page }) => {
   await field(page, 'Radius').fill('6')
   await accept(page)
   await lookAt(page, 'Right')
-  const { x, y } = await center(page, '#scene')
-  const scale = (0.63 * (await page.locator('#scene').boundingBox())!.height) / 50.8
+  const { x, y } = await center(page, '#work')
+  const scale = (0.63 * (await page.locator('#work').boundingBox())!.height) / 50.8
   const inset = 6 * (1 - Math.SQRT1_2)
   const px = x - (20 - inset) * scale
   const py = y - 7 - (25.4 - inset) * scale

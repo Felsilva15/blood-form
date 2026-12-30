@@ -1,0 +1,209 @@
+namespace workbench
+
+priv fn command_group(title:str,body:str) -> str {
+    "<div class=\"command-group\" role=\"group\" aria-label=\"$title\">$body</div>"
+}
+
+priv fn assembly_commands(s:State) -> str {
+    let place=tool("insert","Insert",Caption { icon:"cad-insert",help:"Insert a part from this document" },s.mode=="Insert")
+    place.push(tool("fasten","Fastened mate",Caption { icon:"cad-mate",help:"Fastened mate with an earlier origin" },s.mode=="Mate"))
+    place.push(button("edit","Transform",Caption { icon:"cad-transform",help:"Transform the selected instance" }))
+    place.push(button("fix","Fix / Unfix",Caption { icon:"pin",help:"Fix or unfix the selected instance" }))
+    place.push(button("delete","Remove",Caption { icon:"trash",help:"Remove selected instance" }))
+    let show=button("isolate","Isolate",Caption { icon:"cad-hide",help:"Isolate the selected instance" })
+    show.push(button("show-all","Show all",Caption { icon:"cad-show",help:"Show all instances" }))
+    let out=command_group("Assemble",place)
+    out.push(command_group("Visibility",show))
+    out.push(command_group("Report",button("bom","Bill of materials",Caption { icon:"list",help:"Bill of materials for active instances" })))
+    out
+}
+
+priv fn drawing_tools(s:State) -> str {
+    let draw=tool("sketch0","Rectangle",Caption { icon:"cad-rectangle",help:"Rectangle from opposite corners" },s.tool_id==0)
+    draw.push(tool("sketch9","Center rectangle",Caption { icon:"cad-center-rectangle",help:"Center rectangle from a center and corner" },s.tool_id==9))
+    draw.push(tool("sketch1","Circle",Caption { icon:"cad-circle",help:"Circle from center and radius" },s.tool_id==1))
+    draw.push(tool("sketch4","Polyline",Caption { icon:"cad-polyline",help:"Polyline with a closed region" },s.tool_id==4))
+    draw.push(tool("sketch2","Slot",Caption { icon:"cad-slot",help:"Draw a slot" },s.tool_id==2))
+    draw.push(tool("sketch3","Polygon",Caption { icon:"cad-polygon",help:"Draw a regular polygon" },s.tool_id==3))
+    draw.push(tool("sketch5","Ellipse",Caption { icon:"cad-ellipse",help:"Ellipse from opposite corners of a bounding box" },s.tool_id==5))
+    draw
+}
+
+priv fn sketch_commands(s:State) -> str {
+    let show=button("dims","Dimensions",Caption { icon:"cad-measure",help:"Show or hide sketch dimensions" })
+    show.push(button("normal","Normal to",Caption { icon:"cad-normal",help:"Look normal to sketch (N)" }))
+    let out=command_group("Draw",drawing_tools(s))
+    out.push(command_group("View",show))
+    out
+}
+
+priv fn model_commands(s:State,searching:bool) -> str {
+    let active=preview_name(s)
+    let sketch=control("data-act=\"sketch\" aria-label=\"Sketch\" title=\"Sketch on a planar face or reference plane (S)\"",
+        if searching { "Sketch" } else { "New Sketch" },Control { lead:glyph("cad-sketch"),wrap:true })
+    let out=command_group("Sketch",sketch)
+    let create=tool("extrude","Extrude",Caption { icon:"cad-extrude",help:"Extrude a selected sketch region (E)" },active=="Extrude")
+    // Search lists the full set of form and body operations separately.
+    if !searching {
+        create.push(tool("form1","Revolve",Caption { icon:"cad-revolve",help:"Revolve a selected sketch region" },active=="Revolve"))
+        create.push(menu("solids","Solid","cad-solid"))
+    }
+    create.push(button("hole","Hole",Caption { icon:"cad-hole",help:"Pick a point for a through hole (D)" }))
+    out.push(command_group("Create",create))
+    let change=tool("fillet","Fillet",Caption { icon:"cad-fillet",help:"Fillet selected edges with a shared radius" },s.mode=="Fillet")
+    change.push(tool("chamfer","Chamfer",Caption { icon:"cad-chamfer",help:"Chamfer selected edges with a shared distance" },s.mode=="Chamfer"))
+    if !searching { change.push(button("modify2","Shell",Caption { icon:"cad-shell",help:"Shell the solid through a selected face" })) }
+    change.push(tool("pocket","Pocket",Caption { icon:"cad-pocket",help:"Pocket a sketch region or draw on a planar face" },active=="Pocket"))
+    out.push(command_group("Modify",change))
+    let arrange=""
+    if !searching {
+        arrange.push(button("modify5","Move",Caption { icon:"cad-transform",help:"Move the body or a copy" }))
+        arrange.push(button("modify6","Mirror",Caption { icon:"cad-mirror",help:"Mirror the body across a plane" }))
+    }
+    arrange.push(button("array","Pattern",Caption { icon:"cad-pattern",help:"Pattern a feature in a grid or circle" }))
+    out.push(command_group("Arrange",arrange))
+    out.push(command_group("Construct",tool("datum","Plane",Caption { icon:"cad-plane",help:"Create an offset or angled plane" },s.mode=="Plane")))
+    out
+}
+
+priv fn inspect_commands(s:State) -> str {
+    let tools=""
+    if !s.assembly { tools.push(tool("section","Section",Caption { icon:"cad-section",help:"Section with a custom plane and export either side" },s.mode=="Section")) }
+    tools.push(tool("measure","Measure",Caption { icon:"cad-measure",help:"Measure two points (M)" },s.mode=="Measure"))
+    command_group("Inspect",tools)
+}
+
+priv fn workspace_commands(s:State,searching:bool) -> str {
+    if !s.assembly && s.mode=="Sketch" { return sketch_commands(s) }
+    let out=if s.assembly { assembly_commands(s) } else { model_commands(s,searching) }
+    out.push(inspect_commands(s))
+    out
+}
+
+priv fn inspection_tools(s:State) -> str {
+    let properties=button("mass","Mass properties",Caption { icon:"sliders",help:"Show volume, mass and center" })
+    properties.push(tool("center","Center of mass",Caption { icon:"aim",help:"Show the center of mass" },s.center))
+    let report=if s.assembly {
+        button("bom","Bill of materials",Caption { icon:"list",help:"List active instances" })
+    } else {
+        button("dependencies","Dependencies",Caption { icon:"links",help:"Inspect feature references" })
+    }
+    "${inspect_commands(s)}${command_group("Properties",properties)}${command_group("Report",report)}"
+}
+
+priv fn manage_commands(s:State) -> str {
+    let file=button("open","Open",Caption { icon:"open",help:"Open a project" })
+    file.push(button("save","Save",Caption { icon:"save",help:"Save project file" }))
+    file.push(button("rename","Rename",Caption { icon:"rename",help:"Rename project" }))
+    let out=command_group("Project",file)
+    if !s.assembly {
+        let history=button("history","Rollback",Caption { icon:"history",help:"Preview earlier geometry" })
+        history.push(button("dependencies","Dependencies",Caption { icon:"links",help:"Inspect feature references" }))
+        out.push(command_group("History",history))
+    }
+    let exports=""
+    for format in ["STEP","STL"] {
+        let key=if format=="STEP" { "step" } else { "stl" }
+        exports.push(control("data-act=\"$key\" title=\"Export $format\"",format,
+            Control { lead:glyph("download"),wrap:true,disabled:!s.has_part }))
+    }
+    out.push(command_group("Export",exports))
+    out
+}
+
+priv fn view_commands(s:State) -> str {
+    let angles=menu("orientation","Orientation","cad-view")
+    angles.push(button("named","Named views",Caption { icon:"cad-camera",help:"Remember this camera" }))
+    let camera=button("home","Isometric",Caption { icon:"home",help:"Isometric view (H)" })
+    camera.push(button("normal","Normal to",Caption { icon:"cad-normal",help:"Normal to the selected plane (N)" }))
+    camera.push(button("fit","Fit",Caption { icon:"cad-fit",help:"Zoom to fit (F)" }))
+    camera.push(button("previous","Previous",Caption { icon:"undo",help:"Return to the previous view" }))
+    let visibility=menu("styles","Display","cad-display")
+    visibility.push(tool("dims","Dimensions",Caption { icon:"cad-measure",help:"Show or hide dimensions" },value(s,"dims")=="true"))
+    visibility.push(tool("grid","Grid",Caption { icon:"cad-grid",help:"Toggle grid (G)" },value(s,"grid")=="true"))
+    visibility.push(button("show-all","Show all",Caption { icon:"cad-show",help:"Show all hidden geometry" }))
+    "${command_group("Views",angles)}${command_group("Camera",camera)}${command_group("Visibility",visibility)}"
+}
+
+priv fn workspace_name(assembly:bool) -> str {
+    if assembly { "Assemble" } else { "Model" }
+}
+
+priv fn workspace_icon(assembly:bool) -> str {
+    if assembly { "cad-assembly" } else { "cad-design" }
+}
+
+// A category only changes the command row. Design owns the document's active mode.
+priv fn ribbon(s:State) -> str {
+    let closed=!s.studio_open && !s.assembly_open
+    let label=if closed { "Open" } else { workspace_name(s.assembly) }
+    let out=control("class=\"workspace-picker\" data-menu=\"workspaces\" aria-label=\"Switch workspace\" aria-description=\"Design · $label\" title=\"Design · $label\"",
+        label,Control { kind:.Trigger,lead:"${glyph(workspace_icon(s.assembly))}<strong>Design</strong>",wrap:true,tail:glyph("down") })
+    if closed { return out }
+    let sketch=!s.assembly && s.mode=="Sketch"
+    let base=if sketch { "Sketch" } else { label }
+    let categories:Vec<str>=[base.clone()]
+    if !sketch {
+        if !s.assembly { categories.push("Insert") }
+        categories.push("Inspect")
+        categories.push("Manage")
+        categories.push("View")
+    }
+    let active=base.clone()
+    for i in 0..categories.len() {
+        let key=categories[i]
+        if key==s.ribbon_tab { active=key.clone() }
+    }
+    out.push("<div class=\"ribbon-panel\"><div class=\"ribbon-menus\" role=\"tablist\" aria-label=\"Command categories\">")
+    for i in 0..categories.len() {
+        let key=categories[i]
+        out.push(control("id=\"category-$key\" data-ribbon=\"$key\" aria-controls=\"category-tools\"",key,
+            Control { kind:.Tab,active:key==active }))
+    }
+    out.push("</div>")
+    let body=match active {
+        "Insert"=>"${command_group("Primitives",primitives(true))}${command_group("Forms",form_commands(true))}"
+        "Inspect"=>inspection_tools(s)
+        "Manage"=>manage_commands(s)
+        "View"=>view_commands(s)
+        _=>workspace_commands(s,false)
+    }
+    out.push("<div id=\"category-tools\" class=\"ribbon-groups\" role=\"tabpanel\" aria-labelledby=\"category-$active\" data-context=\"$active\">$body</div></div>")
+    out
+}
+
+test "ribbon categories replace the command row and respect Design and sketch context" {
+    let s=State { region_name:"ribbon" }
+    let model=ribbon(s)
+    assert model.contains("role=\"tablist\"")
+    assert model.contains("data-context=\"Model\"")
+    assert model.contains("Extrude")
+    assert !model.contains("Cylinder")
+    s.ribbon_tab="Insert"
+    assert ribbon(s).contains("Cylinder")
+    assert ribbon(s).contains("Loft")
+    assert !ribbon(s).contains("Extrude")
+    s.assembly=true
+    assert !ribbon(s).contains("data-ribbon=\"Insert\"")
+    assert ribbon(s).contains("Fastened mate")
+    s.ribbon_tab="Inspect"
+    assert ribbon(s).contains("Bill of materials")
+    assert !ribbon(s).contains("Section")
+    s.assembly=false
+    assert ribbon(s).contains("Section")
+    s.mode="Sketch"
+    assert ribbon(s).contains("Polyline")
+    assert !ribbon(s).contains("Section")
+}
+
+test "Manage exports follow the current solid and View reflects grid visibility" {
+    let s=State { region_name:"ribbon",ribbon_tab:"Manage" }
+    assert ribbon(s).contains("disabled")
+    assert ribbon(s).contains("Rollback")
+    s.has_part=true
+    assert !ribbon(s).contains("disabled")
+    s.ribbon_tab="View"
+    s.values.insert("grid","true")
+    assert ribbon(s).contains("Orientation")
+    assert ribbon(s).contains("aria-pressed=\"true\"")
+}

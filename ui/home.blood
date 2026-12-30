@@ -1,0 +1,171 @@
+namespace workbench
+
+priv struct HomeLink {
+    active:bool=false
+    shortcut:str=""
+    disabled:bool=false
+}
+
+priv fn home_link(action:str,label:str,icon:str,link:HomeLink) -> str {
+    let current=if link.active { " aria-current=\"page\"" } else { "" }
+    let keys=if link.shortcut=="" { "" } else { keycap(link.shortcut) }
+    control("data-act=\"$action\" aria-label=\"${escape(label)}\"$current",label,
+        Control { lead:glyph(icon),wrap:true,tail:keys,disabled:link.disabled })
+}
+
+priv fn home_nav(s:State) -> str {
+    let cmd=if value(s,"mod")=="⌘" { "⌘" } else { "Ctrl+" }
+    let save_as=if cmd=="⌘" { "⇧⌘S" } else { "Ctrl+Shift+S" }
+    let back="Back to ${s.name}"
+    let out="<nav class=\"home-nav\" aria-label=\"Project actions\">"
+    out.push(control("class=\"home-back\" data-act=\"home-back\" title=\"${escape(back)}\" aria-label=\"${escape(back)}\"",s.name,
+        Control { ellipsis:true,lead:glyph("back"),tail:keycap("Esc") }))
+    let compact=value(s,"compact")=="true"
+    out.push(disclosure("class=\"home-menu\"","Actions",!compact))
+    out.push("<div class=\"home-links\">")
+    out.push(home_link("home-start","Projects","grid",HomeLink { active:s.mode=="start" }))
+    out.push(home_link("home-new","New","plus",HomeLink { active:s.mode=="new",shortcut:"${cmd}N" }))
+    out.push(home_link("open","Open","open",HomeLink { shortcut:"${cmd}O" }))
+    out.push(home_link("home-recover","Recover","history",HomeLink { disabled:!s.ready }))
+    out.push("<div class=\"home-group\">Current design</div>")
+    out.push(home_link("save","Save","save",HomeLink { shortcut:"${cmd}S" }))
+    out.push(home_link("home-save-as","Save As","copy",HomeLink { shortcut:save_as }))
+    out.push(home_link("home-export","Export","download",HomeLink { active:s.mode=="export" }))
+    out.push(home_link("home-properties","Design properties","list",HomeLink { active:s.mode=="properties" }))
+    out.push("<div class=\"home-utilities\">")
+    out.push(home_link("home-preferences","Preferences","settings",HomeLink { active:s.mode=="preferences",shortcut:"$cmd," }))
+    out.push(home_link("help","Keyboard shortcuts","keyboard",HomeLink {}))
+    out.push(home_link("home-about","About BloodForm","info",HomeLink { active:s.mode=="about" }))
+    out.push("</div></div></details></nav>")
+    out
+}
+
+priv struct HomeCard { icon:str, note:str, disabled:bool=false }
+
+priv fn home_card(action:str,label:str,c:HomeCard) -> str {
+    let title=escape(label)
+    let caption=escape(c.note)
+    control("class=\"home-card\" data-act=\"$action\" aria-label=\"$title\" aria-description=\"$caption\"",label,
+        Control { lead:glyph(c.icon),wrap:true,tail:"<small>$caption</small>",disabled:c.disabled })
+}
+
+priv fn home_create(start:bool) -> str {
+    let style=if start { "home-launch" } else { "home-actions" }
+    let out="<div class=\"$style\" role=\"group\" aria-label=\"Create a project\">"
+    out.push(home_card("home-mm","Design (mm)",HomeCard { icon:"plus",note:"Extrude in millimeters" }))
+    out.push(home_card("home-inch","Design (in)",HomeCard { icon:"plus",note:"Extrude in inches" }))
+    out.push(home_card("home-part","New part",HomeCard { icon:"box",note:"Start with a blank part" }))
+    out.push(home_card("home-new-assembly","New assembly",HomeCard { icon:"pattern",note:"Start with an empty assembly" }))
+    out.push("</div>")
+    out
+}
+
+priv fn home_start(s:State) -> str {
+    let out="<h2>Recent projects</h2>"
+    if s.names.is_empty() {
+        let open=control("data-act=\"open\"","Open project",Control { lead:glyph("open") })
+        out.push("<div class=\"home-empty\">$open<p>Projects you open or save appear here.</p></div>")
+    } else {
+        out.push("<div class=\"home-recent\">")
+        for i in 0..s.names.len() {
+            out.push(home_card("home-recent$i",s.names[i],HomeCard { icon:"box",note:value(s,"recent$i") }))
+        }
+        out.push("</div>")
+    }
+    out.push("<h2>Sample projects</h2><div class=\"home-samples\">")
+    for i in 0..6u32 {
+        let card=sample_card(i)
+        let title=card.title
+        let note=escape(card.description)
+        let preview="<span class=\"home-preview\" aria-hidden=\"true\"><canvas data-sample=\"$i\" data-azimuth=\"${card.azimuth}\" data-elevation=\"${card.elevation}\"></canvas>${glyph("launch")}</span>"
+        out.push(control("class=\"home-sample\" data-act=\"home-sample$i\" aria-label=\"${escape(title)}\" aria-description=\"$note\"",title,
+            Control { lead:preview,wrap:true,tail:"<small>$note</small>" }))
+    }
+    out.push("</div>")
+    out
+}
+
+priv fn home_export(s:State) -> str {
+    let step=if s.assembly { "Assembly geometry" } else { "Solid geometry" }
+    let out="<p>Download geometry for another CAD or manufacturing tool.</p>"
+    out.push("<div class=\"home-actions\">")
+    out.push(home_card("step","STEP",HomeCard { icon:"cad-solid",note:step,disabled:!s.has_part }))
+    out.push(home_card("stl","STL",HomeCard { icon:"cad-view",note:"Triangle mesh",disabled:!s.has_part }))
+    out.push(home_card("dxf","DXF",HomeCard { icon:"cad-sketch",note:"Selected profile",disabled:!has_profile(s) }))
+    out.push("</div>")
+    if !s.has_part { out.push("<p>Create a solid to export STEP or STL.</p>") }
+    if !has_profile(s) { out.push("<p>Select a profile in Model to export DXF.</p>") }
+    out
+}
+
+priv fn home_properties(s:State) -> str {
+    let out="<div class=\"home-panel\"><dl>"
+    out.push("<div><dt>Name</dt><dd>${escape(s.name)}</dd></div>")
+    for key in ["units","material","features","instances"] {
+        let label=match key { "units"=>"Extrusion units","material"=>"Material","features"=>"Features",_=>"Instances" }
+        out.push("<div><dt>$label</dt><dd>${escape(value(s,key))}</dd></div>")
+    }
+    out.push("</dl>${button("rename","Rename",Caption { icon:"rename",help:"Rename project" })}</div>")
+    out
+}
+
+priv fn home_preferences(s:State) -> str {
+    let out="<h2>Appearance</h2><div class=\"home-options\" role=\"group\" aria-label=\"Theme\">"
+    let themes=["System","Light","Dark"]
+    for i in 0..themes.len() {
+        out.push(segment("theme$i",themes[i],value(s,"theme")==themes[i]))
+    }
+    out.push("</div><h2>Viewport</h2><div class=\"home-options\">")
+    out.push(tool("grid","Grid",Caption { icon:"grid",help:"Show or hide the grid" },value(s,"grid")=="true"))
+    out.push(tool("dims","Dimensions",Caption { icon:"measure",help:"Show or hide dimensions" },value(s,"dims")=="true"))
+    out.push("</div>")
+    out
+}
+
+priv fn home_screen(s:State) -> str {
+    let title=match s.mode {
+        "new"=>"New"
+        "export"=>"Export"
+        "properties"=>"Design properties"
+        "preferences"=>"Preferences"
+        "about"=>"About BloodForm"
+        _=>"Projects"
+    }
+    let out=home_nav(s)
+    out.push("<div class=\"home-content\" role=\"main\" aria-labelledby=\"home-title\"><div class=\"home-page\">")
+    out.push("<div class=\"home-heading\"><h1 id=\"home-title\" tabindex=\"-1\">$title</h1>")
+    if s.mode=="start" { out.push(home_create(true)) }
+    out.push("</div>")
+    out.push(match s.mode {
+        "new"=>home_create(false)
+        "export"=>home_export(s)
+        "properties"=>home_properties(s)
+        "preferences"=>home_preferences(s)
+        "about"=>"<p>BloodForm is a parametric CAD workbench built with Blood and BloodUI.</p><p>Save an editable .bloodform file to keep your sketches, features and linked instances.</p>"
+        _=>home_start(s)
+    })
+    out.push("</div></div>")
+    out
+}
+
+test "Home keeps document names inert and sample actions independent of recents" {
+    let s=State { region_name:"home-screen",mode:"start",name:"<A>",names:["<B>"] }
+    let html=panel(s)
+    assert html.contains("Back to &lt;A&gt;")
+    assert html.contains("&lt;B&gt;")
+    assert html.contains("data-act=\"home-recent0\"")
+    assert html.contains("data-act=\"home-sample5\"")
+    assert html.contains("data-sample=\"5\"")
+    assert !html.contains("<A>")
+    assert !html.contains("<B>")
+}
+
+test "Home export requires geometry and preferences follow the active theme" {
+    let s=State { region_name:"home-screen",mode:"export" }
+    assert panel(s).contains("Create a solid")
+    s.has_part=true
+    assert !panel(s).contains("Create a solid")
+    s.mode="preferences"
+    s.values.insert("theme","Dark")
+    assert panel(s).contains("data-act=\"theme2\" aria-pressed=\"true\"")
+}

@@ -1,5 +1,18 @@
 import './style.css'
 import './workbench.css'
+import './ribbon.css'
+import './project-tabs.css'
+import {
+  session,
+  serializeProjects,
+  restoreProjects,
+  type Snapshot,
+  type ProjectSession,
+} from './project-session'
+import './browser.css'
+import './home.css'
+import { forgetDocument, keepPrevious, recent, recovery, remember } from './home-files'
+import { samplePreviews, sampleProject } from './home-previews'
 import * as agent from './agent'
 import kernelURL from './bloodform.wasm?url'
 import { errors, startEngine, type Engine, type ModelEdge, type FaceRef } from './engine'
@@ -34,13 +47,15 @@ function previousSave() {
   return localStorage.getItem('bloodcad:document:1')
 }
 let savedHere = false
+let lastSave: string | null = null
+let damagedSave = false
 let main: HTMLElement
 let dialog: HTMLDialogElement
 let file: HTMLInputElement
 let v: Viewport, engine: Engine
-type Snapshot = { doc: Project; index: number; assembly: boolean }
-const undo: Snapshot[] = [],
-  redo: Snapshot[] = []
+let projects: ProjectSession[] = []
+let activeProject = 0
+const active = () => projects[activeProject]
 const snapshot = () => ({ doc: v.project, index: v.selected, assembly: v.assembly })
 const current = () => (v.assembly ? undefined : v.project.features[v.selected])
 const media = matchMedia('(prefers-color-scheme: dark)')
@@ -62,9 +77,22 @@ function appearance(pref: string) {
 }
 function persist() {
   try {
-    localStorage.setItem(key, JSON.stringify(v.project))
+    Object.assign(active(), snapshot())
+    if (localStorage.getItem(key) !== lastSave) {
+      savedHere = false
+      el('saved').hidden = true
+      return toast('Another window changed the saved projects. Save a copy before reloading.', true)
+    }
+    if (damagedSave && lastSave !== null) {
+      localStorage.setItem('bloodform:damaged:' + Date.now(), lastSave)
+      damagedSave = false
+    }
+    const saved = serializeProjects(projects, activeProject)
+    localStorage.setItem(key, saved)
+    lastSave = saved
     savedHere = true
     el('saved').hidden = false
+    revealProjectTab()
   } catch {
     savedHere = false
     el('saved').hidden = true
@@ -75,10 +103,19 @@ function report(text: string) {
   el('message').hidden = !text
   el('message').querySelector('span')!.textContent = text
 }
-const state = { origin: true, info: true, size: true, position: false, pattern: false }
+const state = {
+  document_open: true,
+  features_open: true,
+  parts_open: true,
+  origin: true,
+  info: true,
+  size: true,
+  position: false,
+  pattern: false,
+}
 let insight: 'dependencies' | 'bom' | undefined
-const folds = new Set<string>()
-const cameras = new Map<string, ReturnType<Viewport['pose']>>()
+let folds: ProjectSession['folds']
+let cameras: ProjectSession['cameras']
 const searchTree = () => el('filter-tree') as HTMLInputElement
 type Mode =
   | 'Rollback'
@@ -129,6 +166,7 @@ function context() {
   const face = pending?.face ?? faceReference()
   return {
     ...state,
+    document_name: v.project.name,
     assembly: v.assembly,
     plane: v.plane,
     sketch_ref: v.sketchRef,
@@ -245,17 +283,87 @@ function stats() {
   })
   if (expanded) el('details').querySelector<HTMLDetailsElement>('details.center')!.open = true
 }
+let homePage = 'editor'
+let previews: ReturnType<typeof samplePreviews>
+const homeButton = () => document.querySelector<HTMLButtonElement>('header [data-act=home-screen]')!
+
+// Resizing only changes the disclosure. Keep previews, focus and scroll positions intact.
+const compactHome = matchMedia('(max-width: 800px)')
+compactHome.onchange = () => {
+  const menu = document.querySelector<HTMLDetailsElement>('#home-screen .home-menu')
+  if (menu) menu.open = !compactHome.matches || menu.matches(':focus-within')
+}
+
+function drawHome(navigating = false) {
+  if (homePage === 'editor') return
+  const screen = el('home-screen')
+  const focused =
+    !navigating && screen.contains(document.activeElement)
+      ? (document.activeElement as HTMLElement).dataset.act
+      : undefined
+  screen.innerHTML = render('home-screen', {
+    ...context(),
+    name: v.project.name,
+    mode: homePage,
+    has_part: !!v.part,
+    ready: !!recovery,
+    names: recent.map(({ doc }) => doc.name),
+    values: {
+      compact: String(compactHome.matches),
+      mod: /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl+',
+      theme: document.documentElement.dataset.pref ?? 'System',
+      grid: String(v.showGrid),
+      dims: String(v.dims),
+      units: v.project.extrusion_unit === 'mm' ? 'Millimeters' : 'Inches',
+      material: v.project.material,
+      features: String(v.project.features.length),
+      instances: String(v.project.instances.length),
+      ...Object.fromEntries(recent.map(({ time }, i) => ['recent' + i, new Date(time).toLocaleString()])),
+    },
+  })
+  initIcons()
+  previews(screen)
+  if (focused) {
+    const target = screen.querySelector<HTMLButtonElement>('[data-act="' + focused + '"]')
+    const actions = target?.closest('details')
+    if (actions) actions.open = true
+    target?.focus({ preventScroll: true })
+    target?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }
+}
+
+function navigateHome(action: string) {
+  hideMenu()
+  homePage = render('home-route', { name: action, mode: homePage })
+  const screen = el('home-screen')
+  const editing = homePage === 'editor'
+  screen.hidden = editing
+  el('command').hidden = !editing
+  document.querySelector('footer')!.hidden = !editing
+  homeButton().setAttribute('aria-expanded', String(!editing))
+  updateWorkspaceVisibility()
+  if (editing) {
+    screen.replaceChildren()
+    previews(screen)
+    v.resize()
+    homeButton().focus({ preventScroll: true })
+  } else {
+    drawHome(true)
+    el('home-title').focus({ preventScroll: true })
+  }
+}
+
 const tabs = { studio_open: true, assembly_open: true }
-function drawTabs() {
+function updateWorkspaceVisibility() {
   const closed = !tabs.studio_open && !tabs.assembly_open
-  main.hidden = el('command').hidden = closed
-  el('landing').hidden = !closed
+  main.hidden = closed || homePage !== 'editor'
+  el('landing').hidden = !closed || homePage !== 'editor'
   if (closed) el('landing').innerHTML = render('landing', { name: v.project.name })
-  el('tabs').innerHTML = render('tabs', { ...tabs, assembly: v.assembly })
+  drawRibbon()
+  el('find').hidden = closed || homePage !== 'editor'
   el('status').hidden = closed
   el('coords').hidden = closed
-  document.querySelector<HTMLButtonElement>('header .agent-toggle')!.disabled = closed
-  initIcons()
+  document.querySelector<HTMLButtonElement>('footer .agent-toggle')!.disabled = closed
 }
 function closeTab(assembly: boolean) {
   if (assembly === v.assembly && pending) {
@@ -280,7 +388,22 @@ function closeTab(assembly: boolean) {
   if (assembly) tabs.assembly_open = false
   else tabs.studio_open = false
   if (assembly === v.assembly && (tabs.studio_open || tabs.assembly_open)) return workspace(!assembly)
-  drawTabs()
+  updateWorkspaceVisibility()
+}
+function rememberDisclosure(section: HTMLDetailsElement) {
+  const folder = section.dataset.folder
+  if (folder) {
+    if (section.open) folds.delete(folder)
+    else folds.add(folder)
+  }
+  const key = section.dataset.section as keyof typeof state
+  if (key) state[key] = section.open
+}
+function filterHistory() {
+  // Native toggle events can arrive after filtering has replaced the old tree.
+  for (const section of el('tree').querySelectorAll('details')) rememberDisclosure(section)
+  drawTree()
+  initIcons()
 }
 function drawTree() {
   el('tree').innerHTML = render('tree', context())
@@ -288,22 +411,44 @@ function drawTree() {
     group.open = !folds.has(group.dataset.folder!)
   }
 }
+let ribbonTab = ''
+function drawRibbon(focusTab = false) {
+  const tools = el('tools')
+  const previous = tools.querySelector<HTMLElement>('.ribbon-groups')
+  const offset = previous?.scrollLeft ?? 0
+  const focused = tools.contains(document.activeElement) ? (document.activeElement as HTMLElement) : null
+  tools.innerHTML = render('ribbon', {
+    ...context(),
+    ...tabs,
+    ribbon_tab: ribbonTab,
+    has_part: !!v.part,
+    values: { grid: String(v.showGrid), dims: String(v.dims) },
+  })
+  initIcons()
+  const current = tools.querySelector<HTMLElement>('.ribbon-groups')
+  if (current && previous && previous.dataset.context === current.dataset.context) current.scrollLeft = offset
+  const tab = tools.querySelector<HTMLButtonElement>('[role=tab][aria-selected=true]')
+  tab?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  if (focusTab || focused?.dataset.ribbon) tab?.focus({ preventScroll: true })
+  else if (focused?.dataset.act)
+    tools
+      .querySelector<HTMLButtonElement>('[data-act="' + focused.dataset.act + '"]')
+      ?.focus({ preventScroll: true })
+}
 function refresh() {
   if (v.assembly) tabs.assembly_open = true
   else tabs.studio_open = true
   document.title = v.project.name + ' — BloodForm'
-  el('doc-name').textContent = v.project.name
+  drawProjectTabs()
   el('saved').hidden = !!pending || !savedHere
   for (const [act, list] of [
-    ['undo', undo],
-    ['redo', redo],
+    ['undo', active().undo],
+    ['redo', active().redo],
   ] as const)
     document.querySelector<HTMLButtonElement>('[data-act=' + act + ']')!.disabled = !list.length || !!pending
-  el('tree-title').textContent = v.assembly ? 'Assembly 1' : 'Part Studio 1'
   drawTree()
   el('parts').hidden = v.assembly
   el('parts').innerHTML = render('parts', context())
-  el('tools').innerHTML = render('ribbon', context())
   el('status').querySelector('span')!.textContent = pending
     ? render('preview-status', context())
     : v.mode !== 'Select'
@@ -315,7 +460,7 @@ function refresh() {
           : v.part?.inactive.size
             ? 'Inactive feature'
             : 'Ready'
-  drawTabs()
+  updateWorkspaceVisibility()
   if (
     pending ||
     (insight === 'dependencies' && (!current() || v.chosenEdge)) ||
@@ -339,6 +484,7 @@ function refresh() {
   inspector()
   agent.chat(v.project, v.selected, pending?.mode === 'Agent', v.assembly)
   initIcons()
+  drawHome()
   v.request()
 }
 function show(s: Snapshot, fit = false) {
@@ -348,7 +494,10 @@ function show(s: Snapshot, fit = false) {
     atSketch && pending?.mode === 'Sketch' && s.index >= 0
       ? engine.build(s.doc.features.slice(0, s.index + 1))
       : result
-  if (v.assembly !== s.assembly) v.resetVisibility()
+  if (v.assembly !== s.assembly) {
+    ribbonTab = ''
+    v.resetVisibility()
+  }
   v.assembly = s.assembly
   v.plane = false
   v.show(s.doc, part, s.index, fit)
@@ -392,7 +541,7 @@ function selectedEdges() {
   return v.picks.flatMap(({ edge }) => (edge ? [{ reference: edge.owner + 1, edge: edge.code }] : []))
 }
 function openEdgeTool(mode: 'Fillet' | 'Chamfer') {
-  if (v.assembly || !v.part) return toast('Create a solid in Part Studio 1 first.')
+  if (v.assembly || !v.part) return toast('Create a solid in Model first.')
   if (!v.part.edges.length) return toast('No eligible sharp edges or rims on this part.', true)
   const edges = selectedEdges()
   const count = v.project.features.filter((f) => f.dress === (mode === 'Fillet' ? 1 : 2)).length
@@ -488,6 +637,7 @@ function selectPicks(picks: Pick[]) {
   tool('Select', hint)
 }
 function record(previous: Snapshot) {
+  const { undo, redo } = active()
   undo.push(previous)
   if (undo.length > 80) undo.shift()
   redo.length = 0
@@ -580,8 +730,8 @@ function finish(accept: boolean) {
     )
 }
 function clearLocal() {
-  const original = localStorage.getItem(key)
-  if (original === null && !undo.length && !redo.length) {
+  const original = lastSave
+  if (original === null && !active().undo.length && !active().redo.length) {
     return toast('No local document is saved in this browser.')
   }
   dialog.innerHTML = render('clear-local', { name: v.project.name })
@@ -592,6 +742,8 @@ function clearLocal() {
       if (localStorage.getItem(key) !== original)
         return toast('The saved document changed in another tab. Reload before clearing it.', true)
       localStorage.setItem(importedKey, '1')
+      forgetDocument(v.project.name)
+      if (projects.length > 1) return changeProject('close-project', activeProject, true)
       localStorage.removeItem(key)
       // Restart without committing a blank document or retaining undo and chat state.
       location.reload()
@@ -601,21 +753,132 @@ function clearLocal() {
   }
   dialog.showModal()
 }
-function replace(doc: Project) {
-  agent.resetAgent()
-  insight = undefined
-  folds.clear()
-  cameras.clear()
-  v.resetVisibility()
-  v.center = false
-  v.showPlanes = doc.features.some((row) => row.datum !== 0)
-  v.sketchRef = -1
-  ;(el('filter-tree') as HTMLInputElement).value = ''
+// Markup, names and tab navigation are supplied by Blood. Keep only the
+// live document, camera and undo data in the host, never a second renderer.
+function projectNames() {
+  return projects.map((p, i) => (i === activeProject ? v.project : p.doc).name)
+}
+let projectMarkup = ''
+function revealProjectTab() {
+  el('project-tabs')
+    .querySelector('[aria-selected=true]')
+    ?.parentElement?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+}
+function drawProjectTabs() {
+  const strip = el('project-tabs')
+  const html = render('project-tabs', {
+    names: projectNames(),
+    selected: activeProject,
+    values: Object.fromEntries(
+      projects.map((p, i) => ['assembly' + i, String(i === activeProject ? v.assembly : p.assembly)]),
+    ),
+  })
+  if (projectMarkup === html) return
+  projectMarkup = html
+  const focus = strip.contains(document.activeElement)
+  strip.innerHTML = html
+  initIcons()
+  const tab = strip.querySelector<HTMLButtonElement>('[aria-selected=true]')!
+  el('saved').hidden = !!pending || !savedHere
+  revealProjectTab()
+  if (focus) tab.focus({ preventScroll: true })
+}
 
-  commit(doc, -1, true, false)
-  v.orient('Isometric', true)
-  // A pick immediately after opening a file needs the new camera projection.
+function changeProject(action: string, index: number, confirmed = false, incoming?: ProjectSession) {
+  const change: { select: number; add: string; rename: string; close: boolean } = JSON.parse(
+    render('project-change', {
+      name: action,
+      selected: activeProject,
+      tool_id: index,
+      names: projectNames(),
+      values: {
+        fresh: String(
+          !savedHere &&
+            !active().undo.length &&
+            !active().redo.length &&
+            !v.project.features.length &&
+            !v.project.instances.length,
+        ),
+      },
+    }),
+  )
+  if (change.select < 0) return
+  if (change.close && !confirmed) {
+    dialog.innerHTML = render('close-project', { name: v.project.name })
+    el('cancel').onclick = () => dialog.close()
+    el('close-project').onclick = () => {
+      dialog.close()
+      run('confirm-project-close' + index)
+    }
+    return dialog.showModal()
+  }
+  const next =
+    incoming ??
+    (change.add
+      ? session({
+          ...empty(),
+          name: change.add,
+          ...(action === 'home-new-assembly' ? { start_in_assembly: true } : {}),
+        })
+      : projects[change.select])
+  // Validate the destination before changing the active project or its history.
+  const part = engine.build(next.doc.features, next.assembly ? next.doc.instances : undefined)
+  if (homePage !== 'editor') navigateHome('home-back')
+  const previous = active()
+  Object.assign(previous, snapshot(), {
+    pose: v.pose(),
+    hidden: v.hidden,
+    revealed: v.revealed,
+    partHidden: v.partHidden,
+    visiblePlanes: v.showPlanes,
+  })
+  if (change.rename) previous.doc = { ...previous.doc, name: change.rename }
+  if (change.add || incoming) {
+    // Opening into the untouched launch tab can still be undone. New tabs
+    // start with an empty history, separate from the project we just left.
+    if (change.select === activeProject) next.undo.push(snapshot())
+    keepPrevious(previous.doc, previous.assembly)
+    projects[change.select] = next
+  }
+  if (change.close) projects.splice(activeProject, 1)
+  activeProject = projects.indexOf(next)
+  agent.activateChat(next)
+  folds = next.folds
+  cameras = next.cameras
+  ribbonTab = ''
+  insight = undefined
+  tabs.studio_open = tabs.assembly_open = true
+  searchTree().value = ''
+  v.hidden = next.hidden
+  v.revealed = next.revealed
+  v.partHidden = next.partHidden
+  v.showPlanes = next.visiblePlanes
+  v.plane = v.center = false
+  v.sketchRef = -1
+  v.assembly = next.assembly
+  v.show(next.doc, part, next.index, true)
+  if (next.pose) v.restore(next.pose)
+  else v.orient('Isometric', true)
+  tool('Select')
+  persist()
   v.render()
+}
+
+function openDocument(doc: Project, assembly = doc.start_in_assembly ?? false) {
+  // A Recent or Recover entry can still be open in another project tab.
+  // Never merge edits just because two files use the same name.
+  if (doc.features.length || doc.instances.length) {
+    const same = projects.findIndex(
+      (p) =>
+        p.doc.name === doc.name && p.assembly === assembly && JSON.stringify(p.doc) === JSON.stringify(doc),
+    )
+    if (same === activeProject) {
+      if (homePage !== 'editor') navigateHome('home-back')
+      return
+    }
+    if (same >= 0) return changeProject('project-tab', same)
+  }
+  changeProject('open-project', 0, false, session(doc, assembly))
 }
 function change(data: Partial<Feature>, live = false) {
   if (!pending || v.selected < 0) return
@@ -761,7 +1024,7 @@ function extrude(cut: boolean, form = 0) {
         profile: v.selected + 1,
         cut,
         reverse: cut && !f.face,
-        inch: !(cut && f.face),
+        inch: doc.extrusion_unit !== 'mm' && !(cut && f.face),
         depth: cut && f.face ? 5 : engine.units(1, true),
       }),
     )
@@ -833,6 +1096,8 @@ function reorder(delta: number) {
   commit(doc, j)
 }
 function workspace(assembly: boolean) {
+  ribbonTab = ''
+  if (!main.hidden && v.assembly === assembly) return drawRibbon()
   insight = undefined
   searchTree().value = ''
   show({ doc: v.project, assembly, index: -1 }, true)
@@ -846,6 +1111,28 @@ function download(suffix: string, content: BlobPart, name = v.project.name) {
   a.download = name.replace(/[^\p{L}\p{N} _.-]/gu, '_') + suffix
   a.click()
   window.setTimeout(() => URL.revokeObjectURL(url), 30000)
+}
+function saveProject(doc: Project) {
+  download('.bloodform', JSON.stringify(doc, null, 2), doc.name)
+  remember(doc, v.assembly)
+  drawHome()
+}
+function saveCopy() {
+  dialog.innerHTML = render('save-copy', { name: v.project.name })
+  const input = dialog.querySelector('input')!
+  dialog.querySelector('form')!.onsubmit = (event) => {
+    event.preventDefault()
+    const name = input.value
+      .trim()
+      .replace(/\.bloodform$/i, '')
+      .trim()
+    if (!name) return input.select()
+    dialog.close()
+    saveProject({ ...v.project, name })
+  }
+  el('cancel').onclick = () => dialog.close()
+  dialog.showModal()
+  input.select()
 }
 function docFolder(value: string) {
   const doc = structuredClone(v.project)
@@ -960,7 +1247,7 @@ function focusField(key: string) {
 function openContext(e: MouseEvent, id: number, edge?: ModelEdge, kind = '', face?: number) {
   if (pending || agent.busy()) return
   const inSelection = edge && v.picks.some((p) => p.edge === edge)
-  if (!kind.startsWith('tab-') && id !== -1 && !inSelection) select(id, edge, false, face)
+  if (id !== -1 && !inSelection) select(id, edge, false, face)
   contextMenu(
     e.clientX,
     e.clientY,
@@ -1030,12 +1317,18 @@ function run(act: string, i = v.selected, add = false) {
     const cmd = act.replace(/\d+$/, '')
     if (
       main.hidden &&
+      homePage === 'editor' &&
+      !cmd.startsWith('home-') &&
       ![
         'assembly',
         'studio',
         'open',
         'save',
         'new',
+        'add-studio',
+        'project-tab',
+        'close-project',
+        'confirm-project-close',
         'clear-local',
         'rename',
         'theme',
@@ -1057,7 +1350,39 @@ function run(act: string, i = v.selected, add = false) {
       preview: !!pending,
     })
     if (gate !== 'ok') return toast(gate)
+    if (homePage !== 'editor' && ['agent', 'undo', 'redo'].includes(cmd)) navigateHome('home-back')
     switch (cmd) {
+      case 'home-screen':
+      case 'home-start':
+      case 'home-back':
+      case 'home-new':
+      case 'home-export':
+      case 'home-properties':
+      case 'home-preferences':
+      case 'home-about':
+        return navigateHome(cmd)
+      case 'add-studio':
+      case 'project-tab':
+      case 'close-project':
+      case 'home-new-assembly':
+        return changeProject(cmd, n)
+      case 'confirm-project-close':
+        return changeProject('close-project', n, true)
+      case 'home-mm':
+      case 'home-inch':
+        return openDocument(readProject(render('home-document', { name: cmd })))
+      case 'home-sample':
+        return openDocument(sampleProject(n))
+      case 'home-recover':
+      case 'home-recent': {
+        const entry = cmd === 'home-recover' ? recovery : recent[n]
+        if (!entry) return
+        openDocument(structuredClone(entry.doc), entry.assembly)
+        if (cmd === 'home-recent') remember(entry.doc, entry.assembly)
+        return
+      }
+      case 'home-save-as':
+        return saveCopy()
       case 'filter': {
         const input = searchTree()
         input.value = [
@@ -1072,8 +1397,7 @@ function run(act: string, i = v.selected, add = false) {
           ':folder ',
         ][n]
         input.focus()
-        drawTree()
-        return initIcons()
+        return filterHistory()
       }
       case 'folder':
         if (f) rename(false, true)
@@ -1085,6 +1409,7 @@ function run(act: string, i = v.selected, add = false) {
         return
       case 'center':
         v.center = !v.center
+        drawRibbon()
         return v.request()
       case 'hide-part':
         v.partHidden = !v.partHidden
@@ -1118,7 +1443,7 @@ function run(act: string, i = v.selected, add = false) {
         return
       case 'material-settings': {
         run('mass')
-        return menu(document.querySelector<HTMLElement>('#details [data-menu=material]')!, v, run)
+        return menu(document.querySelector<HTMLElement>('#details [data-menu=material]')!, v, run, tabs)
       }
       case 'show-dims':
         v.dims = true
@@ -1246,12 +1571,13 @@ function run(act: string, i = v.selected, add = false) {
         return search()
       case 'clear-local':
         return clearLocal()
+      case 'home-part':
       case 'new':
-        return replace(empty())
+        return openDocument(empty())
       case 'open':
         return file.click()
       case 'save':
-        return download('.bloodform', JSON.stringify(v.project, null, 2))
+        return saveProject(v.project)
       case 'step':
         if (v.part) download('.step', engine.step(v.part))
         return
@@ -1270,11 +1596,12 @@ function run(act: string, i = v.selected, add = false) {
       case 'help':
         return shortcuts()
       case 'undo':
-        return travel(undo, redo)
+        return travel(active().undo, active().redo)
       case 'redo':
-        return travel(redo, undo)
+        return travel(active().redo, active().undo)
       case 'theme':
         appearance(themes[n])
+        drawHome()
         try {
           localStorage.setItem(themeKey, themes[n])
         } catch {}
@@ -1317,8 +1644,8 @@ function run(act: string, i = v.selected, add = false) {
       case 'assembly':
         return workspace(true)
       case 'insert':
-        if (!v.assembly) workspace(true)
-        return begin('Insert')
+        if (v.assembly) begin('Insert')
+        return
       case 'pick-part': {
         if (pending?.mode !== 'Insert' || v.selected >= 0) return
         const doc = structuredClone(v.project)
@@ -1398,7 +1725,7 @@ function run(act: string, i = v.selected, add = false) {
       case 'add':
         return create(n === 6 ? { shape: n, length: 0, depth: 25 } : { shape: n })
       case 'hole':
-        if (!v.part || v.assembly) return toast('First create a solid in Part Studio 1.')
+        if (!v.part || v.assembly) return toast('First create a solid in Model.')
         return tool('Hole', 'Pick a point to drill through the part along Z')
       case 'measure':
         return tool('Measure', 'Pick two points to measure')
@@ -1412,10 +1739,13 @@ function run(act: string, i = v.selected, add = false) {
         return previewEdges(finishRefs(f).filter((_, index) => index !== n))
       case 'mass':
         state.info = true
+        state.document_open = true
+        drawTree()
         main.classList.remove('no-left')
         stats()
         initIcons()
         el('details').querySelector<HTMLDetailsElement>('details.center')!.open = true
+        el('details').scrollIntoView({ block: 'nearest' })
         return
       case 'array':
         if (f?.form || f?.shell_kind || f?.transform) return toast('This feature does not support patterns.')
@@ -1510,10 +1840,12 @@ function run(act: string, i = v.selected, add = false) {
         return v.request()
       case 'dims':
         v.dims = !v.dims
+        drawRibbon()
+        drawHome()
         return v.request()
       case 'grid':
         v.showGrid = !v.showGrid
-        if (!main.hidden) refresh()
+        if (!main.hidden || homePage !== 'editor') refresh()
         return
       case 'snap':
         v.snap = !!n
@@ -1525,11 +1857,46 @@ function run(act: string, i = v.selected, add = false) {
   }
 }
 function events() {
-  const filter = el('filter-tree') as HTMLInputElement
-  filter.oninput = () => {
-    drawTree()
-    initIcons()
+  new ResizeObserver(revealProjectTab).observe(el('project-tabs'))
+  function tabKey(event: KeyboardEvent) {
+    const target = event.target
+    if (!(target instanceof HTMLButtonElement) || !target.matches('[role=tab]')) return
+    const choices = Array.from(
+      target.closest('[role=tablist]')!.querySelectorAll<HTMLButtonElement>('[role=tab]'),
+    )
+    const index = choices.indexOf(target)
+    const count = choices.length
+    let next: number
+    switch (event.key) {
+      case 'ArrowLeft':
+        next = (index + count - 1) % count
+        break
+      case 'ArrowRight':
+        next = (index + 1) % count
+        break
+      case 'Home':
+        next = 0
+        break
+      case 'End':
+        next = count - 1
+        break
+      default:
+        return
+    }
+    event.preventDefault()
+    choices[next].click()
   }
+  el('tools').onkeydown = el('project-tabs').onkeydown = tabKey
+  // Allow a vertical mouse wheel to reach overflow commands on narrow windows.
+  el('tools').onwheel = el('project-tabs').onwheel = (event) => {
+    if (event.ctrlKey || event.shiftKey || event.deltaX) return
+    const row = (event.target as Element).closest<HTMLElement>('.ribbon-menus, .ribbon-groups, #project-tabs')
+    if (!row || row.scrollWidth <= row.clientWidth) return
+    event.preventDefault()
+    row.scrollLeft += event.deltaY * (event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1)
+  }
+  const filter = el('filter-tree') as HTMLInputElement
+  filter.oninput = filterHistory
 
   let lastIndex = -1,
     lastTime = 0
@@ -1541,7 +1908,10 @@ function events() {
     if (!picked) return
     try {
       if (picked.size > 1000000) throw new Error('Project exceeds the 1 MB size limit.')
-      replace(readProject(await picked.text()))
+      const doc = readProject(await picked.text())
+      if (pending || agent.busy()) return toast('Complete the current edit before opening a project.')
+      openDocument(doc)
+      remember(doc, v.assembly)
     } catch (e) {
       toast(e, true)
     }
@@ -1549,22 +1919,14 @@ function events() {
   document.addEventListener('contextmenu', (e) => {
     const t = e.target as Element
     const row = t.closest<HTMLElement>('[data-index]')
-    const workspace = t.closest<HTMLElement>('#tabs .workspace')
     const region = t.closest<HTMLElement>('[data-region]')
-    if (!row && !workspace && !region && !t.closest('[data-act=part],#guides')) return
+    if (!row && !region && !t.closest('[data-act=part],#guides')) return
     e.preventDefault()
     // The viewport distinguishes right-click from right-drag on release.
     if (e.button === 2 && t.closest('#guides')) return
     // macOS sends a contextmenu before pointerup for Ctrl + left click.
     // Preserve that gesture for toggles and dragging copies.
     if (e.ctrlKey && e.button === 0) return
-    if (workspace)
-      return openContext(
-        e,
-        -1,
-        undefined,
-        workspace.querySelector('[data-act=studio]') ? 'tab-studio' : 'tab-assembly',
-      )
     if (row || region) return openContext(e, Number(row?.dataset.index ?? region?.dataset.region))
     if (t.closest('#guides')) return openContext(e, -1)
     openContext(e, -2, undefined, 'part')
@@ -1604,8 +1966,13 @@ function events() {
     if (act !== 'feature') lastIndex = -1
     if (t.closest('#menu,dialog')) return
     const btn = t.closest<HTMLElement>('[data-menu]')
-    if (btn) return menu(btn, v, run)
+    if (btn) return menu(btn, v, run, tabs)
     hideMenu()
+    const category = t.closest<HTMLElement>('[data-ribbon]')?.dataset.ribbon
+    if (category) {
+      ribbonTab = category
+      return drawRibbon(true)
+    }
     const view = t.closest<HTMLElement>('[data-view]')?.dataset.view
     const field = t.closest<HTMLElement>('[data-field]')?.dataset.field
     const region = t.closest<HTMLElement>('[data-region]')?.dataset.region
@@ -1641,13 +2008,7 @@ function events() {
   document.addEventListener(
     'toggle',
     (e) => {
-      const t = e.target as HTMLDetailsElement
-      if (t.dataset?.folder && t.isConnected) {
-        if (t.open) folds.delete(t.dataset.folder)
-        else folds.add(t.dataset.folder)
-      }
-      const k = t.dataset?.section as keyof typeof state
-      if (k && t.isConnected) state[k] = t.open
+      if (e.target instanceof HTMLDetailsElement && e.target.isConnected) rememberDisclosure(e.target)
     },
     true,
   )
@@ -1787,6 +2148,12 @@ function events() {
   document.addEventListener('keydown', (e) => {
     if (dialog.open) return
     if (menuKey(e)) return
+    const modified = e.metaKey || e.ctrlKey
+    if (homePage !== 'editor' && e.key === 'Escape') {
+      e.preventDefault()
+      return run('home-back')
+    }
+    if (homePage !== 'editor' && !modified) return
     if (e.altKey && e.code === 'KeyC') {
       e.preventDefault()
       run('find')
@@ -1840,28 +2207,34 @@ function events() {
       finish(true)
       return
     }
-    const keys: Record<string, string> =
-      e.metaKey || e.ctrlKey
-        ? { s: 'save', o: 'open', z: e.shiftKey ? 'redo' : 'undo', y: 'redo' }
-        : {
-            h: 'home',
-            n: 'normal',
-            f: 'fit',
-            s: 'sketch',
-            e: 'extrude',
-            v: 'select',
-            p: 'help',
-            m: 'measure',
-            d: 'hole',
-            g: 'grid',
-            delete: 'delete',
-            backspace: 'delete',
-            '?': 'help',
-            '/': 'find',
-            '+': 'in',
-            '=': 'in',
-            '-': 'out',
-          }
+    const keys: Record<string, string> = modified
+      ? {
+          n: 'home-new',
+          ',': 'home-preferences',
+          s: e.shiftKey ? 'home-save-as' : 'save',
+          o: 'open',
+          z: e.shiftKey ? 'redo' : 'undo',
+          y: 'redo',
+        }
+      : {
+          h: 'home',
+          n: 'normal',
+          f: 'fit',
+          s: 'sketch',
+          e: 'extrude',
+          v: 'select',
+          p: 'help',
+          m: 'measure',
+          d: 'hole',
+          g: 'grid',
+          delete: 'delete',
+          backspace: 'delete',
+          '?': 'help',
+          '/': 'find',
+          '+': 'in',
+          '=': 'in',
+          '-': 'out',
+        }
     const cmd = keys[e.key.toLowerCase()]
     if (cmd) {
       e.preventDefault()
@@ -1908,22 +2281,31 @@ async function init() {
       theme === null
         ? (localStorage.getItem('bloodcraft:theme') ?? localStorage.getItem('bloodcad:theme'))
         : null
-    appearance(theme ?? oldTheme ?? 'System')
+    appearance(theme ?? oldTheme ?? 'Dark')
     const saved = localStorage.getItem(key)
+    lastSave = saved
     if (saved === null) previous = previousSave()
     const raw = saved ?? previous
     if (raw) {
-      doc = readProject(raw)
+      const restored = restoreProjects(raw)
+      projects = restored.projects
+      damagedSave = restored.damaged
+      if (damagedSave)
+        toast('Some saved tabs could not be restored. The original autosave will be kept separately.', true)
+      activeProject = restored.current
+      doc = active().doc
       savedHere = saved !== null
     }
     if (oldTheme) localStorage.setItem(themeKey, oldTheme)
   } catch {
     previous = null
+    damagedSave = lastSave !== null
     toast('Could not restore local settings or project. Check your browser storage.', true)
   }
   media.onchange = () => appearance(document.documentElement.dataset.pref ?? 'System')
   const wasm = await fetch(kernelURL).then((r) => r.arrayBuffer())
   engine = await startEngine(wasm)
+  previews = samplePreviews(wasm)
   v = new Viewport(engine, {
     select,
     create,
@@ -1936,11 +2318,16 @@ async function init() {
   events()
   let part
   try {
-    part = engine.build(doc.features)
+    if (!projects.length) projects = [session(doc)]
+    v.assembly = active().assembly
+    part = engine.build(doc.features, v.assembly ? doc.instances : undefined)
   } catch (e) {
     previous = null
     savedHere = false
+    damagedSave = lastSave !== null
     doc = empty()
+    projects[activeProject] = session(doc)
+    v.assembly = false
     part = engine.build(doc.features)
     toast(e, true)
   }
@@ -1949,6 +2336,7 @@ async function init() {
     try {
       if (localStorage.getItem(key) === null && previousSave() === previous) {
         localStorage.setItem(key, previous)
+        lastSave = previous
         savedHere = true
         localStorage.setItem(importedKey, '1')
       }
@@ -1956,7 +2344,9 @@ async function init() {
       toast('Could not copy your previous autosave. Use File → Save project.', true)
     }
   }
-  v.showPlanes = doc.features.some((row) => row.datum !== 0)
+  folds = active().folds
+  cameras = active().cameras
+  v.showPlanes = active().visiblePlanes
   v.show(doc, part, -1, true)
   if (import.meta.hot) {
     // A background rebuild of either Blood module reloads the whole page.
@@ -1989,6 +2379,7 @@ async function init() {
       }
     })
   }
+  agent.activateChat(active())
   void agent.connect()
   refresh()
   v.resize()

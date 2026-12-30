@@ -6,20 +6,33 @@ priv fn rgb(c:ui.Color) -> str {
     let r=ui.linear_to_srgb_u8(c.r)
     let g=ui.linear_to_srgb_u8(c.g)
     let b=ui.linear_to_srgb_u8(c.b)
-    "rgb($r $g $b)"
+    "rgb($r,$g,$b)"
 }
-priv fn scheme(mode:blood_ui.styles.theme.Mode) -> str {
+priv fn scheme_tokens(mode:blood_ui.styles.theme.Mode) -> str {
     let dark=mode==.Dark
     let t=blood_ui.styles.theme.tokens(mode)
-    // Keep the drawing selection and the active tool in the same color family.
-    t.primary=ui.Color.from_rgb(if dark { 0x326bcau32 } else { 0x1e5ebdu32 },1.0)
+    // Home, the workbench and its controls share one palette. The drawing
+    // surface uses the page background, while the surrounding panels use card.
+    t.background=ui.Color.from_rgb(if dark { 0x16171bu32 } else { 0xffffffu32 },1.0)
+    t.card=ui.Color.from_rgb(if dark { 0x202126u32 } else { 0xf4f5f7u32 },1.0)
+    t.border=ui.Color.from_rgb(if dark { 0x313339u32 } else { 0xe1e3e7u32 },1.0)
+    t.input=ui.Color.from_rgb(if dark { 0x41434bu32 } else { 0xdadee4u32 },1.0)
+    t.muted=ui.Color.from_rgb(if dark { 0x303137u32 } else { 0xe8eaeeu32 },1.0)
+    t.primary=ui.Color.from_rgb(0xcf1837u32,1.0)
     t.primary_foreground=ui.Color.from_rgb(0xffffffu32,1.0)
-    t.accent_foreground=ui.Color.from_rgb(if dark { 0xa4ccffu32 } else { 0x1553a9u32 },1.0)
-    t.accent=ui.Color.over_srgb(t.background,t.accent_foreground,if dark { 0.20 } else { 0.10 })
+    t.accent_foreground=ui.Color.from_rgb(if dark { 0xff7082u32 } else { 0xbd1533u32 },1.0)
+    t.accent=ui.Color.from_rgb(if dark { 0x40252eu32 } else { 0xfce8ebu32 },1.0)
     if dark {
+        t.foreground=ui.Color.from_rgb(0xe6ebf2u32,1.0)
+        t.muted_foreground=ui.Color.from_rgb(0xabb5c4u32,1.0)
         t.destructive=ui.Color.from_rgb(0xff898bu32,1.0)
-        t.border=ui.Color.over_srgb(t.card,t.foreground,0.16)
     }
+    t.card_foreground=t.foreground
+    t.popover=t.card
+    t.popover_foreground=t.foreground
+    t.secondary=t.muted
+    t.secondary_foreground=t.foreground
+    t.ring=t.accent_foreground
     let tab=widget()
     blood_ui.components.tabs.tabs_trigger(mut tab,"tab","",true,t,"")
     let tab_style=tab.decl.style_of(action_node(tab))
@@ -31,17 +44,19 @@ priv fn scheme(mode:blood_ui.styles.theme.Mode) -> str {
     let press=blood_ui.components.toggle.palette(.Default,true,t)
     let dialog=blood_ui.components.dialog.palette(.Default,t)
     let alert=blood_ui.components.alert.palette(.Destructive,t)
-    let out=if dark { ":root[data-theme='dark']{" } else { ":root[data-theme='light']{" }
-    out.push("--bg:${rgb(t.card)};--ink:${rgb(t.card_foreground)};--muted:${rgb(t.muted_foreground)};")
+    let out="--work:${rgb(t.background)};--bg:${rgb(t.card)};--ink:${rgb(t.card_foreground)};--muted:${rgb(t.muted_foreground)};"
     out.push("--soft:${rgb(ui.Color.over_srgb(t.card,t.muted,0.60))};--hover:${rgb(t.muted)};--line:${rgb(t.border)};--border:${rgb(inp.border)};")
-    out.push("--blue:${rgb(press.fg)};--wash:${rgb(press.bg)};--danger:${rgb(alert.fg)};--invalid-bg:${rgb(alert.bg)};")
+    out.push("--brand-ink:${rgb(press.fg)};--brand-wash:${rgb(press.bg)};--danger:${rgb(alert.fg)};--invalid-bg:${rgb(alert.bg)};")
     out.push("--accent:${rgb(primary.bg ?? t.primary)};--primary-hover:${rgb(primary.hover_bg ?? t.primary)};--primary-ink:${rgb(primary.color ?? t.primary_foreground)};")
     out.push("--input-bg:${rgb(inp.bg)};--badge-bg:${rgb(pill.bg)};--badge-ink:${rgb(pill.fg)};--dialog-bg:${rgb(dialog.bg)};--dialog-ink:${rgb(dialog.fg)};")
     out.push("--tab-bg:${rgb(tab_style.bg ?? t.background)};--tab-pad:${blood_ui.components.tabs.TRIGGER_PAD_X.to_u32()}px;")
     out.push("--chip-radius:${blood_ui.components.badge.RADIUS.to_u32()}px;--panel-radius:${blood_ui.components.dialog.PANEL_RADIUS.to_u32()}px;")
     out.push("--control-radius:${blood_ui.styles.radius.MD.to_u32()}px;--panel-gap:${blood_ui.components.dialog.FOOTER_GAP.to_u32()}px;")
-    out.push("}")
     out
+}
+priv fn scheme(mode:blood_ui.styles.theme.Mode) -> str {
+    let name=if mode==.Dark { "dark" } else { "light" }
+    ":root[data-theme='$name']{${scheme_tokens(mode)}}"
 }
 priv fn theme_css() -> str { "${scheme(.Light)}${scheme(.Dark)}" }
 

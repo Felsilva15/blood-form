@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { extrusion } from './fixtures.ts'
-import { openProject } from './open-project.ts'
+import { openProject, switchWorkspace, workspacePicker } from './open-project.ts'
 
 const portable = pathToFileURL(resolve('dist/BloodForm.html')).href
 test.beforeEach(async ({ page }) => {
@@ -24,19 +24,29 @@ async function checkControls(page: Page) {
 test('BloodUI controls drive the shell, editor, agent and workspaces offline', async ({ page }) => {
   expect(await page.locator('#bloodui-theme').textContent()).toContain('--input-bg')
   await expect(page.locator('html')).toHaveCSS('--input-bg', /rgb\(/)
-  const active = page.locator('#tabs [data-bui=tab][aria-pressed=true]')
-  await expect(active).toHaveText('Part Studio 1')
+  const active = workspacePicker(page).locator('span')
+  await expect(active).toHaveText('Model')
   await checkControls(page)
-  await expect(page.locator('header [data-act=help], header [data-menu=settings]')).toHaveCount(0)
+  await expect(
+    page.locator(
+      'header [data-act=help], header [data-act=rename], header [data-act=agent], header [data-menu=preferences]',
+    ),
+  ).toHaveCount(0)
+  const preferences = page.locator('footer [data-menu=preferences]')
+  await preferences.click()
+  await expect(page.locator('#menu').getByRole('button', { name: 'Light' })).toBeVisible()
+  await checkControls(page)
+  await page.keyboard.press('Escape')
+  await expect(preferences).toBeFocused()
   await page.getByRole('button', { name: 'File', exact: true }).click()
   await page.getByRole('button', { name: 'Controls & shortcuts' }).click()
   await expect(page.locator('dialog [data-bui=dialog-title]')).toHaveText('Controls & shortcuts')
   await checkControls(page)
   await page.getByRole('button', { name: 'Done' }).click()
-  await page.locator('header [data-act=agent]').click()
+  await page.locator('footer [data-act=agent]').click()
   await expect(page.locator('textarea[data-bui=textarea]')).toBeVisible()
   await checkControls(page)
-  await page.locator('header [data-act=agent]').click()
+  await page.locator('footer [data-act=agent]').click()
   await openProject(page, extrusion())
   await page.getByRole('button', { name: 'Extrude 1', exact: true }).dblclick()
   const depth = page.getByRole('spinbutton', { name: 'Depth' })
@@ -50,8 +60,7 @@ test('BloodUI controls drive the shell, editor, agent and workspaces offline', a
   await expect(page.locator('#details')).toContainText('81.28 cm³')
   await checkControls(page)
   await page.getByRole('button', { name: 'Accept' }).click()
-  await page.getByRole('button', { name: 'Assembly 1', exact: true }).click()
-  await expect(active).toHaveText('Assembly 1')
+  await switchWorkspace(page, 'Assemble')
   await checkControls(page)
 })
 
@@ -137,13 +146,13 @@ test('File appearance persists the theme, follows System and controls display op
   await page.emulateMedia({ colorScheme: 'light' })
   await expect(root).toHaveAttribute('data-theme', 'light')
   await open()
-  await preferences.getByRole('button', { name: 'Grid', pressed: false }).click()
-  await expect(page.locator('footer [data-act=grid]')).toHaveClass(/on/)
+  await preferences.getByRole('button', { name: 'Grid', pressed: true }).click()
+  await expect(page.locator('footer [data-act=grid]')).not.toHaveClass(/on/)
   await open()
   await preferences.getByRole('button', { name: 'Dimensions', pressed: true }).click()
   await open()
   await expect(preferences.getByRole('button', { name: 'Dimensions', pressed: false })).toBeVisible()
-  await expect(preferences.getByRole('button', { name: 'Grid', pressed: true })).toBeVisible()
+  await expect(preferences.getByRole('button', { name: 'Grid', pressed: false })).toBeVisible()
 })
 
 test('BloodUI notifications dismiss without changing the document', async ({ page }) => {

@@ -1,21 +1,9 @@
 :root {
   color-scheme: light;
   --bg: #fff;
-  --work: #f2f4f7;
-  --ink: #1c212a;
-  --muted: #606a77;
   --faint: #808996;
-  --line: #e0e4e9;
-  --border: #d9dee5;
-  --hover: #f2f4f6;
-  --soft: #f7f8fa;
-  --red: #d72c38;
-  --tint: #fcecee;
-  --accent: #dd303b;
   --dim: #cf3946;
   --green: #22905c;
-  --left: 232px;
-  --right: 268px;
   --shadow: 0 2px 4px #27354808, 0 5px 16px #2735480b;
   font:
     13px/1.4 -apple-system,
@@ -27,17 +15,8 @@
 }
 :root[data-theme='dark'] {
   color-scheme: dark;
-  --bg: #202329;
-  --work: #181b21;
-  --ink: #f1f4f9;
-  --muted: #b1b7c0;
+  --bg: #202126;
   --faint: #9ba5b3;
-  --line: #363c44;
-  --border: #414751;
-  --hover: #313640;
-  --soft: #292e36;
-  --red: #ff7881;
-  --tint: #462931;
   --dim: #ff888f;
   --green: #48c78d;
   --shadow: 0 3px 8px #0002, 0 6px 22px #0002;
@@ -94,11 +73,11 @@ svg {
 }
 button.active,
 button.active:hover:not(:disabled) {
-  color: var(--red);
-  background: var(--tint);
+  color: var(--brand-ink);
+  background: var(--brand-wash);
 }
 :focus-visible {
-  outline: 2px solid var(--red);
+  outline: 2px solid var(--brand-ink);
   outline-offset: 2px;
 }
 input,
@@ -111,8 +90,8 @@ select {
 }
 input:focus,
 select:focus {
-  border-color: var(--red);
-  outline: 2px solid var(--tint);
+  border-color: var(--brand-ink);
+  outline: 2px solid var(--brand-wash);
 }
 input[type='number'] {
   appearance: textfield;
@@ -137,7 +116,6 @@ i {
 header,
 footer,
 .brand,
-.title,
 .panel-head,
 .group,
 .root,
@@ -157,51 +135,9 @@ summary,
   display: flex;
   align-items: center;
 }
-header {
-  height: 57px;
-  gap: 3px;
-  flex: none;
-  padding: 0 18px;
-  border-bottom: 1px solid var(--border);
-  position: relative;
-  z-index: 4;
-}
-header button {
-  font-weight: 500;
-  min-height: 32px;
-}
-header button svg {
-  stroke-width: 1.85;
-}
-.brand {
-  flex: none;
-  width: 151px;
-  height: 25px;
-  margin-right: 9px;
-  background: url('../brand/BloodForm.svg?inline') left center / auto 100% no-repeat;
-}
-[data-theme='dark'] .brand {
-  filter: brightness(1.25);
-}
 .file {
   gap: 5px;
 }
-.title {
-  min-width: 0;
-  margin-left: auto;
-  gap: 4px;
-  max-width: clamp(130px, 12vw, 250px);
-}
-.title button {
-  font-size: 13px;
-  font-weight: 590;
-  gap: 10px;
-}
-.title svg {
-  color: var(--faint);
-  width: 14px;
-}
-.title span,
 .ellipsis {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -222,9 +158,6 @@ header button svg {
   padding: 9px 14px;
   gap: 8px;
   font-weight: 570;
-}
-.primary:hover:not(:disabled) {
-  background: #c92431;
 }
 main {
   min-height: 0;
@@ -282,7 +215,7 @@ main.no-right #right {
 }
 .resize:hover,
 .resize:focus-visible {
-  background: var(--red);
+  background: var(--brand-ink);
   opacity: 0.35;
 }
 .scroll {
@@ -313,7 +246,7 @@ main.no-right #right {
   gap: 9px;
 }
 .origin svg:nth-child(2) {
-  color: #547293;
+  color: var(--muted);
 }
 .origin-info {
   font-size: 12px;
@@ -372,15 +305,15 @@ main.no-right #right {
 }
 .row button:hover:not(:disabled) {
   background: none;
-  color: var(--red);
+  color: var(--brand-ink);
 }
 .row.chosen {
-  background: var(--tint);
+  background: var(--brand-wash);
   font-weight: 550;
 }
 .row.chosen,
 .row.chosen button:first-child svg {
-  color: var(--red);
+  color: var(--brand-ink);
 }
 .row.muted {
   color: var(--faint);
@@ -461,8 +394,8 @@ details:not([open]) summary svg:last-child {
   display: grid;
   place-items: center;
   border-radius: 8px;
-  color: var(--red);
-  background: var(--tint);
+  color: var(--brand-ink);
+  background: var(--brand-wash);
 }
 .identity button {
   padding: 0;
@@ -551,7 +484,7 @@ section.section {
   font-weight: 570;
 }
 .segments button[aria-pressed='true'] svg {
-  color: var(--red);
+  color: var(--brand-ink);
 }
 #feature-actions {
   border-top: 1px solid var(--line);
@@ -571,7 +504,7 @@ section.section {
   flex: 1;
 }
 .danger {
-  color: var(--red);
+  color: var(--brand-ink);
 }
 .empty {
   padding: 20px 16px;
@@ -630,13 +563,13 @@ section.section {
   cursor: text;
 }
 .dim [data-field]:hover rect {
-  fill: var(--tint);
+  fill: var(--brand-wash);
   stroke-width: 1.6;
 }
 .preview {
-  stroke: var(--red);
+  stroke: var(--brand-ink);
   stroke-width: 2;
-  fill: var(--red);
+  fill: var(--brand-ink);
   fill-opacity: 0.1;
 }
 .floating {
@@ -686,7 +619,6 @@ section.section {
 .orientation {
   position: absolute;
   right: 20px;
-  top: 100px;
   display: flex;
   align-items: center;
   flex-flow: column;
@@ -698,8 +630,6 @@ section.section {
   gap: 3px;
 }
 #cube {
-  width: 85px;
-  height: 85px;
   overflow: visible;
 }
 #cube rect {
@@ -712,11 +642,10 @@ section.section {
   cursor: pointer;
 }
 #cube g:hover rect {
-  fill: var(--tint);
-  stroke: var(--red);
+  fill: var(--brand-wash);
+  stroke: var(--brand-ink);
 }
-#cube text,
-#triad text {
+#cube text {
   text-anchor: middle;
   font-size: 10px;
   font-weight: 600;
@@ -724,17 +653,6 @@ section.section {
 }
 #cube text {
   fill: var(--muted);
-}
-#triad {
-  position: absolute;
-  bottom: 12px;
-  left: 15px;
-  height: 92px;
-  width: 92px;
-  pointer-events: none;
-}
-#triad text {
-  font-size: 12px;
 }
 .reopen {
   display: none;
@@ -766,7 +684,6 @@ footer {
   background: var(--bg);
   border-top: 1px solid var(--border);
   font-size: 11.5px;
-  color: var(--muted);
   gap: 8px;
   padding: 0 16px;
 }
@@ -784,7 +701,7 @@ footer .hint svg {
   height: 14px;
 }
 footer button.on svg:first-child {
-  color: var(--red);
+  color: var(--brand-ink);
 }
 .hint,
 #status {
@@ -857,8 +774,8 @@ hr {
   overflow-wrap: anywhere;
 }
 #toast.error {
-  color: var(--red);
-  border-color: var(--red);
+  color: var(--brand-ink);
+  border-color: var(--brand-ink);
 }
 dialog {
   border: 1px solid var(--line);
@@ -919,14 +836,6 @@ dialog .stat {
     padding-left: 14px;
     padding-right: 14px;
   }
-  .orientation {
-    top: 89px;
-    right: 13px;
-  }
-  #cube {
-    width: 76px;
-    height: 76px;
-  }
 }
 @media (max-width: 980px) {
   aside#right {
@@ -941,40 +850,8 @@ dialog .stat {
   }
 }
 @media (max-width: 800px) {
-  aside#left {
-    position: absolute;
-    left: 0;
-    top: 0;
-    bottom: 0;
-    box-shadow: var(--shadow);
-  }
-  .save,
-  header i,
-  #saved {
+  header i {
     display: none;
-  }
-  header {
-    padding: 0 10px;
-    gap: 2px;
-    height: 51px;
-  }
-  .brand {
-    width: 25px;
-    margin-right: 0;
-  }
-  .title {
-    flex: 1;
-    max-width: unset;
-    min-width: 0;
-  }
-  .orientation {
-    top: 75px;
-  }
-  #triad {
-    width: 72px;
-    height: 72px;
-    bottom: 62px;
-    left: 6px;
   }
 }
 @media (max-width: 560px) {
@@ -988,22 +865,8 @@ dialog .stat {
   .no-right .reopen[data-act='right'] {
     right: 6px;
   }
-  #cube {
-    height: 62px;
-    width: 62px;
-  }
-  .orientation {
-    right: 5px;
-    top: 62px;
-  }
-  #camera {
-    bottom: 12px;
-  }
   .primary {
     padding: 8px;
-  }
-  .title svg {
-    display: none;
   }
   footer {
     padding: 0 9px;

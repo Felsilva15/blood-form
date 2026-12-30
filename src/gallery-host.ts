@@ -12,6 +12,10 @@ const frame = () => new Promise<void>((done) => requestAnimationFrame(() => done
 
 async function main() {
   const [kernel, send] = await Promise.all([get(kernelURL).then(galleryKernel), get(uiURL).then(galleryUI)])
+  const theme = document.createElement('style')
+  theme.id = 'bloodui-theme'
+  theme.textContent = send('theme').html
+  document.head.append(theme)
   const prepare = renderer()
   const rows: Row[] = []
   const views: (Preview | undefined)[] = []

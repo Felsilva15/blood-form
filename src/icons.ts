@@ -9,6 +9,10 @@ import {
   TableProperties,
   Camera,
   ArrowUp,
+  ArrowLeft,
+  ArrowUpRight,
+  Info,
+  Keyboard,
   Search,
   TextCursorInput,
   MousePointer2,
@@ -68,6 +72,7 @@ import {
   Crosshair,
   type IconNode,
 } from 'lucide'
+import { cadIcon } from './cad-icons.ts'
 
 const icons: Record<string, IconNode> = {
   agent: Bot,
@@ -80,6 +85,10 @@ const icons: Record<string, IconNode> = {
   list: TableProperties,
   camera: Camera,
   send: ArrowUp,
+  back: ArrowLeft,
+  launch: ArrowUpRight,
+  info: Info,
+  keyboard: Keyboard,
   search: Search,
   pocket: Layers3,
   select: MousePointer2,
@@ -151,10 +160,15 @@ const paths: Record<string, string> = {
   cut: 'M4 5h16v14H4zM9 12h6',
   add: 'M4 5h16v14H4zM9 12h6m-3-3v6',
 }
-export function icon(name: string, size = 17) {
-  const content = paths[name]
+export function icon(name: string, size = name.startsWith('cad-') ? 26 : 17) {
+  if (name.startsWith('cad-')) {
+    name = name.slice(4)
+    const cad = cadIcon(name, size)
+    if (cad) return cad
+  }
+  const content = Object.hasOwn(paths, name)
     ? `<path d="${paths[name]}"/>`
-    : icons[name]
+    : (Object.hasOwn(icons, name) ? icons[name] : icons.box)
         .map(
           ([tag, attrs]) =>
             '<' +
@@ -171,6 +185,6 @@ export function icon(name: string, size = 17) {
 export function initIcons() {
   for (const el of document.querySelectorAll<HTMLElement>('s[data-icon]')) {
     const name = el.dataset.icon!
-    el.outerHTML = icon(name, name === 'down' ? 13 : 17)
+    el.outerHTML = icon(name, name === 'down' ? 13 : undefined)
   }
 }

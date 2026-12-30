@@ -4,31 +4,43 @@ import { initIcons } from './icons'
 import { errors, type Engine, type Part, type FaceRef } from './engine'
 const endpoint = '/api/cad-agent'
 const headers = { 'x-cad-client': 'workbench', 'content-type': 'application/json' }
-const messages: { user: boolean; text: string }[] = []
-let ready = false,
-  status = '',
-  controller: AbortController | undefined
+type Conversation = { messages: { user: boolean; text: string }[]; draft: string; status: string }
+const conversations = new WeakMap<object, Conversation>()
+let current: Conversation
+let ready = false
+let controller: AbortController | undefined
 const online = location.protocol === 'http:'
-let context: { project: Project; selected: number; preview: boolean; assembly: boolean }
+let context: { project: Project; selected: number; preview: boolean; assembly: boolean } | undefined
+const input = () => el('agent').querySelector('textarea')!
+
+// Keep chat in memory for the lifetime of the tab, independent of document edits.
+export function activateChat(session: object) {
+  if (context) current.draft = input().value
+  context = undefined
+  stop()
+  current = conversations.get(session) ?? { messages: [], draft: '', status: '' }
+  conversations.set(session, current)
+}
+
 export function chat(project: Project, selected: number, preview: boolean, assembly: boolean) {
+  if (context) current.draft = input().value
   context = { project, selected, preview, assembly }
-  const prev = document.querySelector('textarea')?.value ?? ''
   el('agent').innerHTML = render('agent', {
     rows: project.features,
     selected: assembly ? -1 : selected,
     preview,
     online,
     ready,
-    messages,
-    status,
+    messages: current.messages,
+    status: current.status,
     busy: !!controller,
   })
   initIcons()
-  document.querySelector('textarea')!.value = prev
+  input().value = current.draft
   el('conversation').scrollTop = el('conversation').scrollHeight
 }
-function update(text: string) {
-  status = text
+function update(text = current.status) {
+  current.status = text
   if (context) chat(context.project, context.selected, context.preview, context.assembly)
 }
 export async function connect() {
@@ -38,21 +50,20 @@ export async function connect() {
   } catch {
     ready = false
   }
-  update('')
-}
-export function resetAgent() {
-  messages.length = 0
-  status = ''
+  update()
 }
 export function stop() {
-  controller?.abort()
+  if (!controller) return
+  controller.abort()
+  controller = undefined
+  update('Request stopped.')
 }
 export function busy() {
   return !!controller
 }
 export function decide(accept: boolean) {
-  messages.push({ user: false, text: accept ? 'Changes applied.' : 'Proposal discarded.' })
-  status = ''
+  current.messages.push({ user: false, text: accept ? 'Changes applied.' : 'Proposal discarded.' })
+  current.status = ''
 }
 function modify(engine: Engine, base: Project, edits: { op: string; target: number; params: string }[]) {
   let doc = structuredClone(base)
@@ -127,8 +138,9 @@ export async function ask(
   face: FaceRef | undefined,
   preview: (doc: Project, index: number, assembly: boolean) => void,
 ) {
-  if (!ready || controller || !request.trim()) return
+  if (!context || !ready || controller || !request.trim()) return
   const { project, selected } = context
+  const { messages } = current
   controller = new AbortController()
   const { signal } = controller
   const payload = {
@@ -154,7 +166,7 @@ export async function ask(
     history: messages.slice(-8),
   }
   messages.push({ user: true, text: request })
-  document.querySelector('textarea')!.value = ''
+  input().value = ''
   let diagnostic = ''
   try {
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -170,6 +182,7 @@ export async function ask(
         signal,
       })
       const answer = await response.json()
+      signal.throwIfAborted()
       if (!response.ok) throw new Error(answer.error || 'No proposal received.')
       try {
         if (typeof answer.summary !== 'string' || !Array.isArray(answer.edits))
@@ -179,7 +192,7 @@ export async function ask(
           preview(doc, index, assembly)
         }
         messages.push({ user: false, text: answer.summary.slice(0, 8000) })
-        status = answer.edits.length ? 'Preview only · Check the model and apply or discard.' : ''
+        current.status = answer.edits.length ? 'Preview only · Check the model and apply or discard.' : ''
         return
       } catch (e) {
         diagnostic = String(e) + ' Failed proposal: ' + JSON.stringify(answer.edits).slice(0, 8000)
@@ -187,9 +200,11 @@ export async function ask(
       }
     }
   } catch (e) {
-    status = signal.aborted ? 'Request stopped.' : String(e)
+    if (!signal.aborted) current.status = String(e)
   } finally {
-    controller = undefined
-    update(status)
+    if (controller?.signal === signal) {
+      controller = undefined
+      update()
+    }
   }
 }

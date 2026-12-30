@@ -1,0 +1,27 @@
+namespace workbench
+
+// A vane is bounded by two concentric arcs. Pattern the entire outline in one
+// feature so the vane count and circle radius remain editable together.
+priv fn impeller_sample(mut doc:SampleProject) {
+    let path:Vec<Corner>=[]
+    let sweep=1.15
+    let outer=37.6
+    let inner=34.4
+    for k in 0..13u32 {
+        let angle=sweep*k.to_f64()/12.0
+        path.push(Corner { x:outer*angle.sin(),y:outer*angle.cos() })
+    }
+    for k in 0..13u32 {
+        let angle=sweep*(12-k).to_f64()/12.0
+        path.push(Corner { x:inner*angle.sin(),y:inner*angle.cos() })
+    }
+    doc.features=[
+        SampleFeature { name:"Back disc",shape:1,width:110.0,depth:5.0,bevel:0.8 },
+        SampleFeature { name:"Hub shoulder",shape:1,reference:1,width:32.0,depth:8.0,bevel:1.8 },
+        SampleFeature { name:"Drive boss",shape:1,reference:2,width:24.0,depth:13.0,bevel:1.2 },
+        SampleFeature { name:"Shaft bore",shape:1,reference:3,width:12.0,cut:true,through:true },
+        SampleFeature { name:"Key seat",reference:3,x:6.0,width:4.0,length:4.0,cut:true,through:true },
+        SampleFeature { name:"Swept vanes",shape:4,reference:1,width:outer*sweep.sin(),length:outer-inner*sweep.cos(),
+            depth:16.0,path:move path,nx:11,polar:true,dx:33.0 }
+    ]
+}

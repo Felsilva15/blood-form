@@ -1,0 +1,94 @@
+footer > button,
+footer #coords {
+  flex: none;
+}
+footer [data-act='add-studio'] {
+  width: 28px;
+  height: 28px;
+}
+footer button[data-act='add-studio'] svg {
+  width: 17px;
+  height: 17px;
+}
+#project-tabs {
+  display: flex;
+  align-self: stretch;
+  min-width: 0;
+  overflow: auto hidden;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: none;
+}
+.project-tab {
+  display: flex;
+  align-items: center;
+  flex: none;
+  max-width: min(248px, 100%);
+  border-right: 1px solid var(--line);
+  color: var(--muted);
+}
+.project-tab:first-child {
+  border-left: 1px solid var(--line);
+}
+.project-tab [role='tab'] {
+  height: 100%;
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 0 12px;
+  gap: 7px;
+  border-radius: 0;
+}
+.project-tab [role='tab'] svg {
+  width: 18px;
+  height: 18px;
+}
+.project-tab:has([aria-selected='true']) {
+  background: var(--brand-wash);
+  color: var(--brand-ink);
+  box-shadow: inset 0 -2px var(--brand-ink);
+  padding-right: 4px;
+}
+.project-tab button[aria-selected='true'] {
+  background: transparent;
+  font-weight: 650;
+  padding-right: 5px;
+}
+.project-tab button:not([role='tab']) {
+  flex: none;
+  width: 24px;
+  height: 26px;
+  color: var(--muted);
+}
+.project-tab button:not([role='tab']):hover {
+  color: var(--ink);
+}
+.project-tab button:focus-visible {
+  outline-offset: -2px;
+}
+
+@media (max-width: 560px) {
+  .project-tab [role='tab'] {
+    padding-inline: 6px;
+    font-size: 12px;
+    gap: 4px;
+  }
+  /* Share the existing coordinates row so the tab actions stay reachable. */
+  footer #coords {
+    text-align: left;
+    right: calc(24vw + 8px);
+    padding-left: 8px;
+    font-size: clamp(10px, 3vw, 11px);
+  }
+  footer #status {
+    position: absolute;
+    right: 8px;
+    bottom: 0;
+    height: 21px;
+  }
+}
+
+@media (max-width: 380px) {
+  .footer-actions .agent-toggle {
+    font-size: 0;
+    gap: 0;
+  }
+}

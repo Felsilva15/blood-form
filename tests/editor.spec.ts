@@ -4,7 +4,7 @@ import { pickPoint } from './fixture-picks'
 import { resolve } from 'node:path'
 import { readFile } from 'node:fs/promises'
 import { extrusion, fastenedPair, housing, planeProject } from './fixtures.ts'
-import { openProject } from './open-project.ts'
+import { openProject, switchWorkspace, workspacePicker } from './open-project.ts'
 
 const url = pathToFileURL(resolve('dist/BloodForm.html')).href
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
@@ -47,9 +47,25 @@ const draw = async (p: Page) => {
   await expect(p.locator('#details')).toContainText('81.28 cm³')
   await accept(p)
 }
+async function closeWorkspace(page: Page, name: 'Model' | 'Assemble') {
+  await workspacePicker(page).click()
+  await page
+    .locator('#menu')
+    .getByRole('button', { name: 'Close ' + name, exact: true })
+    .click()
+}
+
+async function expectAssemblyClosed(page: Page) {
+  await workspacePicker(page).click()
+  const menu = page.locator('#menu')
+  await expect(menu.getByRole('button', { name: 'Assemble', exact: true })).toBeVisible()
+  await expect(menu.getByRole('button', { name: 'Close Assemble', exact: true })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+}
+
 async function openAssembly(page: Page) {
   await openProject(page, fastenedPair())
-  await button(page, 'Assembly 1').click()
+  await switchWorkspace(page, 'Assemble')
 }
 const stored = (page: Page) => page.evaluate(() => JSON.parse(localStorage.getItem('bloodform:document:1')!))
 test('accept sketch, select region, live inch extrusion, history and linked assembly', async ({ page }) => {
@@ -76,7 +92,7 @@ test('accept sketch, select region, live inch extrusion, history and linked asse
   await expect(page.locator('#details')).toContainText('81.28 cm³')
   await page.locator('[data-act=redo]').click()
   await expect(page.locator('#details')).toContainText('162.56 cm³')
-  await button(page, 'Assembly 1').click()
+  await switchWorkspace(page, 'Assemble')
   await expect(page.locator('#tree .row')).toHaveCount(0)
   await button(page, 'Insert').click()
   await button(page, 'Part 1').click()
@@ -86,15 +102,15 @@ test('accept sketch, select region, live inch extrusion, history and linked asse
   await button(page, 'Part 1 <1>').dblclick()
   await edit(page, 'X offset', '30')
   await accept(page)
-  await button(page, 'Part Studio 1').click()
+  await switchWorkspace(page, 'Model')
   await button(page, 'Sketch 1').dblclick()
   await edit(page, 'Width', '60')
   await accept(page)
   await page.reload()
-  await button(page, 'Assembly 1').click()
+  await switchWorkspace(page, 'Assemble')
   await expect(page.locator('#details')).toContainText('121.92 cm³')
   expect((await stored(page)).instances[0].x).toBe(30)
-  await button(page, 'Part Studio 1').click()
+  await switchWorkspace(page, 'Model')
   await page.getByTitle('Suppress Sketch 1').click()
   await expect(page.locator('#parts .count')).toHaveText('0')
   await page.getByTitle('Restore Sketch 1').click()
@@ -138,7 +154,7 @@ test('dimensions, errors, undo, redo, file import and persistence', async ({ pag
 })
 test('sketch to solid, drill, pattern, export, and measure', async ({ page }) => {
   await draw(page)
-  const rect = await page.locator('#scene').boundingBox()
+  const rect = await page.locator('#work').boundingBox()
   const x = rect!.x + rect!.width / 2,
     y = rect!.y + rect!.height / 2
   await button(page, 'Hole').click()
@@ -179,7 +195,7 @@ test('picking, view cube, suppression, dark theme and mobile', async ({ page }) 
   await expect(page.locator('#tree .row')).toHaveCount(8)
   await page.locator('#cube [data-view=Top]').click()
   await expect(page.locator('#view-name')).toHaveText('Top')
-  const box = await page.locator('#scene').boundingBox()
+  const box = await page.locator('#work').boundingBox()
   await page.mouse.click(box!.x + box!.width / 2 + box!.height * 0.165, box!.y + box!.height / 2 - 7)
   await expect(page.locator('#tree .chosen')).toContainText('Bearing hub')
   await page.locator('[title="Suppress Bearing hub"]').click()
@@ -191,8 +207,10 @@ test('picking, view cube, suppression, dark theme and mobile', async ({ page }) 
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
   await page.setViewportSize({ width: 390, height: 770 })
   await expect(page.locator('#left')).toBeHidden()
-  await expect(button(page, 'Assembly 1')).toBeInViewport({ ratio: 1 })
-  expect(await page.locator('#tabs').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+  await expect(workspacePicker(page)).toBeInViewport({ ratio: 1 })
+  await switchWorkspace(page, 'Assemble')
+  await switchWorkspace(page, 'Model')
+  await expect(page.locator('#project-tabs [data-bui=tab]')).toHaveText([housing().name])
   await page.locator('.reopen[data-act=left]').click()
   await button(page, 'Base plate').dblclick()
   await expect(field(page, 'Width')).toHaveValue('120.00')
@@ -263,22 +281,22 @@ test('section, mass properties and round primitives are live', async ({ page }) 
     await expect(page.locator('#tree .row')).toContainText(name)
   }
 })
-test('close and reopen both tabs without losing the workspace document', async ({ page }) => {
+test('close and reopen both workspaces without losing the workspace document', async ({ page }) => {
   await openProject(page, extrusion())
   await expect(page.locator('#tree .row')).toHaveCount(2)
   const previous = await stored(page)
-  await button(page, 'Close Assembly 1').click({ timeout: 1500 })
-  await expect(button(page, 'Assembly 1')).toHaveCount(0)
-  await expect(page.locator('#tree-title')).toHaveText('Part Studio 1')
-  await button(page, 'Close Part Studio 1').click()
+  await closeWorkspace(page, 'Assemble')
+  await expectAssemblyClosed(page)
+  await expect(workspacePicker(page).locator('span')).toHaveText('Model')
+  await closeWorkspace(page, 'Model')
   await expect(page.locator('#scene')).toBeHidden()
   await page.keyboard.press('Escape')
-  await button(page, 'Open Assembly 1').click()
+  await switchWorkspace(page, 'Assemble')
   await expect(page.locator('#tree .row')).toHaveCount(1)
-  await button(page, 'Reopen Part Studio 1').click()
+  await switchWorkspace(page, 'Model')
   await expect(page.locator('#tree .row')).toHaveCount(2)
-  await button(page, 'Close Part Studio 1').click()
-  await expect(page.locator('#tree-title')).toHaveText('Assembly 1')
+  await closeWorkspace(page, 'Model')
+  await expect(workspacePicker(page).locator('span')).toHaveText('Assemble')
   expect(await stored(page)).toEqual(previous)
 })
 test('fillet can start with no selection and waits for a real edge', async ({ page }) => {
@@ -343,26 +361,28 @@ test('real edge picks, two feature previews, undo, suppression and linked assemb
   await button(page, 'Chamfer 1').dblclick()
   await expect(field(page, 'Distance')).toHaveValue('4.00')
   await accept(page)
-  await button(page, 'Assembly 1').click()
+  await switchWorkspace(page, 'Assemble')
   await expect(page.locator('#details')).toContainText('161.56 cm³')
 })
-test('closing a tab during an edge edit protects both the draft and the saved feature', async ({ page }) => {
+test('closing a workspace during an edge edit protects both the draft and the saved feature', async ({
+  page,
+}) => {
   await openProject(page, extrusion())
   await expect(page.locator('#tree .row')).toHaveCount(2)
   const saved = await stored(page)
   await button(page, 'Fillet').click()
   await page.mouse.click(...(await pickPoint(page, 'top3', true)))
   await field(page, 'Radius').fill('5')
-  await button(page, 'Close Assembly 1').click()
-  await expect(button(page, 'Assembly 1')).toHaveCount(0)
+  await closeWorkspace(page, 'Assemble')
+  await expectAssemblyClosed(page)
   await expect(field(page, 'Radius')).toHaveValue('5.00')
-  await button(page, 'Close Part Studio 1').click()
+  await closeWorkspace(page, 'Model')
   await button(page, 'Keep editing').click()
   await expect(field(page, 'Radius')).toHaveValue('5.00')
-  await button(page, 'Close Part Studio 1').click()
+  await closeWorkspace(page, 'Model')
   await button(page, 'Discard and close').click()
   await expect(page.locator('#scene')).toBeHidden()
-  await button(page, 'Open Part Studio 1').click()
+  await switchWorkspace(page, 'Model')
   await expect(page.locator('#tree .row')).toHaveCount(2)
   expect(await stored(page)).toEqual(saved)
 })
@@ -409,7 +429,7 @@ test('repair the construction plane, sketch on its angle and update the assembly
   const vol = await page.locator('#details .stat').nth(1).innerText()
   expect(vol).not.toContain('98.76 cm³')
   await page.reload()
-  await button(page, 'Assembly 1').click()
+  await switchWorkspace(page, 'Assemble')
   await expect(page.locator('#tree .row')).toHaveCount(1)
   expect(await page.locator('#details .stat').nth(1).innerText()).toEqual(vol)
 })
@@ -512,7 +532,7 @@ test('history preview rebuilds a prefix without touching autosave or undo', asyn
 
 test('assembly visibility, fix, copy, suppression and the parts list stay distinct', async ({ page }) => {
   await referencePart(page)
-  await button(page, 'Assembly 1').click()
+  await switchWorkspace(page, 'Assemble')
   await chooseAction(page, 'Part 1 <1>', 'Fix')
   await button(page, 'Part 1 <1>').dblclick()
   await expect(page.locator('#toast')).toContainText('Unfix')
@@ -527,7 +547,7 @@ test('assembly visibility, fix, copy, suppression and the parts list stay distin
   await chooseAction(page, 'Part 1 <1>', 'Suppress')
   await expect(page.locator('#details')).toContainText('98.76 cm³')
   await page.reload()
-  await button(page, 'Assembly 1').click()
+  await switchWorkspace(page, 'Assemble')
   await expect(page.locator('#tree .muted')).toContainText('Part 1 <1>')
   await button(page, 'Bill of materials').click()
   await expect(page.locator('#inspect .stat').nth(1)).toContainText('Part 11')
@@ -540,7 +560,7 @@ test('assembly visibility, fix, copy, suppression and the parts list stay distin
   await chooseAction(page, 'Part 1 <1>', 'Show center of mass')
   await expect(page.locator('.center-mark')).toBeVisible()
 })
-test('camera presets and canvas menu preserve navigation and tab actions', async ({ page }) => {
+test('camera presets and canvas menu preserve navigation and workspace actions', async ({ page }) => {
   await referencePart(page)
   const views = page.locator('[data-menu=views]')
   await views.click()
@@ -556,13 +576,13 @@ test('camera presets and canvas menu preserve navigation and tab actions', async
   await button(page, 'Named views').click()
   await button(page, 'Fixture').click()
   await expect(page.locator('#view-name')).toHaveText('Dimetric')
-  await chooseAction(page, 'Assembly 1', 'Close tab')
-  await expect(button(page, 'Reopen Assembly 1')).toBeVisible()
+  await closeWorkspace(page, 'Assemble')
+  await expectAssemblyClosed(page)
 })
 
 test('origin mate follows the parent and detaches at the resolved location', async ({ page }) => {
   await referencePart(page)
-  await button(page, 'Assembly 1').click()
+  await switchWorkspace(page, 'Assemble')
   await chooseAction(page, 'Part 1 <1>', 'Copy instance')
   await edit(page, 'X offset', '85')
   await accept(page)
@@ -574,7 +594,7 @@ test('origin mate follows the parent and detaches at the resolved location', asy
   await edit(page, 'Y offset', '5')
   await accept(page)
   await page.reload()
-  await button(page, 'Assembly 1').click()
+  await switchWorkspace(page, 'Assemble')
   await button(page, 'Fastened · 2 to 1').click()
   await expect(field(page, 'X offset')).toHaveValue('85.00')
   await page.getByLabel('Fasten to').selectOption('0')
@@ -630,7 +650,6 @@ test('STEP download uses active assembly occurrences and the project name', asyn
 })
 test('keyboard tool finder shows mate and bill of materials commands in Assembly', async ({ page }) => {
   await openAssembly(page)
-  await expect(page.locator('#tree-title')).toHaveText('Assembly 1')
   await expect(page.locator('#details')).toContainText('197.51 cm³')
   await expect(page.locator('.mates button')).toHaveCount(1)
   await page.keyboard.press('Alt+c')
@@ -643,7 +662,8 @@ test('keyboard tool finder shows mate and bill of materials commands in Assembly
   await expect(page.locator('#results .match')).toHaveText('Bill of materials')
   await query.press('Enter')
   await expect(page.locator('#inspect')).toContainText('Qty')
-  await button(page, 'Open Part Studio 1').click()
+  await expect(page.locator('#inspect [data-act=studio]')).toHaveCount(0)
+  await switchWorkspace(page, 'Model')
   await expect(page.locator('#tree .row.failed')).toHaveCount(0)
 })
 
@@ -662,8 +682,8 @@ test('clear local document cancels safely and removes only the saved project on 
   const prior = await stored(page)
   expect(prior.instances).toHaveLength(2)
   await expect(page.locator('#saved')).toBeVisible()
-  await button(page, 'Close Assembly 1').click()
-  await button(page, 'Close Part Studio 1').click()
+  await closeWorkspace(page, 'Assemble')
+  await closeWorkspace(page, 'Model')
   await button(page, 'File').click()
   await button(page, 'Clear local document…').click()
   await expect(page.getByRole('dialog')).toContainText('Fastened pair')
@@ -678,7 +698,7 @@ test('clear local document cancels safely and removes only the saved project on 
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
   await expect(page.locator('#tree .row')).toHaveCount(0)
   await expect(page.locator('header [data-act=undo]')).toBeDisabled()
-  await button(page, 'Assembly 1').click()
+  await switchWorkspace(page, 'Assemble')
   await expect(page.locator('#tree .row')).toHaveCount(0)
 })
 

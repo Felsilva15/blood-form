@@ -1,145 +1,6 @@
 :root {
-  --left: 228px;
+  --left: 248px;
   --right: 300px;
-  --blue: #175fc0;
-  --wash: #e4efff;
-  --work: #f6f8fb;
-  --red: var(--blue);
-  --tint: var(--wash);
-  --accent: #215db4;
-}
-:root[data-theme='dark'] {
-  --blue: #91c2ff;
-  --wash: #243b5b;
-  --red: var(--blue);
-  --tint: var(--wash);
-  --accent: #265cb1;
-}
-header {
-  height: 48px;
-  padding: 0 14px;
-}
-header > button,
-header > .title {
-  flex-shrink: 0;
-}
-.primary:hover:not(:disabled) {
-  background: #164c98;
-}
-.agent-toggle {
-  border: 1px solid var(--line);
-  padding: 5px 10px;
-}
-#command {
-  flex: 1;
-  min-width: 0;
-  container: ribbon / inline-size;
-  margin: 0 5px;
-  padding: 0 6px;
-  border-inline: 1px solid var(--line);
-}
-#command[hidden] ~ #find {
-  display: none;
-}
-#tools {
-  display: flex;
-  overflow-x: auto;
-  scrollbar-width: thin;
-}
-.band {
-  display: flex;
-  align-items: center;
-  padding: 0 8px;
-  border-right: 1px solid var(--line);
-}
-.band:first-child {
-  padding-left: 0;
-}
-.band:last-child {
-  border: 0;
-  padding-right: 0;
-}
-#tools button {
-  flex: none;
-  gap: 6px;
-  font-size: 12px;
-  padding: 6px 8px;
-  border-radius: 5px;
-}
-#tools button:focus-visible {
-  outline-offset: -2px;
-}
-#tools button > svg {
-  color: var(--blue);
-  stroke-width: 1.8;
-  width: 18px;
-  height: 18px;
-}
-#tools button:hover {
-  background: var(--wash);
-}
-#tools button > svg:last-child:not(:only-child) {
-  width: 13px;
-}
-/* The active workspace and project name change the space available for tools.
-   Keep their labels accessible when the visual strip switches to icons. */
-@container ribbon (max-width: 940px) {
-  #tools button {
-    gap: 4px;
-    padding-inline: 4px;
-  }
-  .band:not(:first-child) {
-    padding-left: 5px;
-  }
-  .band:not(:last-child) {
-    padding-right: 5px;
-  }
-}
-@container ribbon (max-width: 815px) {
-  #tools button {
-    gap: 3px;
-    padding-inline: 3px;
-    letter-spacing: -0.012em;
-  }
-}
-@container ribbon (max-width: 757px) {
-  #tools .band:not(:first-child) button span {
-    position: absolute;
-    clip-path: inset(50%);
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-  }
-  #tools .band:not(:first-child) button {
-    padding-inline: 7px;
-  }
-}
-@container ribbon (max-width: 600px) {
-  #tools .band:not(:first-child) button {
-    padding-inline: 4px;
-  }
-}
-@container ribbon (max-width: 535px) {
-  #tools .band:first-child button span {
-    position: absolute;
-    clip-path: inset(50%);
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-  }
-  #tools .band:first-child button,
-  #tools .band:not(:first-child) button {
-    /* Fit eleven icons, the Solid chevron and two separators on phones. */
-    padding-inline: clamp(3px, (100cqw - 238px) / 22, 8px);
-  }
-}
-#find {
-  border: 1px solid var(--border);
-  background: var(--bg);
-  color: var(--muted);
-  font-size: 12px;
-  height: 28px;
-  padding: 0 7px;
 }
 kbd {
   font: inherit;
@@ -153,7 +14,7 @@ kbd {
   overflow: auto;
   margin-top: 10px;
 }
-#results .band {
+#results .command-group {
   display: contents;
 }
 #results button {
@@ -209,7 +70,7 @@ kbd {
   padding: 5px;
 }
 .edit-row button:first-child {
-  color: var(--blue);
+  color: var(--brand-ink);
 }
 .edit-row svg {
   width: 15px;
@@ -226,7 +87,7 @@ kbd {
   justify-content: start;
 }
 #parts [data-act='part'] svg {
-  color: var(--blue);
+  color: var(--brand-ink);
 }
 #details {
   padding: 7px 15px 10px;
@@ -235,79 +96,41 @@ kbd {
 .swatch {
   --sample: #98a5b6;
 }
-#work {
-  background: radial-gradient(ellipse at 48% 42%, var(--bg), var(--work) 78%);
-}
-#camera {
-  left: auto;
-  transform: none;
-  right: 16px;
-  top: 136px;
-  bottom: auto;
-  flex-direction: column;
-  padding: 4px;
-  gap: 1px;
-  border-radius: 7px;
-}
-#camera i {
-  height: 1px;
-  width: 25px;
-  margin: 3px 0;
-}
-#camera button {
-  width: 33px;
-  height: 29px;
-  padding: 4px;
-}
-#camera button svg {
-  flex-shrink: 1;
-}
-#zoom-level {
-  font-size: 10px;
-}
-.orientation {
-  top: 12px;
-  right: 13px;
-}
-#message {
-  bottom: 16px;
-  max-width: 85%;
-}
 .datum {
   font: 500 12px system-ui;
-  fill: #728aa9;
+  fill: var(--muted);
   pointer-events: visiblePainted;
   cursor: pointer;
 }
 .datum polygon {
-  fill: #86a9d0;
+  fill: var(--muted);
   fill-opacity: 0.05;
-  stroke: #87a2c2;
+  stroke: var(--muted);
   stroke-width: 1;
 }
 .datum:hover polygon,
 .datum.picked polygon {
   fill-opacity: 0.18;
-  stroke: var(--blue);
+  stroke: var(--brand-ink);
   stroke-width: 2;
 }
 .datum.picked,
 .datum:hover {
-  fill: var(--blue);
+  fill: var(--brand-ink);
 }
 .region {
   pointer-events: visiblePainted;
-  fill: #87a7cf;
+  fill: var(--muted);
   fill-opacity: 0.34;
-  stroke: #295995;
+  stroke: var(--muted);
   stroke-width: 2;
   cursor: pointer;
 }
 .region.picked,
 .region:hover {
-  fill: #1978ee;
+  fill: var(--brand-ink);
   fill-opacity: 0.37;
-  stroke: #075abd;
+  stroke: var(--brand-ink);
   stroke-width: 3;
 }
 .region.passive {
@@ -317,12 +140,12 @@ kbd {
   stroke-width: 2;
 }
 .handle {
-  fill: var(--blue);
-  stroke: var(--blue);
+  fill: var(--brand-ink);
+  stroke: var(--brand-ink);
   stroke-width: 3;
 }
 .handle rect {
-  fill: var(--blue);
+  fill: var(--brand-ink);
   stroke: none;
 }
 .handle text {
@@ -393,10 +216,10 @@ kbd {
 }
 .reference,
 [data-act='pick-part'] {
-  border: 1px solid color-mix(in srgb, var(--blue) 38%, transparent);
+  border: 1px solid color-mix(in srgb, var(--brand-ink) 38%, transparent);
   border-radius: 5px;
-  background: var(--wash);
-  color: var(--blue);
+  background: var(--brand-wash);
+  color: var(--brand-ink);
   display: flex;
   gap: 8px;
   align-items: center;
@@ -485,7 +308,7 @@ kbd {
   padding: 9px;
 }
 #ask:focus-within {
-  border-color: var(--blue);
+  border-color: var(--brand-ink);
 }
 #ask textarea {
   font: inherit;
@@ -508,82 +331,7 @@ kbd {
 }
 footer {
   height: 38px;
-  padding-left: 0;
 }
-#tabs {
-  height: 100%;
-  display: flex;
-  align-items: stretch;
-  flex: none;
-  margin-right: 12px;
-}
-#tabs button {
-  border-right: 1px solid var(--border);
-  padding: 0 16px;
-  border-radius: 0;
-  font-size: 12px;
-  gap: 8px;
-  font-weight: 540;
-}
-#tabs [aria-pressed='true'] {
-  background: var(--wash);
-  color: var(--blue);
-  box-shadow: inset 0 -2px var(--blue);
-}
-#tabs button svg:first-child {
-  width: 16px;
-  height: 16px;
-}
-@media (max-width: 1630px) {
-  header {
-    padding-inline: 9px;
-    gap: 2px;
-  }
-  header i {
-    margin-inline: 4px;
-  }
-  .brand {
-    margin-right: 2px;
-    width: 121px;
-    height: 20px;
-  }
-  .title {
-    max-width: 126px;
-  }
-  .title button {
-    gap: 4px;
-  }
-  #find {
-    margin-left: 3px;
-  }
-}
-@media (max-width: 1535px) {
-  #find kbd {
-    display: none;
-  }
-}
-@media (max-width: 1470px) {
-  #find span {
-    position: absolute;
-    clip-path: inset(50%);
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-  }
-}
-@media (max-width: 1360px) {
-  .brand {
-    width: 25px;
-    height: 25px;
-    background-image: url('../brand/mark.svg?inline');
-  }
-}
-@media (max-width: 1100px) {
-  #left {
-    width: 205px;
-  }
-}
-/* Keep the CAD readout visible even when tabs occupy the full footer. */
 @media (max-width: 980px) {
   footer:has(#coords:not([hidden])) {
     position: relative;
@@ -602,86 +350,36 @@ footer {
   }
 }
 @media (max-width: 800px) {
-  .agent-toggle span {
-    position: absolute;
-    clip-path: inset(50%);
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-  }
-  #status,
   footer > i {
     display: none;
-  }
-  #camera {
-    right: 6px;
-    top: 120px;
-  }
-  #tabs button {
-    padding: 0 9px;
   }
   footer {
     gap: 2px;
     padding-right: 0;
   }
-  #tabs {
-    margin: 0;
-  }
   .reopen {
     top: 5px !important;
     left: 4px !important;
-  }
-  .brand {
-    margin-right: 0;
-  }
-  header {
-    height: auto;
-    flex-wrap: wrap;
-    padding: 6px 8px;
-  }
-  header .title {
-    flex: 1;
-    max-width: none;
-    justify-content: center;
-  }
-  #command {
-    order: 1;
-    flex: 0 0 100%;
-    margin: 3px 0 0;
-    border-inline: 0;
-    border-top: 1px solid var(--line);
-    padding: 4px 0 0;
   }
   #properties {
     left: 6px;
     top: 46px;
     width: 226px;
   }
-  .orientation {
-    right: 6px;
-  }
   #right {
     max-width: 92vw;
   }
 }
 @media (max-width: 560px) {
-  footer > button,
+  footer:has(#coords:not([hidden])) {
+    height: 54px;
+  }
+  footer > button:not([data-act='add-studio']),
   footer .push,
-  footer > span:last-child,
+  footer .distance-unit,
   #camera i,
   #camera [data-act='reset'] {
     display: none;
-  }
-  #camera {
-    top: 102px;
-  }
-  #tabs {
-    width: 100%;
-    min-width: 0;
-    flex: 1;
-  }
-  #tabs button {
-    flex: 1;
   }
   #properties {
     width: 210px;
@@ -695,64 +393,6 @@ footer {
     max-width: 60%;
     font-size: 11px;
   }
-  .agent-toggle {
-    padding: 4px;
-  }
-  #triad {
-    display: none;
-  }
-  .orientation {
-    top: 4px;
-  }
-  #tools button span {
-    font-size: 11px;
-  }
-}
-#tabs .workspace {
-  display: flex;
-  align-items: stretch;
-  border-right: 1px solid var(--border);
-}
-#tabs .workspace.current {
-  color: var(--blue);
-  background: var(--wash);
-  box-shadow: inset 0 -2px var(--blue);
-}
-#tabs .workspace > button {
-  border: none;
-  padding: 0 6px 0 13px;
-  box-shadow: none;
-  background: transparent;
-}
-#tabs .workspace > button:hover {
-  background: color-mix(in srgb, var(--blue) 7%, transparent);
-}
-#tabs .workspace button.close-tab {
-  padding: 4px;
-  margin: 0 6px 0 1px;
-  align-self: center;
-  flex: none;
-  border-radius: 4px;
-  color: var(--muted);
-}
-#tabs .workspace button.close-tab:hover {
-  background: var(--border);
-  color: var(--ink);
-}
-#tabs .close-tab svg:first-child {
-  width: 14px;
-  height: 14px;
-}
-#tabs > button {
-  color: var(--blue);
-  padding: 0 10px;
-}
-.no-tabs {
-  align-self: center;
-  padding: 0 16px;
-}
-#landing:not([hidden]) + footer > :not(#tabs) {
-  display: none;
 }
 #landing {
   flex: 1;
@@ -770,30 +410,15 @@ footer {
 #landing p {
   color: var(--muted);
 }
-#landing div {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-  justify-content: center;
-}
-#landing button {
-  background: var(--bg);
-  border: 1px solid var(--border);
-  padding: 10px 14px;
-  color: var(--blue);
-}
-#landing button:hover {
-  border-color: var(--blue);
-}
 #scene.selecting-area + #guides * {
   pointer-events: none;
 }
 .selection-path {
   pointer-events: none;
-  fill: var(--blue);
+  fill: var(--brand-ink);
   fill-rule: evenodd;
   fill-opacity: 0.12;
-  stroke: var(--blue);
+  stroke: var(--brand-ink);
   stroke-width: 1.5;
   stroke-dasharray: 6 3;
 }
@@ -806,12 +431,12 @@ footer {
 }
 #tree .copying {
   cursor: copy;
-  background: var(--tint);
-  outline: 1px dashed var(--blue);
+  background: var(--brand-wash);
+  outline: 1px dashed var(--brand-ink);
 }
 #parts [data-act='part'].active {
-  color: var(--blue);
-  background: var(--tint);
+  color: var(--brand-ink);
+  background: var(--brand-wash);
 }
 .edge-highlight {
   fill: none;
@@ -822,7 +447,7 @@ footer {
   pointer-events: none;
 }
 .edge-highlight.chosen-edge {
-  stroke: #086af9;
+  stroke: var(--brand-ink);
   stroke-width: 5px;
 }
 .edge-highlight.reference-edge {
@@ -842,7 +467,7 @@ footer {
 #properties [data-act='repick'] {
   margin-left: auto;
   padding: 4px;
-  color: var(--blue);
+  color: var(--brand-ink);
   font-size: 12px;
 }
 .finish-edges {
@@ -872,24 +497,6 @@ footer {
   width: 15px;
   height: 15px;
 }
-@media (max-width: 600px) {
-  #tabs {
-    overflow: auto;
-    scrollbar-width: thin;
-    margin: 0;
-  }
-  #tabs .workspace {
-    flex: 1;
-  }
-  #tabs .workspace > button {
-    font-size: 11px;
-    padding: 0 3px 0 7px;
-  }
-  #tabs .workspace button.close-tab {
-    margin-right: 3px;
-    padding: 5px;
-  }
-}
 .tree-filter {
   display: flex;
   align-items: center;
@@ -902,7 +509,7 @@ footer {
   background: var(--bg);
 }
 .tree-filter:focus-within {
-  border-color: var(--blue);
+  border-color: var(--brand-ink);
 }
 .tree-filter input {
   width: 100%;
@@ -937,7 +544,7 @@ footer {
 }
 .row.failed [data-act='feature'],
 .row.failed .warn {
-  color: var(--red);
+  color: var(--brand-ink);
 }
 .datum.wire polygon {
   pointer-events: stroke;
@@ -953,26 +560,26 @@ footer {
   stroke-width: 3px;
 }
 .datum.construction polygon {
-  stroke: var(--blue);
-  fill: #60a5fa;
+  stroke: var(--brand-ink);
+  fill: var(--brand-ink);
   fill-opacity: 0.09;
   stroke-dasharray: 6 3;
 }
 .datum.construction text {
   font-weight: 600;
-  fill: var(--blue);
+  fill: var(--brand-ink);
 }
 .datum.construction.picked polygon {
   stroke-dasharray: none;
   fill-opacity: 0.16;
 }
 .datum.construction path {
-  stroke: var(--blue);
+  stroke: var(--brand-ink);
   stroke-width: 2;
 }
 .datum.construction .normal-tip,
 .datum.construction circle {
-  fill: var(--blue);
+  fill: var(--brand-ink);
 }
 .datum.passive,
 .datum.passive * {
@@ -1004,15 +611,6 @@ footer {
 }
 
 /* History, references and inspection */
-.tree-filter [data-menu='filters'] {
-  padding: 4px;
-  color: var(--muted);
-  margin-left: -4px;
-}
-.tree-filter [data-menu='filters'][aria-expanded='true'] {
-  color: var(--blue);
-  background: var(--wash);
-}
 .section-title button + button {
   margin-left: 0;
 }
@@ -1032,7 +630,7 @@ footer {
 }
 .row .fixed {
   display: flex;
-  color: var(--blue);
+  color: var(--brand-ink);
 }
 .row button:first-child {
   min-width: 0;
@@ -1087,7 +685,7 @@ footer {
 .rollback-line:hover:before,
 div.rollback-line:before,
 div.rollback-line:after {
-  background: var(--blue);
+  background: var(--brand-ink);
 }
 .tree-folder summary {
   padding: 6px 6px;
@@ -1161,14 +759,14 @@ div.rollback-line:after {
 }
 .link-current {
   padding: 6px 8px;
-  border: 1px solid var(--blue);
-  color: var(--blue);
-  background: var(--wash);
+  border: 1px solid var(--brand-ink);
+  color: var(--brand-ink);
+  background: var(--brand-wash);
   border-radius: 5px;
   margin: 5px 0;
 }
 .link-current button {
-  color: var(--blue);
+  color: var(--brand-ink);
   font-size: 12px;
   padding: 4px;
 }
@@ -1177,7 +775,7 @@ div.rollback-line:after {
 }
 #history-range {
   width: 100%;
-  accent-color: var(--blue);
+  accent-color: var(--brand-ink);
   margin: 8px 0;
 }
 .steps {
@@ -1192,8 +790,8 @@ div.rollback-line:after {
 }
 .links [data-act='discard'],
 .links [data-act='bom-export'] {
-  color: var(--blue);
-  background: var(--wash);
+  color: var(--brand-ink);
+  background: var(--brand-wash);
   justify-content: center;
 }
 .saved-view {
@@ -1218,12 +816,15 @@ div.rollback-line:after {
   height: 14px;
 }
 #menu [aria-expanded='true'] {
-  background: var(--wash);
+  background: var(--brand-wash);
 }
 #menu [aria-expanded='true']:has(+ .submenu.inline) svg:last-child {
   transform: rotate(90deg);
 }
 #menu .submenu.inline {
+  /* An expanded submenu must fit the already positioned parent on phones. */
+  min-width: 0;
+  contain: inline-size;
   position: static;
   padding: 2px 0 2px 8px;
   margin-left: 8px;
@@ -1251,7 +852,7 @@ div.rollback-line:after {
   height: 16px;
 }
 #guides .face-center {
-  stroke: var(--blue);
+  stroke: var(--brand-ink);
   stroke-width: 2px;
   pointer-events: none;
 }
@@ -1293,7 +894,7 @@ div.rollback-line:after {
   color: var(--muted);
 }
 .mates svg {
-  color: var(--blue);
+  color: var(--brand-ink);
 }
 #properties .pair:has([data-key='parent']) {
   display: grid;
@@ -1306,11 +907,11 @@ div.rollback-line:after {
   min-width: 0;
 }
 #results button.match {
-  color: var(--blue);
-  background: var(--wash);
+  color: var(--brand-ink);
+  background: var(--brand-wash);
 }
 #results button:hover {
-  box-shadow: inset 0 0 0 1px var(--blue);
+  box-shadow: inset 0 0 0 1px var(--brand-ink);
 }
 
 /* BloodUI supplies both sets of semantic tokens via the workbench Wasm module.
@@ -1348,17 +949,6 @@ div.rollback-line:after {
 }
 [data-bui='slider'] {
   accent-color: var(--accent);
-}
-#tabs .workspace.current {
-  background: var(--tab-bg);
-}
-#tabs .workspace.current [data-bui='tab'] {
-  color: var(--blue);
-}
-@media (min-width: 1100px) {
-  #tabs .workspace [data-bui='tab'] {
-    padding-left: var(--tab-pad);
-  }
 }
 #toast:not([hidden]) {
   display: flex;

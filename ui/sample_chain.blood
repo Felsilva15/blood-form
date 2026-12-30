@@ -1,0 +1,37 @@
+namespace workbench
+
+priv fn chain_sample(mut doc:SampleProject) {
+    doc.material="Steel"
+    doc.start_in_assembly=true
+    let pitch=36.0
+    let web=pitch/2.0
+    let fork=web+web/2.0
+    doc.features=[
+        // The tongue fits between the two ears with 0.3 mm clearance on each side.
+        SampleFeature { name:"Inner tongue",folder:"Link",shape:2,x:web/2.0,width:web+15.0,length:15.0,z: -2.8,depth:5.6,bevel:0.7 },
+        SampleFeature { name:"Octagonal web",folder:"Link",shape:3,sides:8,angle:22.5,x:web,width:14.4,z: -5.0,depth:10.0 },
+        SampleFeature { name:"Upper ear",folder:"Link",shape:2,x:fork,width:web+17.0,length:17.0,z:3.1,depth:3.2,bevel:0.7 },
+        SampleFeature { name:"Lower ear",folder:"Link",shape:2,x:fork,width:web+17.0,length:17.0,z: -6.3,depth:3.2,bevel:0.7 },
+        SampleFeature { name:"Waist reliefs",folder:"Link",shape:1,x:web,width:15.6,nx:2,ny:2,dx:web,dy:25.0,cut:true,through:true },
+
+        SampleFeature { name:"Web and pivot bores",folder:"Clevis",shape:1,x:fork,width:7.8,nx:2,dx:web,cut:true,through:true },
+        SampleFeature { name:"Upper pin seat",folder:"Clevis",reference:3,shape:1,x:pitch,width:12.0,depth:1.2,bevel:0.3,cut:true },
+        SampleFeature { name:"Lower pin seat",folder:"Clevis",reference:4,shape:1,x:pitch,width:12.0,z: -2.0,depth:1.2,cut:true },
+
+        // Both heads clear their seats on the preceding link by 0.3 mm.
+        SampleFeature { name:"Hinge pin",folder:"Pivot",shape:1,width:7.2,z: -6.0,depth:12.0 },
+        SampleFeature { name:"Socket head",folder:"Pivot",shape:1,width:11.2,z:5.4,depth:2.7,bevel:0.7 },
+        SampleFeature { name:"Retaining head",folder:"Pivot",shape:1,width:11.2,z: -8.1,depth:2.7,bevel:0.7 },
+        SampleFeature { name:"Hex socket",folder:"Pivot",reference:10,shape:3,sides:6,width:5.8,depth:3.4,bevel:0.35,cut:true },
+        SampleFeature { name:"Axial oil passage",folder:"Pivot",shape:1,width:3.6,cut:true,through:true }
+    ]
+    // Each pin is at its own origin. A turn about that origin keeps the pin
+    // seated in the parent fork and carries all downstream links with it.
+    doc.instances=[
+        SampleInstance { fixed:true,angle:31.0 },
+        SampleInstance { parent:1,x:pitch,angle: -47.0 },
+        SampleInstance { parent:2,x:pitch,angle: -24.0 },
+        SampleInstance { parent:3,x:pitch,angle:24.0 },
+        SampleInstance { parent:4,x:pitch,angle:47.0 }
+    ]
+}

@@ -72,10 +72,18 @@ export function displayMesh(part: Pick<Part, 'assembly' | 'mesh'>, hidden?: Set<
   return { geometry, edgeGeometry, sources, patches, highlight }
 }
 
+export const materialTint = {
+  Aluminum: [1, 1, 1],
+  Steel: [0.78, 0.82, 0.88],
+  Brass: [1.1, 0.86, 0.49],
+  Graphite: [0.45, 0.46, 0.49],
+}
+
 export function metal() {
   return new T.ShaderMaterial({
     uniforms: {
       tint: { value: new T.Vector3(1, 1, 1) },
+      selectionColor: { value: new T.Color() },
       depthMap: { value: null as T.DepthTexture | null },
       res: { value: new T.Vector2() },
       pixel: { value: 1 },
@@ -100,7 +108,7 @@ export function metal() {
     fragmentShader: `
       varying float feature, picked;
       varying vec3 n, world;
-      uniform vec3 tint;
+      uniform vec3 tint, selectionColor;
       uniform float hover, pixel, range, ao;
       uniform vec2 res;
       uniform sampler2D depthMap;
@@ -137,7 +145,7 @@ export function metal() {
         color*=occlusion(N);
         if(abs(feature-999.)<.1) color=mix(color,vec3(1.,.49,.1),.62);
         // Use a lighter tint under the sketch grid than on a selected face.
-        if(picked > .5) color=mix(color,vec3(.08,.44,.98),picked > 1.5 ? .16 : .44);
+        if(picked > .5) color=mix(color,selectionColor,picked > 1.5 ? .16 : .44);
         if(picked < .5 && abs(feature-hover)<.1) color=mix(color,vec3(1.,.41,.08),.36);
         gl_FragColor=vec4(color,1.);
       }`,
@@ -151,31 +159,48 @@ export function grid() {
     side: T.DoubleSide,
     uniforms: {
       pitch: { value: 10 },
-      dark: { value: false },
+      gridColor: { value: new T.Color() },
       fade: { value: 1 },
+      sketch: { value: false },
+      pixelRatio: { value: 1 },
       uColor: { value: new T.Color() },
       vColor: { value: new T.Color() },
     },
     vertexShader: `varying vec2 xy;
+      uniform bool sketch;
       void main(){
         xy=position.xy*vec2(length(modelMatrix[0].xyz),length(modelMatrix[1].xyz));
         gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);
+        // The background grid follows the camera without being clipped by
+        // its near and far planes. Only a sketch grid has a support depth.
+        if(!sketch) gl_Position.z=gl_Position.w;
       }`,
     fragmentShader: `varying vec2 xy;
-      uniform float pitch, fade;
-      uniform vec3 uColor, vColor;
-      uniform bool dark;
-      float line(vec2 p){
-        vec2 d=abs(fract(p+.5)-.5)/fwidth(p);
-        return 1.-min(min(d.x,d.y),1.);
+      uniform float pitch, fade, pixelRatio;
+      uniform vec3 gridColor, uColor, vColor;
+      uniform bool sketch;
+
+      // One CSS pixel of coverage measured perpendicular to each projected line.
+      // Fade compressed subdivisions independently at grazing view angles.
+      float lines(vec2 p, vec2 period) {
+        vec2 d=abs(fract(p+.5)-.5)*period;
+        vec2 ink=clamp(.5*pixelRatio+.5-d,0.,1.)*smoothstep(3.,10.,period/pixelRatio);
+        return max(ink.x,ink.y);
       }
       void main(){
         vec2 p=xy/pitch;
-        vec3 col=dark?vec3(.68,.73,.8):vec3(.37,.44,.52);
-        float a=line(p)*.102+line(p/5.)*.058;
-        vec2 axes=abs(p)/fwidth(p);
-        if(axes.x<1.){col=vColor;a=max(a,.34*(1.-axes.x));}
-        if(axes.y<1.){col=uColor;a=max(a,.34*(1.-axes.y));}
+        vec2 dx=dFdx(p), dy=dFdy(p);
+        vec2 period=inversesqrt(max(dx*dx+dy*dy,vec2(1e-12)));
+        vec3 col=gridColor;
+        float minor=lines(p,period), major=lines(p/5.,period*5.);
+        float a=max(minor*.058,major*.12);
+        if(sketch){
+          a*=1.5;
+          vec2 axes=abs(p)*period;
+          float ink=clamp(.65*pixelRatio+.5-min(axes.x,axes.y),0.,1.);
+          col=mix(col,axes.x<axes.y?vColor:uColor,ink);
+          a=max(a,.4*ink);
+        }
         gl_FragColor=vec4(col,a*fade);
       }`,
   })
@@ -183,14 +208,17 @@ export function grid() {
 }
 
 export function contact(part: Pick<Part, 'box' | 'mesh'>, size: number) {
-  const canvas = document.createElement('canvas')
-  const n = (canvas.width = canvas.height = 512)
-  const ctx = canvas.getContext('2d')!
+  const mask = document.createElement('canvas')
+  const n = (mask.width = mask.height = 512)
+  const ctx = mask.getContext('2d')!
   const { mesh, box } = part
   const span = size * 1.35
   const cx = (box.min[0] + box.max[0]) / 2,
     cy = (box.min[1] + box.max[1]) / 2
   const v = mesh.vertProperties
+  // Accumulate the silhouette in small batches. A single filtered path can
+  // spend seconds resolving overlapping triangles in a detailed assembly.
+  let batch = 0
   ctx.beginPath()
   for (let i = 0; i < mesh.triVerts.length; i += 3) {
     const a = mesh.triVerts[i] * 3,
@@ -205,9 +233,18 @@ export function contact(part: Pick<Part, 'box' | 'mesh'>, size: number) {
       else ctx.lineTo(x, y)
     }
     ctx.closePath()
+    if (++batch === 256) {
+      ctx.fill()
+      ctx.beginPath()
+      batch = 0
+    }
   }
-  ctx.filter = 'blur(11px)'
-  ctx.fill()
+  if (batch) ctx.fill()
+  const canvas = document.createElement('canvas')
+  canvas.width = canvas.height = n
+  const shadow = canvas.getContext('2d')!
+  shadow.filter = 'blur(11px)'
+  shadow.drawImage(mask, 0, 0)
   const m = new T.Mesh(
     new T.PlaneGeometry(span, span),
     new T.MeshBasicMaterial({

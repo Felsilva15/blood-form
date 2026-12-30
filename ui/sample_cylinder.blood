@@ -1,0 +1,35 @@
+namespace workbench
+
+priv fn cylinder_sample(mut doc:SampleProject) {
+    doc.features=[
+        SampleFeature { name:"Crankcase register",shape:1,width:49.0,depth:10.0 },
+        SampleFeature { name:"Base flange",reference:1,width:86.0,length:74.0,radius:11.0,depth:7.0 },
+        SampleFeature { name:"Barrel",reference:2,shape:3,sides:16,width:56.0,depth:39.0 },
+        SampleFeature { name:"Head deck",reference:3,width:82.0,length:72.0,radius:10.0,depth:7.0,bevel:1.0 },
+        SampleFeature { name:"Liner seat",reference:4,shape:1,width:50.0,depth:2.5 },
+        SampleFeature { name:"Hex nut pockets",reference:4,shape:3,sides:6,width:15.5,cut:true,depth:2.5,
+            nx:2,ny:2,dx:62.0,dy:52.0 },
+        SampleFeature { name:"Stud clearances",reference:4,shape:1,width:8.5,cut:true,through:true,
+            nx:2,ny:2,dx:62.0,dy:52.0 },
+
+        // One shared sketch relieves the corners around all four studs.
+        // Only the head deck and base flange need clearance holes.
+        SampleFeature { name:"Fin outline",folder:"Cooling jacket",reference:2,sketch:true,
+            shape:4,width:92.0,length:80.0,path:[
+                Corner { x: -22.0,y: -40.0 },Corner { x:22.0,y: -40.0 },Corner { x:25.0,y: -37.0 },
+                Corner { x:25.0,y: -24.0 },Corner { x:29.0,y: -20.0 },Corner { x:43.0,y: -20.0 },
+                Corner { x:46.0,y: -17.0 },Corner { x:46.0,y:17.0 },Corner { x:43.0,y:20.0 },
+                Corner { x:29.0,y:20.0 },Corner { x:25.0,y:24.0 },Corner { x:25.0,y:37.0 },
+                Corner { x:22.0,y:40.0 },Corner { x: -22.0,y:40.0 },Corner { x: -25.0,y:37.0 },
+                Corner { x: -25.0,y:24.0 },Corner { x: -29.0,y:20.0 },Corner { x: -43.0,y:20.0 },
+                Corner { x: -46.0,y:17.0 },Corner { x: -46.0,y: -17.0 },Corner { x: -43.0,y: -20.0 },
+                Corner { x: -29.0,y: -20.0 },Corner { x: -25.0,y: -24.0 },Corner { x: -25.0,y: -37.0 }
+            ] }
+    ]
+    for i in 0..5u32 {
+        doc.features.push(SampleFeature { name:"Cooling fin ${i+1}",folder:"Cooling jacket",profile:8,
+            z:4.0+7.0*i.to_f64(),depth:3.0 })
+    }
+    doc.features.push(SampleFeature { name:"Liner rebate",shape:1,reference:5,width:44.0,cut:true,depth:6.0 })
+    doc.features.push(SampleFeature { name:"Cylinder bore",shape:1,reference:5,width:39.0,cut:true,through:true })
+}

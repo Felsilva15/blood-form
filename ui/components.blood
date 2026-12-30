@@ -13,7 +13,7 @@ priv fn button(action:str, text:str, caption:Caption) -> str {
     control("data-act=\"$action\" title=\"${hint(caption.help)}\"",text,Control { lead:icon, wrap:text!="" })
 }
 priv fn menu(key:str,label:str,icon:str) -> str {
-    control("data-menu=\"$key\" aria-label=\"$label\"",label,Control { kind:.Trigger, lead:glyph(icon), wrap:true, tail:glyph("down") })
+    control("data-menu=\"$key\" aria-label=\"$label\" title=\"$label\"",label,Control { kind:.Trigger, lead:glyph(icon), wrap:true, tail:glyph("down") })
 }
 priv struct Quantity { value:str, unit:str }
 priv fn field(key:str, label:str, q:Quantity) -> str {
@@ -52,24 +52,12 @@ priv fn stats(s:State) -> str {
 priv fn search(s:State) -> str {
     let out=entry("Search tools",Entry { placeholder:"Search tools…" })
     out.push("<div id=\"results\">")
-    out.push(ribbon(s))
+    out.push(workspace_commands(s,true))
     if !s.assembly && !s.preview {
+        out.push(primitives(true))
         out.push(form_commands(true))
         out.push(body_commands(true,s.has_part))
-        out.push(button("add0","Block",Caption { icon:"box", help:"Add block" }))
-        out.push(button("add1","Cylinder",Caption { icon:"cylinder", help:"Add cylinder" }))
-        out.push(button("add6","Cone",Caption { icon:"cone", help:"Add cone or frustum" }))
-        out.push(button("add7","Sphere",Caption { icon:"sphere", help:"Add sphere" }))
-        out.push(button("add8","Tube",Caption { icon:"hole", help:"Add tube" }))
-        out.push(button("sketch0","Rectangle",Caption { icon:"rectangle", help:"Sketch a rectangle" }))
-        out.push(button("sketch9","Center rectangle",Caption { icon:"aim", help:"Sketch from the center" }))
-        out.push(button("sketch1","Circle",Caption { icon:"circle", help:"Sketch a circle" }))
-        out.push(button("sketch4","Polyline",Caption { icon:"polyline", help:"Sketch a closed polyline" }))
-        out.push(button("sketch2","Slot",Caption { icon:"slot", help:"Sketch a slot" }))
-        out.push(button("sketch3","Polygon",Caption { icon:"polygon", help:"Sketch a polygon" }))
-        out.push(button("sketch5","Ellipse",Caption { icon:"ellipse", help:"Sketch an ellipse" }))
-    }
-    if !s.assembly && !s.preview {
+        out.push(drawing_tools(s))
         out.push(button("history","Rollback history",Caption { icon:"history", help:"Preview earlier geometry" }))
         out.push(button("dependencies","Show dependencies",Caption { icon:"links", help:"Inspect feature references" }))
     }

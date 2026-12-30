@@ -1,0 +1,141 @@
+namespace workbench
+
+priv fn branch(s:State,i:u64) -> str {
+    let f: view Row = s.rows[i]
+    let chosen = if i.to_i32()==s.selected || s.picks.contains(i.to_i32()) { "chosen" } else { "" }
+    let problem=if i<s.issues.len() { s.issues[i] } else { 0u32 }
+    let dim=if s.limit>=0 && i.to_i32()>=s.limit { "future" } else if f.hidden { "muted" } else if problem!=0 { "failed" } else { "" }
+    let eye = if f.hidden { "redo" } else { "pause" }
+    let action = if f.hidden { "Restore" } else { "Suppress" }
+    let n = escape(f.name)
+    let out = "<div class=\"row $chosen $dim\" data-index=\"$i\">"
+    let picked=chosen!=""
+    out.push(control("data-act=\"feature\" title=\"$n · Double-click to edit · Ctrl-drag to copy\" aria-pressed=\"$picked\"",f.name,Control { lead:glyph("cad-${symbol(f)}"),ellipsis:true }))
+    if problem!=0 && !f.hidden {
+        let why=if problem==24 { "Missing rotation axis. Double-click and pick a top edge." } else { "Missing or suppressed reference." }
+        out.push("<span class=\"warn\" title=\"$why\">${glyph("warning")}</span>")
+    } else if s.warnings.contains(i.to_u32()) { out.push("<span class=\"warn\" title=\"No material change\">${glyph("warning")}</span>") }
+    if f.fixed { out.push("<span class=\"fixed\" title=\"Fixed placement\">${glyph("pin")}</span>") }
+    if s.concealed.contains(i.to_u32()) { out.push(button("visibility","",Caption { icon:"off", help:"Show again" })) }
+    if s.assembly && f.hidden { out.push(button("suppress","",Caption { icon:"pause", help:"Unsuppress instance" })) }
+    if !s.preview { out.push(control("data-act=\"more\" title=\"Actions for $n\"","",Control { lead:glyph("more") })) }
+    if !s.assembly { out.push(control("data-act=\"suppress\" title=\"$action $n\"","",Control { lead:glyph(eye) })) }
+    out.push("</div>")
+    out
+}
+
+priv fn tree(s:State) -> str {
+    let out = ""
+    if s.query=="" {
+        out.push(disclosure("data-section=\"document_open\"",s.document_name,s.document_open))
+        out.push(control("data-act=\"named\" aria-label=\"Manage named views\"","Named views",Control { lead:glyph("cad-camera"),disabled:s.preview }))
+    }
+    if !s.assembly && s.query=="" {
+        let twist = if s.origin { "down" } else { "next" }
+        let eye=if s.show_planes { "eye" } else { "off" }
+        out.push("<div class=\"default-geo\">")
+        out.push(control("class=\"root\" data-act=\"origin\" aria-expanded=\"${s.origin}\"","Origin",Control { lead:"${glyph(twist)}${glyph("axis")}" }))
+        out.push(control("data-act=\"toggle-planes\" title=\"Toggle reference planes\"","",Control { kind:.Toggle,active:s.show_planes,lead:glyph(eye) }))
+        out.push("</div>")
+        if s.origin {
+            out.push("<div class=\"planes\">")
+            out.push(tool("plane","Top",Caption { icon:"plane", help:"Select Top plane" },s.plane && s.sketch_ref== -1))
+            out.push(tool("front","Front",Caption { icon:"plane", help:"Sketch on Front" },s.plane && s.sketch_ref== -2))
+            out.push(tool("right-view","Right",Caption { icon:"plane", help:"Sketch on Right" },s.plane && s.sketch_ref== -3))
+            out.push("</div>")
+        }
+    }
+    let title = if s.assembly { "Instances" } else { "Features" }
+    // Searching temporarily bypasses the document and feature folds.
+    let section=if s.query=="" { "data-section=\"features_open\"" } else { "" }
+    out.push("<div class=\"browser-group\">")
+    out.push(disclosure(section,title,s.query!="" || s.features_open))
+    let matched=0u64
+    let folder=""
+    for i in 0..s.rows.len() {
+        if s.query!="" && !matches(s,i) { continue }
+        let group=if s.query=="" { s.rows[i].folder.clone() } else { "" }
+        if group!=folder {
+            if folder!="" { out.push("</details>") }
+            if group!="" {
+                out.push(disclosure("class=\"tree-folder\" data-folder=\"${escape(group)}\"",group,true))
+            }
+            folder=group
+        }
+        if s.limit==i.to_i32() { out.push("<div class=\"rollback-line\"></div>") }
+        out.push(branch(s,i))
+        matched+=1
+    }
+    if folder!="" { out.push("</details>") }
+    if !s.assembly && s.query=="" && !s.rows.is_empty() && (s.limit<0 || s.limit==s.rows.len().to_i32()) {
+        out.push(push_button("class=\"rollback-line\" data-act=\"history\" title=\"Roll back features\"",""))
+    }
+    if s.assembly && s.query=="" { out.push(mate_links(s)) }
+    if matched==0 && s.query!="" {
+        out.push(empty_state(if s.assembly { "No matching instances" } else { "No matching features" }))
+    }
+    if s.query=="" && selected(s) && !s.preview && !s.assembly && !s.edge_selected && !s.face_selected && s.picks.len()<2 {
+        out.push("<div class=\"edit-row\">${button("edit","Edit",Caption { icon:"pencil", help:"Edit parameters" })}")
+        out.push(button("rename-feature","",Caption { icon:"rename", help:"Rename feature" }))
+        out.push(button("dependencies","",Caption { icon:"links", help:"Show dependencies" }))
+        out.push(button("earlier","",Caption { icon:"up", help:"Move earlier" }))
+        out.push(button("later","",Caption { icon:"down", help:"Move later" }))
+        if s.rows[s.selected.to_u64()].dress==0 { out.push(button("duplicate","",Caption { icon:"copy", help:"Duplicate feature" })) }
+        out.push(button("delete","",Caption { icon:"trash", help:"Delete feature" }))
+        out.push("</div>")
+    }
+    if s.rows.is_empty() && s.query=="" {
+        if s.assembly && !s.has_part { out.push(empty_state("Choose Design → Model to create a part first.")) }
+        else if s.assembly { out.push(empty_state("Insert a part to begin.")) }
+        else { out.push(empty_state("Start a sketch or add a solid.")) }
+    }
+    out.push("</details><div class=\"browser-actions\">${badge("$matched")}")
+    if s.assembly { out.push(button("insert","",Caption { icon:"plus", help:"Insert part" })) }
+    else {
+        if !s.rows.is_empty() { out.push(button("history","",Caption { icon:"history", help:"Roll through history" })) }
+        out.push(control("data-menu=\"add\" title=\"Add feature\"","",Control { kind:.Trigger,lead:glyph("plus") }))
+    }
+    out.push("</div></div>")
+    if s.query=="" { out.push("</details>") }
+    out
+}
+
+priv fn parts(s:State) -> str {
+    let count = if s.has_part { "1" } else { "0" }
+    let out = "<div class=\"browser-group\">"
+    out.push(disclosure("data-section=\"parts_open\"","Parts",s.parts_open))
+    if s.has_part {
+        let eye=if s.part_hidden { "off" } else { "eye" }
+        let action=if s.part_hidden { "Show Part 1" } else { "Hide Part 1" }
+        out.push("<div class=\"part-item\">")
+        out.push(tool("part","Part 1",Caption { icon:"cad-solid", help:"Select the completed part" },s.selected== -2 || s.picks.contains(-2)))
+        out.push(control("data-act=\"hide-part\" aria-label=\"Part 1 visibility\" title=\"$action\"","",Control { kind:.Toggle,active:!s.part_hidden,lead:glyph(eye),disabled:s.preview }))
+        out.push("</div>")
+    }
+    out.push("</details><div class=\"browser-actions\">${badge(count)}</div></div>")
+    out
+}
+
+test "Browser uses escaped project names and shows search results through collapsed sections" {
+    let s=State { region_name:"tree",document_name:"Gear <A&B>",document_open:false,features_open:false }
+    let model=tree(s)
+    assert model.contains("Gear &lt;A&amp;B&gt;")
+    assert !model.contains("Gear <A&B>")
+    assert model.contains("data-section=\"document_open\"")
+    assert model.contains("data-section=\"features_open\"")
+    let results=tree(State { region_name:"tree",document_open:false,features_open:false,query:"missing" })
+    assert !results.contains("data-section=")
+    assert results.contains("No matching features")
+    assert !results.contains("Start a sketch")
+}
+
+test "Browser part visibility follows the model independently of suppression" {
+    let s=State { region_name:"parts",has_part:false }
+    assert !parts(s).contains("data-act=\"hide-part\"")
+    s.has_part=true
+    assert parts(s).contains("title=\"Hide Part 1\"")
+    s.part_hidden=true
+    let hidden=parts(s)
+    assert hidden.contains("title=\"Show Part 1\"")
+    assert !hidden.contains("data-act=\"suppress\"")
+}

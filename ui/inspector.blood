@@ -55,8 +55,8 @@ priv fn editor_title(title:str,ok:bool) -> str {
 
 priv fn instance_editor(s:State) -> str {
     let out = editor_title(if s.mode=="Insert" { "Insert part" } else if s.mode=="Mate" { "Fastened mate" } else { "Transform instance" },selected(s))
-    out.push("<div class=\"section\"><div class=\"sub\">Part Studio 1</div>")
-    if !s.has_part { out.push("<p>Extrude a profile in Part Studio 1 first.</p>") }
+    out.push("<div class=\"section\"><div class=\"sub\">Source part</div>")
+    if !s.has_part { out.push("<p>Choose Design → Model and make a solid first.</p>") }
     else {
         if !selected(s) { out.push(button("pick-part","Part 1",Caption { icon:"box", help:"Insert a linked instance" })) }
         if selected(s) {

@@ -9,3 +9,12 @@ export async function openProject(page: Page, doc: Project) {
   })
   await expect(page.locator('#doc-name')).toHaveText(doc.name)
 }
+
+export const workspacePicker = (page: Page) => page.locator('[data-menu=workspaces]')
+
+export async function switchWorkspace(page: Page, name: 'Model' | 'Assemble') {
+  const picker = workspacePicker(page)
+  await picker.click()
+  await page.locator('#menu').getByRole('button', { name, exact: true }).click()
+  await expect(picker.locator('span')).toHaveText(name)
+}
