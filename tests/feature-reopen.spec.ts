@@ -12,7 +12,8 @@ test('gallery projects preserve corrected geometry and rim picks after invalid p
   context,
   page,
 }) => {
-  test.setTimeout(60000)
+  // This test opens, edits, saves and reopens twelve designs using software WebGL in CI.
+  test.setTimeout(process.env.CI ? 360_000 : 60_000)
   await context.setOffline(true)
   const errors: string[] = []
   page.on('pageerror', (error) => errors.push(error.message))

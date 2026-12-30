@@ -7,6 +7,8 @@ import { readProject } from '../src/project.ts'
 test('standalone gallery filters real results, orbits a part and downloads its analytic STEP offline', async ({
   page,
 }, info) => {
+  // The first test runs the entire 217-case gallery twice.
+  if (process.env.CI) test.setTimeout(90_000)
   await page.context().setOffline(true)
   const errors: string[] = []
   page.on('pageerror', (err) => errors.push(err.message))

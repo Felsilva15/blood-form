@@ -10,10 +10,13 @@ const field = (page: Page, name: string) => page.getByRole('spinbutton', { name,
 const saved = (page: Page) =>
   page.evaluate(() => JSON.parse(localStorage.getItem('bloodform:document:1')!).features)
 const accept = (page: Page) => btn(page, 'Accept').click()
-const center = async (page: Page, selector: string) => {
-  const b = (await page.locator(selector).boundingBox())!
-  return { x: b.x + b.width / 2, y: b.y + b.height / 2 }
-}
+// The viewport replaces SVG guides on redraw. Resolve and measure in one browser task.
+const center = (page: Page, selector: string) =>
+  page.evaluate((query) => {
+    const b = document.querySelector(query)!.getBoundingClientRect()
+    return { x: b.x + b.width / 2, y: b.y + b.height / 2 }
+  }, selector)
+
 async function lookAt(page: Page, view: string) {
   await page.locator('#cube [data-view=' + view + ']').click()
   await expect(page.locator('#view-name')).toHaveText(view)

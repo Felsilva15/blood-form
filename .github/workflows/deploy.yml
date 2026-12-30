@@ -35,8 +35,12 @@ jobs:
           tar -xzf blood.tgz -C .tools/bin
           npm install -g pnpm@11.2.2
           pnpm install --frozen-lockfile
-      - name: Compile both Blood modules and run policy, model and browser tests
-        run: pnpm verify
+      - name: Compile both Blood modules and run policy checks
+        run: pnpm build
+      - name: Run model and export tests
+        run: pnpm test
+      - name: Run browser tests
+        run: pnpm ui --reporter=list
       - name: Package the workbench, gallery and offline download
         run: |
           mkdir -p site/gallery
