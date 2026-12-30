@@ -31,8 +31,9 @@ jobs:
           tar -xzf blood.tgz -C .tools/bin
           curl -fsSL --retry 3 https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/wasi-sdk-35.0-arm64-macos.tar.gz -o wasi.tgz
           echo '257b6c4cf1fa06006418c59e7c53a5ccf7d7020a8f18698ddef5550c17db3109  wasi.tgz' | shasum -a 256 -c -
-          tar -xzf wasi.tgz -C .tools wasi-sdk-35.0-arm64-macos/bin/lld
+          tar -xzf wasi.tgz -C .tools
           ln -s ../wasi-sdk-35.0-arm64-macos/bin/lld .tools/bin/wasm-ld
+          .tools/bin/wasm-ld --version
           npm install -g pnpm@11.2.2
           pnpm install --frozen-lockfile
       - name: Compile both Blood modules and run policy checks
