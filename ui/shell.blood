@@ -65,8 +65,14 @@ priv fn shell() -> str {
     out.push("<div id=\"menu\" class=\"floating\" hidden></div>")
     out.push("<div id=\"toast\" role=\"status\" class=\"floating\" hidden></div>")
     out.push("<dialog data-bui=\"dialog\" id=\"dialog\"></dialog>")
-    out.push("<input hidden type=\"file\" id=\"open-step-assembly\" accept=\".step,.stp\" />")
-    out.push("<input hidden type=\"file\" id=\"open\" accept=\".bloodform,.bloodcraft,.bloodcad,.json,.step,.stp,.dxf,.svg,.stl,.obj,.glb,.3mf,.igs,.iges\" />")
+    let step=".step,.stp"
+    let models="$step,.igs,.iges,.stl,.obj,.glb,.3mf"
+    let geometry="$models,.dxf,.svg"
+    out.push("<input hidden type=\"file\" id=\"open-step-assembly\" accept=\"$step\" />")
+    out.push("<input hidden type=\"file\" id=\"open\" accept=\".bloodform,.bloodcraft,.bloodcad,.json,$geometry\" />")
+    out.push("<input hidden type=\"file\" id=\"import-model\" accept=\"$geometry\" />")
+    out.push("<input hidden type=\"file\" id=\"insert-model\" accept=\".bloodform,$models\" />")
+    out.push("<div id=\"model-drop\" hidden><strong>${glyph("upload")}Drop to import</strong></div>")
     out
 }
 

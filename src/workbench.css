@@ -1001,3 +1001,31 @@ div.rollback-line:after {
   margin-right: 9px;
   cursor: pointer;
 }
+
+#model-drop {
+  position: fixed;
+  inset: 10px;
+  display: grid;
+  place-items: center;
+  z-index: 13;
+  pointer-events: none;
+  border: 2px dashed var(--brand-ink);
+  border-radius: 8px;
+  background: var(--brand-wash);
+}
+#model-drop strong {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 18px;
+  color: var(--ink);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: var(--shadow);
+}
+#model-drop svg {
+  color: var(--brand-ink);
+  width: 20px;
+  height: 20px;
+}

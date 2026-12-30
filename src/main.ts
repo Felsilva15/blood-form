@@ -16,28 +16,17 @@ import { captureTab, changeLink, checkSavedLinks, planLinks, refreshTabs, source
 import './browser.css'
 import './home.css'
 import { forgetDocument, keepPrevious, recent, recovery, remember } from './home-files'
+import { readModelFile } from './model-files'
 import { samplePreviews, sampleProject } from './home-previews'
 import * as agent from './agent'
 import { actionReplay } from './replay'
 import kernelURL from './bloodform.wasm?url'
-import {
-  errors,
-  startEngine,
-  stepAssemblyLimit,
-  stepInputLimit,
-  type Engine,
-  type ModelEdge,
-  type FaceRef,
-} from './engine'
+import { errors, startEngine, type Engine, type ModelEdge, type FaceRef } from './engine'
 import {
   empty,
   componentPart,
   type ComponentPart,
   readProject,
-  stlInputLimit,
-  objInputLimit,
-  igesInputLimit,
-  mfInputLimit,
   feature,
   shapes,
   finishes,
@@ -1827,6 +1816,16 @@ function embedTab(doc: Project, tab: number, slot = (doc.components?.length ?? 0
   library[slot - 1] = source
   return slot
 }
+function placeComponent(doc: Project, component: number) {
+  doc.instances.push({ x: 0, y: 0, z: 0, angle: 0, ...(component ? { component } : {}) })
+  // The combined library and its expanded placements must fit in a saved project.
+  if (component) {
+    const text = JSON.stringify(doc)
+    checkFileSize(text)
+    readProject(text)
+  }
+  stage(doc, doc.instances.length - 1, true)
+}
 function drawingEditor() {
   dialog.innerHTML = render('drawing-form', {
     assembly: v.assembly,
@@ -2639,6 +2638,15 @@ function redrawVisibility() {
   v.show(v.project, v.part, v.selected, false)
   refresh()
 }
+function commandPermission(name: string) {
+  return render('command', {
+    name,
+    tool_id: current()?.datum ?? 0,
+    mode: pending?.mode ?? v.mode,
+    busy: agent.busy(),
+    preview: !!pending,
+  })
+}
 function run(act: string, i = v.selected, add = false) {
   try {
     const f = current()
@@ -2652,6 +2660,7 @@ function run(act: string, i = v.selected, add = false) {
         'assembly',
         'studio',
         'open',
+        'import-model',
         'save',
         'new',
         'add-studio',
@@ -2672,13 +2681,7 @@ function run(act: string, i = v.selected, add = false) {
       ].includes(cmd)
     )
       return
-    const gate = render('command', {
-      name: cmd,
-      tool_id: current()?.datum ?? 0,
-      mode: pending?.mode ?? v.mode,
-      busy: agent.busy(),
-      preview: !!pending,
-    })
+    const gate = commandPermission(cmd)
     if (gate !== 'ok') return toast(gate)
     if (homePage !== 'editor' && ['agent', 'undo', 'redo'].includes(cmd)) navigateHome('home-back')
     switch (cmd) {
@@ -3167,6 +3170,11 @@ function run(act: string, i = v.selected, add = false) {
         return openDocument(empty())
       case 'open':
         return file.click()
+      case 'import-model':
+        return el('import-model').click()
+      case 'pick-file':
+        if (pending?.mode === 'Insert' && v.selected < 0) el('insert-model').click()
+        return
       case 'save':
         return saveProject(v.project)
       case 'sheet-iges':
@@ -3372,8 +3380,7 @@ function run(act: string, i = v.selected, add = false) {
         if (pending?.mode !== 'Insert' || v.selected >= 0) return
         const doc = structuredClone(v.project)
         const component = cmd === 'pick-tab' ? embedTab(doc, n) : n
-        doc.instances.push({ x: 0, y: 0, z: 0, angle: 0, ...(component ? { component } : {}) })
-        stage(doc, doc.instances.length - 1, true)
+        placeComponent(doc, component)
         return
       }
       case 'box-select':
@@ -3795,47 +3802,76 @@ function events() {
   let lastIndex = -1,
     lastTime = 0
   const assemblyFile = el('open-step-assembly') as HTMLInputElement
-  file.onchange = assemblyFile.onchange = async (event) => {
-    const input = event.currentTarget as HTMLInputElement
-    // The same row number in another document is a different feature.
-    lastIndex = -1
-    const picked = input.files?.[0]
-    input.value = ''
-    if (!picked) return
+  const modelFile = el('import-model') as HTMLInputElement
+  const insertFile = el('insert-model') as HTMLInputElement
+  let reading = false
+  async function loadFile(input: HTMLInputElement, picked: File) {
+    const insert = input === insertFile
+    const gate = commandPermission(insert ? 'pick-file' : input.id)
+    if (gate !== 'ok') return toast(gate)
+    if (reading) return toast('Wait for the current file to finish loading.')
+    if (insert && (pending?.mode !== 'Insert' || v.selected >= 0)) return
+    const edit = pending
+    const target = active()
+    reading = true
     try {
-      const readers = new Map<string, [(bytes: Uint8Array) => string, number]>([
-        ['step', [engine.importStep, stepInputLimit]],
-        ['stp', [engine.importStep, stepInputLimit]],
-        ['dxf', [engine.importDxf, 1_000_000]],
-        ['svg', [engine.importSvg, 1_000_000]],
-        ['stl', [engine.importStl, stlInputLimit]],
-        ['obj', [engine.importObj, objInputLimit]],
-        ['glb', [engine.importGlb, 1_000_000]],
-        ['iges', [engine.importIges, igesInputLimit]],
-        ['igs', [engine.importIges, igesInputLimit]],
-        ['3mf', [engine.import3mf, mfInputLimit]],
-      ])
-      const ext = picked.name.match(/\.([^.]+)$/)?.[1].toLowerCase() ?? ''
-      const [importer, limit] =
-        input === assemblyFile
-          ? [engine.importStepAssembly, stepAssemblyLimit]
-          : (readers.get(ext) ?? [undefined, 1_000_000])
-      if (picked.size > limit) {
-        const format = input === assemblyFile || ext === 'stp' ? 'STEP' : ext.toUpperCase()
-        throw new Error(
-          (importer ? format + ' file' : 'Project') + ' exceeds the ' + limit / 1_000_000 + ' MB size limit.',
-        )
-      }
-      const doc = readProject(
-        importer ? importer(new Uint8Array(await picked.arrayBuffer())) : await picked.text(),
+      const doc = await readModelFile(engine, input, picked)
+      // A slow disk read must not land in a different tab or a canceled placement.
+      if (
+        active() !== target ||
+        pending !== edit ||
+        agent.busy() ||
+        dialog.open ||
+        (insert && v.selected >= 0)
       )
-      if (pending || agent.busy()) return toast('Complete the current edit before opening a project.')
-      openDocument(doc)
+        return toast('Import canceled because the active edit or project changed.')
+      lastIndex = -1
+      if (insert) {
+        const dest = structuredClone(v.project)
+        const component = captureTab(engine, session(doc))
+        const slot = (dest.components ??= []).push(component)
+        placeComponent(dest, slot)
+        return
+      }
+      if (input === modelFile) {
+        checkFileSize(JSON.stringify(doc))
+        openCopy(doc)
+      } else openDocument(doc)
       remember(doc, v.assembly)
     } catch (e) {
       toast(e, true)
+    } finally {
+      reading = false
     }
   }
+  for (const input of [file, assemblyFile, modelFile, insertFile]) {
+    input.onchange = () => {
+      const picked = input.files?.[0]
+      input.value = ''
+      if (picked) void loadFile(input, picked)
+    }
+  }
+
+  const drop = el('model-drop')
+  document.addEventListener('dragover', (event) => {
+    if (!event.dataTransfer?.types.includes('Files')) return
+    event.preventDefault()
+    event.dataTransfer.dropEffect = 'copy'
+    drop.hidden = dialog.open || !!pending || reading
+  })
+  document.addEventListener('dragleave', (event) => {
+    if (!event.relatedTarget) drop.hidden = true
+  })
+  document.addEventListener('drop', (event) => {
+    drop.hidden = true
+    if (!event.dataTransfer?.types.includes('Files')) return
+    event.preventDefault()
+    if (dialog.open) return
+    const files = event.dataTransfer.files
+    if (files.length !== 1) return toast('Drop one model at a time.', true)
+    const picked = files[0]
+    void loadFile(/\.(bloodform|bloodcraft|bloodcad)$/i.test(picked.name) ? file : modelFile, picked)
+  })
   document.addEventListener('contextmenu', (e) => {
     const t = e.target as Element
     const row = t.closest<HTMLElement>('[data-index]')

@@ -1,6 +1,6 @@
 # Editable STEP import
 
-Use **File → Open project** or **Home → Open** to select a `.step` or `.stp` file. A standalone solid opens as **Imported part**. Double-click a recovered feature to change it, then save as a `.bloodform` project. If the file is unsupported the current project stays open. See [file limits](#file-limits) for large parts and assemblies.
+Use **File → Import model…** or drop a `.step` or `.stp` file onto the workbench to open it under its filename. **File → Open project** and **Home → Open** still use **Imported part** for a standalone solid. Double-click a recovered feature to change it, then save as a `.bloodform` project. If the file is unsupported the current project stays open. See [file limits](#file-limits) for large parts and assemblies.
 
 Try **Angled locating key** and **Stepped gauge plate** in the gallery. Choose **Save STEP**, then open that file in the workbench. The gauge has two through windows and two opposing blind pockets. Increase its thickness to check that the top pocket follows the extruded end.
 

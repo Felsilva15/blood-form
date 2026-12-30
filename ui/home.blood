@@ -26,6 +26,7 @@ priv fn home_nav(s:State) -> str {
     out.push(home_link("home-start","Projects","grid",HomeLink { active:s.mode=="start" }))
     out.push(home_link("home-new","New","plus",HomeLink { active:s.mode=="new",shortcut:"${cmd}N" }))
     out.push(home_link("open","Open","open",HomeLink { shortcut:"${cmd}O" }))
+    out.push(home_link("import-model","Import model","upload",HomeLink {}))
     out.push(home_link("home-recover","Recover","history",HomeLink { disabled:!s.ready }))
     out.push("<div class=\"home-group\">Current design</div>")
     out.push(home_link("save","Save","save",HomeLink { shortcut:"${cmd}S" }))

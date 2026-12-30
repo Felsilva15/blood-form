@@ -37,6 +37,7 @@ priv fn preferences(s:State) -> str {
 priv fn file_menu(s:State) -> str {
     let out=item("new","New part","new")
     out.push(choice("open","Open project…",Caption { icon:"open",help:"⌘O" },false))
+    out.push(item("import-model","Import model…","upload"))
     out.push(choice("save","Save project",Caption { icon:"save",help:"⌘S" },false))
     out.push(control("class=\"menu-item\" data-choice=\"export\" aria-controls=\"export-options\" aria-expanded=\"false\"","Export",
         Control { kind:.Item,lead:glyph("download"),tail:glyph("next") }))

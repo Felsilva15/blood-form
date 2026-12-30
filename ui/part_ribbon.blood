@@ -1,7 +1,8 @@
 namespace workbench
 
 priv fn insert_ribbon(s:State) -> str {
-    let out=command_group("Primitives",primitives(true))
+    let out=command_group("File",ribbon_action("import-model","Import",import_caption(),!s.preview))
+    out.push(command_group("Primitives",primitives(true)))
     out.push(command_group("Forms",form_commands(true)))
     let paths=ribbon_action("modify30","Section loft",Caption {icon:"cad-loft",help:"Loft through sketches · Connect parallel closed sections"},!s.preview)
     let sketch=selected(s) && s.rows[s.selected.to_u64()].sketch && !s.rows[s.selected.to_u64()].hidden

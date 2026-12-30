@@ -1,8 +1,8 @@
 # Assemblies with different parts
 
-Open or create the parts in separate project tabs. Use **Home → New assembly** or switch an existing part to **Design → Assemble**.
+Use **Home → New assembly** or switch an existing part to **Design → Assemble**.
 
-1. Choose **Insert**. A document’s own solid appears as **Part 1**. Under **From open tabs**, choose a part or assembly to embed its current state.
+1. Choose **Insert → From file…** to embed a BloodForm project or a supported STEP, IGES, STL, OBJ, GLB or 3MF model. The file must contain an active solid. You can also pick the current document’s own solid as **Part 1** or choose another part or assembly under **From open tabs**.
 2. Enter offsets and rotations as usual. **Accept** adds the part and placement to the assembly together. **Escape** discards both.
 3. To add another instance of that same component, choose the stored entry above **From open tabs**. Its numbered badge distinguishes components with the same name. Selecting the tab again creates another independent copy.
 4. Select an instance to transform it or add a [mate](motion-mates.md). Copies, patterns and mirrored placements retain their component identity.

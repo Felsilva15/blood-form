@@ -49,6 +49,7 @@ priv fn part_choices(s:State) -> str {
             p.name,Control { lead:glyph("box"),ellipsis:true,tail:badge("${i+1}") }))
     }
     if s.components.len()<32 {
+        out.push(button("pick-file","From file…",Caption {icon:"upload",help:"Insert a BloodForm, STEP, IGES, STL, OBJ, GLB or 3MF model"}))
         let available=false
         for p in s.open_parts {
             if !can_embed(p) { continue }
@@ -58,7 +59,6 @@ priv fn part_choices(s:State) -> str {
                 p.name,Control { lead:glyph("cad-solid"),ellipsis:true,tail:badge("Tab ${p.tab+1}") }))
         }
     }
-    if out.is_empty() { return "<p>Choose Design → Model and make a solid first. You can also open a part in another tab.</p>" }
     out
 }
 
@@ -218,4 +218,18 @@ test "assembly source accepts an active group, expands quantities and retains mi
     s.rows.push(Row {name:"Arm 2",component:1,shape:9,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0})
     let csv=materials(s,true)
     assert csv.contains("Arm / Part 1,Steel,2") && csv.contains("Arm / Pin,Brass,4")
+}
+
+test "a file can start an empty assembly but cannot replace an open edit or exceed the instance limit" {
+    let s=State {region_name:"command",name:"pick-file",mode:"Insert",assembly:true,preview:true}
+    assert permit(s)=="ok" && part_choices(s).contains("pick-file")
+    s.name="import-model"
+    assert permit(s)!="ok"
+    s.name="pick-file"
+    s.mode="Extrude"
+    assert permit(s)!="ok"
+    for i in 0..32u32 {
+        s.rows.push(Row {name:"Placed $i",shape:0,reference:0,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1})
+    }
+    assert !part_choices(s).contains("pick-file")
 }

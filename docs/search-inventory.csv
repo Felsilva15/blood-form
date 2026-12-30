@@ -123,6 +123,7 @@ Helix,construct22,Model,,,,Create a spatial curve
 Hole,hole,"Model, Sketch edit",,,,Pick a point for a through hole (D)
 Hole on face,modify27,Model,3MF detent ladder,Profile plane,,Drill inward from the selected planar face
 Hollow body,modify4,Model,,,,Edit the current solid
+Import model,import-model,"Model, Assemble",,,,"Import model · Open STEP, IGES, STL, OBJ, GLB, 3MF, DXF or SVG in a project tab"
 Insert,insert,Assemble,,,,Insert a part from this document or an open tab
 Insert airfoil,airfoil,Model,,,,Create an editable profile from Selig or Lednicer coordinates
 Inspect occurrence,inspect-occurrence,Assemble,Articulated probe arm,Part 1 <1>,,Measure one instance and its nested parts at their assembled positions

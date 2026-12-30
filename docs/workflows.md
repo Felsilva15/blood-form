@@ -2,7 +2,7 @@
 
 Use this list alongside the [modeling commands](coverage.md) and [implementation plan](implementation-plan.md). **Verified** covers the specific behavior in a row. **Partial** means the test covers only a subset of the requested behavior. **Prototype** means no complete editor workflow yet. **Missing** means there is no implementation. **Unverified** means an end-to-end check remains outstanding.
 
-The [search inventory](search-inventory.csv) records 319 label and action combinations for 304 distinct actions. The compiled workbench rendered 1,486 contexts across an empty document and 330 editable projects. These included Model, Assemble, sketch editing, suppressed features and links to open, closed, missing and changed sources. Use the selection and state columns to reproduce conditional entries. This inventory measures command visibility. The checks below verify behavior. Neither count measures overall completion.
+The [search inventory](search-inventory.csv) records 320 label and action combinations for 305 distinct actions. The compiled workbench rendered 1,486 contexts across an empty document and 330 editable projects. These included Model, Assemble, sketch editing, suppressed features and links to open, closed, missing and changed sources. Use the selection and state columns to reproduce conditional entries. This inventory measures command visibility. The checks below verify behavior. Neither count measures overall completion.
 
 ## Drawings
 

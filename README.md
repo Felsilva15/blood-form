@@ -172,7 +172,16 @@ Selectable edges turn orange on hover. They include hole rims, pocket openings, 
 
 ## Files and exports
 
-Use **Home → Save** or **File → Save project** to download an editable `.bloodform` file with feature history, assembly placements, and mates. **File → Open project…** accepts valid v1 projects up to 1 MB, including `.bloodcraft`, `.bloodcad`, and `.json` files. You can also open supported [STEP parts, assemblies and sheets](docs/step-import.md), [IGES solids](docs/iges.md), [binary and ASCII STL files](docs/stl-import.md), [OBJ, 3MF and binary glTF meshes](docs/mesh-exchange.md), [DXF sketches](docs/dxf-import.md) and [SVG outlines](docs/svg-import.md) through the same file picker. Search for **Export OBJ**, **Export 3MF** or **Export GLB** to save the current mesh. **Export IGES** writes a faceted solid in millimeters.
+### Import a model
+
+Choose **File → Import model…**, **Home → Import model**, or **Insert → Import** in Model. You can also drag one file onto the workbench. BloodForm opens the model in a tab named after the file and keeps your other projects open. Save as a `.bloodform` project to retain the recovered features.
+
+- Import [STEP](docs/step-import.md) or [IGES](docs/iges.md) parts, [STL](docs/stl-import.md), [OBJ, GLB or 3MF](docs/mesh-exchange.md) meshes, or a [DXF](docs/dxf-import.md) or [SVG](docs/svg-import.md) sketch. The format guides describe supported geometry and size limits.
+- In [**Design → Assemble**](docs/assembly-components.md), choose **Insert → From file…** to place a solid or subassembly directly. Set its position and choose **Accept** or press **Esc** to discard the placement.
+
+### Open and save projects
+
+Use **Home → Save** or **File → Save project** to download an editable `.bloodform` file with feature history, assembly placements, and mates. **File → Open project…** accepts valid v1 projects up to 1 MB, including `.bloodcraft`, `.bloodcad`, and `.json` files. The Open picker also accepts the model formats above. Search for **Export OBJ**, **Export 3MF** or **Export GLB** to save the current mesh. **Export IGES** writes a faceted solid in millimeters.
 
 To preserve a [STEP assembly tree](docs/step-import.md#preserve-a-product-tree), search for **Export STEP assembly** in Assemble and **Open STEP assembly** when reopening it. Try **Duplex valve station** to see repeated components under a shared subassembly. These files carry solved placements. Save the native project to retain mates, materials and feature history.
 

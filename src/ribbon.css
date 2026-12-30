@@ -305,7 +305,7 @@ footer {
     padding-inline: 2px;
   }
 }
-@container commands (max-width: 900px) or (max-height: 41px) {
+@container commands (max-width: 915px) or (max-height: 41px) {
   .ribbon-groups button {
     min-width: 0;
     height: 32px;
