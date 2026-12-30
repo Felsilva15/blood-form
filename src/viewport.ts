@@ -314,11 +314,18 @@ export class Viewport {
   }
   fitScale() {
     const { width: w, height: h } = this
-    const available = w - this.sideInset()
-    const width =
+    const sideInset = this.sideInset()
+    const available = w - sideInset
+    let width =
       (this.editing || this.inspecting) && !this.bottomInset()
         ? Math.max(w - 400, available * 0.72)
         : available * 0.72
+    if (this.editing && sideInset) {
+      const panel = get('properties')
+      const space = (w + sideInset) / 2 - (panel.offsetLeft + panel.offsetWidth)
+      // Leave room for the depth guide (29px), half its label (10.5px) and an 8px gap.
+      width = Math.min(width, Math.max(1, 2 * (space - 48)))
+    }
     const height = Math.min(h * 0.63, Math.max(h - 224, h * 0.46), (h - this.bottomInset()) * 0.78)
     this.scale = Math.min(width / this.extent.x, height / this.extent.y)
     if (this.part && this.showPlanes && !this.editing && !this.assembly)

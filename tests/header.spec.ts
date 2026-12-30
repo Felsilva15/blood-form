@@ -325,17 +325,16 @@ test('a narrow workspace keeps live dimensions and camera controls clear of the 
   await page.locator('#menu [data-choice=add0]').click()
   const panel = page.locator('#properties')
   await expect(panel).toBeVisible()
-  for (const width of [900, 820, 740, 600]) {
+  for (const width of [900, 820, 801, 800, 740, 701, 700, 600, 910, 911, 1024]) {
     await page.setViewportSize({ width, height: 700 })
+    // ResizeObserver updates the canvas first, then the next frame redraws its SVG guides.
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
     const bounds = (await panel.boundingBox())!
-    await expect(page.locator('.dim [data-field]')).toHaveCount(3)
-    await expect
-      .poll(() =>
-        page
-          .locator('.dim [data-field]')
-          .evaluateAll((nodes) => Math.min(...nodes.map((node) => node.getBoundingClientRect().left))),
-      )
-      .toBeGreaterThan(bounds.x + bounds.width)
+    const labels = await page
+      .locator('.dim [data-field]')
+      .evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().left))
+    expect(labels, `dimensions at ${width}px`).toHaveLength(3)
+    expect(Math.min(...labels), `editor clearance at ${width}px`).toBeGreaterThan(bounds.x + bounds.width)
     const camera = (await page.locator('#camera').boundingBox())!
     expect(camera.x > bounds.x + bounds.width || camera.y > bounds.y + bounds.height).toBe(true)
     await expect(page.locator('#camera')).toBeInViewport({ ratio: 1 })
