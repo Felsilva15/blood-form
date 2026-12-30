@@ -1,0 +1,50 @@
+namespace bloodform
+
+priv fn gallery_sheet_conversion() -> GalleryCase {
+    let allowance=1.9*PI
+    let strip=2.0*(113.0-allowance)+8.0*128.0*(PI/128.0).sin()
+    let holes=16.0*88.0*(PI/64.0).sin()+36.0+140.0
+    GalleryCase {
+        title:"Converted instrument bracket",group:"Body",
+        check:"The right bend takes material from the drilled blank. The left flange adds stock. Unfold to see the fasteners, slots and bend lines on the extended blank.",
+        input:r#"[{"name":"Plate","width":100,"length":70,"depth":2},
+          {"name":"Fasteners","shape":1,"cut":true,"through":true,"x":43,"width":6,"ny":2,"dy":24},
+          {"name":"Guide slot","shape":2,"cut":true,"through":true,"width":13,"length":4,"angle":90,"x":-35},
+          {"name":"Windows","cut":true,"through":true,"width":7,"length":10,"nx":2,"dx":20},
+          {"name":"Convert","shell_kind":33,"reference":4,"radius":3,"edge_fraction":0.4},
+          {"name":"Extension","shell_kind":34,"reference":5,"open_face":1,"depth":13,"angle":-90},
+          {"name":"Fastener bend","shell_kind":35,"reference":5,"depth":16,"angle":90}]"#,
+        volume:.Some(70.0*strip-2.0*holes),euler:.Some(-8)
+    }
+}
+
+test "Sheet conversion evaluates linked openings, bend stations and a reusable project" {
+    let c=gallery_sheet_conversion()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && !run.step.is_empty() && !run.stl.is_empty()
+    assert gallery_project(c).contains(r#""shell_kind":35"#)
+    let out=Vec.filled<u8>(4096,0)
+    let data=std.bytes.of_str(c.input)
+    let size=developed_dxf(data,mut out)
+    assert size>0
+    let text=out[..size.to_u64()].to_str()?
+    assert text.split("0\nCIRCLE\n").len()==3 && text.split("0\nLWPOLYLINE\n").len()==5
+    let stock=stock_report(data,6) ?? measure_channel(Feature {})
+    assert stock.converted && stock.opening_count==5 && (stock.opening_area-176.0-22.0*PI).abs()<1e-7
+    assert stock.bends.len()==2 && (stock.blank_width-113.0-1.9*PI).abs()<1e-7
+    let fs=std.json.decode<Vec<Feature>>(c.input)?
+    fs[6].depth=7.0
+    let h=History {}
+    assert replay(fs,mut h)==743
+    let rejected=std.json.encode(fs)
+    assert developed_dxf(std.bytes.of_str(rejected),mut out)==0 && stock_report(std.bytes.of_str(rejected),6) is .None
+}
+
+test "Sheet recognition refuses non-through openings and does not write partial reports" {
+    let stock=std.bytes.of_str(r#"[{"width":100,"depth":2,"length":70}]"#)
+    let out:Vec<u8>=[5,3]
+    assert recognize_sheet(stock,mut out)>300 && out[0]==5 && out[1]==3
+    let blind=std.bytes.of_str(r#"[{"width":100,"depth":2,"length":70},{"cut":true,"reference":1,"shape":1,"width":6,"depth":1}]"#)
+    assert recognize_sheet(blind,mut out)==0 && out[0]==5 && out[1]==3
+    assert recognize_sheet(b"invalid",mut out)==0 && recognize_sheet(b"[]",mut out)==0
+}

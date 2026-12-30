@@ -1,0 +1,27 @@
+namespace bloodform
+
+priv fn gallery_open_pattern() -> GalleryCase {
+    let disk=64.0*(PI/64.0).sin()
+    GalleryCase {
+        title:"Cam indexing template",group:"Patterns",
+        check:"Eleven tangential windows trace an open cubic at equal distances. Both ends receive a window. Edit the four control points to move the cuts.",
+        input:r#"[{"name":"Template","width":100,"length":44,"depth":5,"radius":6},
+            {"name":"Locators","shape":1,"width":4,"nx":2,"ny":2,"dx":86,"dy":30,"cut":true,"through":true},
+            {"name":"Travel","datum":41,"rail":[{"x":-36,"y":-10,"z":0},{"x":0,"y":-10,"z":0},{"x":-12,"y":10,"z":0},{"x":36,"y":10,"z":0}]},
+            {"name":"Index windows","width":4,"length":2,"cut":true,"through":true,"pattern_guide":3,
+             "pattern_follow":true,"nx":11}]"#,
+        volume:.Some((4400.0-36.0*(4.0-disk)-16.0*disk-11.0*8.0)*5.0),euler:.Some(-28)
+    }
+}
+
+test "cam indexing windows use the first and last spline positions" {
+    let c=gallery_open_pattern()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.solid && run.row.editable
+    let rows=std.json.decode<Vec<Feature>>(c.input)?
+    let h=History {}
+    assert replay(rows,mut h)==0
+    let .Some(pattern)=h.pattern else { assert false; return }
+    assert pattern.stations.len()==11
+    assert (pattern.stations[0].x+36.0).abs()<TOL && (pattern.stations[10].x-36.0).abs()<TOL
+}

@@ -1,0 +1,61 @@
+namespace workbench
+
+priv fn can_pattern_path(s:State) -> bool {
+    if !selected(s) || s.assembly || s.preview { return false }
+    let f:view Row=s.rows[s.selected.to_u64()]
+    !uses_sketch_pattern(s,f) && !f.sketch && f.datum==0 && f.dress==0 && f.form==0 && !f.hidden && f.transform==0 && f.shell_kind==0
+}
+
+priv fn path_command(s:State) -> str {
+    if !can_pattern_path(s) { return "" }
+    button("path-pattern","Pattern on path",Caption { icon:"array",help:"Space copies along an earlier sketch" })
+}
+
+@derive(Copy,std.Json)
+priv struct PatternDraft {
+    nx:u32=1,ny:u32=1,polar:bool=false
+    pattern_guide:u32=0,pattern_follow:bool=false,pattern_start:f64=0.0,pattern_span:f64=100.0
+}
+
+priv fn pattern_draft(s:State) -> str {
+    let draft=PatternDraft {}
+    if s.name=="grid-pattern" { draft.nx=2 }
+    if s.name=="polar" { draft.nx=4; draft.polar=true }
+    if s.name=="path-pattern" && selected(s) {
+        let row:view Row=s.rows[s.selected.to_u64()]
+        for i in 0..s.selected.to_u64() {
+            if (s.rows[i].sketch || open_sketch(s.rows[i].datum)) && s.rows[i].sketch_op!=4 && !s.rows[i].hidden && row.profile.to_u64()!=i+1 {
+                draft.pattern_guide=i.to_u32()+1
+            }
+        }
+        if draft.pattern_guide==0 { return r#"{"error":"Create a guide sketch before the feature you want to pattern."}"# }
+        draft.nx=if row.nx>1 { row.nx } else { 4 }
+    }
+    std.json.encode(draft)
+}
+
+priv fn pattern_inspector(s:State,f:Row) -> str {
+    let choices=""
+    for i in 0..s.selected.to_u64() {
+        let row:view Row=s.rows[i]
+        if (row.sketch || open_sketch(row.datum)) && row.sketch_op!=4 && f.profile.to_u64()!=i+1 {
+            choices.push(option("${i+1}",row.name,f.pattern_guide.to_u64()==i+1))
+        }
+    }
+    let out=select_field("pattern_guide",SelectLabel {text:"Guide",name:"Guide sketch"},choices)
+    out.push(field("nx","Count",Quantity {value:value(s,"nx"),linked:driven(s,"nx"),unit:""}))
+    out.push(field("pattern_start","Path start",Quantity {value:value(s,"pattern_start"),linked:driven(s,"pattern_start"),unit:"%"}))
+    out.push(field("pattern_span","Path span",Quantity {value:value(s,"pattern_span"),linked:driven(s,"pattern_span"),unit:"%"}))
+    out.push("<div class=\"segments\">${segment("fixed-direction","Fixed",!f.pattern_follow)}${segment("follow-path","Follow path",f.pattern_follow)}</div>")
+    if f.pattern_guide>0 && f.pattern_guide.to_u64()<=s.rows.len() && open_sketch(s.rows[f.pattern_guide-1].datum) {
+        out.push("<p>Open paths include both endpoints. Keep the start and end between 0% and 100%. To reverse the full path, start at 100% with a span of −100%.</p>")
+    } else { out.push("<p>Use a parallel sketch. Center X and Y offset all copies. Negative span reverses travel.</p>") }
+    out
+}
+
+test "ordinary patterns clear guide settings" {
+    let grid=std.json.decode<PatternDraft>(panel(State {region_name:"pattern-draft",name:"grid-pattern"}))?
+    assert grid.nx==2 && !grid.polar && grid.pattern_guide==0
+    let polar=std.json.decode<PatternDraft>(panel(State {region_name:"pattern-draft",name:"polar"}))?
+    assert polar.nx==4 && polar.polar
+}

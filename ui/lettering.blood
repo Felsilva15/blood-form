@@ -1,0 +1,41 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct LetterDraft {
+    name:str,shell_kind:u32=13,reference:u32,face:u32
+    lettering:str="A1",length:f64=5.0,depth:f64=0.5
+}
+
+priv fn letter_draft(s:State,name:str) -> str {
+    if s.picks.len()!=1 || !s.face_selected || s.face_owner<0 || s.face_code==0 {
+        return r#"{"error":"Select one planar face for the text first."}"#
+    }
+    std.json.encode(LetterDraft {name:name.clone(),reference:s.face_owner.to_u32()+1,face:s.face_code})
+}
+
+priv fn letter_editor(s:State,f:Row) -> str {
+    let support=escape(face_name(s,f.reference.to_i32()-1,f.face))
+    let out="<div class=\"section\"><div class=\"reference\">${glyph("plane")}$support</div>"
+    out.push("<div class=\"segments\">${segment("join","Raised",!f.cut)}${segment("cut","Recessed",f.cut)}</div>")
+    let text=entry("Text",Entry {attrs:"type=\"text\" data-key=\"lettering\" maxlength=\"16\"",value:f.lettering.clone()})
+    out.push("<div class=\"fields\"><label>${label_text("Text")}<span class=\"field\">$text</span></label>")
+    out.push(mm(s,"length","Letter height"))
+    out.push(mm(s,"depth","Depth"))
+    out.push(mm(s,"offset_x","Offset X"))
+    out.push(mm(s,"offset_y","Offset Y"))
+    out.push(field("angle","Rotation",Quantity {value:value(s,"angle"),unit:"°"}))
+    out.push("</div><p>Stencil capitals, digits, spaces and - . / +</p></div>")
+    out
+}
+
+test "text needs a single selected face" {
+    let s=State {region_name:"body-draft",tool_id:18,has_part:true}
+    assert panel(s).contains("one planar face")
+    s.face_selected=true
+    s.picks=[0]
+    s.face_owner=0
+    s.face_code=1
+    let draft=std.json.decode<LetterDraft>(panel(s))?
+    assert draft.lettering=="A1" && draft.shell_kind==13 && draft.reference==1
+    assert body_commands(true,true).contains("Text") && !body_commands(false,true).contains("Text")
+}

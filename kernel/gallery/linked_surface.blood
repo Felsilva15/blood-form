@@ -1,0 +1,119 @@
+namespace bloodform
+
+// The workbench examples use cubic control points, never sampled knots.
+// With uniform endpoints the cubic midpoint weights are (1, 3, 3, 1)/8.
+priv fn gallery_linked_sheet(k:u32) -> GalleryCase {
+    let front=r#"[{"name":"Arch","datum":23,"rail":[{"x":10,"y":0,"z":15},{"x":20,"y":0,"z":15},{"x":30,"y":0,"z":0}]},"#
+    let back=r#"{"name":"Rear origin","datum":3,"y":24},{"name":"Return","datum":23,"reference":2,"rail":[{"x":10,"y":0,"z":-6},{"x":20,"y":0,"z":-6},{"x":30,"y":0,"z":0}]},"#
+    let side=r#"{"name":"Side","datum":23,"rail":[{"x":0,"y":8,"z":8},{"x":0,"y":16,"z":8},{"x":0,"y":24,"z":0}]},"#
+    let c=GalleryCase {group:"Surfaces",kind:.LinkedSheet}
+    if k==27 {
+        c.title="Arched canopy"
+        c.check="Translate a cubic arch 18 mm. The crown remains 11.25 mm high."
+        c.input="$front"
+        c.input.push(r#"{"name":"Surface extrude","datum":27,"profiles":[1],"dir_y":1,"dir_z":0,"depth":18}]"#)
+        c.midpoint=vec(15.0,9.0,11.25)
+    } else if k==28 {
+        c.title="Ruled transition panel"
+        c.check="Connect an upward arch to an inverted arch. The central ruling falls from 11.25 to −4.5 mm."
+        c.input="$front$back"
+        c.input.push(r#"{"name":"Ruled surface","datum":28,"profiles":[1,3]}]"#)
+        c.midpoint=vec(15.0,12.0,3.375)
+    } else if k==29 {
+        c.title="Double crown sweep"
+        c.check="Translate the front arch along a second cubic. The 6 mm rise along the rail gives 17.25 mm at the center."
+        c.input="$front$side"
+        c.input.push(r#"{"name":"Surface sweep","datum":29,"profiles":[1,2]}]"#)
+        c.midpoint=vec(15.0,12.0,17.25)
+    } else if k==30 {
+        c.title="Revolved fairing"
+        c.check="Rotate a bowed meridian 90° about Z. Its midpoint stays exactly 18.75 mm from the axis."
+        c.input=r#"[{"name":"Origin","datum":3,"x":12},
+            {"name":"Bow","datum":23,"reference":1,"rail":[{"x":9,"y":0,"z":10},{"x":9,"y":0,"z":20},{"x":0,"y":0,"z":30}]},
+            {"name":"Spindle","datum":4},{"name":"Surface revolve","datum":30,"profiles":[2],"reference":3,"turn_degrees":90}]"#
+        let r=18.75/2.0f64.sqrt()
+        c.midpoint=vec(r,r,15.0)
+    } else if k==31 {
+        c.title="Four-edge saddle"
+        c.check="Fill four cubics. At midspan the opposing arches contribute 3.375 and 4.5 mm."
+        c.input="$front$back$side"
+        c.input.push(r#"{"name":"Right origin","datum":3,"x":30},
+            {"name":"Right","datum":23,"reference":5,"rail":[{"x":0,"y":8,"z":4},{"x":0,"y":16,"z":4},{"x":0,"y":24,"z":0}]},
+            {"name":"Fill surface","datum":31,"profiles":[1,3,4,6]}]"#)
+        c.midpoint=vec(15.0,12.0,7.875)
+    } else if k==34 {
+        c.title="Canopy cutback"
+        c.check="Keep the part of an extruded arch beyond X = 10 mm. The trim spans two thirds of the original chart."
+        c.input="$front"
+        c.input.push(r#"{"name":"Arch sheet","datum":27,"profiles":[1],"dir_y":1,"dir_z":0,"depth":18},
+            {"name":"Fence","datum":1,"support":2,"z":10},
+            {"name":"Trim sheet","datum":34,"profiles":[2],"reference":3}]"#)
+        c.midpoint=vec(15.0,9.0,11.25)
+    } else if k==33 {
+        c.title="Crossed canopy ribs"
+        c.check="Six cubic ribs intersect at nine stations. The two center ribs both pass through the 6 mm crown."
+        c.input=r#"[{"name":"Front","datum":23,"rail":[{"x":10,"y":0,"z":0},{"x":20,"y":0,"z":0},{"x":30,"y":0,"z":0}]},
+            {"name":"Row origin","datum":3,"y":15},
+            {"name":"Main rib","datum":23,"reference":2,"rail":[{"x":10,"y":0,"z":12},{"x":20,"y":0,"z":4},{"x":30,"y":0,"z":0}]},
+            {"name":"Back origin","datum":3,"y":30},
+            {"name":"Rear","datum":23,"reference":4,"rail":[{"x":10,"y":0,"z":0},{"x":20,"y":0,"z":0},{"x":30,"y":0,"z":0}]},
+            {"name":"Left","datum":23,"rail":[{"x":0,"y":10,"z":0},{"x":0,"y":20,"z":0},{"x":0,"y":30,"z":0}]},
+            {"name":"Column origin","datum":3,"x":15},
+            {"name":"Cross rib","datum":23,"reference":7,"rail":[{"x":0,"y":10,"z":6},{"x":0,"y":20,"z":10},{"x":0,"y":30,"z":0}]},
+            {"name":"Side origin","datum":3,"x":30},
+            {"name":"Right","datum":23,"reference":9,"rail":[{"x":0,"y":10,"z":0},{"x":0,"y":20,"z":0},{"x":0,"y":30,"z":0}]},
+            {"name":"Curve mesh","datum":33,"profiles":[1,3,5,6,8,10]}]"#
+        c.midpoint=vec(15.0,15.0,6.0)
+    } else {
+        c.title="Three-section cowl"
+        c.check="An interpolating loft through three cubics passes exactly through the 12.5 mm middle crown."
+        c.input="$front$back"
+        c.input.push(r#"{"name":"Middle origin","datum":3,"y":12,"z":5},
+            {"name":"Middle","datum":23,"reference":4,"rail":[{"x":10,"y":0,"z":10},{"x":20,"y":0,"z":10},{"x":30,"y":0,"z":0}]},
+            {"name":"Surface loft","datum":32,"profiles":[1,5,3]}]"#)
+        c.midpoint=vec(15.0,12.0,12.5)
+    }
+    c
+}
+
+priv fn gallery_surface_history(c:GalleryCase,mut result:GallerySurface) -> bool {
+    let h=History {}
+    if !sheet_history(std.bytes.of_str(c.input),mut h) || h.model.faces.is_empty()==(c.sheet_operation==63) { return false }
+    let patch=h.patches.pop() ?? { return false }
+    if c.sheet_operation==63 {
+        if !gallery_mid_skin(h,patch,mut result) { return false }
+    } else if c.sheet_operation==64 {
+        let .Some(d)=patch.domain else { return false }
+        if h.patches.len()!=3 || d.wires.len()!=2 || (d.area-0.9).abs()>TOL ||
+            inside_trim(d,TrimUV {u:0.5,v:0.5})!= -1 || inside_trim(d,TrimUV {u:0.5,v:0.25})!=1 { return false }
+        for wire in d.wires { result.loops.push(section_uv_ring(patch.patch,wire)) }
+    } else if c.sheet_operation==128 {
+        let .Some(d)=patch.domain else { return false }
+        if !h.patches.is_empty() || d.wires.len()!=2 || (d.area-0.75).abs()>TOL ||
+            inside_trim(d,TrimUV {u:0.5,v:0.5})!= -1 { return false }
+        for wire in d.wires { result.loops.push(section_uv_ring(patch.patch,wire)) }
+    } else if c.sheet_operation==54 || c.sheet_operation==55 {
+        if !gallery_sheet_import(c,h.patches,patch,mut result) { return false }
+    } else if patch.domain is .Some(d) {
+        if d.wires.len()!=1 || (d.area-2.0/3.0).abs()>1e-8 { return false }
+        if c.sheet_operation==48 {
+            if h.patches.len()!=4 || h.patches[3].domain is .None { return false }
+            for p in d.wires[0] { if p.y<1.0/3.0-1e-8 { return false } }
+        } else {
+            if h.patches.len()!=1 { return false }
+            for p in d.wires[0] { if p.x<1.0/3.0-1e-8 { return false } }
+        }
+        result.loops.push(section_uv_ring(patch.patch,d.wires[0]))
+    } else if c.sheet_operation>=46 {
+        if !check_finished_sheet(c.sheet_operation,h.patches,patch.patch) { return false }
+    } else if c.sheet_operation!=0 {
+        if !gallery_check_sheet_join(c.sheet_operation,h.patches,patch.patch) { return false }
+    } else if !h.patches.is_empty() && !gallery_lining(h.patches,patch) { return false }
+    let sample=patch_sample(patch.patch,PatchSeed {t:0.0,u:0.5,v:0.5})
+    if !regular_normal(sample) || norm(sub(c.midpoint,sample.point))>TOL { return false }
+    result.surface=move patch.patch
+    result.note=if c.sheet_operation!=0 { "Sheet references, sampled positions, midpoint and open STEP face verified." }
+        else if h.patches.len()==2 { "Reversed normals, fitted offset midpoint and open STEP face verified." }
+        else { "Linked surface, midpoint and open STEP face verified." }
+    true
+}

@@ -1,0 +1,80 @@
+namespace workbench
+
+test "Motion link appears in Search only on a motion target with an earlier driver" {
+    let row=Row {name:"Axis",shape:9,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let s=State {region_name:"search",assembly:true,rows:[row.clone(),row.clone(),row],selected:2}
+    s.rows[2].mate=2; s.rows[2].parent=1
+    assert !search(s).contains("Motion link")
+    s.rows[1].mate=1; s.rows[1].parent=1
+    assert search(s).contains("Motion link") && !ribbon(s).contains("Motion link")
+    s.rows[2].hidden=true
+    assert !search(s).contains("Motion link")
+}
+
+priv fn link_axis_name(kind:u32,id:u32) -> str {
+    if id==1 && (kind==1 || (kind>=3 && kind<=7)) { return "Spin (°)" }
+    if id==2 && (kind==2 || kind==3 || kind==5 || kind==6 || kind==8 || kind==13 || kind==14) { return "Travel (mm)" }
+    if id==3 && kind==5 { return "Cross travel (mm)" }
+    ""
+}
+
+priv fn motion_link_command(s:State) -> str { search_options(motion_link_options(s)) }
+
+priv fn motion_link_options(s:State) -> Vec<ToolOption> {
+    if s.preview || !s.assembly || !selected(s) { return [] }
+    let i=s.selected.to_u64()
+    let row:view Row=s.rows[i]
+    if row.hidden || row.parent==0 || row.mate==0 || row.mate>6 { return [] }
+    if row.link_target!=0 {
+        return [offered("remove-motion-link","Remove motion link",Caption {icon:"links",help:"Keep the current mate and its solved position"})]
+    }
+    for j in 0..i {
+        let other:view Row=s.rows[j]
+        if !other.hidden && (!link_axis_name(other.mate,1).is_empty() || !link_axis_name(other.mate,2).is_empty()) {
+            return [offered("motion-link","Motion link",Caption {icon:"links",help:"Drive this joint from another mate's spin or travel"})]
+        }
+    }
+    []
+}
+
+priv fn motion_link_editor(s:State,index:u64) -> str {
+    let row:view Row=s.rows[index]
+    let sources=""
+    let targets=""
+    for j in 0..index {
+        let other:view Row=s.rows[j]
+        let id=j+1
+        if other.hidden && id!=row.driver.to_u64() { continue }
+        for k in 1..4u32 {
+            let coordinate=link_axis_name(other.mate,k)
+            if coordinate.is_empty() { continue }
+            let active=id==row.driver.to_u64() && k==row.link_source
+            sources.push(option("$id:$k","$id · $coordinate",active))
+        }
+    }
+    for k in 1..4u32 {
+        let name=link_axis_name(row.mate,k)
+        if !name.is_empty() { targets.push(option("$k",name,k==row.link_target)) }
+    }
+    let unit=if row.link_source==1 { "°" } else { "mm" }
+    let output=if row.link_target==1 { "°" } else { "mm" }
+    let out=select_field("link_source",SelectLabel {text:"Input",name:"Link input"},sources)
+    out.push(select_field("link_target",SelectLabel {text:"Output",name:"Link output"},targets))
+    out.push(motion_field(s,"ratio","Link ratio",Quantity {unit:"$output/$unit",value:"1.00"}))
+    out.push(motion_field(s,"drive_zero","Input zero",Quantity {unit,value:"0.00"}))
+    out.push("<p>The linked coordinate is set at the input zero. A negative ratio reverses motion.</p>")
+    out
+}
+
+test "linked joint inspector labels the datum and sweep offers only independent axes" {
+    let row=Row {name:"Axis",shape:9,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let s=State {region_name:"search",mode:"Mate",assembly:true,rows:[row.clone(),row.clone(),row],selected:2}
+    s.rows[1].parent=1; s.rows[1].mate=1
+    s.rows[2].parent=1; s.rows[2].mate=5
+    s.rows[2].driver=2; s.rows[2].link_source=1; s.rows[2].link_target=3
+    let fields=instance_editor(s)
+    assert fields.contains("Y at zero") && fields.contains("mm/°")
+    let sweep=sweep_dialog(s)
+    assert sweep.contains("2:1") && !sweep.contains("2:2")
+    assert search(s).contains("Remove motion link")
+}

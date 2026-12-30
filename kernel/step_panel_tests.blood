@@ -1,0 +1,34 @@
+namespace bloodform
+
+priv fn panel_exchange(id:u32,indexed:bool) -> bool {
+    let run=gallery_execute(gallery_case(id),"2026-01-01T00:00:00.000Z")
+    if run.row.status!="pass" || !run.row.solid || run.step.is_empty() { return false }
+    let rows:Vec<Feature>=[]
+    if !step_recover(run.step,mut rows) || rows.is_empty() { return false }
+    if indexed!=(rows[0].shell_kind==50) { return false }
+    let p=EvaluatedPart {}
+    if rebuild(rows,false,[],3,0.0,mut p)!=0 || p.stats.len()<11 { return false }
+    for i in 0..11u64 { if (p.stats[i]-run.part.stats[i]).abs()>1e-6 { return false } }
+    true
+}
+
+test "STEP planar panels keep the interleaved wall seams of raised and recessed screw sweeps" {
+    assert panel_exchange(107,true)
+    assert panel_exchange(108,true)
+}
+
+test "STEP planar panels bridge the windows of a perforated return and a blended bore" {
+    assert panel_exchange(117,true)
+    assert panel_exchange(403,true)
+}
+
+test "STEP panel record budget counts the subdivisions of the thickened arch and recovers a prism" {
+    assert panel_exchange(325,false)
+}
+test "STEP indexed panels retain a closed tube's full internal return" {
+    assert panel_exchange(380,true)
+}
+
+test "STEP indexed panels retain all the ventilation holes and their split seams" {
+    assert panel_exchange(353,true)
+}

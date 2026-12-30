@@ -1,5 +1,28 @@
 # Trimming open spline faces
 
+## Trim sheet in the workbench
+
+Create a [linked surface](linked-surfaces.md) from open curves. Select it and press **/** to find **Trim sheet**. Choose a principal plane, construction plane or coordinate system in **Cutting plane**. Keep the positive side along the plane normal or click **Reverse** for the negative side. Accept, then select the new row for **Export surface STEP**.
+
+Try **Canopy cutback**. A plane at X = 10 mm cuts the 30 mm arch, leaving two thirds of its span. Edit the plane to move the cut. Suppressing the plane or the original surface deactivates the trim. Neither action changes the source surface.
+
+A trim requires a crossing and one connected retained region. A miss, a tangent, a coincident edge or separate remaining islands can prevent the operation. Further trims on the result and cuts on Planar surface are unavailable. The [history feature](../kernel/linked_trim.blood) uses `datum` 34, one source in `profiles`, and a cutting plane in `reference` or `support`. The section uses 24 sampling steps. STEP preserves the spline support with edges from the sampled parameter-space cut.
+
+## Trim and join UV loops
+
+Select an untrimmed spline surface and search for **Trim UV boundary**. Enter normalized U,V pairs from 0 to 1, separated by spaces. Each line closes automatically. The first line sets the outside and each remaining line cuts an opening. For example, these loops leave a triangular opening in a rectangular sheet.
+
+```text
+0,0 1,0 1,1 0,1
+0.2,0.2 0.6,0.2 0.2,0.6
+```
+
+Use up to 16 loops and 192 vertices in total. Keep openings strictly inside the outer boundary. Loops may have either winding. Touching, crossing, nested or collapsed wires fail. Segments are straight in UV and follow the spline in space. The result stores `datum` 34, a one-based source in `profiles` and the loops in `trim_wires`. Select the result or an imported trim and repeat **Trim UV boundary** to edit the loops.
+
+For **Sight port canopy**, select **Left panel** and **Right panel** and choose **Join trimmed surfaces**. Two seams disappear and a 4 × 4 mm projected opening remains. The [join](../kernel/linked_trim_join.blood) keeps both references in `profiles` with `datum` 64. It requires adjacent, non-overlapping trims on the same parameterized spline net with a one-to-one projection. Separate islands, point-only contacts and mismatched supports fail. The result stays open. Use [Sew sheets](sew.md#closed-spline-shells) to enclose a volume with additional panels.
+
+## Kernel API
+
 Use the [geometry query adapter](geometry-queries.md) to cut a NURBS surface in its own parameter domain. A region consists of one outer wire and zero or more holes. Each wire is an ordered array of `{u,v}` pairs. The last vertex connects to the first automatically. Supply coordinates in the original knot domains. The kernel accepts either winding and orders material to the left of every directed edge.
 
 ## Example

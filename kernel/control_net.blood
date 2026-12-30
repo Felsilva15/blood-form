@@ -1,0 +1,21 @@
+namespace bloodform
+
+// Source nets use the same [0,1] chart as constructed sheets. Each pole is
+// Euclidean. Adjusting its influence must not move the pole itself.
+priv fn source_net_valid(s:Spline) -> bool {
+    if s.points.len()>4096 || !spline_valid(s,true) || !clamped_axis(s.u) || !clamped_axis(s.v) { return false }
+    s.u.knots[0]==0.0 && s.u.knots[s.u.knots.len()-1]==1.0 &&
+        s.v.knots[0]==0.0 && s.v.knots[s.v.knots.len()-1]==1.0
+}
+
+priv fn edit_pole(mut s:Spline,f:Feature) -> bool {
+    let n=axis_count(s.u)
+    if f.pole_u>n || f.pole_v>axis_count(s.v) { return false }
+    let i=(f.pole_v-1)*n+f.pole_u-1
+    s.points[i]=add(s.points[i],vec(f.x,f.y,f.z))
+    if f.tension!=1.0 {
+        if s.weights.is_empty() { s.weights=Vec.filled<f64>(s.points.len(),1.0) }
+        s.weights[i]*=f.tension
+    }
+    true
+}

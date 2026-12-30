@@ -1,0 +1,31 @@
+namespace bloodform
+
+priv fn gallery_dxf_guide() -> GalleryCase {
+    GalleryCase {
+        title:"Inclined service bend",group:"Exchange"
+        check:"Export the 270° arc as curve DXF and reopen it. Its 18 mm radius and tilted plane locate a 4 × 3 mm sweep over 48 chords."
+        input:r#"[{"name":"Imported plane","datum":5,"y":3,"z":4,"dir_y":0.6,"dir_z":0.8},
+            {"name":"Imported sketch","datum":40,"reference":1,
+                "rail":[{"x":18,"y":0,"z":0},{"x":-18,"y":0,"z":0},{"x":0,"y":-18,"z":0}]},
+            {"name":"Section","sketch":true,"reference":2,"width":4,"length":3},
+            {"name":"Service bend","form":4,"profile":3,"reference_c":2}]"#
+        volume:.Some(12.0*48.0*36.0*(PI/64.0).sin()),euler:.Some(2)
+    }
+}
+
+test "DXF inclined service bend rebuilds the sweep after guide exchange" {
+    let c=gallery_dxf_guide()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && !gallery_project(c).is_empty()
+    let source=std.json.decode<Vec<Feature>>(c.input)?
+    let h=History {}
+    assert replay(source,mut h)==0
+    let rows:Vec<Feature>=[]
+    assert dxf_recover(std.bytes.of_str(spatial_output(h.curves[0])),mut rows)
+    assert rows.len()==2 && rows[1].datum==40
+    rows.push(source[2].clone())
+    rows.push(source[3].clone())
+    let after=History {}
+    assert replay(rows,mut after)==0
+    assert (volume_of(after.model.faces)-run.row.volume).abs()<TOL
+}

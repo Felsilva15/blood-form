@@ -1,0 +1,23 @@
+namespace bloodform
+
+priv fn gallery_sketch_corners() -> GalleryCase {
+    GalleryCase {
+        title:"Mitered clamp shoe",group:"Sketches",kind:.Build,
+        check:"Extend the front edges to meet. Trim 8 and 14 mm from the back corner, extrude 8 mm and cut two rectangular sockets.",
+        input:r#"[{"name":"Blank","sketch":true,"shape":4,"width":50,"length":28,
+            "path":[{"x":0,"y":0},{"x":44,"y":0},{"x":50,"y":6},{"x":50,"y":28},{"x":0,"y":28}]},
+            {"name":"Square front","sketch":true,"shape":4,"reference":1,"sketch_op":8,"guide_edge":2},
+            {"name":"Trim back corner","sketch":true,"shape":4,"reference":2,"sketch_op":7,"guide_edge":2,"trim_in":8,"trim_out":14},
+            {"name":"Shoe","profile":3,"depth":8},
+            {"name":"Anchor","cut":true,"through":true,"x":-14,"y":-2,"width":8,"length":6},
+            {"name":"Keeper","cut":true,"through":true,"x":7,"y":-2,"width":10,"length":4}]"#,
+        volume:.Some((50.0*28.0-8.0*14.0/2.0-8.0*6.0-10.0*4.0)*8.0),shells:1,euler:.Some(-2)
+    }
+}
+
+test "clamp shoe exports editable trim and extension links and two closed holes" {
+    let c=gallery_sketch_corners()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && !run.step.is_empty() && !run.stl.is_empty()
+    assert gallery_project(c).contains("trim_in")
+}

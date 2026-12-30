@@ -1,0 +1,45 @@
+namespace bloodform
+
+test "molding closes the boss, lip, groove, rest and retaining hook on the picked face" {
+    let plate=Feature {width:54.0,length:38.0,depth:6.0}
+    let base=54.0*38.0*6.0
+    for k in 0..5u32 {
+        let f=Feature {shell_kind:27,reference:1,face:1,open_face:k,
+            width:12.0,length:10.0,depth:3.0,thickness:1.0,cut:k==2}
+        if k==3 { f.second=1.5; f.length=2.0 }
+        if k==4 { f.thickness=0.0 }
+        let h=History {}
+        assert replay([plate.clone(),f],mut h)==0
+        let delta=match k {
+            0=>64.0*(PI/64.0).sin()*(49.0-36.0)*3.0
+            1=>120.0
+            2=> -120.0
+            3=>12.0*(3.0+1.5)
+            _=>360.0
+        }
+        let stats=properties(tessellate(h.model.faces),false)
+        assert !stats.is_empty() && (stats[0]-base-delta).abs()<1e-6
+        assert h.frames.len()==2 && h.frames[1].error==0
+    }
+}
+
+test "molding checks the whole footprint and the rule dependency before joining stock" {
+    let plate=Feature {width:54.0,length:38.0,depth:6.0}
+    let rule=Feature {shell_kind:28,thickness:1.5,draft:2.0,second:0.2}
+    let boss=Feature {shell_kind:27,reference:1,reference_b:2,face:1,width:4.0,depth:7.0}
+    let h=History {}
+    assert replay([plate.clone(),rule.clone(),boss.clone()],mut h)==0
+    let bad=rule.clone()
+    bad.thickness=0.1
+    h=History {}
+    assert replay([plate.clone(),bad,boss.clone()],mut h)==343
+    let hole=Feature {shape:1,width:0.5,x:2.5,y:0.0,cut:true,through:true}
+    h=History {}
+    assert replay([plate.clone(),rule.clone(),hole.clone(),boss.clone()],mut h)==443
+    hole.x=0.0
+    h=History {}
+    assert replay([plate.clone(),rule.clone(),hole,boss.clone()],mut h)==0
+    rule.hidden=true
+    h=History {}
+    assert replay([plate,rule,boss],mut h)==0 && h.inactive.len()==1 && h.inactive[0]==2
+}

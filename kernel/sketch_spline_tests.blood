@@ -1,0 +1,36 @@
+namespace bloodform
+
+test "cubic cam shoe exports a closed sketch and sampled editable solid" {
+    let c=gallery_sketch_spline()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && !run.stl.is_empty() && !run.step.is_empty()
+    let rows=std.json.decode<Vec<Feature>>(c.input)?
+    let history=History {}
+    let solved:Vec<Feature>=[]
+    assert resolve_profiles(rows,mut solved,mut history)==0 && solved[1].path.len()==51
+    assert rows[1].path.is_empty() && rows[1].spline_start== -8.0 && rows[1].spline_end== -4.0
+    let metadata=SplineContour {spline_edge:1,spline_spans:48,spline_a:-8.0,spline_b:-4.0}
+    assert spline_dxf(solved[1],metadata).contains("SPLINE\n")
+    metadata.spline_spans=46
+    assert spline_dxf(solved[1],metadata)==""
+}
+
+test "cubic controls lie at signed normal distances on an oblique chord" {
+    let a=XY{x:2.0,y:1.0}
+    let b=XY{x:11.0,y:13.0}
+    let control=spline_handles(a,b,5.0,-10.0)
+    assert line_length(control[1],XY{x:1.0,y:8.0})<TOL
+    assert line_length(control[2],XY{x:16.0,y:3.0})<TOL
+    assert line_length(sketch_cubic(control,0.0),a)<TOL
+    assert line_length(sketch_cubic(control,1.0),b)<TOL
+    assert line_length(sketch_cubic(control,0.5),XY{x:8.0,y:5.875})<TOL
+}
+
+test "spline crossing checks detect a second contact along an incident segment" {
+    let seed=[XY{x:0.0,y:0.0},XY{x:24.0,y:0.0},XY{x:24.0,y:12.0},XY{x:6.0,y:5.0}]
+    // x=24t and y=24t(1-t) meet y=5x/6 at t=1/6 besides their common endpoint.
+    assert spline_profile(seed,1,8.0,8.0).is_empty()
+    assert spline_profile(seed,1,-8.0,-8.0).len()==51
+    assert spline_profile(seed,0,1.0,2.0).is_empty()
+    assert spline_profile(seed,1,0.0,0.0).is_empty()
+}

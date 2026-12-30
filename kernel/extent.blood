@@ -1,0 +1,32 @@
+namespace bloodform
+
+// The sketch origin includes its support and sketch offset. Project a target
+// point onto the normal, or stop on the entire parallel plane. Either sign
+// of the target normal describes the same plane.
+priv fn extent_depth(mut f:Feature,fs:[Feature],frames:[Frame]) -> u32 {
+    if f.reference_b>frames.len() || f.datum!=0 || f.form!=0 || f.dress!=0 || f.transform!=0 ||
+        f.through || f.symmetric || f.second!=0.0 || f.draft!=0.0 || f.reverse { return 92 }
+    let target=f.reference_b-1
+    let kind=fs[target].datum
+    if !plane_datum(kind) && !point_datum(kind) { return 92 }
+    let base:view Frame=frames[f.profile-1]
+    let end:view Frame=frames[target]
+    if end.error!=0 || base.error!=0 || f.hidden { return 0 }
+    if plane_datum(kind) && norm(cross(end.n,base.n))>TOL { return 92 }
+    let delta=dot(sub(end.origin,base.origin),base.n)-f.z
+    if !delta.is_finite() || delta.abs()<0.01 || delta.abs()>10000.0 { return 92 }
+    f.depth=delta.abs()
+    f.reverse=f.cut!=(delta<0.0)
+    0
+}
+
+test "offset plane follows a linked pad and controls its terminal frame" {
+    let fs=[Feature {sketch:true,width:10.0,length:6.0,z:1.0},
+        Feature {datum:1,z:-4.0},Feature {profile:1,reference_b:2,z:2.0}]
+    let history=History {}
+    assert replay(fs,mut history)==0
+    assert (volume_of(history.model.faces)-420.0).abs()<TOL && history.frames[2].origin.z== -4.0
+    fs[1].z=3.0
+    let invalid=History {}
+    assert replay(fs,mut invalid)==392
+}

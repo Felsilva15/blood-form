@@ -1,0 +1,63 @@
+namespace workbench
+
+priv fn thicken_sheet_draft(s:State,name:str) -> str {
+    let error=r#"{"error":"Select one planar surface or linked sheet first."}"#
+    if !selected(s) || s.picks.len()>1 { return error }
+    let f:view Row=s.rows[s.selected.to_u64()]
+    if f.hidden || (f.datum!=21 && !linked_sheet(f.datum)) { return error }
+    std.json.encode(BodyDraft { name:name.clone(),shell_kind:15,reference:s.selected.to_u32()+1,thickness:1.0 })
+}
+
+priv fn thicken_sheet_editor(s:State,f:Row) -> str {
+    let out="<div class=\"section\">"
+    let first=true
+    let sheets=""
+    let curved=false
+    for i in 0..s.selected.to_u64() {
+        let row:view Row=s.rows[i]
+        if row.datum==0 && !row.hidden && !row.sketch && row.dress==0 { first=false }
+        if (row.datum==21 || linked_sheet(row.datum)) && (!row.hidden || f.reference.to_u64()==i+1) {
+            if linked_sheet(row.datum) { curved=true }
+            sheets.push(option("${i+1}",row.name,f.reference.to_u64()==i+1))
+        }
+    }
+    if !first || f.cut || f.intersect {
+        out.push("<div class=\"segments\">")
+        out.push(segment("join","Join",!f.cut && !f.intersect))
+        out.push(segment("cut","Cut",f.cut))
+        out.push(segment("intersect","Intersect",f.intersect))
+        out.push("</div>")
+    }
+    out.push("<div class=\"fields\">")
+    out.push(select_field("base",SelectLabel {text:"Surface",name:if curved { "Source surface" } else { "Planar surface" }},sheets))
+    out.push(mm(s,"thickness","Thickness"))
+    out.push("</div><p>Positive thickness follows the surface normal. Negative thickness goes the other way.</p></div>")
+    out
+}
+
+test "thicken surface works without a solid and restricts the inspector to earlier sheets" {
+    let s=State {region_name:"body-draft",tool_id:20}
+    assert body_commands(true,false).contains("Thicken surface")
+    assert !body_commands(false,true).contains("Thicken surface")
+    assert panel(s).contains("Select one planar surface")
+    let row=Row {name:"Outline",sketch:true,reference:0,shape:0,cut:false,intersect:false,
+        through:false,hidden:false,polar:false,nx:1,ny:1}
+    s.rows.push(row.clone())
+    row.sketch=false
+    row.datum=21
+    row.name="Plate"
+    s.rows.push(row.clone())
+    s.selected=1
+    let draft=std.json.decode<BodyDraft>(panel(s))?
+    assert draft.shell_kind==15 && draft.reference==2 && draft.thickness==1.0
+    row.datum=0
+    row.shell_kind=15
+    row.reference=2
+    s.rows.push(row.clone())
+    s.selected=2
+    let inspector=shell_editor(s,row)
+    assert inspector.contains("Plate") && inspector.contains("Thickness")
+    assert !inspector.contains("Outline") && !inspector.contains("Intersect")
+    s.rows[0].sketch=false
+    assert shell_editor(s,row).contains("Intersect")
+}

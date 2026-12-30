@@ -1,0 +1,70 @@
+namespace bloodform
+
+// A Gordon surface interpolates three profiles in each direction. The
+// intersection parameters are fixed at the ends and the midpoint. Each
+// family can have its own degree, spans and original knot domains.
+priv fn network_family(sections:[Spline]) -> Vec<Spline> {
+    let family=skin_rows(sections)
+    for c in mut family {
+        if !skin_interval(mut c.u,0.0,1.0) { return [] }
+        if c.u.degree==1 {
+            let raised=elevate_rows(c)
+            c=raised.pop() ?? { return [] }
+        }
+    }
+    family
+}
+
+// B-spline coefficients of t and t² are the mean knot and mean product
+// of distinct knot slots in the local blossom. Combine them to express
+// the three quadratic Lagrange functions in the curve's existing basis.
+priv fn network_basis(k:KnotAxis,i:u64) -> Point {
+    let sum=0.0f64
+    let pairs=0.0f64
+    for j in 1..(k.degree+1) {
+        let knot=k.knots[i+j]
+        pairs+=sum*knot
+        sum+=knot
+    }
+    let p=k.degree.to_f64()
+    let t=sum/p
+    let square=2.0*pairs/(p*(p-1.0))
+    vec(1.0-3.0*t+2.0*square,4.0*(t-square),2.0*square-t)
+}
+
+priv fn through_three(w:Point,a:Point,b:Point,c:Point) -> Point {
+    add(a,add(times(sub(b,a),w.y),times(sub(c,a),w.z)))
+}
+
+priv fn network_patch(sections:[Spline]) -> Vec<Spline> {
+    if sections.len()!=6 { return [] }
+    for c in sections { if !c.weights.is_empty() { return [] } }
+    let rows=network_family(sections[0..3])
+    let cols=network_family(sections[3..])
+    if rows.len()!=3 || cols.len()!=3 || rows[0].points.len()*cols[0].points.len()>16384 { return [] }
+    let grid:Vec<Point>=[]
+    for j in 0..3u64 {
+        for i in 0..3u64 {
+            let a=curve_sample(rows[j],0.5*i.to_f64()).point
+            let b=curve_sample(cols[i],0.5*j.to_f64()).point
+            if norm(sub(a,b))>TOL { return [] }
+            grid.push(a)
+        }
+    }
+    // Add the two interpolating skins and subtract the common tensor
+    // interpolant at all nine crossings so they contribute exactly once.
+    let s=patch_from(rows[0],cols[0].u.clone())
+    for j in 0..cols[0].points.len() {
+        let v=network_basis(s.v,j)
+        let a=through_three(v,grid[0],grid[3],grid[6])
+        let b=through_three(v,grid[1],grid[4],grid[7])
+        let c=through_three(v,grid[2],grid[5],grid[8])
+        for i in 0..rows[0].points.len() {
+            let u=network_basis(s.u,i)
+            let across=through_three(v,rows[0].points[i],rows[1].points[i],rows[2].points[i])
+            let along=through_three(u,cols[0].points[j],cols[1].points[j],cols[2].points[j])
+            s.points.push(add(across,sub(along,through_three(u,a,b,c))))
+        }
+    }
+    [move s]
+}

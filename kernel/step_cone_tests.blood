@@ -1,0 +1,36 @@
+namespace bloodform
+
+test "STEP conical stock has editable diameters and retains an inferred normal shell" {
+    for id in [29u32,31,42,79,80,81] {
+        let run=gallery_execute(gallery_case(id),"2026-01-01T00:00:00.000Z")
+        assert run.row.status=="pass" && run.part.stats.len()==26
+        let rows:Vec<Feature>=[]
+        assert step_recover(run.step,mut rows)
+        assert rows[0].shape==6 && (rows[0].length==0.0)==(id==31)
+        if id==80 || id==81 {
+            assert rows[1].shell_kind==2 && rows[1].open_face==id-79
+            assert (rows[1].thickness-2.0).abs()<1e-8
+        }
+        let part=EvaluatedPart {}
+        assert rebuild(rows,false,[],3,0.0,mut part)==0 && part.stats.len()==26
+        for i in 21..26u64 { assert (run.part.stats[i]-part.stats[i]).abs()<1e-7 }
+    }
+}
+
+test "STEP conical stock rejects a missing generator, shifted apex, inconsistent radius and wrong angle" {
+    let run=gallery_execute(gallery_case(31),"2026-01-01T00:00:00.000Z")
+    let text=run.step.to_str()?
+    let out:Vec<u8>=[93]
+    for broken in [
+        text.replace("0.83798122500839","0.8"),
+        text.replace("20.0,0.837981","20.1,0.837981"),
+        text.replace("0.0,0.0,18.0","0.01,0.0,18.0"),
+        text.replace("#55,#56,#57","#55,#57"),
+        text.replace("#49,.F.","#49,.T."),
+        text.replace("#54,.F.","#49,.F."),
+        text.replace("#9,#10,#11","#9,#11")
+    ] {
+        assert text!=broken
+        assert import_step(std.bytes.of_str(broken),mut out)==0 && out[0]==93
+    }
+}

@@ -1,0 +1,140 @@
+namespace workbench
+
+test "live links reject loops even through three open assemblies" {
+    let s=std.json.decode<State>(r#"{"region_name":"live-links","selected":0,"link_tabs":[
+        {"slots":1,"edges":[{"slot":1,"source":2}]},
+        {"slots":1,"edges":[{"slot":1,"source":0}]},
+        {"slots":1,"edges":[{"slot":1,"source":1}]}]}"#)?
+    assert panel(s).contains("cycle")
+}
+
+test "live links appear in search for stored components only" {
+    let s=State {region_name:"search",assembly:true,selected:0}
+    let row=Row {name:"Arm 1",component:0,shape:9,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    s.rows.push(move row)
+    assert !component_commands(s).contains("Link component to tab")
+    s.rows[0].component=1
+    s.components.push(PartLabel {name:"Arm",material:"Steel"})
+    assert component_commands(s).contains("Link component to tab")
+}
+
+// Slot IDs are local, one-based component IDs. Source IDs are indices of
+// open tabs for this request only. The host never uses filenames as IDs.
+@derive(Copy,std.Json)
+priv struct LiveEdge { slot:u32,source:i32,changed:bool=false }
+
+@derive(std.Json)
+priv struct LinkTab { slots:u32,redo:bool=false,closed:bool=false,edges:Vec<LiveEdge>=[] }
+
+@derive(std.Json)
+priv struct LinkStep { tab:u32,updates:Vec<LiveEdge>=[] }
+
+@derive(std.Json)
+priv struct LinkPlan { error:str="",deferred:bool=false,steps:Vec<LinkStep>=[] }
+
+// Visit each tab only after its sources. A diamond of references converges
+// in one edit. Validate all edges, even if the tab has a waiting redo or
+// has diverged since the previous refresh.
+priv fn live_plan(s:State) -> LinkPlan {
+    let n=s.link_tabs.len()
+    if n>64 || s.selected<0 || s.selected.to_u64()>=n {
+        return LinkPlan {error:"Live component links support up to 64 open and archived tabs."}
+    }
+    let done=Vec.filled<bool>(n,false)
+    let changed=Vec.filled<bool>(n,false)
+    let plan=LinkPlan {}
+    changed[s.selected.to_u64()]=true
+    for tab in s.link_tabs {
+        if tab.slots>32 || tab.edges.len()>tab.slots { return LinkPlan {error:"Invalid component link."} }
+        let used=Vec.filled<bool>(tab.slots.to_u64(),false)
+        for edge in tab.edges {
+            if edge.slot==0 || edge.slot>tab.slots || used[edge.slot-1] || edge.source<0 || edge.source.to_u64()>=n {
+                return LinkPlan {error:"Select an open source tab and a stored component."}
+            }
+            used[edge.slot-1]=true
+        }
+    }
+    for _ in 0..n {
+        let progress=false
+        for i in 0..n {
+            if done[i] { continue }
+            let tab:view LinkTab=s.link_tabs[i]
+            let ready=for edge in tab.edges {
+                if !done[edge.source.to_u64()] { break false }
+            } else { true }
+            if !ready { continue }
+            done[i]=true
+            progress=true
+            let step=LinkStep {tab:i.to_u32()}
+            for edge in tab.edges {
+                if !changed[edge.source.to_u64()] { continue }
+                if tab.closed || tab.redo || edge.changed { plan.deferred=true; continue }
+                step.updates.push(edge)
+            }
+            if !step.updates.is_empty() {
+                changed[i]=true
+                plan.steps.push(move step)
+            }
+        }
+        if !progress { break }
+    }
+    for value in done {
+        if !value { return LinkPlan {error:"This link would create a cycle. Unlink the other component first."} }
+    }
+    move plan
+}
+
+test "live links refresh an out-of-order diamond once, preserve local changes and skip redo" {
+    let s=std.json.decode<State>(r#"{"region_name":"live-links","selected":3,"link_tabs":[
+      {"slots":2,"edges":[{"slot":2,"source":1},{"slot":1,"source":2}]},
+      {"slots":1,"edges":[{"slot":1,"source":3}]},
+      {"slots":1,"edges":[{"slot":1,"source":3}]},{"slots":0}]}"#)?
+    let plan=live_plan(s)
+    assert plan.error=="" && plan.steps.len()==3 && plan.steps[2].tab==0
+    assert plan.steps[2].updates.len()==2
+    s.link_tabs[1].redo=true
+    s.link_tabs[2].edges[0].changed=true
+    plan=live_plan(s)
+    assert plan.deferred && plan.steps.is_empty()
+    s.link_tabs[0].edges[0].slot=1
+    assert !live_plan(s).error.is_empty()
+}
+
+priv fn saved_link_status(components:[PartLabel]) -> str {
+    for p in components {
+        if p.missing_link {
+            return "Saved source missing for ${p.name}. The embedded copy is safe. Select the component and choose Relink component or Unlink component."
+        }
+        if p.stale_link {
+            let reopen=if p.linked_tab<0 { "Reopen the linked tab first. " } else { "" }
+            return "Saved source and local copy differ for ${p.name}. Updates paused. ${reopen}Choose Refresh linked component to accept the source or Unlink component to keep this copy."
+        }
+    }
+    "ok"
+}
+
+test "a saved source is reopened by identity or explicitly relinked if missing" {
+    let s=State {region_name:"search",assembly:true,selected:0}
+    s.rows.push(Row {name:"Arm 1",component:1,shape:9,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0})
+    s.components.push(PartLabel {name:"Arm",material:"Steel",saved_link:true})
+    assert component_commands(s).contains("Reopen linked tab")
+    s.components[0].missing_link=true
+    assert !component_commands(s).contains("Reopen linked tab")
+    assert component_commands(s).contains("Relink component")
+    assert saved_link_status(s.components).contains("missing")
+    s.components[0].missing_link=false
+    s.components[0].linked_tab=1
+    s.components[0].stale_link=true
+    assert saved_link_status(s.components).contains("Updates paused")
+    assert component_commands(s).contains("Refresh linked component")
+}
+
+test "closed sources participate in cycle checks but never receive automatic writes" {
+    let s=std.json.decode<State>(r#"{"region_name":"live-links","selected":0,"link_tabs":[
+        {"slots":1},{"slots":1,"closed":true,"edges":[{"slot":1,"source":0}]},
+        {"slots":1,"edges":[{"slot":1,"source":1}]}]}"#)?
+    let plan=live_plan(s)
+    assert plan.deferred && plan.steps.is_empty()
+    s.link_tabs[0].edges.push(LiveEdge {slot:1,source:2})
+    assert live_plan(s).error.contains("cycle")
+}

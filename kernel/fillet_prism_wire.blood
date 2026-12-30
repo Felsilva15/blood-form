@@ -54,7 +54,12 @@ priv fn prism_wire_stats(edges:[PrismEdge],height:f64,frame:Frame,mut stats:Vec<
 }
 
 priv fn prism_arc_steps(angle:f64) -> u64 {
-    std.num.max(2u64,(angle.abs()*64.0/PI).ceil().to_u64())
+    // After a STEP frame round trip, a right angle may land a few ulps
+    // above 32 intervals. Keep equivalent wires on the same sampling grid.
+    let steps=angle.abs()*64.0/PI
+    let rounded=steps.round()
+    let count=if (steps-rounded).abs()<1e-10 { rounded } else { steps.ceil() }
+    std.num.max(2u64,count.to_u64())
 }
 
 // Tangent arcs with opposite curvature and equal angular sampling produce
@@ -176,6 +181,6 @@ priv fn prism_wire_step(mut file:StepFile,edges:[PrismEdge],height:f64,frame:Fra
             else { trim_loop(mut file,base,edges.len(),true,false) }
         step_ref(mut faces,step_entity(mut file,"ADVANCED_FACE('',(#$wire),#$plane,.T.)"))
     }
-    let shell=step_entity(mut file,"CLOSED_SHELL('',($faces))")
-    step_entity(mut file,"MANIFOLD_SOLID_BREP('Solid 1',#$shell)")
+    let shell=step_closed_shell(mut file,faces)
+    step_brep(mut file,shell,1,"")
 }

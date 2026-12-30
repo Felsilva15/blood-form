@@ -1,0 +1,70 @@
+namespace bloodform
+
+test "drawing view pack resolves a genuine overlap without changing default layout" {
+    let data=std.bytes.of_str(r#"{"features":[{"width":40,"length":20,"depth":10}],
+        "sheets":[{"name":"Fit","paper":"A4","revision":"A","scale":1,
+        "views":[{"view":"Top","x":55,"y":66,"scale":1.5,"note":"A & B"},
+                 {"view":"Front","x":55,"y":66}]}]}"#)
+    let set=std.json.decode<DrawingSet>(data.to_str()?)?
+    let r=DrawingRequest {features:set.features.clone()}
+    assert drawing_spec(mut r,set.sheets[0])
+    let file=""
+    assert drawing_sheet(r,mut file)==VIEW_CONFLICT
+    let out:Vec<u8>=[24]
+    let n=arrange_drawing(data,mut out)
+    assert n>1 && out[0]==24
+    out=Vec.filled<u8>(n.to_u64(),0)
+    assert arrange_drawing(data,mut out)==n
+    let sheet=std.json.decode<DrawingSpec>(out.to_str()?)?
+    assert sheet.views.len()==3 && sheet.scale==1.0 && sheet.revision=="A"
+    assert drawing_spec(mut r,sheet)
+    let top=placed_origin(r,0,vec(-1.0,-1.0,0.0))
+    let front=placed_origin(r,1,vec(-1.0,-1.0,0.0))
+    let right=placed_origin(r,2,vec(-1.0,-1.0,0.0))
+    assert top.x==front.x && right.y==front.y && top.y>front.y && right.x>front.x
+    assert drawing_sheet(r,mut file)==0
+    assert file.contains("TOP   SCALE 1.5x") && file.contains("A & B")
+    assert drawing_spec(mut r,set.sheets[0]) && drawing_sheet(r,mut file)==VIEW_CONFLICT
+}
+
+test "drawing view pack retains scale and gathers section detail and table ink" {
+    for c in [gallery_view_layout(),gallery_hole_table(),gallery_assembly_section()] {
+        let q=if c.kind==.Assembly { std.json.decode<DrawingRequest>(c.input)? }
+            else { DrawingRequest {features:std.json.decode<Vec<Feature>>(c.input)?} }
+        for d in c.drawings {
+            let set=DrawingSet {features:q.features.clone(),components:q.components.clone(),instances:q.instances.clone(),sheets:[d.clone()]}
+            let data=std.bytes.of_str(std.json.encode(set))
+            let out=Vec.filled<u8>(10000,0)
+            let n=arrange_drawing(data,mut out)
+            assert n>0 && n<10000
+            let arranged=std.json.decode<DrawingSpec>(out[..n.to_u64()].to_str()?)?
+            assert arranged.name==d.name && arranged.paper==d.paper && arranged.scale==d.scale && arranged.assembly==d.assembly
+            for v in arranged.views { assert v.x.is_some() && v.y.is_some() }
+            if d.hole_table.is_some() {
+                let .Some(holes)=arranged.hole_table else { assert false; return }
+                assert holes.x.is_some() && holes.y.is_some()
+            }
+            if d.detail.is_some() { assert arranged.views.len()==5 }
+            let file=""
+            assert drawing_spec(mut q,arranged) && drawing_sheet(q,mut file)==0
+            assert file.contains("SECTION_HATCH")==d.section.is_some()
+            assert file.contains("HOLE_TABLE")==d.hole_table.is_some()
+            assert file.contains("Inspect shoulder")==d.detail.is_some()
+            set.sheets=[arranged]
+            let second=Vec.filled<u8>(10000,0)
+            assert arrange_drawing(std.bytes.of_str(std.json.encode(set)),mut second)==n
+            assert out[..n.to_u64()].to_str()?==second[..n.to_u64()].to_str()?
+        }
+    }
+}
+
+test "drawing view pack rejects impossible or malformed inputs before writing" {
+    let raw=r#"{"features":[{"width":80,"length":20,"depth":10}],
+        "sheets":[{"name":"Fixture","revision":"","paper":"A4","scale":6}]}"#
+    let out:Vec<u8>=[30,12]
+    assert arrange_drawing(std.bytes.of_str(raw),mut out)== -90001
+    assert arrange_drawing(std.bytes.of_str(raw.replace("A4","A7")),mut out)== -13
+    assert arrange_drawing(std.bytes.of_str(raw.replace(r#""scale":6"#,r#""scale":0"#)),mut out)== -13
+    assert arrange_drawing(b"{}",mut out)== -13
+    assert out[0]==30 && out[1]==12
+}

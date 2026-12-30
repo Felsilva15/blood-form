@@ -1,0 +1,165 @@
+namespace bloodform
+
+// Row IDs and links are one based. A paste can reuse external links
+// only in an unchanged prefix of the same open part. Zero is the origin.
+@derive(std.Json)
+priv struct TimelineInput {
+    features:Vec<Feature>,ids:Vec<u64>
+    destination:Vec<str>=[]
+    destination_bodies:Vec<u32>=[]
+    after:u64=0,paste:bool=false,count:u64=0,shared:u64=0
+    x:f64=0.0,y:f64=0.0,z:f64=0.0
+}
+
+@derive(Copy, std.Json)
+priv struct HistoryOrigin { id:u64,x:f64,y:f64,z:f64 }
+
+// Only rewrite feature links, never the local links within a stored tool.
+@derive(std.Json)
+priv struct HistoryPatch {
+    @std.Json(omit_empty) body_id:Option<u32>=.None
+    @std.Json(omit_empty) target_body:Option<u32>=.None
+    profile:u64,reference:u64,reference_b:u64,reference_c:u64,pattern_guide:u64
+    @std.Json(omit_empty) parameters:Option<str>=.None
+    @std.Json(omit_empty) equation_x:Option<str>=.None
+    @std.Json(omit_empty) equation_y:Option<str>=.None
+    @std.Json(omit_empty) equation_z:Option<str>=.None
+    @std.Json(omit_empty) profiles:Vec<u64>=[]
+    @std.Json(omit_empty) opening_faces:Vec<OpeningFace>=[]
+    @std.Json(omit_empty) extra_edges:Vec<EdgeRef>=[]
+    @std.Json(omit_empty) x:Option<f64>=.None
+    @std.Json(omit_empty) y:Option<f64>=.None
+    @std.Json(omit_empty) z:Option<f64>=.None
+}
+
+@derive(std.Json)
+priv struct TimelinePlan {
+    patches:Vec<HistoryPatch>=[]
+    order:Vec<u64>=[],links:Vec<u64>=[],origins:Vec<HistoryOrigin>=[]
+    selected:u64=0,error:str=""
+}
+
+priv fn history_sources(f:Feature) -> Vec<u64> {
+    let ids:Vec<u64>=[f.reference,f.profile,f.reference_b,f.reference_c,f.pattern_guide]
+    for p in f.profiles { ids.push(p) }
+    for e in f.extra_edges { ids.push(e.reference) }
+    for face in f.opening_faces { ids.push(face.reference.to_u64()) }
+    ids
+}
+
+priv fn translated_origin(f:Feature,id:u64,d:Point,mut plan:TimelinePlan) -> bool {
+    // The consumers of a copied profile follow it during replay.
+    if f.profile!=0 || f.dress!=0 {
+        if f.form!=0 { return false }
+        for source in history_sources(f) {
+            if source!=0 && !plan.order.contains(source) { return false }
+        }
+        return true
+    }
+    if f.datum!=0 || f.sketch_op!=0 || f.reference!=0 || f.face!=0 ||
+        f.pattern_guide!=0 || f.sketch_link!=0 || f.transform!=0 || f.shell_kind!=0 ||
+        f.reference_b!=0 || f.reference_c!=0 || f.support>2 { return false }
+    let basis=if f.sketch { principal(f.support) } else { Frame {} }
+    let x=f.x+dot(basis.u,d)
+    let y=f.y+dot(basis.v,d)
+    let z=f.z+dot(basis.n,d)
+    if std.num.max(x.abs(),std.num.max(y.abs(),z.abs()))>10000.0 { return false }
+    plan.origins.push(HistoryOrigin {id,x,y,z})
+    true
+}
+
+priv fn history_patch(f:Feature,id:u64,links:[u64],origins:[HistoryOrigin]) -> HistoryPatch {
+    let row=HistoryPatch {profile:links[f.profile],reference:links[f.reference],reference_b:links[f.reference_b],
+        reference_c:links[f.reference_c],pattern_guide:links[f.pattern_guide]}
+    for ref in f.profiles { row.profiles.push(links[ref]) }
+    for pick in f.opening_faces {
+        row.opening_faces.push(OpeningFace {reference:links[pick.reference.to_u64()].to_u32(),face:pick.face})
+    }
+    for pick in f.extra_edges { row.extra_edges.push(EdgeRef {reference:links[pick.reference],edge:pick.edge}) }
+    for p in origins {
+        if p.id==id { row.x=.Some(p.x); row.y=.Some(p.y); row.z=.Some(p.z); break }
+    }
+    row
+}
+
+priv fn timeline_plan(q:TimelineInput) -> TimelinePlan {
+    let n=q.features.len()
+    let bad=TimelinePlan {error:"Select one or more different history features."}
+    if n==0 || n>128 || q.ids.is_empty() || q.ids.len()>n { return bad }
+    if q.paste && q.count>128-q.ids.len() { return TimelinePlan {error:"A part can contain up to 128 features."} }
+    if q.shared>q.count || q.shared>n || q.after>n || (q.paste && q.after!=0) { return bad }
+    let picked=Vec.filled<bool>(n+1,false)
+    for id in q.ids {
+        if id==0 || id>n || picked[id] { return bad }
+        picked[id]=true
+    }
+    if picked[q.after] { return TimelinePlan {error:"Choose a destination outside the selection."} }
+    let plan=TimelinePlan {links:Vec.filled<u64>(n+1,0)}
+    let first=if q.paste { q.count } else { 0u64 }
+    for id in 1..(n+1) {
+        if q.paste && id<=q.shared { plan.links[id]=id }
+        if !q.paste && id<=q.after && !picked[id] { plan.order.push(id) }
+    }
+    for id in 1..(n+1) {
+        if picked[id] { plan.order.push(id); plan.selected=first+plan.order.len() }
+    }
+    if !q.paste {
+        for id in (q.after+1)..(n+1) { if !picked[id] { plan.order.push(id) } }
+    }
+    for i in 0..plan.order.len() { plan.links[plan.order[i]]=first+i+1 }
+    let shift=vec(q.x,q.y,q.z)
+    if !q.x.is_finite() || !q.y.is_finite() || !q.z.is_finite() { return bad }
+    for id in plan.order {
+        let f:view Feature=q.features[id-1]
+        for source in history_sources(f) {
+            if source==0 { continue }
+            if source>=id || plan.links[source]==0 {
+                return TimelinePlan {error:"Copy step $id with its earlier reference at step $source."}
+            }
+            if plan.links[source]>=plan.links[id] {
+                return TimelinePlan {error:"Step $id must stay after its source at step $source."}
+            }
+        }
+    }
+    if q.x!=0.0 || q.y!=0.0 || q.z!=0.0 {
+        if !q.paste { return bad }
+        for i in 0..plan.order.len() {
+            let id=plan.order[i]
+            if !translated_origin(q.features[id-1],id,shift,mut plan) {
+                return TimelinePlan {error:"Step $id cannot move independently. Copy a free sketch or primitive with its consumers, or use zero translation."}
+            }
+        }
+        if plan.origins.is_empty() { return bad }
+        let solved:Vec<Feature>=[]
+        let bindings:Vec<BoundDimension>=[]
+        if resolve_dimensions(q.features,mut solved,mut bindings)!=0 {
+            return TimelinePlan {error:"Correct the source parameters before translating."}
+        }
+        for p in plan.origins {
+            let f:view Feature=q.features[p.id-1]
+            for b in bindings {
+                if b.index!=p.id-1 { continue }
+                if (b.key=="x" && f.x!=p.x) || (b.key=="y" && f.y!=p.y) || (b.key=="z" && f.z!=p.z) {
+                    return TimelinePlan {error:"A parameter controls this position. Use zero translation or edit the expression."}
+                }
+            }
+        }
+    }
+    for i in 0..plan.order.len() {
+        let id=plan.order[i]
+        plan.patches.push(history_patch(q.features[id-1],id,plan.links,plan.origins))
+    }
+    plan.error=timeline_bodies(q,plan.order,plan.links,mut plan.patches)
+    if plan.error.is_empty() && q.paste { plan.error=history_parameters(q,mut plan.patches) }
+    plan
+}
+
+@export("cad_timeline")
+pub fn history_block(data:[u8],mut out:[u8]) -> u32 {
+    if data.len()>2097152 { return 0 }
+    let text=data.to_str() ?? { return 0 }
+    let q=std.json.decode<TimelineInput>(text) ?? { return 0 }
+    let bytes=std.json.encode(timeline_plan(q))
+    if bytes.len()>out.len() { return 0 }
+    std.slice.copy_from(mut out,std.bytes.of_str(bytes)).to_u32()
+}

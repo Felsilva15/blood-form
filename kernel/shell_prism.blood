@@ -1,13 +1,14 @@
 namespace bloodform
 
-priv struct WallEdge { a:Point,b:Point,n:Point }
+priv struct WallEdge { a:Point,b:Point,n:Point,source:u64=0 }
 
 // Recognize a straight prism by its boundary, independent of the feature
 // that made it. Keep one directed cycle of full-height vertical wall quads.
 // A second cycle would be a hole or a disjoint part.
 priv fn vertical_cycle(faces:[Polygon],b:Bounds) -> Vec<WallEdge> {
     let edges:Vec<WallEdge>=[]
-    for face in faces {
+    for source in 0..faces.len() {
+        let face:view Polygon=faces[source]
         let n=face.plane.n
         if n.z.abs()>1.0-1e-12 {
             let z=if n.z>0.0 { b.hi.z } else { b.lo.z }
@@ -25,7 +26,7 @@ priv fn vertical_cycle(faces:[Polygon],b:Bounds) -> Vec<WallEdge> {
         let rise=vec(0.0,0.0,b.hi.z-b.lo.z)
         if norm(sub(add(a,rise),face.pts[(first+3)%4]))>TOL ||
             norm(sub(add(q,rise),face.pts[(first+2)%4]))>TOL { return [] }
-        edges.push(WallEdge { a,b:q,n })
+        edges.push(WallEdge { a,b:q,n,source })
     }
     if edges.len()<3 { return [] }
     for i in 1..edges.len() {
@@ -39,8 +40,6 @@ priv fn vertical_cycle(faces:[Polygon],b:Bounds) -> Vec<WallEdge> {
     edges
 }
 
-// A local miter moves with both incident offset lines. Reject the result
-// when an edge would collapse, reverse or cross the original contour.
 priv fn shell_prism(faces:[Polygon],f:Feature,id:u32,mut tool:Vec<Polygon>) -> u32 {
     let b=shell_box(faces)
     let cycle=vertical_cycle(faces,b)
@@ -51,6 +50,13 @@ priv fn shell_prism(faces:[Polygon],f:Feature,id:u32,mut tool:Vec<Polygon>) -> u
     let cap=if f.shell_kind==3 { f.thickness } else { 0.0 }
     let low=b.lo.z-if f.open_face==2 { cap } else { d }
     let high=b.hi.z+if f.open_face==1 { cap } else { d }
+    return mitered_prism(cycle,d,low,high,id,mut tool)
+}
+
+// A local miter moves with both incident offset lines. Reject the result
+// when an edge would collapse, reverse or cross the original contour.
+priv fn mitered_prism(cycle:[WallEdge],d:f64,low:f64,high:f64,id:u32,mut tool:Vec<Polygon>) -> u32 {
+    let n=cycle.len()
     if high-low<=TOL { return 41 }
     let shifted_points:Vec<Point>=[]
     let box=empty_box()

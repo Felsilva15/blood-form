@@ -1,0 +1,260 @@
+namespace bloodform
+
+// Recover a straight extrusion only if every wall and both caps can be
+// accounted for. Sewing has already rejected crossings and nonmanifold edges.
+priv fn step_has_vertex(ring:[Point],p:Point) -> bool {
+    for q in ring { if norm(sub(p,q))<=TOL { return true } }
+    false
+}
+
+priv fn step_prism_walls(body:SewInput,a:u64,b:u64,delta:Point) -> bool {
+    let points:view Vec<Point>=body.faces[a].points
+    let end:view Vec<Point>=body.faces[b].points
+    for j in 0..points.len() {
+        let p=points[j]
+        let q=points[(j+1)%points.len()]
+        if !step_has_vertex(end[..],add(p,delta)) { return false }
+        let found=for k in 0..body.faces.len() {
+            if k==a || k==b { continue }
+            let wall:view Vec<Point>=body.faces[k].points
+            if wall.len()!=4 { return false }
+            if step_has_vertex(wall[..],p) && step_has_vertex(wall[..],q) && step_has_vertex(wall[..],add(p,delta)) &&
+                step_has_vertex(wall[..],add(q,delta)) { break true }
+        } else { false }
+        if !found { return false }
+    }
+    true
+}
+
+priv fn step_extrusion(body:SewInput,mut rows:Vec<Feature>) -> bool {
+    let count=body.faces.len()-2
+    let base=body.faces.len()
+    let best= -1.0
+    let shift=vec(0.0,0.0,0.0)
+    for a in 0..body.faces.len() {
+        let loop_a:view Vec<Point>=body.faces[a].points
+        if loop_a.len()!=count { continue }
+        for b in (a+1)..body.faces.len() {
+            let loop_b:view Vec<Point>=body.faces[b].points
+            if loop_b.len()!=count { continue }
+            let d=vec(0.0,0.0,0.0)
+            for i in 0..count { d=add(d,sub(loop_b[i],loop_a[i])) }
+            d=times(d,1.0/count.to_f64())
+            if norm(d)<=TOL { continue }
+            let n=unit(d)
+            let flat=for p in loop_a { if dot(n,sub(p,loop_a[0])).abs()>TOL { break false } } else { true }
+            // Prefer a horizontal sketch when a box has three valid axes.
+            if !flat || n.z.abs()<=best || !step_prism_walls(body,a,b,d) { continue }
+            best=n.z.abs()
+            base=if n.z<0.0 { b } else { a }
+            shift=if n.z<0.0 { times(d,-1.0) } else { d }
+        }
+    }
+    if base>=body.faces.len() { return false }
+    let ring:view Vec<Point>=body.faces[base].points
+    step_seed(ring[..],shift,mut rows)
+}
+
+priv fn step_seed(ring:[Point],shift:Point,mut rows:Vec<Feature>) -> bool {
+    let n=unit(shift)
+    let r=Frame {}
+    if norm(sub(n,r.n))>1e-12 {
+        let p=ring[0]
+        let support=Feature {datum:5,x:p.x,y:p.y,z:p.z,dir_x:n.x,dir_y:n.y,dir_z:n.z}
+        r=construction_frame(History {},support,[],Frame {})
+        if r.error!=0 { return false }
+        rows.push(move support)
+    }
+    rows.push(step_profile(ring,r,rows.len()))
+    rows.push(Feature {profile:rows.len(),depth:norm(shift)})
+    true
+}
+
+priv fn step_profile(ring:[Point],r:Frame,reference:u64) -> Feature {
+    let box=empty_box()
+    let path:Vec<XY>=[]
+    for p in ring {
+        let local=unrotate(r,sub(p,r.origin))
+        grow(mut box,local)
+        path.push(XY {x:local.x+0.0,y:local.y+0.0})
+    }
+    let center=times(add(box.lo,box.hi),0.5)
+    Feature {sketch:true,reference,shape:4,x:center.x,y:center.y,z:center.z,
+        path:move path,width:box.hi.x-box.lo.x,length:box.hi.y-box.lo.y}
+}
+
+priv fn step_recover(data:[u8],mut rows:Vec<Feature>) -> bool {
+    let file=StepInput {}
+    step_records(data,mut file) && !file.occurrences && file.solids==1 && step_recover_shell(file,mut rows)
+}
+
+priv fn step_recover_shell(file:StepInput,mut rows:Vec<Feature>) -> bool {
+    // Dispatch per shell so an adjacent analytic component stays editable.
+    if file.faceted.contains(file.shell) { return step_planar_shell(file,mut rows) }
+    let shell:view StepRecord=file.rows[step_get(file,file.shell)]
+    if !file.voids.contains(file.shell) && shell.ids.len()>=6 && shell.ids.len()<=14 {
+        if step_rim_body(file,shell,mut rows) { return true }
+        rows.clear()
+    }
+    if shell.ids.len()==3 || shell.ids.len()==4 {
+        for id in shell.ids {
+            let face:view StepRecord=file.rows[step_get(file,id)]
+            if face.ids.len()==2 && file.rows[step_get(file,face.ids[1])].form=="SPHERICAL_SURFACE('',#,?)" {
+                return !file.voids.contains(file.shell) && step_sphere_join(file,shell,mut rows)
+            }
+        }
+    }
+    if !file.voids.contains(file.shell) && shell.ids.len()==26 {
+        if step_blended_box(file,shell,mut rows) { return true }
+        rows.clear()
+    }
+    if !shell.ids.is_empty() {
+        let first:view StepRecord=file.rows[step_get(file,shell.ids[0])]
+        if first.ids.len()==2 {
+            let support:view StepRecord=file.rows[step_get(file,first.ids[1])]
+            if support.form=="SPHERICAL_SURFACE('',#,?)" || support.form=="TOROIDAL_SURFACE('',#,?,?)" {
+                return step_periodic_body(file,shell,support,mut rows)
+            }
+        }
+    }
+    if file.voids.contains(file.shell) {
+        if step_closed_hollow(file,mut rows) { return true }
+        rows.clear()
+        return step_panel_void(file,shell,mut rows)
+    }
+    for key in shell.ids {
+        let face:view StepRecord=file.rows[step_get(file,key)]
+        if face.ids.len()==2 && (file.rows[step_get(file,face.ids[1])].form.starts_with("CYLINDRICAL_SURFACE(") ||
+            file.rows[step_get(file,face.ids[1])].form.starts_with("CONICAL_SURFACE(")) {
+            if step_round_body(file,mut rows) { return true }
+            rows.clear()
+            if step_conical_stock(file,mut rows) { return true }
+            rows.clear()
+            if step_drilled_body(file,mut rows) { return true }
+            rows.clear()
+            return step_rounded_body(file,mut rows)
+        }
+    }
+    if shell.ids.len()>=4 && shell.ids.len()<=32 {
+        let first:view StepRecord=file.rows[step_get(file,shell.ids[0])]
+        if read_sheet_face(first) && file.rows[step_get(file,first.ids[first.ids.len()-1])].form.contains("B_SPLINE_SURFACE") {
+            return step_patch_solid(file,shell,mut rows)
+        }
+    }
+    step_planar_shell(file,mut rows)
+}
+
+priv fn step_planar_shell(file:StepInput,mut rows:Vec<Feature>) -> bool {
+    let shell:view StepRecord=file.rows[step_get(file,file.shell)]
+    let patches:Vec<StepPatch>=[]
+    if step_read_shell(file,mut patches) {
+        if step_planar_features(patches,mut rows) { return true }
+        rows.clear()
+        if step_planar_stock(patches,mut rows) { return true }
+        rows.clear()
+    }
+    step_indexed_budget(file,shell) && step_indexed_stock(file,shell,mut rows)
+}
+
+priv fn step_planar_features(patches:[StepPatch],mut rows:Vec<Feature>) -> bool {
+    if step_prismatic_features(patches,mut rows) { return true }
+    rows.clear()
+    step_transition(patches,mut rows) && stock_matches(patches,rows)
+}
+
+priv fn step_prismatic_features(patches:[StepPatch],mut rows:Vec<Feature>) -> bool {
+    let body=SewInput {faces:[]}
+    for i in 0..patches.len() {
+        if patches[i].rings.len()>1 {
+            if step_pocket_body(patches,i,mut rows) { return true }
+            rows.clear()
+            return step_stack(patches,mut rows)
+        }
+        body.faces.push(SewFace {points:patches[i].rings[0].clone()})
+    }
+    // High-resolution prisms can exceed the independent sewing tool's
+    // 96-point limit. Rebuild from the two caps and require an exact
+    // face-for-face match, including every side of the polygon.
+    if body.faces.len()>98 {
+        if !step_extrusion(body,mut rows) { return false }
+        let restored=EvaluatedPart {}
+        return rebuild(rows,false,[],3,0.0,mut restored)==0 && !restored.stats.is_empty() &&
+            restored.inactive.is_empty() && step_boundary_match(patches,restored)
+    }
+    let mesh=Output {box:empty_box()}
+    if sew_body(body,mut mesh)!=0 || !step_extrusion(body,mut rows) { return false }
+    let original=properties(mesh,false)
+    let part=EvaluatedPart {}
+    if original.is_empty() || rebuild(rows,false,[],3,0.0,mut part)!=0 || part.stats.is_empty() { return false }
+    // Mass, area, both extent corners and the centroid independently agree.
+    for i in 0..11u64 {
+        if (original[i]-part.stats[i]).abs()>1e-8*std.num.max(1.0,original[i].abs()) { return false }
+    }
+    step_boundary_match(patches,part)
+}
+
+priv fn step_features(rows:[Feature],mut features:Vec<std.json.Value>) -> bool {
+    for f in rows {
+        let number=features.len()+1
+        let name=if f.datum==54 { if rows.len()==1 { "Imported surface" } else { "Surface $number" } }
+            else if f.shell_kind==16 { "Sew surfaces" } else if f.datum==21 { "Planar surface" }
+            else if f.datum!=0 { "Profile plane" } else if f.transform!=0 { "Placement $number" }
+            else if f.dress==1 { "Fillet $number" } else if f.dress==2 { "Chamfer $number" }
+            else if f.shape==8 { "Tube" }
+            else if f.shell_kind==2 { "Shell $number" }
+            else if f.shell_kind==4 { "Hollow $number" }
+            else if f.shell_kind==24 { "Combine $number" }
+            else if f.shape==6 { if f.length==0.0 { "Cone" } else { "Frustum" } }
+            else if f.shell_kind==27 { "Molded boss $number" }
+            else if f.shell_kind==25 && f.open_face==2 { "Countersink $number" }
+            else if f.shape==7 && f.cut { "Spherical recess" }
+            else if f.shape==7 && f.intersect { "Sphere intersection" }
+            else if f.shape==7 && rows[0].shape==7 && number>1 { "Sphere $number" }
+            else if f.cut && f.shape==1 { "Hole $number" } else if f.cut { "Pocket $number" }
+            else if f.shell_kind==50 { "Imported solid" }
+            else if f.shape==7 { "Sphere" } else if f.form==1 { "Revolve" }
+            else if !f.sketch && f.profile==0 { "Stock" }
+            else if f.sketch && features.len()>=2 { "Profile $number" }
+            else if f.profile>2 { "Extrude $number" }
+            else if f.sketch { "Imported sketch" } else { "Extrude" }
+        let obj=std.json.object()
+        let label=if f.body_id!=0 && !f.name.is_empty() { f.name.clone() } else { name }
+        obj.push("name",.Str {value:label})
+        // Normal negation can introduce signed zero, which cannot round-
+        // trip through browser JSON storage.
+        let item=f.clone()
+        item.x+=0.0; item.y+=0.0; item.z+=0.0
+        item.dir_x+=0.0; item.dir_y+=0.0; item.dir_z+=0.0
+        let value=std.json.Value.parse(std.json.encode(item)) ?? { return false }
+        let .Object {keys,values}=value else { return false }
+        for i in 0..keys.len() {
+            let key=keys.get(i).clone()
+            if key=="name" { continue }
+            let scoped=(key=="body_id" && f.body_id!=0) || (key=="target_body" && f.target_body!=0)
+            let join=f.shell_kind==24 && (key=="operand" || key=="seam_kind" || key=="seam_size" ||
+                (key=="seam_opposite" && f.seam_opposite>=0.0))
+            if scoped || join || (key=="profiles" && f.shell_kind==16) || !document_optional(key) || (key=="facets" && f.shell_kind==50) || (key=="control_net" && f.datum==54) ||
+                (key=="trim_wires" && !f.trim_wires.is_empty()) || (key=="corner_radii" && !f.corner_radii.is_empty()) { obj.push(key,values.get(i)) }
+        }
+        features.push(std.json.ObjectBuilder.finish(move obj))
+    }
+    true
+}
+
+@export("cad_import_step")
+pub fn import_step(data:[u8],mut out:[u8]) -> u32 {
+    let file=StepInput {}
+    if !step_records(data,mut file) { return 0 }
+    let text=if file.open_shell!=0 { step_import_sheet(file) }
+    else if file.occurrences { step_products(mut file) }
+    else if !file.body_sets.is_empty() { import_bodies(mut file) }
+    else if file.solids>1 { step_assembly(mut file) } else {
+        let rows:Vec<Feature>=[]
+        let doc=PartDocument {name:"Imported part"}
+        if !step_recover_shell(file,mut rows) || !step_features(rows,mut doc.features) { return 0 }
+        std.json.encode(doc)
+    }
+    if text.len()>1000000 { return 0 }
+    if out.len()>=text.len() { for i in 0..text.len() { out[i]=text.byte(i) } }
+    text.len().to_u32()
+}

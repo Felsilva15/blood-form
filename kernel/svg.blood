@@ -1,0 +1,159 @@
+namespace bloodform
+
+// Coordinates in the file remain in sketch millimeters. The one outer
+// reflection makes positive sketch Y point up in SVG's downward viewport.
+priv struct SvgSheet {
+    body:str=""
+    box:Bounds
+}
+
+priv fn svg_bound(mut sheet:SvgSheet,p:XY) {
+    grow(mut sheet.box,vec(p.x,p.y,0.0))
+}
+
+priv fn svg_primitive(mut sheet:SvgSheet,f:Feature,p:Pose) {
+    let rx=f.width/2.0
+    let ry=f.length/2.0
+    let x=rx
+    let y=rx
+    if f.shape==8 || circular_profile(f) {
+        sheet.body.push("  <circle cx=\"${p.x}\" cy=\"${p.y}\" r=\"$rx\"/>\n")
+        if f.shape==8 { sheet.body.push("  <circle cx=\"${p.x}\" cy=\"${p.y}\" r=\"$ry\"/>\n") }
+    } else {
+        let (s,c)=p.angle.sin_cos()
+        let rotate=if p.angle==0.0 { "" } else { " transform=\"rotate(${p.angle*180.0/PI} ${p.x} ${p.y})\"" }
+        if f.shape==5 {
+            x=(rx*rx*c*c+ry*ry*s*s).sqrt()
+            y=(rx*rx*s*s+ry*ry*c*c).sqrt()
+            sheet.body.push("  <ellipse cx=\"${p.x}\" cy=\"${p.y}\" rx=\"$rx\" ry=\"$ry\"$rotate/>\n")
+        } else {
+            // Rounded rectangle = inner rectangle expanded by a disk. A
+            // slot is the limiting case with one inner span equal to zero.
+            let r=if f.shape==2 { ry } else { f.radius }
+            x=(rx-r)*c.abs()+(ry-r)*s.abs()+r
+            y=(rx-r)*s.abs()+(ry-r)*c.abs()+r
+            let corner=if r==0.0 { "" } else { " rx=\"$r\" ry=\"$r\"" }
+            sheet.body.push("  <rect x=\"${p.x-rx}\" y=\"${p.y-ry}\" width=\"${f.width}\" height=\"${f.length}\"$corner$rotate/>\n")
+        }
+    }
+    grow(mut sheet.box,vec(p.x-x,p.y-y,0.0))
+    grow(mut sheet.box,vec(p.x+x,p.y+y,0.0))
+}
+
+// A signed bulge is tan(sweep/4). The four cardinal points are the only
+// possible extrema beyond the endpoints. Evaluate them in chord coordinates
+// so a shallow arc never subtracts two nearly equal, very large radii.
+priv fn svg_arc(mut sheet:SvgSheet,a:XY,b:XY,bulge:f64) {
+    let span=line_length(a,b)
+    let tx=(b.x-a.x)/span
+    let ty=(b.y-a.y)/span
+    let side=if bulge>0.0 { 1.0f64 } else { -1.0f64 }
+    let radius=span*(1.0+bulge*bulge)/(4.0*bulge.abs())
+    let rise=0.5*span*bulge.abs()
+    let directions=[XY{x:tx,y:side*ty},XY{x:ty,y: -side*tx},XY{x: -tx,y: -side*ty},XY{x: -ty,y:side*tx}]
+    for d in directions {
+        // The cardinal direction must lie within the arc's angular span.
+        if d.y<0.0 || d.x.abs()*radius>0.5*span { continue }
+        let tangent=d.x*radius
+        let normal=rise-radius*d.x*d.x/(1.0+d.y)
+        svg_bound(mut sheet,XY {
+            x:(a.x+b.x)*0.5+tx*tangent+side*ty*normal,
+            y:(a.y+b.y)*0.5+ty*tangent-side*tx*normal
+        })
+    }
+    let sweep=if bulge>0.0 { 1u32 } else { 0u32 }
+    sheet.body.push(" A $radius $radius 0 0 $sweep ${b.x} ${b.y}")
+}
+
+priv fn svg_cubic(mut sheet:SvgSheet,control:[XY]) {
+    for x in [true,false] {
+        let derivative:Vec<f64>=[]
+        for i in 1..4u64 {
+            derivative.push(if x { control[i].x-control[i-1].x } else { control[i].y-control[i-1].y })
+        }
+        for t in polynomial_roots(derivative) { svg_bound(mut sheet,sketch_cubic(control,t)) }
+    }
+    sheet.body.push(" C")
+    for i in 1..4u64 { sheet.body.push(" ${control[i].x} ${control[i].y}") }
+}
+
+priv fn svg_path(mut sheet:SvgSheet,seed:[XY],bulges:[f64],cubics:[SplineContour],p:Pose) -> bool {
+    let (s,c)=p.angle.sin_cos()
+    let points:Vec<XY>=[]
+    for q in seed {
+        let xy=XY { x:p.x+q.x*c-q.y*s,y:p.y+q.x*s+q.y*c }
+        svg_bound(mut sheet,xy)
+        points.push(xy)
+    }
+    sheet.body.push("  <path d=\"M ${points[0].x} ${points[0].y}")
+    let next=0u64
+    for i in 0..points.len() {
+        let a=points[i]
+        let b=points[(i+1)%points.len()]
+        if line_length(a,b)<=TOL { return false }
+        if !bulges.is_empty() && bulges[i]!=0.0 {
+            svg_arc(mut sheet,a,b,bulges[i])
+        } else if next<cubics.len() && i+1==cubics[next].spline_edge {
+            let spline=cubics[next]
+            next+=1
+            let control=spline_handles(a,b,spline.spline_a,spline.spline_b)
+            if control.len()!=4 { return false }
+            svg_cubic(mut sheet,control)
+        } else if i+1<points.len() {
+            sheet.body.push(" L ${b.x} ${b.y}")
+        }
+    }
+    sheet.body.push(" Z\"/>\n")
+    true
+}
+
+priv fn svg_profile(f:Feature,arcs:[ArcContour],spline:SplineContour,stations:[Pose]) -> str {
+    let seed:Vec<XY>=[]
+    let bulges:Vec<f64>=[]
+    if !arcs.is_empty() {
+        if !verified_arcs(f,arcs,mut seed,mut bulges) { return "" }
+    } else if spline.spline_edge!=0 {
+        if !verified_spline(f,spline,mut seed) { return "" }
+    } else if f.shape==3 || f.shape==4 {
+        let mesh=Mesh {}
+        ring(mut mesh,f,Pose {x:0.0,y:0.0,angle:0.0},0.0,0.0)
+        for i in 0..(mesh.vertices.len()/3) {
+            seed.push(XY {x:mesh.vertices[i*3],y:mesh.vertices[i*3+1]})
+        }
+        if seed.len()<3 { return "" }
+    }
+    let cubics:Vec<SplineContour>=if spline.spline_edge==0 { [] } else { [spline] }
+    svg_contours(f,seed,bulges,cubics,stations)
+}
+
+priv fn svg_contours(f:Feature,seed:[XY],bulges:[f64],cubics:[SplineContour],stations:[Pose]) -> str {
+    let sheet=SvgSheet {box:empty_box()}
+    let count=if stations.is_empty() { f.nx*f.ny } else { stations.len() }
+    if count==0 || count>64 { return "" }
+    for i in 0..count {
+        let p=if stations.is_empty() { placement(f,i) } else { stations[i] }
+        if seed.is_empty() { svg_primitive(mut sheet,f,p) }
+        else if !svg_path(mut sheet,seed,bulges,cubics,p) { return "" }
+    }
+    let lo=sheet.box.lo
+    let hi=sheet.box.hi
+    let w=hi.x-lo.x
+    let h=hi.y-lo.y
+    if !w.is_finite() || !h.is_finite() || w<=TOL || h<=TOL { return "" }
+    let stroke=std.num.min(0.1,std.num.min(w,h)*0.01)
+    let out="<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"${w}mm\" height=\"${h}mm\" viewBox=\"${lo.x} ${-hi.y} $w $h\" overflow=\"visible\">\n"
+    out.push("<g fill=\"none\" stroke=\"black\" stroke-width=\"$stroke\" stroke-linejoin=\"round\" transform=\"scale(1,-1)\">\n")
+    out.push(sheet.body)
+    out.push("</g>\n</svg>\n")
+    out
+}
+
+@export("cad_svg")
+pub fn svg(data:[u8],mut out:[u8]) -> u32 {
+    profile_file(data,.Svg,mut out)
+}
+
+@export("cad_pattern_svg")
+pub fn pattern_svg(data:[u8],mut out:[u8]) -> u32 {
+    pattern_file(data,.Svg,mut out)
+}

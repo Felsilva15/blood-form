@@ -1,0 +1,34 @@
+namespace bloodform
+
+priv fn gallery_axis_scale() -> GalleryCase {
+    let tube=64.0*(PI/64.0).sin()*(16.0*16.0-11.0*11.0)
+    GalleryCase {
+        title:"Oval exhaust sleeve",group:"Body",
+        check:"Scale the circular tube by 1.6 in X and 0.75 in Y. Change the horizontal stretch without changing the axial length or closing the bore.",
+        input:r#"[{"name":"Sleeve","shape":1,"width":32,"depth":46},
+            {"name":"Bore","shape":1,"width":22,"through":true,"cut":true},
+            {"name":"Form oval","transform":5,"dir_x":1.6,"dir_y":0.75,"dir_z":1,
+                "parameters":"let horizontal = 1.6\ndir_x = horizontal"}]"#,
+        volume:.Some(46.0*1.6*0.75*tube),euler:.Some(0)
+    }
+}
+
+priv fn gallery_scaled_insert() -> GalleryCase {
+    GalleryCase {
+        title:"Inset tooling tray",group:"Body",
+        check:"Scale a copy from the top center to cut a centered pocket. Four mounting holes pass through the bottom of the pocket.",
+        input:r#"[{"name":"Stock","width":80,"length":56,"depth":20},
+            {"name":"Top center","datum":3,"z":20},
+            {"name":"Inset","transform":5,"dir_x":0.8,"dir_y":0.75,"dir_z":0.7,"reference":2,"keep":true,"cut":true},
+            {"name":"Mounts","width":8,"length":6,"nx":2,"ny":2,"dx":42,"dy":26,"through":true,"cut":true}]"#,
+        volume:.Some(80.0*56.0*20.0-64.0*42.0*14.0-4.0*8.0*6.0*6.0),euler:.Some(-6)
+    }
+}
+
+test "axis scaling gallery validates stepped copy and transformed bore" {
+    for c in [gallery_axis_scale(),gallery_scaled_insert()] {
+        let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+        if run.row.status!="pass" { assert run.row.note=="" }
+        assert run.row.status=="pass" && run.row.editable
+    }
+}

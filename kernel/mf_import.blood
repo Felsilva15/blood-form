@@ -1,0 +1,167 @@
+namespace bloodform
+
+priv const MF_TRIANGLES:u64=STL_BINARY_TRIANGLES
+
+priv fn mf_unit(name:str) -> f64 {
+    match name {
+        "micron"=>0.001
+        "millimeter"=>1.0
+        "centimeter"=>10.0
+        "inch"=>25.4
+        "foot"=>304.8
+        "meter"=>1000.0
+        _=>0.0
+    }
+}
+
+priv fn mf_keys(tag:MfTag,allowed:[str]) -> bool {
+    for key in tag.fields.keys_view() {
+        let found=for candidate in allowed { if key==candidate { break true } } else { false }
+        if !found { return false }
+    }
+    true
+}
+
+priv fn mf_mesh(s:str,mut i:u64,mut m:Mesh,mut vertices:u64,mut triangles:u64) -> bool {
+    if !mf_open(s,mut i,"vertices") { return false }
+    loop {
+        let t=mf_tag(s,mut i) ?? { return false }
+        if t.close { if t.name!="vertices" { return false }; break }
+        if vertices>=MF_TRIANGLES || t.name!="vertex" || t.fields.len()!=3 || !mf_leaf(s,mut i,t) { return false }
+        for key in ["x","y","z"] {
+            let x=dxf_real(t.fields.lookup(key) ?? "") ?? { return false }
+            if x.abs()>1e8 { return false }
+            m.vertices.push(x)
+        }
+        vertices+=1
+    }
+    if m.vertices.len()<12 || !mf_open(s,mut i,"triangles") { return false }
+    loop {
+        let t=mf_tag(s,mut i) ?? { return false }
+        if t.close { if t.name!="triangles" { return false }; break }
+        if triangles>=MF_TRIANGLES || t.name!="triangle" || t.fields.len()!=3 || !mf_leaf(s,mut i,t) { return false }
+        for key in ["v1","v2","v3"] {
+            let id=dxf_natural(t.fields.lookup(key) ?? "") ?? { return false }
+            if id>=m.vertices.len()/3 { return false }
+            m.indices.push(id.to_u32())
+        }
+        triangles+=1
+    }
+    m.indices.len()>=12 && mf_close(s,mut i,"mesh")
+}
+
+priv fn mf_resources(s:str,mut i:u64,mut models:Map<u64,MfObject>) -> bool {
+    if !mf_open(s,mut i,"resources") { return false }
+    let vertices=0u64
+    let triangles=0u64
+    loop {
+        let t=mf_tag(s,mut i) ?? { return false }
+        if t.close { return t.name=="resources" && models.len()>0 }
+        if models.len()>=32 || t.name!="object" || t.empty || !mf_keys(t,["type","id","name","partnumber"]) ||
+            (t.fields.lookup("type") ?? "model")!="model" { return false }
+        let id=dxf_natural(t.fields.lookup("id") ?? "") ?? { return false }
+        if id==0 || id>2147483647 || models.contains(id) { return false }
+        let body=mf_tag(s,mut i) ?? { return false }
+        if body.close || body.empty || body.fields.len()!=0 { return false }
+        let object=MfObject {name:t.fields.lookup("name") ?? ""}
+        object.reachable.insert(id)
+        if body.name=="mesh" {
+            if !mf_mesh(s,mut i,mut object.mesh,mut vertices,mut triangles) { return false }
+            object.vertices=object.mesh.vertices.len()/3
+            object.triangles=object.mesh.indices.len()/3
+            object.leaves.push(MfLeaf {id,pose:Frame {}})
+        } else if body.name=="components" {
+            if !mf_references(s,mut i,models,false,mut object) { return false }
+        } else { return false }
+        if !mf_close(s,mut i,"object") { return false }
+        models.insert(id,move object)
+    }
+}
+
+// Scale once after all placements. The sign of the composed transform
+// determines the final winding, including nested reflections.
+priv fn mf_place(model:Mesh,pose:Frame,scale:f64,mut all:Mesh) -> bool {
+    if all.indices.len()+model.indices.len()>3*MF_TRIANGLES ||
+        all.vertices.len()+model.vertices.len()>3*MF_TRIANGLES { return false }
+    let det=dot(cross(pose.u,pose.v),pose.n)
+    let base=(all.vertices.len()/3).to_u32()
+    for k in 0..(model.vertices.len()/3) {
+        let p=at3(model.vertices,k.to_u32())
+        let q=times(world(pose,p),scale)
+        if !query_point(q) { return false }
+        all.vertices.push(q.x)
+        all.vertices.push(q.y)
+        all.vertices.push(q.z)
+    }
+    for k in 0..(model.indices.len()/3) {
+        all.indices.push(base+model.indices[3*k])
+        all.indices.push(base+model.indices[3*k+if det<0.0 { 2 } else { 1 }])
+        all.indices.push(base+model.indices[3*k+if det<0.0 { 1 } else { 2 }])
+    }
+    true
+}
+
+priv fn mf_model(s:str,mut all:Mesh) -> bool {
+    let models:Map<u64,MfObject>=Map.new()
+    let build=MfObject {}
+    let scale=1.0f64
+    mf_scene(s,mut all,mut models,mut build,mut scale)
+}
+
+priv fn mf_scene(s:str,mut all:Mesh,mut models:Map<u64,MfObject>,mut build:MfObject,mut scale:f64) -> bool {
+    let i=0u64
+    let root=mf_root(s,mut i,"model",mf_namespace()) ?? { return false }
+    if !mf_keys(root,["xmlns","unit","xml:lang"]) { return false }
+    scale=mf_unit(root.fields.lookup("unit") ?? "millimeter")
+    if scale==0.0 || !mf_resources(s,mut i,mut models) || !mf_open(s,mut i,"build") { return false }
+    if !mf_references(s,mut i,models,true,mut build) || !mf_finish(s,mut i,"model") ||
+        build.reachable.len()!=models.len() { return false }
+    for leaf in build.leaves {
+        let .Some(m)=models.get_view(leaf.id) else { return false }
+        if !mf_place(m.mesh,leaf.pose,scale,mut all) { return false }
+    }
+    if models.len()>1 {
+        for id in models.keys_view() {
+            let .Some(m)=models.get_view(id) else { return false }
+            if !m.mesh.indices.is_empty() && !mf_closed(m.mesh.vertices,m.mesh.indices) { return false }
+        }
+    }
+    mf_closed(all.vertices,all.indices)
+}
+
+priv fn mf_document(data:[u8]) -> str {
+    let pkg=MfPackage {}
+    if !mf_unzip(data,mut pkg) || !mf_types(pkg.types,pkg.path) || !mf_relationship(pkg.rels,pkg.path) { return "" }
+    let m=Mesh {}
+    let models:Map<u64,MfObject>=Map.new()
+    let build=MfObject {}
+    let scale=1.0f64
+    if !mf_scene(pkg.model,mut m,mut models,mut build,mut scale) { return "" }
+    let all=Output {box:empty_box()}
+    // Check every placed occurrence together before rebuilding individual
+    // sources. A product tree must never bypass contact validation.
+    if !mf_boundary(m,1.0,mut all) { return "" }
+    if mf_named_graph(models,build,scale) {
+        let text=mf_project_tree(models,build,scale,all)
+        if !text.is_empty() { return text }
+    }
+    mesh_project(all,m.indices.len()>36000)
+}
+
+priv fn mf_boundary(m:Mesh,scale:f64,mut out:Output) -> bool {
+    let req=SewInput {faces:[]}
+    for k in 0..(m.indices.len()/3) {
+        let corners:Vec<Point>=[]
+        for j in 0..3u64 { corners.push(times(at3(m.vertices,m.indices[3*k+j]),scale)) }
+        req.faces.push(SewFace {points:move corners})
+    }
+    mesh_read(req,mut out)
+}
+
+@export("cad_import_3mf")
+pub fn import_3mf(data:[u8],mut out:[u8]) -> u32 {
+    let text=mf_document(data)
+    if text.len()>1000000 { return 0 }
+    if text.len()<=out.len() { let _=std.slice.copy_from(mut out,std.bytes.of_str(text)) }
+    text.len().to_u32()
+}

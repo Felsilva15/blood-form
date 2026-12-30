@@ -1,0 +1,25 @@
+namespace bloodform
+
+priv fn gallery_iges_hood() -> GalleryCase {
+    let w=0.5f64.sqrt()
+    let s=Spline {u:KnotAxis {degree:2,knots:[0.0,0.0,0.0,1.0,1.0,1.0]},v:unit_segment(),
+        points:[vec(16.0,0.0,0.0),vec(16.0,16.0,0.0),vec(0.0,16.0,0.0),
+                vec(16.0,0.0,30.0),vec(16.0,16.0,30.0),vec(0.0,16.0,30.0)],
+        weights:[1.0,w,1.0,1.0,w,1.0]}
+    let domain=unit_region(s)
+    domain.wires.push([XY {x:0.25,y:0.25},XY {x:0.25,y:0.75},XY {x:0.75,y:0.75},XY {x:0.75,y:0.25}])
+    let writer=IgesPanels {}
+    if !iges_write_panel(mut writer,s,domain.wires,false) { return GalleryCase {} }
+    let text=iges_finish(writer.file,writer.maximum,"2026-01-01T00:00:00.000Z")
+    let doc=std.json.decode<PartDocument>(iges_document(std.bytes.of_str(text))) ?? { return GalleryCase {} }
+    GalleryCase {kind:.LinkedSheet,group:"Exchange",sheet_operation:128,title:"IGES sensor hood",
+        check:"An IGES rational quarter cylinder keeps its 16 mm radius and the opening through the middle 15 mm of its height.",
+        input:std.json.encode(doc.features),midpoint:vec(16.0*w,16.0*w,15.0)}
+}
+
+test "IGES spline gallery keeps a rational opening through an editable file and STEP export" {
+    let c=gallery_iges_hood()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && !run.step.is_empty()
+    assert gallery_project(c).contains("trim_wires")
+}

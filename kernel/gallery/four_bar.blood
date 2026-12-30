@@ -1,0 +1,45 @@
+namespace bloodform
+
+priv fn gallery_four_bar() -> GalleryCase {
+    GalleryCase {
+        title:"Four-bar crank rocker",group:"Motion",kind:.Assembly,
+        check:"The 12 mm crank drives a 45 mm coupler and 27 mm rocker. At zero spin the rocker points up. Switch the coupler branch or sweep the crank through a full turn.",
+        input:r#"{"features":[
+            {"name":"Bed","x":24,"width":62,"length":14,"depth":4,"radius":5},
+            {"name":"Input bearing","shape":1,"width":4,"cut":true,"through":true},
+            {"name":"Output bearing","shape":1,"width":4,"x":48,"cut":true,"through":true}],
+            "components":[
+            {"name":"Input crank","material":"Brass","features":[
+                {"name":"Arm","x":6,"width":22,"length":10,"depth":4,"radius":4},
+                {"name":"Ground pin","shape":1,"width":4,"cut":true,"through":true},
+                {"name":"Crank pin","shape":1,"width":4,"x":12,"cut":true,"through":true}]},
+            {"name":"Connecting rod","material":"Steel","features":[
+                {"name":"Arm","x":22.5,"width":55,"length":10,"depth":4,"radius":4},
+                {"name":"Crank pin","shape":1,"width":4,"cut":true,"through":true},
+                {"name":"Elbow pin","shape":1,"width":4,"x":45,"cut":true,"through":true}]},
+            {"name":"Output lever","material":"Brass","features":[
+                {"name":"Arm","x":13.5,"width":37,"length":10,"depth":4,"radius":4},
+                {"name":"Ground pin","shape":1,"width":4,"cut":true,"through":true},
+                {"name":"Elbow pin","shape":1,"width":4,"x":27,"cut":true,"through":true}]}],
+            "instances":[
+            {"x":0,"y":0,"z":0,"angle":0,"fixed":true},
+            {"x":0,"y":0,"z":4.5,"angle":0,"parent":1,"mate":1,"component":1},
+            {"x":0,"y":0,"z":4.5,"angle":0,"parent":2,"mate":10,"component":2,
+                "crank_radius":12,"coupler_length":45,"rocker_length":27,"pivot_x":48,"pivot_y":0,"branch":1},
+            {"x":0,"y":0,"z":0,"angle":0,"parent":3,"mate":11,"component":3}]}"#,
+        shells:4,euler:.Some(-8),last_pose:[48.0,0.0,4.5,90.0]
+    }
+}
+
+test "four-bar gallery reopens as a driven four-part mechanism and exports both formats" {
+    let c=gallery_four_bar()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    if run.row.status!="pass" { assert run.row.note=="" }
+    assert run.row.status=="pass" && run.row.editable && !run.step.is_empty() && !run.stl.is_empty()
+    let text=gallery_project(c)
+    assert text.contains("crank_radius") && text.contains("rocker_length")
+    let doc=std.json.decode<Assembly>(text)?
+    let poses:Vec<Instance>=[]
+    assert mate_positions(doc.instances,mut poses)==0 && poses.len()==4
+    assert (poses[3].angle-90.0).abs()<1e-8
+}

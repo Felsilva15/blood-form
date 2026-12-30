@@ -1,0 +1,157 @@
+namespace bloodform
+
+priv const PDF_LIMIT:u64=16777216
+
+// Decimal syntax in PDF has no exponent. Keep paper units through the
+// whole content stream and convert to 72 points per inch once per sheet.
+priv fn pdf_decimal(x:f64) -> str {
+    if x< -0.000000005 { return "-${dimension_label(-x)}" }
+    dimension_label(x.abs())
+}
+
+priv fn pdf_xy(p:Point) -> str { "${pdf_decimal(p.x)} ${pdf_decimal(p.y)}" }
+
+priv fn pdf_position(p:Point) -> bool {
+    p.x.abs()<=10000.0 && p.y.abs()<=10000.0
+}
+
+// WinAnsi Helvetica advances in thousandths of an em, in printable ASCII
+// order. Base fonts need no embedded program. Use the same font metrics to
+// align the text at its actual paper anchor after compression and rotation.
+priv fn pdf_advance(code:u32) -> u32 {
+    if code==216 { return 778 }
+    if code==177 { return 584 }
+    if code==176 { return 400 }
+    if code<32 || code>126 { return 0 }
+    let widths=[
+        278u32,278,355,556,556,889,667,191,333,333,389,584,278,333,278,278,
+        556,556,556,556,556,556,556,556,556,556,278,278,584,584,584,556,
+        1015,667,667,722,722,667,611,778,722,278,500,667,556,833,722,778,
+        667,778,722,667,611,722,667,944,667,667,611,278,278,278,469,556,
+        333,556,556,500,556,556,278,556,556,222,222,500,222,833,556,556,
+        556,556,333,500,278,556,500,722,500,500,500,334,260,334,584
+    ]
+    widths[code.to_u64()-32]
+}
+
+priv fn pdf_label(mut stream:str,m:PlotMark) -> bool {
+    if m.text.is_empty() || m.text.len()>4096 || m.align>2 ||
+        !(m.size>=0.0001 && m.size<=500.0 && m.factor>=0.0001 && m.factor<=10.0) { return false }
+    let units=0u32
+    let literal=""
+    for c in m.text.chars() {
+        let advance=pdf_advance(c)
+        if advance==0 { return false }
+        units+=advance
+        // Fixed-length octal escapes keep high bytes independent of any
+        // following decimal digits, including a diameter such as Ø8.
+        if c>=128 { literal.push("\\${c/64}${(c/8)%8}${c%8}") }
+        else {
+            if c==40 || c==41 || c==92 { literal.push("\\") }
+            literal.push([c.to_u8()][..].to_str() ?? {return false})
+        }
+    }
+    let em=m.size/0.718
+    let dx=units.to_f64()*em*m.factor*m.align.to_f64()/2000.0
+    let dy=if m.middle { m.size*0.5 } else { 0.0 }
+    let origin=if m.vertical { vec(m.a.x+dy,m.a.y-dx,0.0) } else { vec(m.a.x-dx,m.a.y-dy,0.0) }
+    let f=pdf_decimal(m.factor)
+    let matrix=if m.vertical { "0 $f -1 0" } else { "$f 0 0 1" }
+    stream.push("BT /F1 ${pdf_decimal(em)} Tf $matrix ${pdf_xy(origin)} Tm ($literal) Tj ET\n")
+    true
+}
+
+priv fn pdf_ring(mut stream:str,p:Point,r:f64) {
+    // Four cubic arcs with common tangents at the cardinal points.
+    let k=r*4.0*(2.0f64.sqrt()-1.0)/3.0
+    let x=pdf_decimal(p.x)
+    let y=pdf_decimal(p.y)
+    let l=pdf_decimal(p.x-r)
+    let h=pdf_decimal(p.x+r)
+    let t=pdf_decimal(p.y+r)
+    let b=pdf_decimal(p.y-r)
+    let left=pdf_decimal(p.x-k)
+    let right=pdf_decimal(p.x+k)
+    let up=pdf_decimal(p.y+k)
+    let down=pdf_decimal(p.y-k)
+    stream.push("$h $y m $h $up $right $t $x $t c $left $t $l $up $l $y c ")
+    stream.push("$l $down $left $b $x $b c $right $b $h $down $h $y c h S\n")
+}
+
+priv fn pdf_content(mut stream:str,page:PlotPage,budget:u64) -> bool {
+    if page.marks.is_empty() { return false }
+    let mm=pdf_decimal(72.0/25.4)
+    stream.push("q\n$mm 0 0 $mm 0 0 cm\n1 J 1 j\n")
+    let width=0.0
+    let hidden=false
+    for m in page.marks {
+        if !pdf_position(m.a) || m.kind>3 { return false }
+        if m.kind==0 || m.kind==2 {
+            if !(m.width>=0.0001 && m.width<=500.0) { return false }
+            if width!=m.width {
+                width=m.width
+                stream.push("${pdf_decimal(width)} w\n")
+            }
+            if hidden!=m.hidden {
+                hidden=m.hidden
+                stream.push(if hidden { "[3 1.5] 0 d\n" } else { "[] 0 d\n" })
+            }
+        }
+        if m.kind==0 {
+            if !pdf_position(m.b) { return false }
+            stream.push("${pdf_xy(m.a)} m ${pdf_xy(m.b)} l S\n")
+        } else if m.kind==1 {
+            if !pdf_position(m.b) || !pdf_position(m.c) { return false }
+            stream.push("${pdf_xy(m.a)} m ${pdf_xy(m.b)} l ${pdf_xy(m.c)} l h f\n")
+        } else if m.kind==2 {
+            if !(m.radius>0.0 && m.radius<=10000.0) { return false }
+            pdf_ring(mut stream,m.a,m.radius)
+        } else if !pdf_label(mut stream,m) { return false }
+        if stream.len()>=budget { return false }
+    }
+    stream.push("Q")
+    true
+}
+
+priv fn pdf_object(mut file:str,mut offsets:Vec<u64>) {
+    offsets.push(file.len())
+    file.push("${offsets.len()} 0 obj\n")
+}
+
+priv fn plot_pdf(pages:[PlotPage]) -> Vec<u8> {
+    if pages.is_empty() || pages.len()>32 { return [] }
+    let file="%PDF-1.7\n"
+    let offsets:Vec<u64>=[]
+    pdf_object(mut file,mut offsets)
+    file.push("<< /Type /Catalog /Pages 2 0 R /ViewerPreferences << /PrintScaling /None >> >>\nendobj\n")
+    pdf_object(mut file,mut offsets)
+    file.push("<< /Type /Pages /Count ${pages.len()} /Kids [")
+    for i in 0..pages.len() { file.push("${4+2*i} 0 R ") }
+    file.push("] /Resources << /Font << /F1 3 0 R >> >> >>\nendobj\n")
+    pdf_object(mut file,mut offsets)
+    file.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>\nendobj\n")
+    for page in pages {
+        if !(page.width>=1.0 && page.width<=5080.0 && page.height>=1.0 && page.height<=5080.0) { return [] }
+        let w=pdf_decimal(page.width*72.0/25.4)
+        let h=pdf_decimal(page.height*72.0/25.4)
+        pdf_object(mut file,mut offsets)
+        file.push("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 $w $h] /Contents ${offsets.len()+1} 0 R >>\nendobj\n")
+        pdf_object(mut file,mut offsets)
+        let stream=""
+        if file.len()>=PDF_LIMIT || !pdf_content(mut stream,page,PDF_LIMIT-file.len()) { return [] }
+        file.push("<< /Length ${stream.len()} >>\nstream\n")
+        file.push(stream)
+        file.push("\nendstream\nendobj\n")
+    }
+    let xref=file.len()
+    let count=offsets.len()+1
+    file.push("xref\n0 $count\n0000000000 65535 f \n")
+    for offset in offsets {
+        let s="$offset"
+        let zeros=b"0000000000"[..(10-s.len())].to_str() ?? { return [] }
+        file.push("$zeros$s 00000 n \n")
+    }
+    file.push("trailer\n<< /Size $count /Root 1 0 R >>\nstartxref\n$xref\n%%EOF\n")
+    if file.len()>PDF_LIMIT { return [] }
+    std.bytes.of_str(file)
+}

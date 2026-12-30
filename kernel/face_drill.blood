@@ -1,0 +1,137 @@
+namespace bloodform
+
+priv fn seat_depth(f:Feature) -> f64 {
+    if f.open_face!=2 { return f.thickness }
+    let (s,c)=(f.angle*PI/360.0).sin_cos()
+    0.5*(f.length-f.width)*c/s
+}
+
+// The mouth follows the center and local axes of the surviving support.
+// A through tool ends beyond the farthest vertex on the inward ray axis.
+priv fn drill_face(mut h:History,f:Feature,id:u32,fs:[Feature]) -> u32 {
+    if f.reference==0 || f.face==0 || !f.cut || f.intersect || f.reverse || f.shape!=0 ||
+        f.open_face>2 || f.sketch || f.transform!=0 || f.datum!=0 || f.nx!=1 || f.ny!=1 || f.polar ||
+        f.x!=0.0 || f.y!=0.0 || f.z!=0.0 || f.bevel!=0.0 || f.radius!=0.0 ||
+        f.axis_x!=0.0 || f.turn_degrees!=360.0 || f.end_scale!=1.0 || f.edge!=0 ||
+        !f.path.is_empty() || !f.constraints.is_empty() || (f.open_face!=2 && f.angle!=0.0) ||
+        (f.open_face!=1 && f.thickness!=0.0) { return 68 }
+    for d in [f.offset_x,f.offset_y,f.thickness] {
+        if !d.is_finite() || d.abs()>10000.0 { return 68 }
+    }
+    if f.open_face!=0 && f.length-f.width<0.01 { return 68 }
+    if f.open_face==2 && (f.angle<1.0 || f.angle>179.0) { return 68 }
+    let seat=seat_depth(f)
+    if f.open_face!=0 && (seat<0.01 || seat>10000.0) { return 68 }
+    if !treatments(fs,id).is_empty() { return 21 }
+    if f.hidden || support_suppressed(h,fs,f.reference) {
+        if !f.hidden { h.inactive.push(id) }
+        h.frames.push(Frame {error:25})
+        h.planes.push(h.high)
+        return 0
+    }
+    if h.count>=512 { return 12 }
+    let mouth=sketch_support(h.model.faces,f)
+    if mouth.error!=0 { return 68 }
+    mouth.origin=world(mouth,vec(f.offset_x,f.offset_y,0.0))
+    let depth=f.depth
+    if f.through {
+        depth=0.0
+        for face in h.model.faces {
+            for p in face.pts { depth=std.num.max(depth,dot(sub(mouth.origin,p),mouth.n)) }
+        }
+        depth+=1.0
+    }
+    if depth-seat<0.01 { return 68 }
+    let key=support_key((f.reference-1).to_u32(),f.face)
+    let factor=16.0*(PI/64.0).sin()
+    let pose=Pose {x:0.0,y:0.0,angle:0.0}
+    if f.open_face!=0 {
+        let recess=if f.open_face==1 { Feature {shape:1,width:f.length} }
+            else { Feature {shape:6,width:f.width,length:f.length} }
+        let tool=prism(recess,pose,Span {low: -seat,high:0.0},id)
+        if f.open_face==1 { tool[1].support=support_key(id,2) }
+        orient_tool(mut tool,mouth)
+        let code=merge_on_face(mut h.model,move tool,key,factor*f.length*f.length,true,68)
+        if code!=0 { return code }
+    }
+    let pilot=prism(Feature {shape:1,width:f.width},pose,Span {low: -depth,high: -seat},id)
+    if !f.through { pilot[1].support=support_key(id,1) }
+    orient_tool(mut pilot,mouth)
+    if f.open_face==0 {
+        let code=seat_on_face(mut h.model,move pilot,key,factor*f.width*f.width,true,!f.through,68)
+        if code!=0 { return code }
+    } else {
+        let before=volume_of(h.model.faces)
+        let code=apply_solid(mut h.model,move pilot,1,id)
+        if code!=0 { return code }
+        let loss=before-volume_of(h.model.faces)
+        let expected=factor*f.width*f.width*(depth-seat)
+        if loss<=1e-9 || (!f.through && (loss-expected).abs()>TOL*std.num.max(expected,1.0)) { return 68 }
+    }
+    if properties(tessellate(h.model.faces),false).is_empty() { return 68 }
+    h.turned=Meridian {available:false}
+    h.rounded.r=0.0
+    h.count+=1
+    h.planes.push(mouth.origin.z)
+    h.frames.push(mouth)
+    0
+}
+
+// Express a rectangular blank in a drilling frame whose Z is the axis
+// of the first bore. Later holes must share that axis direction up to sign.
+priv fn orient_drill_stock(mut d:Drilled,mouth:Frame) -> bool {
+    if norm(cross(d.frame.n,mouth.n))<1e-10 { return true }
+    if d.round || machined(d) { return false }
+    let old=d.frame
+    let center=shifted(old,0.5*d.height).origin
+    let c=0.5*d.height
+    if norm(cross(old.u,mouth.n))<1e-10 {
+        d.frame=Frame {origin:sub(center,times(old.u,d.a)),u:old.v,v:old.n,n:old.u}
+        d.height=d.a*2.0
+        d.a=d.b
+        d.b=c
+    } else if norm(cross(old.v,mouth.n))<1e-10 {
+        d.frame=Frame {origin:sub(center,times(old.v,d.b)),u:old.n,v:old.u,n:old.v}
+        d.height=d.b*2.0
+        d.b=d.a
+        d.a=c
+    } else { return false }
+    true
+}
+
+priv fn record_drill(mut d:Drilled,f:Feature,mouth:Frame) -> bool {
+    if d.height<=0.0 || !orient_drill_stock(mut d,mouth) { return false }
+    let top=dot(mouth.n,d.frame.n)>0.0
+    let q=unrotate(d.frame,sub(mouth.origin,d.frame.origin))
+    if (q.z-if top { d.height } else { 0.0 }).abs()>TOL { return false }
+    let depth=if f.through { d.height } else { f.depth }
+    let seat=seat_depth(f)
+    if depth>d.height || seat>=depth { return false }
+    if f.open_face==2 {
+        // Reserve the full diameter first to exclude nearby drillings. A
+        // continuous change in radius has a shared ring, no flat shoulder.
+        let mouth_radius=0.5*f.length
+        let radius=0.5*f.width
+        let low=if top { d.height-depth } else { 0.0 }
+        let high=if top { d.height } else { depth }
+        let i=d.holes.len()
+        if !add_pocket(mut d,q.x,q.y,interval(low,high,0.0,mouth_radius)) || d.holes.len()!=i+1 { return false }
+        if top {
+            let cone=interval(high-seat,high,0.0,radius)
+            cone.end=mouth_radius
+            d.holes[i].cuts=[interval(low,high-seat,0.0,radius),cone]
+        } else {
+            let cone=interval(low,seat,0.0,mouth_radius)
+            cone.end=radius
+            d.holes[i].cuts=[cone,interval(seat,high,0.0,radius)]
+        }
+        return true
+    }
+    for j in 0..(f.open_face+1) {
+        let rise=if j==0 { depth } else { f.thickness }
+        let radius=if j==0 { 0.5*f.width } else { 0.5*f.length }
+        let cut=if top { interval(d.height-rise,d.height,0.0,radius) } else { interval(0.0,rise,0.0,radius) }
+        if !add_pocket(mut d,q.x,q.y,cut) { return false }
+    }
+    true
+}

@@ -1,0 +1,20 @@
+namespace bloodform
+
+priv fn gallery_mixed_curves() -> GalleryCase {
+    // A 96-point profile budget gives 28 chords per cubic, 36 on
+    // the semicircle. The two reflected cubics add 6 mm of mean width.
+    let section=48.0*(20.0+6.0*(1.0-1.0/(28.0*28.0)))+50.0*36.0*(PI/36.0).sin()
+    GalleryCase {
+        title:"Contoured lever blank",group:"Sketches",kind:.Build,
+        check:"Two Bézier flanks meet a semicircular nose. Edit either handle or change the 10 mm arc height, then export the last sketch as DXF or SVG.",
+        input:r#"[{"name":"Layout","shape":4,"sketch":true,"width":48,"length":20,
+            "path":[{"x":0,"y":0},{"x":48,"y":0},{"x":48,"y":20},{"x":0,"y":20}]},
+            {"name":"Nose","sketch":true,"shape":4,"sketch_op":5,"reference":1,"guide_edge":2,"arc_height":-10},
+            {"name":"Lower flank","sketch":true,"shape":4,"sketch_op":6,"reference":2,
+                "guide_edge":1,"spline_start":-8,"spline_end":-4},
+            {"name":"Upper flank","sketch":true,"shape":4,"sketch_op":6,"reference":3,
+                "guide_edge":3,"spline_start":-4,"spline_end":-8},
+            {"name":"Lever","profile":4,"depth":5}]"#,
+        volume:.Some(section*5.0),euler:.Some(2)
+    }
+}

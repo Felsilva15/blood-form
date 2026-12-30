@@ -1,0 +1,22 @@
+namespace bloodform
+
+priv fn gallery_curvature_join() -> GalleryCase {
+    // A 20 mm root radius, with tangent and curvature driving both
+    // side controls. The two cubics contribute the trapezoidal sums
+    // of their normal offsets, 18 * (8+3.5) / 4 per side before sampling.
+    let sweep=2.0*3.0f64.atan2(4.0)
+    let nose=200.0*(20.0*(sweep/20.0).sin()-0.96)
+    let sides=103.5*(1.0-1.0/1296.0)
+    GalleryCase {
+        title:"Fairing rib",group:"Sketches",kind:.Build,
+        check:"Both cubic sides match the nose arc’s signed curvature. Edit the arc height to reshape both sides without a jump in curvature.",
+        input:r#"[{"name":"Rib stations","sketch":true,"shape":4,"width":24,"length":18,
+            "path":[{"x":0,"y":0},{"x":24,"y":0},{"x":24,"y":18},{"x":0,"y":18}],
+            "constraints":[{"kind":5,"a":0},{"kind":5,"a":1},{"kind":5,"a":2},{"kind":5,"a":3}]},
+            {"name":"Nose arc","sketch":true,"shape":4,"sketch_op":5,"reference":1,"guide_edge":1,"arc_height":-4},
+            {"name":"Right fairing","sketch":true,"shape":4,"sketch_op":6,"reference":2,"guide_edge":2,"spline_start":-2,"spline_end":-2,"curve_tangent":1,"curve_curvature":1},
+            {"name":"Left fairing","sketch":true,"shape":4,"sketch_op":6,"reference":3,"guide_edge":4,"spline_start":-2,"spline_end":-2,"curve_tangent":2,"curve_curvature":2},
+            {"name":"Rib","profile":4,"depth":3}]"#,
+        volume:.Some(3.0*(432.0+nose+sides)),euler:.Some(2)
+    }
+}

@@ -1,0 +1,38 @@
+namespace bloodform
+
+priv fn gallery_openings() -> GalleryCase {
+    GalleryCase {
+        title:"Twin aperture mask",group:"Sketch",shells:1,euler:.Some(-2),volume:.Some(4560.0),
+        check:"Edit the 40 mm outer sketch to 48 mm. Both windows remain open and volume increases from 4560 to 5520 mm³. Edit the grouped sketch to omit one opening.",
+        input:r#"[
+            {"name":"Outline","sketch":true,"width":40,"length":24},
+            {"name":"Window A","sketch":true,"width":4,"length":6,"x":-10},
+            {"name":"Window B","sketch":true,"width":4,"length":6,"x":10},
+            {"name":"Mask sketch","sketch":true,"profiles":[1,2,3]},
+            {"name":"Mask","profile":4,"depth":5}
+        ]"#
+    }
+}
+
+priv fn gallery_region_pair() -> GalleryCase {
+    GalleryCase {
+        title:"Split fixture jaws",group:"Body",shells:2,euler:.Some(2),volume:.Some(5800.0),
+        check:"Use Body targets to check 2400 and 3400 mm³. Edit the left outline to 24 mm. Move the left jaw after the slot. The right jaw keeps its opening and its volume.",
+        input:r#"[
+            {"name":"Left outline","sketch":true,"width":20,"length":20,"x":-16},
+            {"name":"Right outline","sketch":true,"width":18,"length":20,"x":16},
+            {"name":"Jaw sketch","sketch":true,"profiles":[1,2]},
+            {"name":"Left jaw","profile":3,"profiles":[1],"depth":6,"body_id":11},
+            {"name":"Right jaw","profile":3,"profiles":[2],"depth":10,"body_id":22},
+            {"name":"Pin slot","width":4,"length":5,"x":16,"cut":true,"through":true,"target_body":22}
+        ]"#
+    }
+}
+
+test "sketch regions in the gallery rebuild both single and independently targeted solids" {
+    for c in [gallery_openings(),gallery_region_pair()] {
+        let result=gallery_execute(c,"2026-12-30T00:00:00.000Z")
+        assert result.row.status=="pass" && result.row.editable
+        assert gallery_project(c).contains("\"profiles\":[1,2")
+    }
+}

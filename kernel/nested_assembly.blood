@@ -1,0 +1,134 @@
+namespace bloodform
+
+test "nested assembly preserves child poses, quantity and per-part density" {
+    let raw=r#"{"features":[],"components":[{"material":"Aluminum","features":[{"width":2,"length":3,"depth":4}],"components":[{"features":[{"width":4,"length":3,"depth":2}],"material":"Brass"}],"instances":[{"x":0,"y":0,"z":0,"angle":0,"suppressed":true},{"x":1,"y":0,"z":0,"angle":0,"parent":1,"mate":1,"spin":90},{"component":1,"x":10,"y":0,"z":0,"angle":0,"parent":2}]}],"instances":[{"component":1,"x":0,"y":0,"z":0,"angle":0,"angle_x":90},{"component":1,"x":40,"y":0,"z":0,"angle":0,"parent":1}]}"#
+    let p=EvaluatedPart {}
+    assert evaluate_assembly(std.bytes.of_str(raw),mut p)==0
+    assert p.stats[17]==4.0
+    assert (p.stats[0]-96.0).abs()<1e-8
+    assert (p.stats[8]-21.0).abs()<1e-8 && (p.stats[9]+1.5).abs()<1e-8 && (p.stats[10]-5.0).abs()<1e-8
+    assert (p.weighed[0]-48.0*11.2/1000.0).abs()<1e-8
+    assert (p.weighed[3]-85.0/11.2).abs()<1e-8
+}
+
+// Each embedded library has its own slot zero and its own mate index space.
+// Resolve each source tree once. Only the compact pose/slot pairs are copied
+// for repeated instances. Keep the outer row index for selection and reports.
+priv struct RigidLeaf { slot:u64, local:Instance }
+priv struct RigidGroup { leaves:Vec<RigidLeaf>=[] }
+priv struct NestedPlan {
+    flat:Assembly=Assembly {features:[],instances:[]}
+    owners:Vec<u32>=[]
+    local:Vec<Instance>=[]
+    sources:u32=0
+}
+
+priv fn has_nested(parts:[ComponentPart]) -> bool {
+    for part in parts { if !part.instances.is_empty() || !part.components.is_empty() { return true } }
+    false
+}
+
+priv fn single_member(slot:u64) -> RigidGroup {
+    RigidGroup {leaves:[RigidLeaf {slot,local:Instance {x:0.0,y:0.0,z:0.0,angle:0.0}}]}
+}
+
+// Reserve distinct slots even when two files have identical names or shapes.
+// Inactive rows keep a local frame for their downstream mates and still
+// count toward the expansion budget. An empty or cyclic tree is never a part.
+priv fn resolve_group(part:ComponentPart,depth:u32,mut plan:NestedPlan,mut result:RigidGroup) -> u32 {
+    plan.sources+=1
+    if depth>5 || plan.sources>64 || part.features.len()>128 || part.components.len()>32 ||
+        component_density(part.material)==0.0 { return 13 }
+    let root=RigidGroup {}
+    if !part.features.is_empty() {
+        if plan.flat.components.len()>=32 { return 12 }
+        plan.flat.components.push(ComponentPart {features:part.features.clone(),material:part.material.clone()})
+        root=single_member(plan.flat.components.len())
+    }
+    if part.instances.is_empty() {
+        if !part.components.is_empty() || root.leaves.is_empty() { return 13 }
+        result=move root
+        return 0
+    }
+    if depth>4 { return 13 }
+    let poses:Vec<Instance>=[]
+    let status=mate_positions(part.instances,mut poses)
+    if status!=0 { return status }
+    let groups:Vec<RigidGroup>=[move root]
+    for child in part.components {
+        let group=RigidGroup {}
+        let code=resolve_group(child,depth+1,mut plan,mut group)
+        if code!=0 { return code }
+        groups.push(move group)
+    }
+    let active=false
+    for i in 0..poses.len() {
+        let slot=part.instances[i].component
+        if slot>=groups.len() { return 13 }
+        if groups[slot].leaves.is_empty() && !poses[i].suppressed { return 13 }
+        for member in groups[slot].leaves {
+            if result.leaves.len()>=32 { return 12 }
+            let local=member.local.clone()
+            compose_occurrence(mut local,poses[i])
+            local.suppressed=local.suppressed || poses[i].suppressed
+            if !local.suppressed { active=true }
+            result.leaves.push(RigidLeaf {slot:member.slot,local})
+        }
+    }
+    if !active { return 15 }
+    0
+}
+
+priv fn nested_plan(doc:Assembly,mut plan:NestedPlan) -> u32 {
+    plan.flat.features=doc.features.clone()
+    plan.flat.material=doc.material.clone()
+    nested_members(doc.instances,doc.components,mut plan)
+}
+
+priv fn nested_members(rows:[MateInput],parts:[ComponentPart],mut plan:NestedPlan) -> u32 {
+    let groups:Vec<RigidGroup>=[single_member(0)]
+    for child in parts {
+        let group=RigidGroup {}
+        let code=resolve_group(child,1,mut plan,mut group)
+        if code!=0 { return code }
+        groups.push(move group)
+    }
+    for i in 0..rows.len() {
+        let item:view MateInput=rows[i]
+        if item.component>=groups.len() { return 13 }
+        for member in groups[item.component].leaves {
+            if plan.owners.len()>=32 { return 12 }
+            plan.owners.push(i.to_u32())
+            plan.local.push(member.local.clone())
+            plan.flat.instances.push(MateInput {component:member.slot,x:0.0,y:0.0,z:0.0,angle:0.0,
+                suppressed:item.suppressed || member.local.suppressed})
+        }
+    }
+    0
+}
+
+priv fn nested_poses(plan:NestedPlan,roots:[Instance]) -> Vec<Instance> {
+    let poses=plan.local.clone()
+    for i in 0..poses.len() {
+        compose_occurrence(mut poses[i],roots[plan.owners[i]])
+        poses[i].suppressed=plan.flat.instances[i].suppressed
+    }
+    move poses
+}
+
+test "nested assembly clearance and interference compare complete outer groups" {
+    let body=r#"{"features":[],"components":[{"features":[{"width":2,"length":4,"depth":3}],"instances":[{"x":0,"y":0,"z":0,"angle":0},{"x":10,"y":0,"z":0,"angle":0}],"components":[]}],"instances":[{"component":1,"x":0,"y":0,"z":0,"angle":0},{"component":1,"x":15,"y":0,"z":0,"angle":0},{"component":1,"x":1,"y":0,"z":0,"angle":0}]}"#
+    let data=std.bytes.of_str(body)
+    let out=Vec.filled<f64>(8,0.0)
+    assert clearance(data,0,1,mut out)==0 && (out[0]-3.0).abs()<1e-7
+    assert interference(data,mut out)==0
+    assert out[0]==1.0 && out[1]==0.0 && out[2]==2.0 && (out[3]-24.0).abs()<1e-8
+}
+
+test "nested assembly validates hidden subtrees and local mate spaces" {
+    let invalid=r#"{"features":[],"components":[{"features":[{"width":4}],"instances":[{"x":0,"y":0,"z":0,"angle":0,"component":1,"suppressed":true}],"components":[]}],"instances":[{"component":1,"x":0,"y":0,"z":0,"angle":0,"suppressed":true}]}"#
+    let invalid_parent=r#"{"features":[],"components":[{"features":[{"width":4}],"instances":[{"x":0,"y":0,"z":0,"angle":0,"parent":1}],"components":[]}],"instances":[]}"#
+    let p=EvaluatedPart {}
+    assert evaluate_assembly(std.bytes.of_str(invalid),mut p)==13
+    assert evaluate_assembly(std.bytes.of_str(invalid_parent),mut p)==28
+}

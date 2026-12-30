@@ -1,0 +1,83 @@
+namespace bloodform
+
+// Named rigid resources can be recovered as project library entries. The
+// existing flattened path continues to handle scaling, shear and mirrors.
+priv fn mf_rigid_children(items:[MfLeaf],scale:f64) -> bool {
+    for child in items {
+        let r=child.pose
+        if (norm(r.u)-1.0).abs()>1e-12 || (norm(r.v)-1.0).abs()>1e-12 ||
+            dot(r.u,r.v).abs()>1e-12 || norm(sub(cross(r.u,r.v),r.n))>1e-12 ||
+            !query_point(times(r.origin,scale)) { return false }
+    }
+    true
+}
+
+priv fn mf_named_graph(models:Map<u64,MfObject>,build:MfObject,scale:f64) -> bool {
+    if !mf_rigid_children(build.children,scale) { return false }
+    let named=false
+    for id in models.keys_view() {
+        let .Some(m)=models.get_view(id) else { return false }
+        if !mf_rigid_children(m.children,scale) || m.name.len()>64 { return false }
+        if !m.name.trim().is_empty() { named=true }
+    }
+    named && (models.len()>1 || build.children.len()>1)
+}
+
+priv fn mf_links(children:[MfLeaf],index:Map<u64,u64>,scale:f64,mut node:StepProduct) -> bool {
+    for child in children {
+        let id=index.lookup(child.id) ?? { return false }
+        let pose=child.pose
+        pose.origin=times(pose.origin,scale)
+        node.children.push(ProductUse {child:id,pose})
+    }
+    true
+}
+
+priv fn mf_project_tree(models:Map<u64,MfObject>,build:MfObject,scale:f64,all:Output) -> str {
+    let parts=ImportedAssembly {}
+    let nodes:Vec<StepProduct>=[]
+    let index:Map<u64,u64>=Map.new()
+    for id in models.keys_view() {
+        let .Some(m)=models.get_view(id) else { return "" }
+        let node=StepProduct {representation:id,name:m.name.clone()}
+        if m.children.is_empty() {
+            let body=Output {box:empty_box()}
+            let rows:Vec<Feature>=[]
+            if !mf_boundary(m.mesh,scale,mut body) || !imported_stock(body,m.triangles>12000,mut rows) { return "" }
+            let part=ImportedComponent {name:m.name.clone()}
+            if !step_features(rows,mut part.features) { return "" }
+            parts.components.push(move part)
+            node.slot=parts.components.len()
+            // 3MF matrices act on the supplied mesh coordinates, so its
+            // original local origin is the placement datum.
+            parts.instances.push(ImportedPose {component:node.slot,x:0.0,y:0.0,z:0.0})
+        }
+        index.insert(id,nodes.len())
+        nodes.push(move node)
+    }
+    for id in models.keys_view() {
+        let .Some(m)=models.get_view(id) else { return "" }
+        let k=index.lookup(id) ?? { return "" }
+        if !mf_links(m.children,index,scale,mut nodes[k]) { return "" }
+    }
+    let root=StepProduct {representation:0,name:"Imported mesh"}
+    if !mf_links(build.children,index,scale,mut root) { return "" }
+    let top=nodes.len()
+    if root.children.len()==1 {
+        let child=root.children[0]
+        let r=child.pose
+        if nodes[child.child].slot==0 && norm(r.origin)==0.0 &&
+            norm(sub(r.u,vec(1.0,0.0,0.0)))==0.0 && norm(sub(r.v,vec(0.0,1.0,0.0)))==0.0 { top=child.child }
+    }
+    nodes.push(move root)
+    let text=step_product_tree(nodes,parts,top)
+    let check=EvaluatedPart {}
+    if text.is_empty() || text.len()>1000000 || evaluate_assembly(std.bytes.of_str(text),mut check)!=0 ||
+        check.stats.is_empty() { return "" }
+    let before=properties(all,false)
+    if before.is_empty() { return "" }
+    for k in [0u64,1,8,9,10,17,18,19] {
+        if (before[k]-check.stats[k]).abs()>1e-8*std.num.max(before[k].abs(),1.0) { return "" }
+    }
+    text
+}

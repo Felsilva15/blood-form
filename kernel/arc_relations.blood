@@ -1,0 +1,250 @@
+namespace bloodform
+
+// Internal equations only. The public point solver continues to accept
+// kinds 1..17. Each driven arc or spline endpoint adds one scaled
+// angular variable after the corner points shared with the lines.
+priv fn arc_arm(seed:[XY],a:u64,b:u64) -> f64 {
+    std.num.max(1.0,0.5*line_length(seed[a],seed[b]))
+}
+
+priv fn arc_residual(points:[XY],seed:[XY],r:SketchConstraint,mut sys:NormalSystem) -> bool {
+    let a=points[r.a]
+    let b=points[r.b]
+    let l=line_length(a,b)
+    if l<1e-7 { return false }
+    let x=b.x-a.x
+    let y=b.y-a.y
+    let arm=arc_arm(seed,r.a,r.b)
+    let theta=points[r.c].x/arm
+    if r.kind==21 {
+        add_residual(mut sys,points[r.c].x-r.value*arm,[partial_xy(r.c,1.0,0.0)])
+        return true
+    }
+    if r.kind==18 {
+        // Use the true chord equation instead of an inverse sine. Its
+        // derivative stays finite when the solution is a semicircle.
+        let (s,c)=theta.sin_cos()
+        let diameter=2.0*r.value
+        add_residual(mut sys,l-diameter*s,[partial_xy(r.a,-x/l,-y/l),partial_xy(r.b,x/l,y/l),
+            partial_xy(r.c,-diameter*c/arm,0.0)])
+        return true
+    }
+    // The line follows drawing order. The arc tangent rotates from
+    // chord azimuth by +side*theta at A and -side*theta at B. Matching
+    // a full turn rules out reversed tangents at a touching cusp.
+    let i=if r.kind==19 { r.d } else { r.b }
+    let j=if r.kind==19 { r.a } else { r.d }
+    let t=line_length(points[i],points[j])
+    if t<1e-7 { return false }
+    let u=points[j].x-points[i].x
+    let v=points[j].y-points[i].y
+    let angle=(u*y-v*x).atan2(u*x+v*y)+r.value*theta
+    let delta=angle-2.0*PI*(angle/(2.0*PI)).round()
+    let k=arm/(l*l)
+    let h=arm/(t*t)
+    add_residual(mut sys,arm*delta,[partial_xy(r.a,k*y,-k*x),partial_xy(r.b,-k*y,k*x),
+        partial_xy(i,-h*v,h*u),partial_xy(j,h*v,-h*u),partial_xy(r.c,r.value,0.0)])
+    true
+}
+
+priv struct CurveSolution {
+    corners:Vec<XY>=[]
+    heights:Vec<f64>=[]
+    handles:Vec<XY>=[]
+    report:SketchReport=SketchReport {}
+}
+
+// Retain the current endpoints when they already admit the requested
+// radius. For tangency alone start with the direction of the first line.
+priv fn bend_seed(points:[XY],a:u64,b:u64,f:Feature,side:f64) -> f64 {
+    let span=line_length(points[a],points[b])
+    if f.radius>0.0 {
+        let s=std.num.min(1.0,span/(2.0*f.radius))
+        return s.atan2(((1.0-s)*(1.0+s)).sqrt())
+    }
+    if f.arc_tangent==0 { return 2.0*f.arc_height.abs().atan2(span*0.5) }
+    let start=f.arc_tangent%2==1
+    let i=if start { (a+points.len()-1)%points.len() } else { b }
+    let j=if start { a } else { (b+1)%points.len() }
+    let x=points[b].x-points[a].x
+    let y=points[b].y-points[a].y
+    let u=points[j].x-points[i].x
+    let v=points[j].y-points[i].y
+    let t=(x*v-y*u).atan2(x*u+y*v)*if start { side } else { -side }
+    if t>EPS && t<=PI/2.0+EPS { return t }
+    2.0*f.arc_height.abs().atan2(span*0.5)
+}
+
+// A linked copy participates in the whole original system, including
+// pins and driving dimensions. A sibling sketch sees the untouched source.
+priv fn constrain_curves(input:[Feature],solved:[Feature],index:u64,diagnose:bool,mut result:CurveSolution) -> u32 {
+    let refs:Vec<u64>=[]
+    let id=index+1
+    let driven=false
+    while id!=0 && edge_curve(input[id-1].sketch_op) {
+        let f:view Feature=input[id-1]
+        if f.reference==0 || f.reference>=id || refs.len()>=24 { return 84 }
+        if f.curve_tangent!=0 || (f.sketch_op==5 && (f.radius!=0.0 || f.arc_tangent!=0)) || spline_driven(f) { driven=true }
+        refs.push(id-1)
+        id=f.reference
+    }
+    if !driven { return 0 }
+    let source:view Feature=solved[id-1]
+    let n=source.path.len()
+    if input[id-1].sketch_op!=0 || !source.sketch || source.shape!=4 || n<3 || n>96 { return 35 }
+    let curved=Vec.filled<bool>(n,false)
+    for j in refs {
+        let edge=input[j].guide_edge
+        if edge==0 || edge>n || curved[edge-1] { return 84 }
+        curved[edge-1]=true
+    }
+    let rules=source.constraints.clone()
+    let origin=XY {x:0.0,y:0.0}
+    let seed=source.path.clone()
+    if rules.is_empty() {
+        seed=unit_path(source.path)
+        if seed.len()!=n { return 35 }
+        for p in mut seed { p.x*=source.width; p.y*=source.length }
+    } else {
+        let box=empty_box()
+        for p in seed { grow(mut box,vec(p.x,p.y,0.0)) }
+        origin=XY {x:0.5*(box.hi.x+box.lo.x),y:0.5*(box.hi.y+box.lo.y)}
+    }
+    let driven_rows:Vec<u64>=[]
+    let angles:Vec<u64>=[]
+    let slots:Vec<SplineSlot>=[]
+    result.handles=Vec.filled<XY>(n,XY{x:0.0,y:0.0})
+    refs.reverse()
+    for j in refs {
+        let f:view Feature=input[j]
+        if f.sketch_op==6 {
+            let status=spline_equations(f,curved,mut seed,mut rules,mut slots,mut result.handles)
+            if status!=0 { return status }
+            continue
+        }
+        if f.radius==0.0 && f.arc_tangent==0 && f.curve_tangent==0 { continue }
+        if !f.arc_height.is_finite() || f.arc_height.abs()<1e-6 || f.arc_height.abs()>10000.0 ||
+            !f.radius.is_finite() || f.radius>10000.0 || (f.radius!=0.0 && f.radius<0.01) || f.arc_tangent>3 { return 35 }
+        let a=f.guide_edge-1
+        let b=(a+1)%n
+        let c=seed.len()
+        let side=if f.arc_height>0.0 { 1.0 } else { -1.0 }
+        let t=bend_seed(seed[0..n],a,b,f,side)
+        let arm=arc_arm(seed,a,b)
+        seed.push(XY {x:t*arm,y:0.0})
+        driven_rows.push(j)
+        angles.push(c)
+        if f.radius>0.0 { rules.push(SketchConstraint {kind:18,a,b,c,value:f.radius}) }
+        if f.arc_tangent%2==1 {
+            let d=(a+n-1)%n
+            if curved[d] { return 35 }
+            rules.push(SketchConstraint {kind:19,a,b,c,d,value:side})
+        }
+        if f.arc_tangent>=2 {
+            if curved[b] { return 35 }
+            rules.push(SketchConstraint {kind:20,a,b,c,d:(b+1)%n,value: -side})
+        }
+    }
+    let joins:Vec<CurveJoin>=[]
+    if !curve_joins(input,refs,n,slots,driven_rows,angles,mut seed,mut rules,mut joins) { return 35 }
+    let points=seed.clone()
+    let code=solve_system(mut points,rules,n,joins)
+    if code!=0 { return code }
+    if !spline_offsets(slots,points,seed,mut result.handles) { return 37 }
+    result.heights=Vec.filled<f64>(n,0.0)
+    for j in 0..driven_rows.len() {
+        let f:view Feature=input[driven_rows[j]]
+        let a=f.guide_edge-1
+        let b=(a+1)%n
+        let theta=points[angles[j]].x/arc_arm(seed,a,b)
+        if theta<=0.0 || theta>PI/2.0+EPS { return 37 }
+        let (s,c)=(0.5*std.num.min(PI/2.0,theta)).sin_cos()
+        let h=line_length(points[a],points[b])*0.5*(s/c)
+        result.heights[a]=if f.arc_height>0.0 { h } else { -h }
+    }
+    if diagnose && !system_rank(points,seed,rules,n,joins,mut result.report) { return 36 }
+    for p in points[0..n] { result.corners.push(XY{x:p.x-origin.x,y:p.y-origin.y}) }
+    if !simple(unit_path(result.corners)) { return 84 }
+    0
+}
+
+priv fn apply_curve_solution(result:CurveSolution,mut arcs:ArcSeries,mut curves:CurveSeries) {
+    if result.heights.is_empty() { return }
+    for a in mut arcs.arc_segments {
+        let rise=result.heights[a.arc_edge-1]
+        if rise!=0.0 { a.arc_rise=rise }
+    }
+    for a in mut curves.curve_segments {
+        let rise=result.heights[a.edge-1]
+        if rise!=0.0 { a.rise=rise }
+        else if a.rise==0.0 {
+            let pair=result.handles[a.edge-1]
+            a.a=pair.x
+            a.b=pair.y
+        }
+    }
+}
+
+// The same rank test as a plain sketch, with one extra coordinate per
+// driven arc or spline endpoint. The inherited constraints come first.
+@export("cad_analyze_arc")
+pub fn analyze_arc(data:[u8],index:u32,mut out:[u8]) -> i32 {
+    analyze_curve(data,index,5,mut out)
+}
+
+@export("cad_analyze_spline")
+pub fn analyze_spline(data:[u8],index:u32,mut out:[u8]) -> i32 {
+    analyze_curve(data,index,6,mut out)
+}
+
+priv fn analyze_curve(data:[u8],index:u32,op:u32,mut out:[u8]) -> i32 {
+    let raw=data.to_str() ?? { return -13 }
+    let input=std.json.decode<Vec<Feature>>(raw) ?? { return -13 }
+    if index>=input.len() || input[index].sketch_op!=op { return -35 }
+    let solved:Vec<Feature>=[]
+    let history=History {}
+    let status=resolve_profiles(input,mut solved,mut history)
+    if status!=0 { return -(status%100).to_i32() }
+    let joint=CurveSolution {}
+    if op==15 {
+        let f=input[index].clone()
+        let code=solve_sketch_links(input,solved,history.frames,index.to_u64(),mut f,true,mut joint.report)
+        if code!=0 { return -code.to_i32() }
+    } else {
+        let code=constrain_curves(input,solved,index.to_u64(),true,mut joint)
+        if code!=0 { return -code.to_i32() }
+        if joint.heights.is_empty() {
+            let root=index.to_u64()
+            while edge_curve(input[root].sketch_op) { root=input[root].reference-1 }
+            if input[root].sketch_op!=0 || !sketch_rank(solved[root].path,input[root].path,input[root].constraints,mut joint.report) { return -35 }
+        }
+    }
+    let text=std.json.encode(joint.report)
+    if out.len()<text.len() { return text.len().to_i32() }
+    std.slice.copy_from(mut out,std.bytes.of_str(text)).to_i32()
+}
+
+// Keep point labels on the solved corners even when a linked copy
+// moved relative to the source. Mixed spans use original edge indices,
+// whereas all-arc annotations refer to starts on the sampled path.
+priv fn curve_corners(input:[Feature],i:u64,n:u64,arcs:[ArcContour],curves:[CurveSpan],spline:SplineContour) -> Vec<u64> {
+    let id=i+1
+    while id>0 && edge_curve(input[id-1].sketch_op) {
+        let f:view Feature=input[id-1]
+        if f.curve_tangent!=0 || (f.sketch_op==5 && (f.radius!=0.0 || f.arc_tangent!=0)) || spline_driven(f) {
+            let corners:Vec<u64>=[]
+            let k=0u64
+            while k<n {
+                corners.push(k)
+                let step=if spline.spline_edge==k+1 { spline.spline_spans } else { 1u64 }
+                for a in arcs { if a.arc_edge==k+1 { step=a.arc_spans } }
+                for m in curves { if m.edge==corners.len() { step=m.spans } }
+                if step==0 { return [] }
+                k+=step
+            }
+            return corners
+        }
+        id=f.reference
+    }
+    []
+}

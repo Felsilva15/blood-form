@@ -1,0 +1,72 @@
+namespace bloodform
+
+priv fn step_si_radians(unit:StepRecord) -> f64 {
+    match unit.form {
+        "(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($$,.RADIAN.))"=>1.0
+        "(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT(.MILLI.,.RADIAN.))"=>0.001
+        "(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT(.MICRO.,.RADIAN.))"=>0.000001
+        _=>0.0
+    }
+}
+
+// Resolve the conversion measure, never the display label. A direct SI
+// base keeps missing references and circular conversions out of scope.
+priv fn step_radians(file:StepInput,unit:StepRecord) -> f64 {
+    if unit.form!="(CONVERSION_BASED_UNIT('',#)NAMED_UNIT(#)PLANE_ANGLE_UNIT())" {
+        return step_si_radians(unit)
+    }
+    let measure:view StepRecord=file.rows[step_get(file,unit.ids[0])]
+    let dimensions:view StepRecord=file.rows[step_get(file,unit.ids[1])]
+    if measure.form!="PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(?),#)" ||
+        !dimensions.form.starts_with("DIMENSIONAL_EXPONENTS(") { return 0.0 }
+    let prefix="DIMENSIONAL_EXPONENTS("
+    let data=dimensions.form[prefix.len()..(dimensions.form.len()-1)].clone()
+    let powers=data.split(",")
+    if powers.len()!=7 { return 0.0 }
+    for token in powers {
+        let n=std.num.parse_f64(token) ?? { return 0.0 }
+        if n!=0.0 { return 0.0 }
+    }
+    step_si_radians(file.rows[step_get(file,measure.ids[0])])*measure.values[0]
+}
+
+// The reader rebuilds one geometry pool per file. Reject ambiguous or
+// mixed angle assignments instead of applying one product's units to all.
+priv fn step_cone_units(file:StepInput) -> f64 {
+    let radians=0.0
+    for row in file.rows {
+        if !step_direct_set(row) { continue }
+        if row.ids.len()<2 { return 0.0 }
+        let context:view StepRecord=file.rows[step_get(file,row.ids[row.ids.len()-1])]
+        let ids:Vec<u64>=[]
+        if !step_context_units(file,context,mut ids) { return 0.0 }
+        let seen=false
+        for id in ids {
+            let unit:view StepRecord=file.rows[step_get(file,id)]
+            if !unit.form.contains("PLANE_ANGLE_UNIT()") { continue }
+            let k=step_radians(file,unit)
+            if seen || k<=0.0 || !k.is_finite() || (radians!=0.0 && radians!=k) { return 0.0 }
+            radians=k
+            seen=true
+        }
+        if !seen { return 0.0 }
+    }
+    radians
+}
+
+test "STEP seats require consistent length and angular units in the assigned context" {
+    let run=gallery_execute(gallery_step_seat(),"2026-01-01T00:00:00.000Z")
+    let text=run.step.to_str()?
+    let out:Vec<u8>=[1,2,3]
+    assert import_step(run.step,mut out)>100
+    for invalid in [
+        text.replace("#9,#10,#11","#10,#11"),
+        text.replace("#9,#10,#11","#9,#9,#10,#11"),
+        text.replace("#9,#10,#11","#9,#10,#10,#11"),
+        text.replace("#9,#10,#11","#9,#11"),
+        text.replace("SI_UNIT($$,.RADIAN.)","SI_UNIT(.MILLI.,.RADIAN.)")
+    ] {
+        assert invalid!=text
+        assert import_step(std.bytes.of_str(invalid),mut out)==0 && out[0]==1
+    }
+}

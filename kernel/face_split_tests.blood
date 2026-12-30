@@ -1,0 +1,73 @@
+namespace bloodform
+
+test "face split partitions selected caps only and preserves the shell and mass" {
+    let fs:Vec<Feature>=[Feature {width:40.0,length:20.0,depth:10.0},
+        Feature {shell_kind:44,opening_faces:[OpeningFace {reference:1,face:1},OpeningFace {reference:1,face:2}],
+            dir_x:1.0,dir_z:0.0,thickness:4.0}]
+    let h=History {}
+    assert replay(fs,mut h)==0
+    assert (volume_of(h.model.faces)-8000.0).abs()<TOL
+    assert pack_supports(h.model.faces).len()==8*15
+    for i in 1..5u32 {
+        let r=sketch_support(h.model.faces,Feature {reference:2,face:i})
+        assert r.error==0
+        let x=if i%2==1 { 12.0 } else { -8.0 }
+        assert (r.origin.x-x).abs()<TOL
+        assert (r.origin.z-(if i<=2 { 10.0 } else { 0.0 })).abs()<TOL
+    }
+    fs.push(Feature {shell_kind:39,reference:2,face:1,thickness:3.0})
+    let raised=History {}
+    assert replay(fs,mut raised)==0
+    assert (volume_of(raised.model.faces)-8960.0).abs()<TOL
+    assert properties(tessellate(raised.model.faces),false)[19]==2.0
+}
+
+test "face split projects a closed profile with a through hole and follows upstream edits" {
+    let fs:Vec<Feature>=[Feature {width:40.0,length:20.0,depth:10.0},
+        Feature {width:4.0,length:2.0,cut:true,through:true},
+        Feature {sketch:true,width:12.0,length:8.0},
+        Feature {shell_kind:44,opening_faces:[OpeningFace {reference:1,face:1}],reference:3},
+        Feature {shell_kind:39,reference:4,face:1,thickness:3.0}]
+    for w in [12.0f64,16.0] {
+        fs[2].width=w
+        let h=History {}
+        assert replay(fs,mut h)==0
+        assert (volume_of(h.model.faces)-7920.0-3.0*(w*8.0-8.0)).abs()<TOL
+        assert properties(tessellate(h.model.faces),false)[19]==0.0
+    }
+}
+
+test "face split extends a short sketch line through both sides and follows a bent chain" {
+    let fs=[Feature {width:40.0,length:20.0,depth:10.0},
+        Feature {datum:39,rail:[RailSection {x:2.0,y: -2.0,z:0.0},RailSection {x:2.0,y:2.0,z:0.0}]},
+        Feature {shell_kind:44,opening_faces:[OpeningFace {reference:1,face:1}],reference:2}]
+    let h=History {}
+    assert replay(fs,mut h)==0
+    assert (support_area(h.model.faces,support_key(2,1))-440.0).abs()<TOL
+    fs[1].rail=[RailSection {x:2.0,y: -4.0,z:0.0},RailSection {x:2.0,y:0.0,z:0.0},RailSection {x:6.0,y:0.0,z:0.0}]
+    let bent=History {}
+    assert replay(fs,mut bent)==0
+    assert (support_area(bent.model.faces,support_key(2,1))-620.0).abs()<TOL
+    fs[1].hidden=true
+    let off=History {}
+    assert replay(fs,mut off)==0
+    assert off.inactive.len()==1 && off.inactive[0]==2
+}
+
+test "face split rejects a grazing plane, separated islands, duplicate targets and bad links" {
+    let fs:Vec<Feature>=[Feature {width:40.0,length:20.0,depth:10.0},
+        Feature {shell_kind:44,opening_faces:[OpeningFace {reference:1,face:1}],dir_x:1.0,dir_z:0.0,thickness:20.0}]
+    let h=History {}
+    assert replay(fs,mut h)==287
+    fs[1].thickness=0.0
+    fs[1].opening_faces.push(OpeningFace {reference:1,face:1})
+    assert issue(fs[1],1)==87
+    fs[1].opening_faces=[OpeningFace {reference:2,face:1}]
+    assert issue(fs[1],1)==87
+    fs[1].opening_faces=[OpeningFace {reference:1,face:1}]
+    let divider=fs[1].clone()
+    fs[1]=Feature {width:4.0,length:22.0,depth:3.0,cut:true,z:10.0}
+    fs.push(move divider)
+    let islands=History {}
+    assert replay(fs,mut islands)==387
+}

@@ -1,0 +1,85 @@
+namespace bloodform
+
+priv fn step_local_pose(slot:u64,r:Frame,center:Point) -> StepPose {
+    let q=world(r,center)
+    let pose=Instance {x:q.x,y:q.y,z:q.z,angle:0.0}
+    read_orientation(mut pose,r)
+    StepPose {component:slot,x:q.x,y:q.y,z:q.z,angle:pose.angle,angle_x:pose.angle_x,angle_y:pose.angle_y}
+}
+
+@derive(std.Json)
+priv struct ProductBranch {
+    name:str
+    material:str="Aluminum"
+    features:Vec<std.json.Value>=[]
+    components:Vec<std.json.Value>=[]
+    instances:Vec<StepPose>=[]
+}
+
+@derive(std.Json)
+priv struct ProductDocument {
+    version:u32=1
+    start_in_assembly:bool=true
+    name:str
+    material:str="Aluminum"
+    features:Vec<std.json.Value>=[]
+    components:Vec<std.json.Value>
+    instances:Vec<StepPose>
+}
+
+// Each assembly has its own library. Reuse the same source for all
+// occurrences under a parent. A shared part reached under unrelated
+// parents becomes a local snapshot in each, as in a native v1 project.
+priv fn product_children(nodes:[StepProduct],parts:ImportedAssembly,id:u64,depth:u32,mut branch:ProductBranch) -> bool {
+    if depth>4 { return false }
+    let slots:Map<u64,u64>=Map.new()
+    for link in nodes[id].children {
+        let i=link.child
+        let child:view StepProduct=nodes[i]
+        if !slots.contains(i) {
+            let label=if child.name.is_empty() { "Component ${i+1}" } else { child.name.clone() }
+            let text=""
+            if child.slot==0 {
+                let local=ProductBranch {name:label,material:child.material.clone()}
+                if !product_children(nodes,parts,i,depth+1,mut local) { return false }
+                text=std.json.encode(local)
+            } else {
+                let source=parts.components[child.slot-1].clone()
+                source.name=label
+                text=std.json.encode(source)
+            }
+            let value=std.json.Value.parse(text) ?? { return false }
+            branch.components.push(move value)
+            slots.insert(i,branch.components.len())
+        }
+        let slot=slots.lookup(i) ?? { return false }
+        let center=vec(0.0,0.0,0.0)
+        if child.slot!=0 {
+            let body=parts.instances[child.slot-1]
+            center=vec(body.x,body.y,body.z)
+        }
+        branch.instances.push(step_local_pose(slot,link.pose,center))
+    }
+    !branch.instances.is_empty()
+}
+
+priv fn step_product_tree(nodes:[StepProduct],parts:ImportedAssembly,root:u64) -> str {
+    let name=if nodes[root].name.is_empty() { "Imported assembly" } else { nodes[root].name.clone() }
+    let branch=ProductBranch {name}
+    if !product_children(nodes,parts,root,0,mut branch) { return "" }
+    std.json.encode(ProductDocument {name:branch.name.clone(),material:nodes[root].material.clone(),
+        components:move branch.components,instances:move branch.instances})
+}
+
+@export("cad_import_step_assembly")
+pub fn import_step_assembly(data:[u8],mut out:[u8]) -> u32 {
+    read_step_assembly(data,mut out)
+}
+
+priv fn read_step_assembly(data:[u8],mut out:[u8]) -> u32 {
+    let file=StepInput {structured:true}
+    if !step_records(data,mut file) || !file.occurrences { return 0 }
+    let text=step_products(mut file)
+    if out.len()<text.len() { return text.len().to_u32() }
+    std.slice.copy_from(mut out,std.bytes.of_str(text)).to_u32()
+}

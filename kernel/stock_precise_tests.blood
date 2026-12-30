@@ -1,0 +1,23 @@
+namespace bloodform
+
+test "precise stock preserves binary64 vertices and both short and distant triangle references" {
+    let mesh=Mesh {}
+    for i in 0..135u32 {
+        let x=i.to_f64()
+        mesh.vertices.push(x/7.0)
+        mesh.vertices.push(-x/11.0)
+        mesh.vertices.push(1e-16*x)
+    }
+    for id in [0u32,2,1,2,3,0,134,129,0,130,132,134,134,5,7] { mesh.indices.push(id) }
+    assert compact_stock(mesh).is_none()
+    let packed=precise_stock(mesh) ?? { assert false; return }
+    let stream=stock_bytes(packed.triangles)
+    assert stream.len()==21 && stream[6]>=128 && stream[12]<128
+    let result=expand_precise(packed) ?? { assert false; return }
+    assert result.vertices==mesh.vertices && result.indices==mesh.indices
+    for i in 0..mesh.vertices.len() { assert result.vertices[i].to_bits()==mesh.vertices[i].to_bits() }
+    for value in ["AAAA","////","AAAA////","...!"] {
+        let bad=PreciseStock {xyz_f64_le:packed.xyz_f64_le.clone(),triangles:"$value${packed.triangles}"}
+        assert expand_precise(bad).is_none()
+    }
+}

@@ -1,0 +1,25 @@
+namespace bloodform
+
+priv fn gallery_editable_shell() -> GalleryCase {
+    GalleryCase {
+        title:"Side-loading tray",group:"History",
+        check:"Select the top and one side of a rotated blank. The two openings stay on the chosen faces as the blank turns. The three walls and floor are 2 mm thick.",
+        input:r#"[{"name":"Rotated blank","width":40,"length":30,"depth":20,"angle":30},
+            {"name":"Tray openings","shell_kind":2,"thickness":2,
+             "opening_faces":[{"reference":1,"face":1},{"reference":1,"face":14}]}]"#,
+        volume:.Some(40.0*30.0*20.0-38.0*26.0*18.0),euler:.Some(2)
+    }
+}
+
+test "editable multi-shell gallery retains two opening references and an exchangeable solid" {
+    let c=gallery_editable_shell()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && !run.step.is_empty() && !run.stl.is_empty()
+    assert gallery_project(c).split("opening_faces").len()==2
+    let rows=std.json.decode<Vec<Feature>>(c.input)?
+    rows[0].angle=79.0
+    let state=History {}
+    assert replay(rows,mut state)==0
+    assert (volume_of(state.model.faces)-6216.0).abs()<TOL
+    assert state.count==2 && state.frames.len()==2 && state.planes.len()==3
+}

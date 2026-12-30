@@ -105,3 +105,29 @@ test('Construction rejects gapped boundaries, zero axes, singular generators and
   assert.throws(() => q.ruledSurface(arch, arch))
   assert.throws(() => q.translationSurface(line(o, x), line(x, o)))
 })
+
+test('curve mesh retains interior knots and every crossing, even with non-unit input domains', () => {
+  const front = line(o, p(4, 0))
+  const mid = q.insertKnot({ u: quadratic, points: [p(0, 1.5), p(2, 1.5, 3), p(4, 1.5)] }, 'u', 0.22)
+  const center = { u: { degree: 2, knots: [2, 2, 2, 8, 8, 8] }, points: [p(2, 0), p(2, 1.5, 3), p(2, 3)] }
+  const rows = [front, mid, q.insertKnot(back, 'u', 0.8)]
+  const cols = [left, center, right]
+  const net = q.networkSurface([...rows, ...cols])
+  for (const t of [0, 0.08, 0.22, 0.35, 0.5, 0.74, 0.99, 1]) {
+    for (let i = 0; i < 3; i++) {
+      same(q.surface(net, t, i / 2).point, q.curve(rows[i], t).point)
+      same(q.surface(net, i / 2, t).point, q.curve(cols[i], i === 1 ? 2 + 6 * t : t).point)
+    }
+  }
+  assert.throws(() => q.networkSurface([...rows, left, { ...center, weights: [1, 0.8, 1] }, right]))
+  assert.throws(() => q.networkSurface([...rows.slice(1), ...cols]))
+  const plain = q.networkSurface([
+    front,
+    line(p(0, 1.5), p(4, 1.5)),
+    back,
+    left,
+    line(p(2, 0), p(2, 3)),
+    right,
+  ])
+  same(q.surface(plain, 0.22, 0.9).point, p(0.88, 2.7))
+})

@@ -1,0 +1,14 @@
+namespace bloodform
+
+priv fn gallery_sketch_projection() -> GalleryCase {
+    GalleryCase {
+        title:"Projected pad",group:"Sketches",kind:.Build,
+        check:"Project a 20 × 15 mm outline onto a tilted plane. Its normal has Z component 0.8, reducing the area to 240 mm².",
+        input:r#"[{"name":"Contour","sketch":true,"shape":4,"width":20,"length":15,"x":5,"y":2,"z":1,
+            "path":[{"x":0,"y":0},{"x":20,"y":0},{"x":20,"y":15},{"x":0,"y":15}]},
+            {"name":"Tilted frame","datum":5,"dir_x":3,"dir_z":4,"x":2,"y":-1,"z":7},
+            {"name":"Projection","sketch":true,"shape":4,"sketch_op":3,"reference":1,"reference_b":2},
+            {"name":"Raise pad","profile":3,"depth":4}]"#,
+        volume:.Some(20.0*15.0*0.8*4.0),euler:.Some(2)
+    }
+}

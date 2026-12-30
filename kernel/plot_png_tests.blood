@@ -1,0 +1,39 @@
+namespace bloodform
+
+test "print image PNG matches a 2 by 2 paper composition including checksums and metric density" {
+    let pixels:Vec<u8>=[0,0,0,255,255,255,255,255,0,0,0,0,0,0,0,128]
+    let reference:Vec<u8>=[
+        137,80,78,71,13,10,26,10,
+        0,0,0,13,73,72,68,82,0,0,0,2,0,0,0,2,8,0,0,0,0,87,221,82,248,
+        0,0,0,9,112,72,89,115,0,0,23,112,0,0,23,112,1,117,104,117,38,
+        0,0,0,17,73,68,65,84,120,1,1,6,0,249,255,0,0,255,0,255,127,6,127,2,126,153,30,141,226,
+        0,0,0,0,73,69,78,68,174,66,96,130
+    ]
+    let dst=Vec.filled<u8>(reference.len()+1,71)
+    let size=plot_png(2,2,pixels,mut dst)
+    assert size==reference.len().to_i32() && dst[reference.len()]==71
+    for i in 0..reference.len() { assert dst[i]==reference[i] }
+}
+
+test "print image PNG handles multiple deflate blocks and never partially writes a short target" {
+    let data=Vec.filled<u8>(256*256*4,255)
+    let short:Vec<u8>=[41]
+    let size=plot_png(256,256,data,mut short)
+    assert size>65535 && short[0]==41
+    let dst=Vec.filled<u8>(size.to_u64(),0)
+    assert plot_png(256,256,data,mut dst)==size
+    let scan:Vec<u8>=[]
+    assert mf_inflate(dst[64..(dst.len()-20)],256*257,mut scan)
+    for i in 0..scan.len() {
+        if i%257==0 { assert scan[i]==0 } else { assert scan[i]==255 }
+    }
+}
+
+test "print image PNG rejects bad channel counts and out of range dimensions" {
+    let short:Vec<u8>=[97]
+    assert plot_png(0,0,[],mut short)<0 && plot_png(1,1,[1,2,3],mut short)<0
+    assert plot_png(1,1,[1,2,3,4,5],mut short)<0
+    let wide=Vec.filled<u8>(2521*4,255)
+    assert plot_png(2521,1,wide,mut short)<0 && plot_png(1,2521,wide,mut short)<0
+    assert short[0]==97
+}

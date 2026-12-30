@@ -1,0 +1,21 @@
+namespace workbench
+
+test "dimensioned links expose the selected quantity, source type and unit hint in the current inspectors" {
+    let base=Row {name:"Target",shape:4,sketch:true,reference:0,cut:false,through:false,intersect:false,
+        hidden:false,polar:false,nx:1,ny:1,path:[Corner{x:0.0,y:0.0},Corner{x:3.0,y:0.0},Corner{x:0.0,y:4.0}]}
+    let link=Row {name:"Heel",sketch:true,shape:4,sketch_op:15,reference:1,reference_b:2,guide_edge:1,
+        link_edge:1,sketch_link:9,cut:false,through:false,intersect:false,hidden:false,polar:false,nx:1,ny:1}
+    let s=State {region_name:"sketch-tool-draft",rows:[base.clone(),base,link],selected:2,preview:true,mode:"Edit"}
+    let offset=inspector(s)
+    assert offset.contains("Signed offset") && offset.contains("Target vertex") && !offset.contains("Tangent left")
+    assert config_fields(s,s.rows[2])=="sketch_offset"
+    s.rows[2].sketch_link=10
+    let angle=inspector(s)
+    assert angle.contains("Projected angle") && angle.contains("Target edge")
+    assert config_fields(s,s.rows[2])=="angle"
+    s.rows[1].shape=1
+    s.rows[2].sketch_link=11
+    s.rows[2].link_edge=0
+    let tangent=inspector(s)
+    assert tangent.contains("Tangent left") && tangent.contains("Tangent right") && !tangent.contains("Source edge")
+}

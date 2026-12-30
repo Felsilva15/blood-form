@@ -1,0 +1,27 @@
+namespace bloodform
+
+priv fn gallery_sewn_panels() -> GalleryCase {
+    GalleryCase {
+        title:"Six-panel tooling blank",group:"Body",
+        check:"Sew three opposing pairs of planar sheets into a closed block. An 8 × 6 mm window removes 384 mm³.",
+        input:r#"[{"name":"Deck outline","sketch":true,"width":20,"length":12},
+            {"name":"Top panel","datum":21,"reference":1,"z":4},
+            {"name":"Base panel","datum":21,"reference":1,"z":-4},
+            {"name":"Long outline","sketch":true,"width":20,"length":8,"support":1},
+            {"name":"Front panel","datum":21,"reference":4,"z":6},
+            {"name":"Back panel","datum":21,"reference":4,"z":-6},
+            {"name":"End outline","sketch":true,"width":12,"length":8,"support":2},
+            {"name":"Right panel","datum":21,"reference":7,"z":10},
+            {"name":"Left panel","datum":21,"reference":7,"z":-10},
+            {"name":"Sew sheets","shell_kind":16,"profiles":[2,3,5,6,8,9]},
+            {"name":"Window","width":8,"length":6,"cut":true,"through":true}]"#,
+        volume:.Some(1536.0),euler:.Some(0)
+    }
+}
+
+test "a sewn blank supports a later through window and retains a closed STEP shell" {
+    let c=gallery_sewn_panels()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && run.row.shells==1
+    assert gallery_project(c).contains("profiles")
+}

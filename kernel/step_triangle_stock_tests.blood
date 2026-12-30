@@ -1,0 +1,17 @@
+namespace bloodform
+
+test "STEP indexed stock reconstructs single-shell triangular and mixed planar panels above 896 faces" {
+    for id in [106u32,214] {
+        let run=gallery_execute(gallery_case(id),"2026-01-01T00:00:00.000Z")
+        assert run.row.status=="pass" && run.row.solid && !run.step.is_empty()
+        let rows:Vec<Feature>=[]
+        assert step_recover(run.step,mut rows)
+        assert rows.len()==1 && rows[0].shell_kind==50
+        let .Some(body)=rows[0].facets else { assert false; return }
+        let n=if id==106 { 1540u64 } else { 928u64 }
+        assert body.indices.len()==3*n
+        let p=EvaluatedPart {}
+        assert rebuild(rows,false,[],3,0.0,mut p)==0
+        for i in 0..11u64 { assert (p.stats[i]-run.part.stats[i]).abs()<1e-6 }
+    }
+}

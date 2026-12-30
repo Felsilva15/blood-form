@@ -1,0 +1,48 @@
+namespace bloodform
+
+priv fn gallery_access_bridge() -> GalleryCase {
+    GalleryCase {
+        title:"Slotted inspection bridge",group:"Inspection",check_access:true,
+        check:"Run Accessibility analysis from World Z. The slot exposes 80 mm² of the deck. Suppress it to increase the blocked deck area from 968 to 1,048 mm².",
+        input:r#"[{"name":"Deck","width":60,"length":40,"depth":4},
+            {"name":"Piers","width":6,"length":20,"z":4,"depth":16,"nx":2,"dx":32},
+            {"name":"Bridge","width":46,"length":28,"z":20,"depth":6},
+            {"name":"Sight slot","cut":true,"width":8,"length":10,"z":26,"depth":6}]"#,
+        volume:.Some(20688.0),euler:.Some(-2)
+    }
+}
+
+priv fn gallery_access_cavity() -> GalleryCase {
+    GalleryCase {
+        title:"Recess with a narrow mouth",group:"Inspection",check_access:true,
+        check:"Run Accessibility analysis from World Z. The throat reveals 96 mm² of the 480 mm² floor. Reversing the approach also blocks 200 mm² of throat walls.",
+        input:r#"[{"name":"Block","width":48,"length":32,"depth":16},
+            {"name":"Chamber","cut":true,"width":30,"length":16,"depth":6,"z":11},
+            {"name":"Throat","cut":true,"width":12,"length":8,"depth":5,"z":16}]"#,
+        volume:.Some(21216.0),euler:.Some(2)
+    }
+}
+
+priv fn gallery_access_check(c:GalleryCase) -> bool {
+    let fs=std.json.decode<Vec<Feature>>(c.input) ?? { return false }
+    let bridge=fs.len()==4
+    let area=if bridge { 2400.0f64 } else { 1536.0f64 }
+    let blocked=if bridge { 968.0f64 } else { 384.0f64 }
+    let sides=if bridge { 1664.0f64 } else { 552.0f64 }
+    let r=AccessReport {}
+    if analyze_access(AccessRequest {features:fs.clone()},mut r)!=0 ||
+        (r.clear-area).abs()>TOL || (r.blocked-blocked).abs()>TOL || (r.side_blocked-sides).abs()>TOL { return false }
+    let hit=r.shadow ?? { return false }
+    if (hit.gap-(if bridge {16.0} else {6.0})).abs()>TOL { return false }
+    if bridge { fs[3].hidden=true }
+    if analyze_access(AccessRequest {features:move fs,reverse:!bridge},mut r)!=0 { return false }
+    if bridge { (r.blocked-1048.0).abs()<TOL } else { (r.side_blocked-752.0).abs()<TOL }
+}
+
+test "gallery accessibility measures overhanging piers and recessed cavities" {
+    for c in [gallery_access_bridge(),gallery_access_cavity()] {
+        assert gallery_access_check(c)
+        let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+        assert run.row.status=="pass" && run.row.editable && run.row.solid
+    }
+}

@@ -1,0 +1,53 @@
+namespace workbench
+
+priv fn spline_commands() -> str {
+    let out=button("spline-slope1","Spline start slope",Caption {icon:"measure",help:"Set or release the entering angle relative to the chord"})
+    out.push(button("spline-slope2","Spline end slope",Caption {icon:"measure",help:"Set or release the exiting angle relative to the chord"}))
+    out
+}
+
+priv fn spline_slope_form(s:State) -> str {
+    let chain:Vec<u64>=[]
+    if curve_root(s,mut chain)==0 || (s.tool_id!=1 && s.tool_id!=2) { return "" }
+    let f:view Row=s.rows[s.selected.to_u64()]
+    if f.sketch_op!=6 { return "" }
+    let start=s.tool_id==1
+    let title=heading(if start { "Spline start slope" } else { "Spline end slope" })
+    if driven(s,if start { "slope_start" } else { "slope_end" }) {
+        title.push("<p>The slope is set by Parameters.</p>")
+        title.push(push_button("type=\"button\" id=\"cancel\"","Done"))
+        return title
+    }
+    let angle=if start { f.slope_start } else { f.slope_end }
+    let initial=match angle { .Some(a)=>"$a",.None=>"" }
+    let input=entry("Slope in degrees",Entry {attrs:"type=\"number\" step=\"any\"",value:initial})
+    "<form>$title<p>Use an angle strictly between −90° and 90°, measured counterclockwise from the chord. Clear the value to release it.</p>$input${form_actions("Cancel","Apply")}</form>"
+}
+
+priv fn spline_endpoint(s:State,f:Row,start:bool) -> str {
+    let angle=if start { f.slope_start } else { f.slope_end }
+    let label=if start { "Start" } else { "End" }
+    let tangent=if start { f.spline_tangent%2==1 } else { f.spline_tangent>=2 }
+    let join=if start { f.curve_tangent%2==1 } else { f.curve_tangent>=2 }
+    let smooth=if start { f.curve_curvature%2==1 } else { f.curve_curvature>=2 }
+    let out=""
+    if angle is .Some(_) {
+        let key=if start { "slope_start" } else { "slope_end" }
+        out.push(field(key,"$label slope",Quantity {value:value(s,key),unit:"°",linked:driven(s,key)}))
+    } else if !tangent && !join && f.curve_curvature!=0 {
+        out.push("<div class=\"stat\">$label handle<b>Set by curvature</b></div>")
+    } else if !tangent && !join {
+        out.push(mm(s,if start { "spline_start" } else { "spline_end" },"$label handle"))
+    }
+    if smooth { out.push("<div class=\"stat\">$label<b>Curvature matched</b></div>") }
+    else if join { out.push("<div class=\"stat\">$label<b>Tangent to curve</b></div>") }
+    if tangent { out.push("<div class=\"stat\">$label<b>Tangent to line</b></div>") }
+    out
+}
+
+priv fn spline_labels(f:Row,mut labels:Vec<str>) {
+    if f.slope_start is .Some(_) { labels.push("Edge ${f.guide_edge} · Start slope") }
+    if f.spline_tangent%2==1 { labels.push("Edge ${f.guide_edge} · Tangent at start") }
+    if f.slope_end is .Some(_) { labels.push("Edge ${f.guide_edge} · End slope") }
+    if f.spline_tangent>=2 { labels.push("Edge ${f.guide_edge} · Tangent at end") }
+}

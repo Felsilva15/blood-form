@@ -1,0 +1,132 @@
+namespace bloodform
+
+// One skin fixes the direction of extraction. An optional second skin
+// makes the intended opposite support explicit in the feature history.
+priv fn mid_skin_links(f:Feature,index:u64) -> bool {
+    if f.opening_faces.is_empty() || f.opening_faces.len()>2 || !f.profiles.is_empty() { return false }
+    let first=0u32
+    for pick in f.opening_faces {
+        if pick.reference==0 || pick.reference.to_u64()>index || pick.face==0 || pick.face>=64000 { return false }
+        let key=support_key(pick.reference-1,pick.face)
+        if first==key { return false }
+        first=key
+    }
+    true
+}
+
+// Prove that the boundary spans exactly two parallel skins. A ledge or
+// partial pocket has an extra normal face. Draft and bevels have oblique
+// normals. Neither can be collapsed onto a constant-thickness plate.
+priv fn mid_skin_depth(faces:[Polygon],selected:[Plane]) -> f64 {
+    let front=selected[0]
+    let back=1e30f64
+    for face in faces {
+        let side=dot(face.plane.n,front.n)
+        if side.abs()<1e-10 { continue }
+        if norm(cross(face.plane.n,front.n))>1e-10 { return 0.0 }
+        if side<0.0 && back==1e30 { back= -face.plane.h }
+        let level=if side>0.0 { front.h } else { back }
+        for p in face.pts { if (dot(p,front.n)-level).abs()>TOL { return 0.0 } }
+    }
+    if selected.len()==2 && (norm(add(selected[1].n,front.n))>1e-10 || (selected[1].h+back).abs()>TOL) {
+        return 0.0
+    }
+    front.h-back
+}
+
+// Walk only the boundary of the selected skin. Shared edges introduced by
+// boolean cuts and face splits must disappear before building trim wires.
+priv fn mid_skin_loops(faces:[Polygon],r:Frame,depth:f64,mut contours:SectionCurves) -> bool {
+    let body=tessellate(faces)
+    let stats=properties(body,false)
+    if stats.is_empty() || stats[17]!=1.0 || stats[18]!=0.0 { return false }
+    for i in 0..body.owners.len() {
+        let skin=for j in 0..3u64 {
+            let p=at3(body.mesh.vertices,body.mesh.indices[i*3+j])
+            if dot(sub(p,r.origin),r.n).abs()>TOL { break false }
+        } else { true }
+        body.owners[i]=if skin { SPLIT_CAP } else { 0u32 }
+    }
+    if !section_cap_loops(body,r,mut contours) || contours.loops.is_empty() || contours.loops.len()>16 ||
+        stats[19]!=2.0-2.0*(contours.loops.len()-1).to_f64() ||
+        (stats[0]-depth*contours.area).abs()>TOL*std.num.max(1.0,stats[0]) { return false }
+    let outer=0u64
+    let count=0u64
+    for ring in contours.loops {
+        if ring.signed_area>0.0 { outer+=1 }
+        count+=ring.points.len()
+    }
+    outer==1 && count<=192
+}
+
+// Keep a rectangular support untrimmed, including after rigid motion.
+// Pick the in-plane edge nearest the original U to keep a repeatable UV
+// chart when an edit changes the boundary traversal's starting corner.
+priv fn mid_skin_axis(points:[Point],r:Frame) -> Point {
+    let a=unit(sub(points[1],points[0]))
+    let b=unit(sub(points[3],points[0]))
+    let x=dot(a,r.u).abs()
+    let y=dot(b,r.u).abs()
+    let take_a=if (x-y).abs()<1e-10 { dot(a,r.u)*dot(a,r.v)>0.0 } else { x>y }
+    let u=if take_a { a } else { b }
+    if dot(u,r.u)<0.0 { times(u,-1.0) } else { u }
+}
+
+priv fn mid_skin_sheet(mut h:History,id:u32,r:Frame,reverse:bool,depth:f64,contours:SectionCurves) -> Frame {
+    let bad=Frame {error:55}
+    let rim=for ring in contours.loops { if ring.signed_area>0.0 { break ring } } else { return bad }
+    let points:Vec<Point>=[]
+    for p in rim.points { points.push(direction(r,vec(p.x,p.y,0.0))) }
+    let rectangle=stock_rectangle(points)
+    let u=if rectangle { mid_skin_axis(points,r) } else { r.u }
+    let n=if reverse { times(r.n,-1.0) } else { r.n }
+    let frame=Frame {u,v:cross(n,u),n,origin:sub(r.origin,times(r.n,depth*0.5))}
+    let box=empty_box()
+    for p in points { grow(mut box,unrotate(frame,p)) }
+    let span=sub(box.hi,box.lo)
+    if span.x<=TOL || span.y<=TOL { return bad }
+    let net=Spline {u:unit_segment(),v:unit_segment(),points:[]}
+    for y in [box.lo.y,box.hi.y] {
+        for x in [box.lo.x,box.hi.x] { net.points.push(world(frame,vec(x,y,0.0))) }
+    }
+    if rectangle && contours.loops.len()==1 { return record_surface(mut h,id,move net) }
+    let data=TrimInput {surface:move net,loops:[]}
+    for outer in [true,false] {
+        for ring in contours.loops {
+            if (ring.signed_area>0.0)!=outer { continue }
+            let loop_uv:Vec<TrimUV>=[]
+            for p in ring.points {
+                let q=unrotate(frame,direction(r,vec(p.x,p.y,0.0)))
+                loop_uv.push(TrimUV {u:(q.x-box.lo.x)/span.x,v:(q.y-box.lo.y)/span.y})
+            }
+            data.loops.push(move loop_uv)
+        }
+    }
+    let regions=make_region(data)
+    let trim=regions.pop() ?? { return bad }
+    if (trim.area*span.x*span.y-contours.area).abs()>TOL*std.num.max(1.0,contours.area) { return bad }
+    frame.origin=trim_point(data.surface,trim.wires[0][0]).point
+    h.patches.push(LinkedSurface {index:id,patch:move data.surface,domain:.Some(move trim)})
+    frame
+}
+
+priv fn solid_midsurface(mut h:History,f:Feature,id:u32,fs:[Feature]) -> Frame {
+    let bad=Frame {error:55}
+    let keys:Vec<u32>=[]
+    let inactive=f.hidden
+    for pick in f.opening_faces {
+        let link=pick.reference.to_u64()
+        if fs[link-1].sketch || fs[link-1].datum!=0 { return bad }
+        if support_suppressed(h,fs,link) { inactive=true }
+        keys.push(support_key(pick.reference-1,pick.face))
+    }
+    if inactive { return Frame {error:25} }
+    let selected:Vec<Plane>=[]
+    if h.model.faces.is_empty() || opening_planes(h.model.faces,keys,mut selected)!=0 { return bad }
+    let depth=mid_skin_depth(h.model.faces,selected)
+    if depth<0.01-TOL || depth>10000.0+TOL { return bad }
+    let r=new_support(selected[0]).frame
+    let contours=SectionCurves {origin:r.origin,normal:r.n,u:r.u,v:r.v}
+    if !mid_skin_loops(h.model.faces,r,depth,mut contours) { return bad }
+    mid_skin_sheet(mut h,id,r,f.reverse,depth,contours)
+}

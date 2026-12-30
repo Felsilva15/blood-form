@@ -1,0 +1,221 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct InertiaAxis { moment:f64,radius:f64,direction:Vec<f64>,unique:bool }
+
+@derive(std.Json)
+priv struct InertiaReport {
+    grams:f64=0.0
+    center:Vec<f64>=[]
+    tensor:Vec<f64>=[]
+    axes:Vec<InertiaAxis>=[]
+}
+
+// Symmetric bilinear form in XX, YY, ZZ, XY, XZ, YZ order. Products
+// of inertia already carry their negative signs in properties().
+priv fn inertia_form(m:[f64],a:Point,b:Point) -> f64 {
+    a.x*(m[0]*b.x+m[3]*b.y+m[4]*b.z)+
+        a.y*(m[3]*b.x+m[1]*b.y+m[5]*b.z)+
+        a.z*(m[4]*b.x+m[5]*b.y+m[2]*b.z)
+}
+
+priv fn inertia_vector(d:Point) -> Vec<f64> { [d.x,d.y,d.z] }
+
+priv struct InertiaMember { frame:Frame,offset:Point,density:f64,slot:u64 }
+
+// Project in each member's original frame. Expanding a tiny axial moment
+// from the six world tensor entries of a long rod loses significant digits.
+priv fn inertia_projection(members:[InertiaMember],sources:[EvaluatedPart],p:Point,q:Point) -> f64 {
+    let total=0.0
+    for member in members {
+        let stats=sources[member.slot].stats[..]
+        let r=member.frame
+        let d=member.offset
+        let local=inertia_form(stats[11..17],unrotate(r,p),unrotate(r,q))
+        let shift=stats[0]*dot(cross(p,d),cross(q,d))
+        total+=member.density*(local+shift)
+    }
+    total
+}
+
+// Cyclic Jacobi rotations. Project from the original tensor every pass
+// to limit drift, and check the residual before reporting an axis.
+priv fn inertia_basis(m:[f64]) -> Vec<Point> {
+    let scale=m[0]+m[1]+m[2]
+    let axes=[vec(1.0,0.0,0.0),vec(0.0,1.0,0.0),vec(0.0,0.0,1.0)]
+    for _ in 0..16 {
+        let done=true
+        for i in 0..2u64 {
+            for j in (i+1)..3u64 {
+                let p=axes[i]
+                let q=axes[j]
+                let off=inertia_form(m,p,q)
+                if off.abs()<scale*1e-15 { continue }
+                done=false
+                let angle=0.5*(2.0*off).atan2(inertia_form(m,q,q)-inertia_form(m,p,p))
+                let (s,c)=angle.sin_cos()
+                axes[i]=sub(times(p,c),times(q,s))
+                axes[j]=add(times(p,s),times(q,c))
+            }
+        }
+        if done { break }
+    }
+    for i in 0..3u64 { axes[i]=unit(axes[i]) }
+    axes
+}
+
+// An oblique, very slender source can already lose its axial moment
+// before any placement. Reintegrate the unchanged triangles once in a
+// nearby principal frame, so signed volumes and transverse distances
+// contain small coordinates directly. This cache belongs to the report.
+priv fn condition_inertia(mut source:EvaluatedPart) -> Frame {
+    if source.stats.is_empty() { return Frame {} }
+    let m=source.stats[11..17]
+    let trace=m[0]+m[1]+m[2]
+    if !trace.is_finite() || trace<=0.0 { return Frame {error:33} }
+    let axes=inertia_basis(m)
+    let slender=for d in axes {
+        if inertia_form(m,d,d)<1e-7*trace { break true }
+    } else { false }
+    if !slender { return Frame {} }
+    let anchor=vec(source.stats[8],source.stats[9],source.stats[10])
+    let basis=Frame {origin:anchor,u:axes[0],v:axes[1],n:axes[2]}
+    let body=Output {box:empty_box(),area:source.body.area}
+    body.mesh.indices=source.body.mesh.indices.clone()
+    let vertices=source.body.mesh.vertices[..]
+    for i in 0..(vertices.len()/3) {
+        let q=unrotate(basis,sub(at3(vertices,i.to_u32()),anchor))
+        grow(mut body.box,q)
+        body.mesh.vertices.push(q.x)
+        body.mesh.vertices.push(q.y)
+        body.mesh.vertices.push(q.z)
+    }
+    let stats=properties(body,false)
+    if stats.is_empty() || stats[17]!=source.stats[17] || stats[18]!=source.stats[18] { return Frame {error:33} }
+    source.stats=move stats
+    basis
+}
+
+priv fn principal_axes(members:[InertiaMember],sources:[EvaluatedPart],mut report:InertiaReport) -> bool {
+    let m=report.tensor[..]
+    let scale=m[0]+m[1]+m[2]
+    if !scale.is_finite() || scale<=0.0 || report.grams<=0.0 { return false }
+    let axes=inertia_basis(m)
+    let values:Vec<f64>=[0.0,0.0,0.0]
+    for i in 0..3u64 {
+        let axis=axes[i]
+        values[i]=inertia_projection(members,sources,axis,axis)
+    }
+    for i in 0..2u64 {
+        for j in (i+1)..3u64 {
+            let a=axes[i]
+            let b=axes[j]
+            if inertia_form(m,a,b).abs()>1e-12*scale { return false }
+            if values[i]>values[j] {
+                let smaller=values[j]
+                values[j]=values[i]
+                values[i]=smaller
+                axes[i]=b
+                axes[j]=times(a,-1.0)
+            }
+        }
+    }
+    for i in 0..3u64 {
+        let p=axes[i]
+        let value=values[i]
+        if value<=0.0 || !value.is_finite() { return false }
+        let unique=true
+        for j in 0..3u64 {
+            if j!=i && (value-values[j]).abs()<=1e-9*scale { unique=false }
+        }
+        report.axes.push(InertiaAxis {moment:value,radius:(value/report.grams).sqrt(),direction:inertia_vector(p),unique})
+    }
+    true
+}
+
+priv fn member_density(doc:Assembly,slot:u64) -> f64 {
+    let density=if slot==0 { component_density(doc.material) } else { component_density(doc.components[slot-1].material) }
+    density/1000.0
+}
+
+priv fn inertia_members(doc:Assembly,poses:[Instance],mut report:InertiaReport) -> u32 {
+    let sources:Vec<EvaluatedPart>=[]
+    let count=0u64
+    let code=occurrence_sources(doc,poses,mut sources,mut count)
+    if code!=0 { return code }
+    if count==0 { return 15 }
+    let bases:Vec<Frame>=[]
+    for source in mut sources {
+        let basis=condition_inertia(mut source)
+        if basis.error!=0 { return basis.error }
+        bases.push(move basis)
+    }
+    inertia_from_sources(doc,poses,sources,bases,mut report)
+}
+
+// A rigid group may reuse the same conditioned parts as its neighbors.
+priv fn inertia_from_sources(doc:Assembly,poses:[Instance],sources:[EvaluatedPart],
+    bases:[Frame],mut report:InertiaReport) -> u32 {
+    let center=vec(0.0,0.0,0.0)
+    // All quantities use the same boundary as the integrated second
+    // moments, including the weights and centers of curved members.
+    for i in 0..poses.len() {
+        if poses[i].suppressed { continue }
+        let slot=doc.instances[i].component
+        let stats=sources[slot].stats[..]
+        let mass=stats[0]*member_density(doc,slot)
+        if mass<=0.0 { return 13 }
+        let origin=world(in_parent(occurrence_frame(poses[i]),bases[slot]),vec(stats[8],stats[9],stats[10]))
+        report.grams+=mass
+        center=add(center,times(sub(origin,center),mass/report.grams))
+    }
+    report.center=inertia_vector(center)
+    report.tensor=Vec.filled<f64>(6,0.0)
+    let unit_axes=[vec(1.0,0.0,0.0),vec(0.0,1.0,0.0),vec(0.0,0.0,1.0)]
+    let a:Vec<u64>=[0,1,2,0,0,1]
+    let b:Vec<u64>=[0,1,2,1,2,2]
+    let members:Vec<InertiaMember>=[]
+    for i in 0..poses.len() {
+        if poses[i].suppressed { continue }
+        let slot=doc.instances[i].component
+        let stats=sources[slot].stats[..]
+        let density=member_density(doc,slot)
+        let r=in_parent(occurrence_frame(poses[i]),bases[slot])
+        let d=sub(world(r,vec(stats[8],stats[9],stats[10])),center)
+        members.push(InertiaMember {frame:r,offset:d,density,slot})
+    }
+    for k in 0..6u64 {
+        report.tensor[k]=inertia_projection(members,sources,unit_axes[a[k]],unit_axes[b[k]])
+    }
+    if principal_axes(members,sources,mut report) { 0 } else { 33 }
+}
+
+priv fn inertia_eval(doc:Assembly,mut report:InertiaReport) -> u32 {
+    if !component_links(doc) { return 13 }
+    let poses:Vec<Instance>=[]
+    let code=mate_positions(doc.instances,mut poses)
+    if code!=0 { return code }
+    if !has_nested(doc.components) { return inertia_members(doc,poses,mut report) }
+    let plan=NestedPlan {}
+    code=nested_plan(doc,mut plan)
+    if code!=0 { return code }
+    inertia_members(plan.flat,nested_poses(plan,poses),mut report)
+}
+
+@export("cad_inertia")
+pub fn inertia(data:[u8],assembly:u32,mut out:[u8]) -> i32 {
+    if data.len()>2097152 { return -12 }
+    let text=data.to_str() ?? { return -13 }
+    let doc=std.json.decode<Assembly>(text) ?? { return -13 }
+    if assembly>1 { return -13 }
+    if assembly==0 {
+        doc.instances=[MateInput {x:0.0,y:0.0,z:0.0,angle:0.0}]
+        doc.components.clear()
+    }
+    let report=InertiaReport {}
+    let code=inertia_eval(doc,mut report)
+    if code!=0 { return -code.to_i32() }
+    let result=std.json.encode(report)
+    if result.len()>out.len() { return result.len().to_i32() }
+    std.slice.copy_from(mut out,std.bytes.of_str(result)).to_i32()
+}

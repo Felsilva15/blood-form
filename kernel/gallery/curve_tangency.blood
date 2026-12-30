@@ -1,0 +1,24 @@
+namespace bloodform
+
+priv fn gallery_curve_tangency() -> GalleryCase {
+    // The 96-point budget gives the two arcs 16 and 20 chords and
+    // each symmetric cubic 28 chords. Both arcs have sin(sweep)=0.96.
+    let first=2.0*3.0f64.atan2(4.0)
+    let second=PI-first
+    let rounded=200.0*(16.0*(first/16.0).sin()-0.96)+
+        0.5*11.25*11.25*(20.0*(second/20.0).sin()-0.96)
+    let upper=144.0*(1.0-1.0/784.0)
+    GalleryCase {
+        title:"Four-span cam blank",group:"Sketches",kind:.Build,
+        check:"Two arcs and two cubic sides meet in drawing direction at all four corners. Edit the first arc height, then inspect the closing spline.",
+        input:r#"[{"name":"Cam stations","sketch":true,"shape":4,"width":24,"length":18,
+            "path":[{"x":0,"y":0},{"x":24,"y":0},{"x":24,"y":18},{"x":0,"y":18}],
+            "constraints":[{"kind":5,"a":0},{"kind":5,"a":1},{"kind":5,"a":2},{"kind":5,"a":3}]},
+            {"name":"Lower arc","sketch":true,"shape":4,"sketch_op":5,"reference":1,"guide_edge":1,"arc_height":-4},
+            {"name":"Right arc","sketch":true,"shape":4,"sketch_op":5,"reference":2,"guide_edge":2,"arc_height":-1,"curve_tangent":1},
+            {"name":"Upper spline","sketch":true,"shape":4,"sketch_op":6,"reference":3,"guide_edge":3,"spline_start":-1,"spline_end":-6,"curve_tangent":1},
+            {"name":"Closing spline","sketch":true,"shape":4,"sketch_op":6,"reference":4,"guide_edge":4,"spline_start":-1,"spline_end":-1,"curve_tangent":3},
+            {"name":"Blank","profile":5,"depth":4}]"#,
+        volume:.Some(4.0*(432.0+rounded+upper)),euler:.Some(2)
+    }
+}

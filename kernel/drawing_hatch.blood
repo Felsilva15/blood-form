@@ -1,0 +1,90 @@
+namespace bloodform
+
+priv fn cut_line(mut file:str,mut ink:PlotPage,id:u32,layer:str,style:str,a:Point,b:Point) {
+    if ink.width>0.0 { plot_segment(mut ink,layer,a,b,style=="HIDDEN"); return }
+    file.push("0\nLINE\n5\n$id\n330\n41\n100\nAcDbEntity\n8\n$layer\n6\n$style\n100\nAcDbLine\n")
+    file.push("10\n${a.x}\n20\n${a.y}\n30\n0\n11\n${b.x}\n21\n${b.y}\n31\n0\n")
+}
+
+priv fn cut_text(mut file:str,mut ink:PlotPage,id:u32,p:Point,label:str,align:u32) {
+    if ink.width>0.0 {
+        ink.marks.push(PlotMark {kind:3,layer:"SECTION_TEXT",a:p,text:label.clone(),align,middle:true})
+        return
+    }
+    file.push("0\nTEXT\n5\n$id\n330\n41\n100\nAcDbEntity\n8\nSECTION_TEXT\n100\nAcDbText\n")
+    file.push("10\n${p.x}\n20\n${p.y}\n30\n0\n40\n2.5\n1\n$label\n7\nSTANDARD\n72\n$align\n")
+    file.push("11\n${p.x}\n21\n${p.y}\n31\n0\n100\nAcDbText\n73\n2\n")
+}
+
+priv fn cut_pointer(mut file:str,mut ink:PlotPage,id:u32,tip:Point,d:Point) {
+    let base=sub(tip,times(d,2.5))
+    let across=vec(-d.y*0.6,d.x*0.6,0.0)
+    let a=add(base,across)
+    let b=sub(base,across)
+    cut_line(mut file,mut ink,id,"SECTION_REFERENCE","CONTINUOUS",sub(tip,times(d,6.0)),tip)
+    if ink.width>0.0 { plot_arrow(mut ink,"SECTION_REFERENCE",tip,a,b) }
+    else {
+        file.push("0\nSOLID\n5\n${id+1}\n330\n41\n100\nAcDbEntity\n8\nSECTION_REFERENCE\n100\nAcDbTrace\n")
+        file.push("10\n${tip.x}\n20\n${tip.y}\n30\n0\n11\n${a.x}\n21\n${a.y}\n31\n0\n")
+        file.push("12\n${b.x}\n22\n${b.y}\n32\n0\n13\n${b.x}\n23\n${b.y}\n33\n0\n")
+    }
+    cut_text(mut file,mut ink,id+2,sub(tip,times(d,8.0)),"A",1)
+}
+
+priv fn boundary_points(mut file:str,ring:SectionContour) {
+    for p in ring.points { file.push("10\n${p.x}\n20\n${p.y}\n") }
+}
+
+// Associativity in DXF is bidirectional. Each boundary points to the
+// hatch as a persistent reactor. Each hatch path references that boundary.
+// Parity across all paths handles holes and nested material islands.
+priv fn section_hatch(mut file:str,mut ink:PlotPage,loops:[SectionContour],pitch:f64,reverse:bool,mut id:u32) -> bool {
+    if ink.width>0.0 { return plot_hatch(mut ink,loops,pitch,reverse) }
+    let hatch=id
+    id+=1
+    for ring in loops {
+        file.push("0\nLWPOLYLINE\n5\n$id\n102\n{ACAD_REACTORS\n330\n$hatch\n102\n}\n330\n41\n")
+        file.push("100\nAcDbEntity\n8\nSECTION_OUTLINE\n100\nAcDbPolyline\n90\n${ring.points.len()}\n70\n1\n")
+        boundary_points(mut file,ring)
+        if file.len()>4194280 { return false }
+        id+=1
+    }
+    file.push("0\nHATCH\n5\n$hatch\n330\n41\n100\nAcDbEntity\n8\nSECTION_HATCH\n100\nAcDbHatch\n")
+    file.push("10\n0\n20\n0\n30\n0\n210\n0\n220\n0\n230\n1\n2\nANSI31\n70\n0\n71\n1\n91\n${loops.len()}\n")
+    for i in 0..loops.len() {
+        let ring:view SectionContour=loops[i]
+        let flag=if ring.signed_area>0.0 { 3u32 } else { 2u32 }
+        file.push("92\n$flag\n72\n0\n73\n1\n93\n${ring.points.len()}\n")
+        boundary_points(mut file,ring)
+        file.push("97\n1\n330\n${hatch+i.to_u32()+1}\n")
+        if file.len()>4194280 { return false }
+    }
+    let step=pitch/2.0f64.sqrt()
+    let angle=if reverse { 90u32 } else { 0u32 }
+    let dy=if reverse { -step } else { step }
+    file.push("75\n0\n76\n1\n52\n$angle\n41\n${pitch/3.175}\n77\n0\n78\n1\n")
+    file.push("53\n${angle+45}\n43\n0\n44\n0\n45\n${-step}\n46\n$dy\n79\n0\n98\n0\n")
+    true
+}
+
+priv fn draw_cut(mut file:str,mut ink:PlotPage,cut:DrawingCut,scale:f64,mut id:u32) -> bool {
+    cut_line(mut file,mut ink,id,"SECTION_REFERENCE","HIDDEN",cut.start,cut.end)
+    cut_pointer(mut file,mut ink,id+1,cut.start,cut.toward)
+    cut_pointer(mut file,mut ink,id+4,cut.end,cut.toward)
+    cut_text(mut file,mut ink,id+7,vec(cut.offset.x,cut.offset.y-7.0,0.0),cut.title,0)
+    id+=8
+    for stroke in cut.beyond {
+        let a=add(cut.offset,times(sub(stroke.a,cut.origin),scale))
+        let b=add(cut.offset,times(sub(stroke.b,cut.origin),scale))
+        cut_line(mut file,mut ink,id,"SECTION_BEYOND","CONTINUOUS",a,b)
+        if file.len()>4194280 { return false }
+        id+=1
+    }
+    let first=0u64
+    for i in 0..cut.members.len() {
+        let end=cut.members[i].end
+        if !section_hatch(mut file,mut ink,cut.loops[first..end],cut.members[i].pitch,i%2==1,mut id) { return false }
+        first=end
+    }
+    true
+}

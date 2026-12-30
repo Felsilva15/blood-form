@@ -1,0 +1,341 @@
+namespace bloodform
+
+// Fixed-column B-reps can spend over two kilobytes per face. Keep
+// separate bounds for the encoded file, indices, and actual triangles.
+priv const IGES_BYTES:u64=30000000
+priv const IGES_FACES:u64=16384
+priv const IGES_EDGES:u64=32768
+priv const IGES_TRIANGLES:u64=32768
+
+// A directory pointer is the sequence number of the first of two
+// consecutive D records. It is unrelated to the parameter record ID.
+priv fn iges_uint(s:str) -> u64 {
+    let n=iges_int(s) ?? { return 999999999 }
+    if n<0 || n>9999999 { return 999999999 }
+    n.to_u64()
+}
+
+priv fn iges_id(file:IgesFile,s:str,kind:u64) -> u64 {
+    let id=iges_uint(s)
+    if id%2==0 || id/2>=file.rows.len() || file.rows[id/2].kind!=kind { return 0 }
+    id
+}
+
+priv fn iges_xyz(row:IgesRow,start:u64,mm:f64) -> Option<Point> {
+    if start+3>row.fields.len() { return .None }
+    let x=iges_real(row.fields[start]) ?? { return .None }
+    let y=iges_real(row.fields[start+1]) ?? { return .None }
+    let z=iges_real(row.fields[start+2]) ?? { return .None }
+    let p=vec(x*mm,y*mm,z*mm)
+    if !query_point(p) { return .None }
+    .Some(p)
+}
+
+@derive(Copy)
+priv struct IgesSegment { first:u64,last:u64 }
+
+priv struct IgesTopology {
+    used:Set<u64>=Set.new()
+    vertices:Map<u64,Point>=Map.new()
+    edges:Map<u64,IgesSegment>=Map.new()
+    forward:Set<u64>=Set.new()
+    reverse:Set<u64>=Set.new()
+    triangles:u64=0
+    work:u64=0
+}
+
+// Index list entries by BOTH the directory pointer and the local
+// one-based offset. Geometrically coincident vertices in two closed
+// solids do not grant permission to cross between their edge lists.
+priv fn iges_slot(id:u64,index:u64) -> u64 {
+    edge_id(id.to_u32(),index.to_u32())
+}
+
+priv fn iges_index_lists(file:IgesFile,mut topo:IgesTopology) -> bool {
+    let refs:Set<u64>=Set.new()
+    for i in 0..file.rows.len() {
+        let row:view IgesRow=file.rows[i]
+        if row.kind!=502 { continue }
+        if row.form!=1 || row.fields.len()<2 { return false }
+        let n=iges_uint(row.fields[1])
+        if n==0 || row.fields.len()!=2+n*3 || topo.vertices.len()+n>16384 { return false }
+        topo.used.insert(i*2+1)
+        for j in 0..n {
+            let p=iges_xyz(row,2+3*j,file.mm) ?? { return false }
+            topo.vertices.insert(iges_slot(i*2+1,j+1),p)
+        }
+    }
+    for i in 0..file.rows.len() {
+        let row:view IgesRow=file.rows[i]
+        if row.kind!=504 { continue }
+        if row.form!=1 || row.fields.len()<2 { return false }
+        let n=iges_uint(row.fields[1])
+        if n==0 || row.fields.len()!=2+n*5 || topo.edges.len()+n>IGES_EDGES { return false }
+        topo.used.insert(i*2+1)
+        for j in 0..n {
+            let k=2+j*5
+            let line=iges_id(file,row.fields[k],110)
+            if line==0 { return false }
+            let source:view IgesRow=file.rows[line/2]
+            if source.form!=0 || source.fields.len()!=7 { return false }
+            let a=iges_slot(iges_uint(row.fields[k+1]),iges_uint(row.fields[k+2]))
+            let b=iges_slot(iges_uint(row.fields[k+3]),iges_uint(row.fields[k+4]))
+            let p=topo.vertices.lookup(a) ?? { return false }
+            let q=topo.vertices.lookup(b) ?? { return false }
+            let start=iges_xyz(source,1,file.mm) ?? { return false }
+            let end=iges_xyz(source,4,file.mm) ?? { return false }
+            if norm(sub(start,p))>TOL || norm(sub(end,q))>TOL || norm(sub(p,q))<=TOL { return false }
+            topo.used.insert(line)
+            refs.insert(a)
+            refs.insert(b)
+            topo.edges.insert(iges_slot(i*2+1,j+1),IgesSegment {first:a,last:b})
+        }
+    }
+    refs.len()==topo.vertices.len() && !topo.edges.is_empty()
+}
+
+priv fn iges_loop(file:IgesFile,id:u64,reverse:bool,mut topo:IgesTopology,mut points:Vec<Point>) -> bool {
+    if id==0 || !topo.used.insert(id) { return false }
+    let row:view IgesRow=file.rows[id/2]
+    if row.form!=1 || row.fields.len()<2 { return false }
+    let count=iges_uint(row.fields[1])
+    if count<3 || count>1024 || row.fields.len()!=2+5*count { return false }
+    let first=0u64
+    let end=0u64
+    for j in 0..count {
+        let k=2+j*5
+        // Only model-space edge uses. No isolated vertex uses or
+        // additional parameter-space curves on this planar reader.
+        let flag=iges_uint(row.fields[k+3])
+        if iges_uint(row.fields[k])!=0 || flag>1 || iges_uint(row.fields[k+4])!=0 { return false }
+        let key=iges_slot(iges_uint(row.fields[k+1]),iges_uint(row.fields[k+2]))
+        let segment=topo.edges.lookup(key) ?? { return false }
+        let a=if flag==1 { segment.first } else { segment.last }
+        let b=if flag==1 { segment.last } else { segment.first }
+        if j==0 { first=a } else if a!=end { return false }
+        end=b
+        if (flag==1)!=reverse {
+            if !topo.forward.insert(key) { return false }
+        } else if !topo.reverse.insert(key) { return false }
+        let p=topo.vertices.lookup(a) ?? { return false }
+        points.push(p)
+    }
+    first==end && step_corners(points).len()>=3
+}
+
+@derive(Copy)
+priv struct IgesSupport { base:Point,normal:Point }
+
+priv fn iges_support(file:IgesFile,id:u64,mut used:Set<u64>) -> Option<IgesSupport> {
+    if id==0 { return .None }
+    let row:view IgesRow=file.rows[id/2]
+    if row.form>1 || row.fields.len()!=3+row.form { return .None }
+    let a=iges_id(file,row.fields[1],116)
+    let b=iges_id(file,row.fields[2],123)
+    if a==0 || b==0 { return .None }
+    let point:view IgesRow=file.rows[a/2]
+    let axis:view IgesRow=file.rows[b/2]
+    if point.form!=0 || point.fields.len()<4 || point.fields.len()>5 ||
+        (point.fields.len()==5 && !point.fields[4].is_empty() && iges_uint(point.fields[4])!=0) ||
+        axis.form!=0 || axis.fields.len()!=4 { return .None }
+    let p=iges_xyz(point,1,file.mm) ?? { return .None }
+    let n=iges_xyz(axis,1,1.0) ?? { return .None }
+    if norm(n)<=TOL { return .None }
+    let normal=unit(n)
+    if row.form==1 {
+        let ref_id=iges_id(file,row.fields[3],123)
+        if ref_id==0 { return .None }
+        let reference:view IgesRow=file.rows[ref_id/2]
+        if reference.form!=0 || reference.fields.len()!=4 { return .None }
+        let u=iges_xyz(reference,1,1.0) ?? { return .None }
+        if norm(u)<=TOL || dot(unit(u),normal).abs()>TOL { return .None }
+        used.insert(ref_id)
+    }
+    used.insert(id)
+    used.insert(a)
+    used.insert(b)
+    .Some(IgesSupport {base:p,normal})
+}
+
+priv fn iges_face(file:IgesFile,id:u64,reverse:bool,mut topo:IgesTopology,mut patch:StepPatch) -> bool {
+    if id==0 || !topo.used.insert(id) { return false }
+    let row:view IgesRow=file.rows[id/2]
+    if row.form!=1 || row.fields.len()<5 { return false }
+    let count=iges_uint(row.fields[2])
+    if count<1 || count>97 || row.fields.len()!=4+count || iges_uint(row.fields[3])!=1 { return false }
+    let plane=iges_support(file,iges_id(file,row.fields[1],190),mut topo.used) ?? { return false }
+    for i in 0..count {
+        let ring:Vec<Point>=[]
+        if !iges_loop(file,iges_id(file,row.fields[i+4],508),reverse,mut topo,mut ring) { return false }
+        for p in ring {
+            if dot(sub(p,plane.base),plane.normal).abs()>TOL { return false }
+        }
+        if (dot(polygon_area_vector(ring),plane.normal)>0.0)!=(i==0) { return false }
+        if reverse { ring.reverse() }
+        patch.rings.push(move ring)
+    }
+    true
+}
+
+// A shell must be a single connected boundary with the advertised
+// orientation. A disconnected face list cannot stand in for a void.
+priv fn iges_shells(body:Output,count:u64) -> bool {
+    let incidence=Incidence {}
+    let shells:Vec<Shell>=[]
+    if !boundary_shells(body.mesh.vertices,body.mesh.indices,[],mut incidence,mut shells) ||
+        shells.len()!=count { return false }
+    let seen:Set<u32>=Set.new()
+    for shell in shells {
+        let owner=body.owners[shell.patches[0][0]]
+        if !seen.insert(owner) || (owner==0)!=(shell.parent==0) { return false }
+        for face in shell.patches {
+            for t in face { if body.owners[t]!=owner { return false } }
+        }
+    }
+    true
+}
+
+priv fn iges_panel(mut patch:StepPatch,owner:u32,mut topo:IgesTopology,mut index:Indexed,mut out:Output) -> bool {
+    let corners=0u64
+    for ring in patch.rings { corners+=ring.len() }
+    if corners>2048 { return false }
+    topo.triangles+=corners+2*patch.rings.len()-4
+    if topo.triangles>IGES_TRIANGLES { return false }
+    indexed_panel(mut patch,false,owner,mut index,mut topo.work,mut out)
+}
+
+priv fn iges_solid(file:IgesFile,id:u64,mut topo:IgesTopology,mut out:Output) -> bool {
+    let row:view IgesRow=file.rows[id/2]
+    if row.form!=0 || row.fields.len()<4 { return false }
+    let voids=iges_uint(row.fields[3])
+    if voids>32 || row.fields.len()!=4+2*voids { return false }
+    let index=Indexed {}
+    for i in 0..(voids+1) {
+        let offset=if i==0 { 1u64 } else { 2*i+2 }
+        let shell=iges_id(file,row.fields[offset],514)
+        let direction=iges_uint(row.fields[offset+1])
+        if shell==0 || direction>1 || !topo.used.insert(shell) { return false }
+        let boundary:view IgesRow=file.rows[shell/2]
+        if boundary.form!=1 || boundary.fields.len()<2 { return false }
+        let n=iges_uint(boundary.fields[1])
+        if n<4 || n>IGES_FACES || boundary.fields.len()!=2+2*n { return false }
+        for k in 0..n {
+            let face=iges_id(file,boundary.fields[2+2*k],510)
+            let forward=iges_uint(boundary.fields[3+2*k])
+            let patch=StepPatch {}
+            if forward>1 || !iges_face(file,face,forward!=direction,mut topo,mut patch) ||
+                !iges_panel(mut patch,i.to_u32(),mut topo,mut index,mut out) { return false }
+        }
+    }
+    iges_shells(out,voids+1)
+}
+
+priv fn iges_solid_type(kind:u64) -> bool {
+    match kind {
+        150 | 152 | 154 | 156 | 158 | 160 | 186=>true
+        _=>false
+    }
+}
+
+// Group associations do not create occurrences. Accept disjoint trees
+// of groups with one path to each leaf and reject cycles and duplicates.
+priv fn iges_roots(file:IgesFile,mut topo:IgesTopology,mut solids:Vec<u64>,mut trimmed:u64) -> bool {
+    let groups:Vec<u64>=[]
+    let members:Set<u64>=Set.new()
+    let faces=0u64
+    for i in 0..file.rows.len() {
+        let id=2*i+1
+        let row:view IgesRow=file.rows[i]
+        if row.matrix!=0 && row.kind!=124 && !iges_solid_type(row.kind) { return false }
+        if iges_solid_type(row.kind) {
+            topo.used.insert(id)
+            solids.push(id)
+        } else if row.kind==144 {
+            topo.used.insert(id)
+            trimmed+=1
+        } else if row.kind==510 { faces+=1 }
+        else if row.kind==402 {
+            if (row.form!=1 && row.form!=7) || row.fields.len()<3 || iges_uint(row.fields[1])!=row.fields.len()-2 { return false }
+            groups.push(id)
+            for j in 2..row.fields.len() {
+                let member=iges_uint(row.fields[j])
+                if member%2!=1 || member/2>=file.rows.len() || !members.insert(member) { return false }
+                let kind=file.rows[member/2].kind
+                if kind!=144 && !iges_solid_type(kind) && kind!=402 { return false }
+            }
+        }
+    }
+    if solids.len()>32 || faces+trimmed>IGES_FACES || solids.is_empty()!=(trimmed>0) { return false }
+    let queue:Vec<u64>=[]
+    for id in groups { if !members.contains(id) { queue.push(id) } }
+    while queue.try_pop() is .Some(id) {
+        if !topo.used.insert(id) { return false }
+        let row:view IgesRow=file.rows[id/2]
+        for j in 2..row.fields.len() {
+            let member=iges_uint(row.fields[j])
+            if file.rows[member/2].kind==402 { queue.push(member) }
+        }
+    }
+    true
+}
+
+priv fn iges_model(file:IgesFile) -> str {
+    for row in file.rows { if row.kind==128 { return iges_spline_document(file) } }
+    let topo=IgesTopology {}
+    let solids:Vec<u64>=[]
+    let trimmed=0u64
+    if !iges_roots(file,mut topo,mut solids,mut trimmed) { return "" }
+    if trimmed!=0 {
+        let patches:Vec<StepPatch>=[]
+        if !iges_trimmed(file,mut topo.used,mut patches) || patches.len()!=trimmed ||
+            topo.used.len()!=file.rows.len() { return "" }
+        let body=Output {box:empty_box()}
+        let index=Indexed {}
+        for i in 0..patches.len() {
+            if !iges_panel(mut patches[i],i.to_u32(),mut topo,mut index,mut body) { return "" }
+        }
+        if !sewn_clear(body) { return "" }
+        return mesh_project(body,topo.triangles>12000)
+    }
+    for id in solids {
+        if file.rows[id/2].kind!=186 { continue }
+        if !iges_index_lists(file,mut topo) { return "" }
+        break
+    }
+    let doc=ImportedAssembly {name:"Imported assembly"}
+    let part=PartDocument {name:"Imported part"}
+    for i in 0..solids.len() {
+        let id=solids[i]
+        let rows:Vec<Feature>=[]
+        if file.rows[id/2].kind==186 {
+            let body=Output {box:empty_box()}
+            if !iges_solid(file,id,mut topo,mut body) { return "" }
+            if file.rows[id/2].matrix!=0 && !iges_transform(file,id,mut topo.used,mut body) { return "" }
+            if !imported_stock(body,topo.edges.len()>9000 || topo.triangles>12000,mut rows) { return "" }
+        } else if !iges_primitive(file,id,mut topo.used,mut rows) { return "" }
+        if solids.len()==1 {
+            if !step_features(rows,mut part.features) { return "" }
+        } else if !step_place_body(mut rows,i+1,mut doc) { return "" }
+    }
+    if topo.used.len()!=file.rows.len() || topo.forward.len()!=topo.edges.len() ||
+        topo.reverse.len()!=topo.edges.len() { return "" }
+    if solids.len()==1 { return std.json.encode(part) }
+    let text=std.json.encode(doc)
+    let rebuilt=EvaluatedPart {}
+    if text.len()>1000000 || evaluate_assembly(std.bytes.of_str(text),mut rebuilt)!=0 { return "" }
+    text
+}
+
+priv fn iges_document(data:[u8]) -> str {
+    let file=IgesFile {}
+    if !iges_records(data,mut file) { return "" }
+    iges_model(file)
+}
+
+@export("cad_import_iges")
+pub fn import_iges(data:[u8],mut out:[u8]) -> u32 {
+    let text=iges_document(data)
+    if text.len()>1000000 { return 0 }
+    if out.len()>=text.len() { for i in 0..text.len() { out[i]=text.byte(i) } }
+    text.len().to_u32()
+}

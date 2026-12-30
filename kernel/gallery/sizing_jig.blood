@@ -1,0 +1,39 @@
+namespace bloodform
+
+priv fn gallery_sizing_jig() -> GalleryCase {
+    let variants=std.json.Value.parse(r#"[
+        {"name":"Wide","material":"Aluminum","overrides":[
+          {"feature":1,"hidden":false,"parameters":"let span = 64\nlength_1_2 = span\nlength_2_3 = span / 2","dimensions":{},
+           "measures":[{"index":6,"key":"length_1_2","value":64},{"index":7,"key":"length_2_3","value":32}]},
+          {"feature":3,"hidden":false,"parameters":"nx = 4\ndx = span / 4","dimensions":{"nx":4,"dx":16}}]},
+        {"name":"Short","material":"Steel","overrides":[
+          {"feature":1,"hidden":false,"parameters":"","dimensions":{},
+           "measures":[{"index":6,"key":"length_1_2","value":48},{"index":7,"key":"length_2_3","value":24}]},
+          {"feature":3,"hidden":false,"parameters":"","dimensions":{"nx":3,"dx":16}}]}
+    ]"#) ?? { return GalleryCase {} }
+    GalleryCase {
+        title:"Adjustable indexing jig",group:"History",variants:.Some(move variants),
+        check:"Apply Short in Part configurations for a 48 × 24 mm steel jig with three stations. Wide restores the four-station aluminum jig and its sketch formulas.",
+        input:r#"[{"name":"Bed outline","sketch":true,"shape":4,"width":64,"length":32,
+            "path":[{"x":-32,"y":-16},{"x":32,"y":-16},{"x":32,"y":16},{"x":-32,"y":16}],
+            "parameters":"let span = 64\nlength_1_2 = span\nlength_2_3 = span / 2",
+            "constraints":[{"kind":5,"a":0},{"kind":1,"a":0,"b":1},{"kind":2,"a":1,"b":2},
+              {"kind":1,"a":2,"b":3},{"kind":2,"a":3,"b":0},
+              {"kind":3,"a":0,"b":1,"value":48},{"kind":3,"a":1,"b":2,"value":24}]},
+            {"name":"Base","profile":1,"depth":6},
+            {"name":"Key slots","width":6,"length":14,"cut":true,"through":true,"parameters":"nx = 4\ndx = span / 4"}]"#,
+        volume:.Some((64.0*32.0-4.0*6.0*14.0)*6.0),euler:.Some(-6)
+    }
+}
+
+test "indexing jig caches dimensions at the correct constraints and saves both configurations" {
+    let c=gallery_sizing_jig()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable
+    let text=gallery_project(c)
+    assert text.contains("Short") && text.contains("Wide")
+    let doc=std.json.decode<PartDocument>(text)?
+    let rows=std.json.decode<Vec<Feature>>(std.json.encode(doc.features))?
+    assert rows[0].constraints[5].value==64.0 && rows[0].constraints[6].value==32.0
+    assert rows[2].nx==4 && rows[2].dx==16.0
+}

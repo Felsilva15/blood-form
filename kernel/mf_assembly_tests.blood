@@ -1,0 +1,54 @@
+namespace bloodform
+
+test "3MF named placements preserve repeated sources and noncommuting child and parent frames" {
+    let bracket="<object id='2' name='Pair'><components><component objectid='1'/>"
+    bracket.push("<component objectid='1' transform='0 1 0 -1 0 0 0 0 1 20 0 0'/></components></object>")
+    let pkg=mf_fixture(bracket,"<item objectid='2' transform='0 1 0 -1 0 0 0 0 1 10 5 1'/>")
+    pkg.model=pkg.model.replace("id=\"1\" type","id=\"1\" name=\"Gauge\" type")
+    let text=mf_document(mf_zip(pkg))
+    let doc=std.json.decode<Assembly>(text)?
+    assert doc.components.len()==1 && doc.instances.len()==1
+    assert doc.components[0].name=="Pair" && doc.components[0].components.len()==1
+    assert doc.components[0].components[0].name=="Gauge" && doc.components[0].instances.len()==2
+    let part=EvaluatedPart {}
+    assert evaluate_assembly(std.bytes.of_str(text),mut part)==0
+    assert (part.stats[0]-400.0).abs()<1e-8
+    assert (part.stats[8]-10.0).abs()<1e-8 && (part.stats[9]-15.0).abs()<1e-8 && (part.stats[10]-3.0).abs()<1e-8
+}
+
+test "3MF solved scene rebuilds the two shared stands at their original heights" {
+    let raw=sensor_pair()
+    let bytes=Vec.filled<u8>(32768,0)
+    let n=assembly_3mf(std.bytes.of_str(raw),mut bytes)
+    assert n>0 && n<32768
+    let pkg=MfPackage {}
+    assert mf_unzip(bytes[..n.to_u64()],mut pkg)
+    assert pkg.model.split("<mesh>").len()==3 && pkg.model.contains("L &amp; R towers")
+    let text=mf_document(bytes[..n.to_u64()])
+    let doc=std.json.decode<Assembly>(text)?
+    assert doc.name=="Twin gauge stand" && doc.components.len()==1 && doc.instances.len()==2
+    assert doc.components[0].name=="L & R towers" && doc.components[0].components.len()==2
+    assert (doc.instances[1].angle+30.0).abs()<1e-8
+    let part=EvaluatedPart {}
+    assert evaluate_assembly(std.bytes.of_str(text),mut part)==0
+    assert (part.stats[0]-1632.0).abs()<1e-7 && (part.stats[10]-49.0/17.0).abs()<1e-8
+}
+
+test "3MF assembly export rejects all three known ambiguous or overlapping mesh contacts" {
+    for id in [228u32,308,343] {
+        let raw=gallery_case(id).input
+        let part=EvaluatedPart {}
+        assert evaluate_assembly(std.bytes.of_str(raw),mut part)==0
+        let out:Vec<u8>=[7,8,9]
+        assert assembly_3mf(std.bytes.of_str(raw),mut out)==0 && out==[7u8,8,9]
+    }
+}
+
+test "3MF names accept only the predefined XML escapes and preserve literal ampersands" {
+    let pkg=mf_fixture("","<item objectid='1'/>")
+    let old=pkg.model.clone()
+    for issue in ["&bogus;","&#65;","broken &","&a&amp;mp;"] {
+        pkg.model=old.replace("type=\"model\"","type=\"model\" name=\"$issue\"")
+        assert mf_document(mf_zip(pkg)).is_empty()
+    }
+}

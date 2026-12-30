@@ -1,0 +1,35 @@
+namespace bloodform
+
+priv fn gallery_two_tangent_circle() -> GalleryCase {
+    GalleryCase {
+        title:"Roller against two rails",group:"Sketches",analytic:true,euler:.Some(2)
+        check:"The roller with a 6 mm radius touches the two rails on Front. Increase its radius to move both contacts. The extrusion stays normal to the rail plane."
+        input:r#"[{"name":"Lower rail","datum":39,"support":1,"rail":[{"x":-18,"y":-10,"z":0},{"x":22,"y":-10,"z":0}]},
+            {"name":"Stop rail","datum":39,"support":1,"rail":[{"x":-18,"y":-10,"z":0},{"x":-18,"y":18,"z":0}]},
+            {"name":"Two-tangent circle","sketch":true,"shape":1,"sketch_op":16,"reference":1,"reference_b":2,
+                "guide_edge":1,"link_edge":1,"radius":6},
+            {"name":"Roller","profile":3,"depth":8}]"#
+        volume:.Some(288.0*PI)
+    }
+}
+
+priv fn gallery_three_tangent_circle() -> GalleryCase {
+    GalleryCase {
+        title:"Triangular fixture gauge",group:"Sketches",analytic:true,euler:.Some(2)
+        check:"A 36 by 27 mm triangle locates a gauge with a 9 mm radius. Adjust the triangle sides and the three contacts determine the new center and diameter."
+        input:r#"[{"name":"Fixture","sketch":true,"shape":4,"width":36,"length":27,"angle":23,
+                "path":[{"x":0,"y":0},{"x":36,"y":0},{"x":0,"y":27}]},
+            {"name":"Three-tangent circle","sketch":true,"shape":1,"sketch_op":17,"reference":1,"reference_b":1,
+                "reference_c":1,"guide_edge":1,"link_edge":2,"target_edge":3},
+            {"name":"Gauge","profile":2,"depth":12}]"#
+        volume:.Some(972.0*PI)
+    }
+}
+
+test "tangent circle examples preserve segment references and closed editable solids" {
+    for c in [gallery_two_tangent_circle(),gallery_three_tangent_circle()] {
+        let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+        assert run.row.status=="pass" && run.row.analytic && run.row.editable
+        assert gallery_project(c).contains("link_edge") && !run.step.is_empty() && !run.stl.is_empty()
+    }
+}

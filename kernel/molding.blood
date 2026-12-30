@@ -1,0 +1,183 @@
+namespace bloodform
+
+// Row 28 stores reusable dimensions only. Row 27 attaches to a named
+// support and optionally takes its wall, draft and clearance from that row.
+priv fn molding_issue(f:Feature,index:u64) -> u32 {
+    if f.reference>index || f.reference_b>index { return 8 }
+    if f.profile!=0 || f.sketch || f.datum!=0 || f.dress!=0 || f.form!=0 || f.transform!=0 ||
+        f.shape!=0 || f.open_face>5 || f.through || f.reverse || f.intersect || f.cut!=(f.open_face==2) ||
+        f.support!=0 || f.support_b!=0 || f.support_c!=0 || f.reference_c!=0 || f.edge!=0 ||
+        f.edge_fraction!=0.5 || f.polar || f.nx!=1 || f.ny!=1 || f.pattern_guide!=0 ||
+        f.equal || f.symmetric || f.x!=0.0 || f.y!=0.0 || f.z!=0.0 || f.axis_x!=0.0 || f.end_scale!=1.0 ||
+        f.turn_degrees!=360.0 || f.pitch!=0.0 || f.turns!=0.0 || f.bevel!=0.0 || !f.rail.is_empty() ||
+        !f.path.is_empty() || !f.constraints.is_empty() || !default_hems(f) { return 43 }
+    for d in [f.width,f.length,f.depth,f.thickness,f.second,f.draft,f.angle,f.radius,f.offset_x,f.offset_y] {
+        if !d.is_finite() || d.abs()>10000.0 { return 43 }
+    }
+    if f.thickness<0.0 || f.second<0.0 || f.draft<0.0 || f.draft>=89.9 || f.radius<0.0 { return 43 }
+    if f.shell_kind==28 {
+        if f.reference!=0 || f.reference_b!=0 || f.face!=0 || f.open_face!=0 || f.thickness<0.01 ||
+            f.angle!=0.0 || f.offset_x!=0.0 || f.offset_y!=0.0 || f.radius!=0.0 { return 43 }
+        return 0
+    }
+    if f.face==0 || f.face>=64000 || f.reference==0 || f.depth<0.01 || f.width<0.01 || f.length<0.01 ||
+        (f.open_face!=2 && f.open_face!=3 && f.open_face!=5 && f.second!=0.0) ||
+        (f.open_face==5 && (f.angle!=0.0 || f.offset_x!=0.0 || f.offset_y!=0.0 || f.radius!=0.0)) ||
+        ((f.open_face==0 || f.open_face==3) && f.radius!=0.0) || (f.open_face==0 && f.angle!=0.0) { return 43 }
+    0
+}
+
+priv fn molding_dimension(mut f:Feature,key:str,value:f64) -> bool {
+    let rule=f.shell_kind==28
+    let k=f.open_face
+    match key {
+        "thickness" if f.reference_b==0 && k!=4=>{ f.thickness=value }
+        "draft" if f.reference_b==0=>{ f.draft=value }
+        "second" if rule || k==3 || ((k==2 || k==5) && f.reference_b==0)=>{ f.second=value }
+        "width" if !rule=>{ f.width=value }
+        "length" if k!=0=>{ f.length=value }
+        "depth" if !rule=>{ f.depth=value }
+        "radius" if k==1 || k==2 || k==4=>{ f.radius=value }
+        "offset_x" if !rule && k!=5=>{ f.offset_x=value }
+        "offset_y" if !rule && k!=5=>{ f.offset_y=value }
+        "angle" if k!=0 && k!=5=>{ f.angle=value }
+        _=>return false
+    }
+    true
+}
+
+// The circular and rectangular tools both have an outer and inner ring.
+// Broaden a groove equally on both sides of the nominal lip. The inset at
+// the far end tapers each wall in the opposite direction from its neighbor.
+priv fn molding_rim(f:Feature,id:u32,inset:f64) -> Vec<Polygon> {
+    let circle=f.open_face==0
+    let gap=if f.cut { f.second } else { 0.0 }
+    let outer=if circle { f.width+2.0*f.thickness } else { f.width+2.0*gap }
+    let height=if circle { outer } else { f.length+2.0*gap }
+    let t=f.thickness+2.0*gap
+    let radius=if f.radius==0.0 { 0.0 } else { f.radius+gap }
+    if f.thickness<0.01 || t-2.0*inset<0.01-TOL || outer>10000.0 || height>10000.0 ||
+        std.num.min(outer,height)-2.0*t<0.01-TOL ||
+        (radius!=0.0 && (radius-t<0.01-TOL || 2.0*radius>=std.num.min(outer,height)-TOL)) { return [] }
+    let outside=Feature {shape:if circle {1} else {0},width:outer,length:height,radius}
+    let inside=Feature {shape:outside.shape,width:outer-2.0*t,length:height-2.0*t,
+        radius:if radius==0.0 {0.0} else {radius-t}}
+    let pose=Pose {x:0.0,y:0.0,angle:0.0}
+    let m=Mesh {}
+    ring(mut m,outside,pose,0.0,0.0)
+    let n=(m.vertices.len()/3).to_u32()
+    ring(mut m,outside,pose,f.depth,inset)
+    ring(mut m,inside,pose,0.0,0.0)
+    ring(mut m,inside,pose,f.depth,-inset)
+    if n<4 || m.vertices.len()!=12*n.to_u64() { return [] }
+    let faces:Vec<Polygon>=[]
+    for i in 0..n {
+        let j=(i+1)%n
+        let a=at3(m.vertices,i)
+        let b=at3(m.vertices,j)
+        let c=at3(m.vertices,n+j)
+        let d=at3(m.vertices,n+i)
+        let e=at3(m.vertices,2*n+i)
+        let g=at3(m.vertices,2*n+j)
+        let h=at3(m.vertices,3*n+j)
+        let l=at3(m.vertices,3*n+i)
+        let start=faces.len()
+        poly(mut faces,[d,c,h,l],id)
+        poly(mut faces,[a,e,g,b],id)
+        poly(mut faces,[a,b,c,d],id)
+        poly(mut faces,[g,e,l,h],id)
+        if faces.len()!=start+4 { return [] }
+        faces[start].support=support_key(id,1)
+        faces[start+1].support=support_key(id,2)
+        if !circle && (radius==0.0 || (i+1)%(QUARTER.to_u32()+1)==0) {
+            let wall=if radius==0.0 { i } else { i/(QUARTER.to_u32()+1) }
+            faces[start+2].support=support_key(id,11+wall)
+            faces[start+3].support=support_key(id,15+wall)
+        }
+    }
+    faces
+}
+
+// Extrude a concave section along face Y. Split each side into the beam
+// and its triangular hook, leaving the horizontal catch exposed below it.
+priv fn molding_snap(f:Feature,id:u32,inset:f64) -> Vec<Polygon> {
+    if f.thickness-inset<0.01-TOL || f.second<0.01 || f.depth-f.second<0.01-TOL { return [] }
+    let x=f.thickness*0.5
+    let y=f.width*0.5
+    let z=f.depth-f.second
+    let a=[vec(-x,-y,0.0),vec(x,-y,0.0),vec(x,-y,z),vec(x+f.length,-y,z),vec(x,-y,f.depth),vec(-x+inset,-y,f.depth)]
+    let b:Vec<Point>=[]
+    for p in a { b.push(vec(p.x,y,p.z)) }
+    let tool:Vec<Polygon>=[]
+    for i in 0..6u32 {
+        let j=(i+1)%6
+        poly(mut tool,[a[i],b[i],b[j],a[j]],id)
+        let k=match i { 0=>2,4=>1,_=>10+i }
+        tool[i].support=support_key(id,k)
+    }
+    poly(mut tool,[a[0],a[1],a[4],a[5]],id)
+    poly(mut tool,[a[2],a[3],a[4]],id)
+    poly(mut tool,[b[5],b[4],b[1],b[0]],id)
+    poly(mut tool,[b[4],b[3],b[2]],id)
+    for i in 6..10u32 { tool[i].support=support_key(id,16+(i-6)/2) }
+    tool
+}
+
+priv fn molding_rest(f:Feature,id:u32,inset:f64) -> Vec<Polygon> {
+    let limit=std.num.min(f.width,f.length)
+    if limit-2.0*inset<0.01-TOL || f.radius*2.0>limit || (f.radius!=0.0 && f.radius-inset<0.01-TOL) { return [] }
+    let tool=prism(f,Pose {x:0.0,y:0.0,angle:0.0},Span {low:0.0,high:f.depth},id)
+    if tool.len()<6 { return [] }
+    tool[0].support=support_key(id,1)
+    tool[1].support=support_key(id,2)
+    for i in 2..tool.len() {
+        let wall=wall_number(f,Pose {x:0.0,y:0.0,angle:0.0},tool[i].plane.n,0)
+        if wall!=0 { tool[i].support=support_key(id,10+wall) }
+    }
+    tool
+}
+
+priv fn apply_molding(mut h:History,source:Feature,id:u32,fs:[Feature]) -> u32 {
+    let f=source.clone()
+    if !treatments(fs,id).is_empty() { return 21 }
+    if f.shell_kind==28 {
+        h.frames.push(Frame {error:25})
+        h.planes.push(h.high)
+        return 0
+    }
+    if f.reference_b!=0 {
+        let rule:view Feature=fs[f.reference_b-1]
+        if rule.shell_kind!=28 { return 43 }
+        f.draft=rule.draft
+        if f.open_face!=4 { f.thickness=rule.thickness }
+        if f.cut || f.open_face==5 { f.second=rule.second }
+    }
+    if f.hidden || (f.reference_b!=0 && fs[f.reference_b-1].hidden) || support_suppressed(h,fs,f.reference) {
+        if !f.hidden { h.inactive.push(id) }
+        h.frames.push(Frame {error:25})
+        h.planes.push(h.high)
+        return 0
+    }
+    if h.count>=512 { return 12 }
+    let r=sketch_support(h.model.faces,f)
+    if r.error!=0 { return 43 }
+    if f.open_face==5 { return molded_housing(mut h,f,id,r) }
+    r.origin=world(r,vec(f.offset_x,f.offset_y,0.0))
+    let (s,c)=(f.angle*PI/180.0).sin_cos()
+    r.u=add(times(r.u,c),times(r.v,s))
+    if f.cut { r.n=times(r.n,-1.0) }
+    r.v=cross(r.n,r.u)
+    let inset=draft_inset(f)
+    let tool=if f.open_face==4 { molding_rest(f,id,inset) }
+        else if f.open_face==3 { molding_snap(f,id,inset) }
+        else { molding_rim(f,id,inset) }
+    if tool.is_empty() { return 43 }
+    let area=support_area(tool,support_key(id,2))
+    orient_tool(mut tool,r)
+    let key=support_key((f.reference-1).to_u32(),f.face)
+    let code=merge_on_face(mut h.model,move tool,key,area,f.cut,43)
+    if code!=0 { return code }
+    h.count+=1
+    finish_on_face(mut h,id)
+    0
+}

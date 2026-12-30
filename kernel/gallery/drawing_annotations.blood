@@ -1,0 +1,45 @@
+namespace bloodform
+
+priv fn gallery_drawing_annotations() -> GalleryCase {
+    let disk=16.0*64.0*(PI/64.0).sin()
+    GalleryCase {
+        title:"Toleranced pin spacing",group:"Inspection",
+        check:"Open Drawing sheets and export Pin spacing and Stagger. Both measure between the centers of the circular sketches. Edit either sketch and export again.",
+        input:r#"[{"name":"Locator plate","width":70,"length":40,"depth":10},
+            {"name":"First pin","sketch":true,"shape":1,"width":8,"x":-20,"y":-6},
+            {"name":"First center","datum":17,"reference":2},
+            {"name":"First bore","cut":true,"through":true,"profile":2},
+            {"name":"Second pin","sketch":true,"shape":1,"width":8,"x":20,"y":6},
+            {"name":"Second center","datum":17,"reference":5},
+            {"name":"Second bore","cut":true,"through":true,"profile":5}]"#,
+        drawings:[
+            DrawingSpec {name:"Pin spacing",revision:"B",paper:"A4",scale:0.5,
+                annotation:.Some(DrawingAnnotation {axis:0,from:3,to:6,upper:0.03,lower:0.01})},
+            DrawingSpec {name:"Stagger",revision:"A",paper:"Letter",scale:1.0,
+                annotation:.Some(DrawingAnnotation {axis:1,from:3,to:6,upper:0.05,lower:0.05})}
+        ],
+        volume:.Some(10.0*(70.0*40.0-2.0*disk)),euler:.Some(-2)
+    }
+}
+
+test "gallery pin dimensions follow the circular sketches on both saved sheets" {
+    let c=gallery_drawing_annotations()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable
+    let project=gallery_project(c)
+    assert project.contains("drawing_sheets") && project.contains("annotation") && project.contains("Pin spacing")
+    let rows=std.json.decode<Vec<Feature>>(c.input)?
+    for i in 0..c.drawings.len() {
+        let d=c.drawings[i]
+        let text=""
+        let r=DrawingRequest {features:rows.clone(),dimensions:true,annotation:d.annotation,scale:d.scale}
+        assert drawing_sheet(r,mut text)==0
+        if i==0 { assert text.contains("40 +0.03/-0.01") }
+        else { assert text.contains("12 %%p0.05") }
+        r.features[4].x=17.0
+        r.features[4].y=3.0
+        assert drawing_sheet(r,mut text)==0
+        if i==0 { assert text.contains("37 +0.03/-0.01") }
+        else { assert text.contains("9 %%p0.05") }
+    }
+}

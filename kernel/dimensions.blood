@@ -1,0 +1,561 @@
+namespace bloodform
+
+// Parse a bounded infix expression into the same postfix instructions as
+// cad_evaluate. Names substitute values from earlier lines, never host code.
+priv struct Formula {
+    text:Vec<u8>
+    at:u64=0
+    code:Vec<f64>=[]
+    curve:bool=false
+    unit:FormulaUnit=FormulaUnit {}
+    slots:Vec<u64>=[]
+}
+
+priv fn skip_space(mut p:Formula) {
+    while p.at<p.text.len() {
+        let ch=p.text[p.at]
+        if ch!=32 && ch!=9 && ch!=13 { break }
+        p.at+=1
+    }
+}
+
+priv fn symbol(mut p:Formula,token:[u8]) -> bool {
+    skip_space(mut p)
+    if p.at>=p.text.len() || p.text[p.at]!=token[0] { return false }
+    p.at+=1
+    true
+}
+
+priv fn digit(ch:u8) -> bool { ch>=48 && ch<=57 }
+priv fn letter(ch:u8) -> bool { (ch>=65 && ch<=90) || (ch>=97 && ch<=122) }
+
+priv fn identifier(mut p:Formula) -> str {
+    skip_space(mut p)
+    if p.at>=p.text.len() || !letter(p.text[p.at]) { return "" }
+    let start=p.at
+    p.at+=1
+    while p.at<p.text.len() {
+        let ch=p.text[p.at]
+        if !letter(ch) && !digit(ch) && ch!=95 { break }
+        p.at+=1
+    }
+    if p.at-start>32 { return "" }
+    p.text[start..p.at].to_str() ?? ""
+}
+
+priv fn decimal_token(mut p:Formula) -> bool {
+    let start=p.at
+    while p.at<p.text.len() && digit(p.text[p.at]) { p.at+=1 }
+    if p.at<p.text.len() && p.text[p.at]==46 {
+        p.at+=1
+        while p.at<p.text.len() && digit(p.text[p.at]) { p.at+=1 }
+    }
+    if p.at<p.text.len() && (p.text[p.at]==69 || p.text[p.at]==101) {
+        p.at+=1
+        if p.at<p.text.len() && (p.text[p.at]==43 || p.text[p.at]==45) { p.at+=1 }
+        let exponent=p.at
+        while p.at<p.text.len() && digit(p.text[p.at]) { p.at+=1 }
+        if p.at==exponent { return false }
+    }
+    let text=p.text[start..p.at].to_str() ?? { return false }
+    let number=std.num.parse_f64(text) ?? { return false }
+    if !number.is_finite() { return false }
+    unit_literal(mut p,number)
+}
+
+priv fn function_opcode(name:str) -> u32 {
+    match name {
+        "min"=>5, "max"=>6, "sqrt"=>8, "abs"=>9, "sin"=>10, "cos"=>11, _=>0
+    }
+}
+
+priv fn formula_term(mut p:Formula,names:Map<str,FormulaNumber>,depth:u32) -> bool {
+    skip_space(mut p)
+    if p.at>=p.text.len() || depth>32 || p.code.len()>256 { return false }
+    if symbol(mut p,b"-") {
+        if !formula_term(mut p,names,depth+1) { return false }
+        p.code.push(7.0)
+        return true
+    }
+    if symbol(mut p,b"+") { return formula_term(mut p,names,depth+1) }
+    if symbol(mut p,b"(") {
+        return formula_expression(mut p,names,depth+1) && symbol(mut p,b")") && unit_group(mut p)
+    }
+    if digit(p.text[p.at]) || p.text[p.at]==46 { return decimal_token(mut p) }
+    let name=identifier(mut p)
+    if name.is_empty() { return false }
+    if symbol(mut p,b"(") {
+        let op=function_opcode(name)
+        if op==0 || !formula_expression(mut p,names,depth+1) { return false }
+        if op<=6 {
+            let first=p.unit
+            if !symbol(mut p,b",") || !formula_expression(mut p,names,depth+1) || !compatible_units(mut p,first) { return false }
+        } else if !function_units(mut p,op) { return false }
+        if !symbol(mut p,b")") { return false }
+        p.code.push(op.to_f64())
+        return true
+    }
+    if p.curve && name=="t" {
+        p.unit=FormulaUnit {}
+        p.code.push(0.0)
+        p.slots.push(p.code.len())
+        p.code.push(0.0)
+        return true
+    }
+    let value=if name=="pi" { FormulaNumber {amount:PI} } else { names.lookup(name) ?? { return false } }
+    p.code.push(0.0)
+    p.unit=value.unit
+    p.code.push(value.amount)
+    true
+}
+
+priv fn formula_product(mut p:Formula,names:Map<str,FormulaNumber>,depth:u32) -> bool {
+    if !formula_term(mut p,names,depth) { return false }
+    loop {
+        let op:f64=if symbol(mut p,b"*") { 3.0 } else if symbol(mut p,b"/") { 4.0 } else { break }
+        let left=p.unit
+        if !formula_term(mut p,names,depth) || !product_units(mut p,left,op==4.0) { return false }
+        p.code.push(op)
+    }
+    true
+}
+
+priv fn formula_expression(mut p:Formula,names:Map<str,FormulaNumber>,depth:u32) -> bool {
+    if !formula_product(mut p,names,depth) { return false }
+    loop {
+        let op=if symbol(mut p,b"+") { 1.0 } else if symbol(mut p,b"-") { 2.0 } else { break }
+        let left=p.unit
+        if !formula_product(mut p,names,depth) || !compatible_units(mut p,left) { return false }
+        p.code.push(op)
+    }
+    true
+}
+
+@derive(std.Json)
+priv struct BoundDimension {
+    index:u64,key:str,value:f64
+    @std.Json(omit_empty) constraint:Option<u64>=.None
+}
+
+// Use the entered direction and the vertex labels in the sketch editor.
+// A deleted constraint must never hand its formula to the next list item.
+priv fn relation_dimension(r:SketchConstraint) -> str {
+    if r.a>=96 || r.b>=96 { return "" }
+    let edge="${r.a+1}_${r.b+1}"
+    match r.kind {
+        3=>"length_$edge"
+        4=>"angle_$edge"
+        10=>"dx_$edge"
+        11=>"dy_$edge"
+        13=>"angle_${edge}_${r.c+1}_${r.d+1}"
+        16=>"distance_${edge}_${r.c+1}"
+        17=>"ratio_${edge}_${r.c+1}_${r.d+1}"
+        _=>""
+    }
+}
+
+priv fn bind_relation(mut f:Feature,key:str,value:f64) -> u64 {
+    if !f.sketch || f.shape!=4 || f.sketch_op!=0 || f.constraints.len()>192 { return 0 }
+    let slot=0u64
+    for i in 0..f.constraints.len() {
+        let r=f.constraints[i]
+        if r.c>96 || r.d>96 || relation_dimension(r)!=key { continue }
+        if slot!=0 { return 0 }
+        slot=i+1
+    }
+    if slot!=0 { f.constraints[slot-1].value=value }
+    slot
+}
+
+// Do not accept parameters on fields the model would subsequently replace,
+// such as a linked extrusion's inherited profile or solved path dimensions.
+priv fn bind_dimension(mut f:Feature,key:str,value:f64) -> bool {
+    if sheet_edit(f.datum) {
+        match key {
+            "offset_x" if f.datum==51=>{ f.offset_x=value }
+            "offset_y" if f.datum==51=>{ f.offset_y=value }
+            "x" if f.datum==51 || f.datum==55=>{ f.x=value }
+            "y" if f.datum==51 || f.datum==55=>{ f.y=value }
+            "z" if f.datum==51 || f.datum==55=>{ f.z=value }
+            "radius" if f.datum==46=>{ f.radius=value }
+            "width" if f.datum==47=>{ f.width=value }
+            "length" if f.datum==47=>{ f.length=value }
+            "edge_fraction" if f.datum==44=>{ f.edge_fraction=value }
+            "tension" if f.datum>=50 || f.datum==45 || ((f.datum==42 || f.datum==43) && f.continuity>0)=>{ f.tension=value }
+            "target_tension" if f.datum==42 && f.target_continuity>0=>{ f.target_tension=value }
+            _=>return false
+        }
+        return true
+    }
+    if f.datum==62 {
+        if key=="t_start" { f.t_start=value; return true }
+        if key=="t_end" { f.t_end=value; return true }
+        return false
+    }
+    if f.datum==61 && key=="length" { f.length=value; return true }
+    if (path_reference(f.datum) || f.datum==61) && key=="edge_fraction" {
+        f.edge_fraction=value
+        return true
+    }
+    if f.datum==1 || f.datum==3 || f.datum==37 || f.datum==52 || f.datum==54 {
+        if key=="z" { f.z=value; return true }
+        if (f.datum==3 || f.datum==54) && key=="x" { f.x=value; return true }
+        if (f.datum==3 || f.datum==54) && key=="y" { f.y=value; return true }
+        return false
+    }
+    if f.datum!=0 || f.dress!=0 { return false }
+    if f.form!=0 {
+        match key {
+            "z"=>{ f.z=value }
+            "axis_x" if f.form==1 || f.form==6=>{ f.axis_x=value }
+            "turn_degrees" if f.form==1=>{ f.turn_degrees=value }
+            "pitch" if f.form==6=>{ f.pitch=value }
+            "turns" if f.form==6=>{ f.turns=value }
+            "end_scale" if f.form==3=>{ f.end_scale=value }
+            "depth" if f.form==2 || f.form==3=>{ f.depth=value }
+            "offset_x" if f.form==2 || f.form==3=>{ f.offset_x=value }
+            "offset_y" if f.form==2 || f.form==3=>{ f.offset_y=value }
+            _=>return false
+        }
+        return true
+    }
+    if f.sketch_op!=0 && f.sketch_op!=4 {
+        match key {
+            "angle" if f.sketch_op==15 && f.sketch_link==10=>{ f.angle=value }
+            "sketch_offset" if f.sketch_op==1 || (f.sketch_op==15 && f.sketch_link==9)=>{ f.sketch_offset=value }
+            "arc_height" if f.sketch_op==5=>{ f.arc_height=value }
+            "slope_start" if f.sketch_op==6 && value> -90.0 && value<90.0=>{ f.slope_start=.Some(value) }
+            "slope_end" if f.sketch_op==6 && value> -90.0 && value<90.0=>{ f.slope_end=.Some(value) }
+            "spline_start" if f.sketch_op==6=>{ f.spline_start=value }
+            "spline_end" if f.sketch_op==6=>{ f.spline_end=value }
+            "trim_in" if f.sketch_op==7=>{ f.trim_in=value }
+            "trim_out" if f.sketch_op==7=>{ f.trim_out=value }
+            "radius" if (f.sketch_op==5 && value>=0.01) || f.sketch_op==9 || f.sketch_op==14 || f.sketch_op==16=>{ f.radius=value }
+            "length" if f.sketch_op==11=>{ f.length=value }
+            _=>return false
+        }
+        return true
+    }
+    if f.transform!=0 && f.transform!=4 {
+        if f.reference==0 {
+            match key {
+                "pivot_x"=>{ f.pivot_x=value; return true }
+                "pivot_y"=>{ f.pivot_y=value; return true }
+                "pivot_z"=>{ f.pivot_z=value; return true }
+                _=>{}
+            }
+        }
+        if f.transform==5 {
+            match key {
+                "dir_x"=>{ f.dir_x=value }
+                "dir_y"=>{ f.dir_y=value }
+                "dir_z"=>{ f.dir_z=value }
+                _=>return false
+            }
+            return true
+        }
+        if f.transform==3 && key=="factor" { f.factor=value; return true }
+        if f.transform!=1 { return false }
+    }
+    if f.shell_kind==47 {
+        match key {
+            "depth" if f.reference_b==0=>{ f.depth=value }
+            "thickness"=>{ f.thickness=value }
+            "draft"=>{ f.draft=value }
+            "offset_x"=>{ f.offset_x=value }
+            "offset_y"=>{ f.offset_y=value }
+            _=>{ return false }
+        }
+        return true
+    }
+    if f.shell_kind==40 {
+        match key {
+            "pivot_x"=>{ f.pivot_x=value; return true }
+            "pivot_y"=>{ f.pivot_y=value; return true }
+            "pivot_z"=>{ f.pivot_z=value; return true }
+            _=>{}
+        }
+    }
+    if f.shell_kind==40 || f.shell_kind==24 || f.shell_kind==42 || f.transform==1 || f.transform==4 {
+        match key {
+            "seam_size" if f.seam_kind!=0=>{ f.seam_size=value }
+            "seam_opposite" if f.seam_kind!=0 && f.seam_opposite>=0.0 && value>=0.0=>{ f.seam_opposite=value }
+            "x"=>{ f.x=value }
+            "y"=>{ f.y=value }
+            "z"=>{ f.z=value }
+            "angle"=>{ f.angle=value }
+            _=>return false
+        }
+        return true
+    }
+    if f.shell_kind==29 {
+        match key {
+            "pitch"=>{ f.pitch=value }
+            "turns"=>{ f.turns=value }
+            "thickness"=>{ f.thickness=value }
+            "second"=>{ f.second=value }
+            "z"=>{ f.z=value }
+            _=>return false
+        }
+        return true
+    }
+    if f.shell_kind==27 || f.shell_kind==28 { return molding_dimension(mut f,key,value) }
+    if f.shell_kind==25 {
+        match key {
+            "width"=>{ f.width=value }
+            "depth" if !f.through=>{ f.depth=value }
+            "length" if f.open_face!=0=>{ f.length=value }
+            "thickness" if f.open_face==1=>{ f.thickness=value }
+            "angle" if f.open_face==2=>{ f.angle=value }
+            "offset_x"=>{ f.offset_x=value }
+            "offset_y"=>{ f.offset_y=value }
+            _=>return false
+        }
+        return true
+    }
+    if f.shell_kind==46 {
+        match key {
+            "thickness"=>{ f.thickness=value }
+            "angle"=>{ f.angle=value }
+            _=>return false
+        }
+        return true
+    }
+    if f.shell_kind==45 {
+        match key {
+            "width"=>{ f.width=value }
+            "thickness"=>{ f.thickness=value }
+            _=>return false
+        }
+        return true
+    }
+    if weld_member(f.shell_kind) {
+        match key {
+            "width"=>{ f.width=value }
+            "length"=>{ f.length=value }
+            "thickness" if f.open_face!=5=>{ f.thickness=value }
+            "angle"=>{ f.angle=value }
+            _=>return false
+        }
+        return true
+    }
+    if f.shell_kind==33 {
+        match key {
+            "radius" if f.open_face!=2=>{ f.radius=value }
+            "edge_fraction"=>{ f.edge_fraction=value }
+            _=>return false
+        }
+        return true
+    }
+    if f.shell_kind==34 || f.shell_kind==35 {
+        match key {
+            "angle"=>{ f.angle=value }
+            "depth"=>{ f.depth=value }
+            _=>return false
+        }
+        return true
+    }
+    if f.shell_kind==50 {
+        match key {
+            "x"=>{ f.x=value }
+            "y"=>{ f.y=value }
+            "z"=>{ f.z=value }
+            "width"=>{ f.width=value }
+            "length"=>{ f.length=value }
+            "depth"=>{ f.depth=value }
+            _=>return false
+        }
+        return true
+    }
+    if f.shell_kind==49 {
+        match key {
+            "width"=>{ f.width=value }
+            "length"=>{ f.length=value }
+            "bevel"=>{ f.bevel=value }
+            "radius"=>{ f.radius=value }
+            "offset_x"=>{ f.offset_x=value }
+            "nx"=>{
+                if value<1.0 || value>16.0 || value.floor()!=value { return false }
+                f.nx=value.to_u64()
+            }
+            "dx"=>{ f.dx=value }
+            _=>return false
+        }
+        return true
+    }
+    if f.shell_kind==48 {
+        match key {
+            "width"=>{ f.width=value }
+            "length"=>{ f.length=value }
+            "depth"=>{ f.depth=value }
+            "radius"=>{ f.radius=value }
+            "second"=>{ f.second=value }
+            "thickness"=>{ f.thickness=value }
+            "offset_x"=>{ f.offset_x=value }
+            "offset_y"=>{ f.offset_y=value }
+            "angle"=>{ f.angle=value }
+            _=>return false
+        }
+        return true
+    }
+    if f.shell_kind==30 || f.shell_kind==38 {
+        match key {
+            "nx" | "ny"=>{
+                if value<1.0 || value>64.0 || value.floor()!=value { return false }
+                if key=="nx" { f.nx=value.to_u64() } else { f.ny=value.to_u64() }
+            }
+            "width"=>{ f.width=value }
+            "radius"=>{ f.radius=value }
+            "thickness"=>{ f.thickness=value }
+            "angle" if f.shell_kind==38=>{ f.angle=value }
+            "depth" if f.shell_kind==38 && !f.through=>{ f.depth=value }
+            "dx" if f.shell_kind==30=>{ f.dx=value }
+            "dy" if f.shell_kind==30=>{ f.dy=value }
+            "offset_x"=>{ f.offset_x=value }
+            "offset_y"=>{ f.offset_y=value }
+            _=>return false
+        }
+        return true
+    }
+    if f.shell_kind==22 {
+        match key {
+            "thickness"=>{ f.thickness=value }
+            "angle"=>{ f.angle=value }
+            "draft"=>{ f.draft=value }
+            "second"=>{ f.second=value }
+            "edge_fraction"=>{ f.edge_fraction=value }
+            "right_hem"=>{ f.right_hem=value }
+            "left_hem"=>{ f.left_hem=value }
+            "right_hem_angle"=>{ f.right_hem_angle=value }
+            "left_hem_angle"=>{ f.left_hem_angle=value }
+            "radius"=>{ f.radius=value }
+            "width"=>{ f.width=value }
+            "length"=>{ f.length=value }
+            "depth"=>{ f.depth=value }
+            "x"=>{ f.x=value }
+            "y"=>{ f.y=value }
+            "z"=>{ f.z=value }
+            _=>return false
+        }
+        return true
+    }
+    if f.shell_kind!=0 {
+        if key=="thickness" && (f.shell_kind<=9 || f.shell_kind==11 || f.shell_kind==15 || f.shell_kind==39 || f.shell_kind==43 || f.shell_kind==44) {
+            f.thickness=value
+            return true
+        }
+        return false
+    }
+    // Pattern controls belong to the repeated tool, including a linked
+    // sketch pattern. Keep its source shape and guide measurements read-only.
+    if !f.sketch || f.sketch_op==4 {
+        let grid=!f.polar && f.pattern_guide==0
+        if key=="nx" || (grid && key=="ny") {
+            if value<1.0 || value>64.0 || value.floor()!=value { return false }
+            if key=="nx" { f.nx=value.to_u64() } else { f.ny=value.to_u64() }
+            return true
+        }
+        if key=="dx" && f.pattern_guide==0 { f.dx=value; return true }
+        if key=="dy" && grid { f.dy=value; return true }
+        if key=="pattern_start" && f.pattern_guide!=0 { f.pattern_start=value; return true }
+        if key=="pattern_span" && f.pattern_guide!=0 { f.pattern_span=value; return true }
+    }
+    if f.sketch_op!=0 { return false }
+    let shape=f.profile==0
+    let sized=shape && f.constraints.is_empty()
+    match key {
+        "width" if sized => { f.width=value }
+        "length" if sized && !f.equal && f.shape!=1 && f.shape!=3 && f.shape!=7 => { f.length=value }
+        "radius" if sized && f.shape==0 => { f.radius=value }
+        "x" if shape => { f.x=value }
+        "y" if shape => { f.y=value }
+        "z" if !f.sketch && !f.through => { f.z=value }
+        "depth" if !f.sketch && !f.through && f.shape!=7 && f.reference_b==0 => { f.depth=value }
+        _ => { return false }
+    }
+    true
+}
+
+priv fn feature_dimensions(mut f:Feature,index:u64,mut names:Map<str,FormulaNumber>,mut links:Vec<BoundDimension>) -> u32 {
+    if f.parameters.len()>2048 { return 76 }
+    let assigned:Set<str>=Set.new()
+    for line in f.parameters.lines() {
+        let p=Formula { text:std.bytes.of_str(line) }
+        skip_space(mut p)
+        if p.at==p.text.len() { continue }
+        let first=identifier(mut p)
+        let declare=first=="let"
+        let key=if declare { identifier(mut p) } else { first.clone() }
+        if key.is_empty() || !symbol(mut p,b"=") { return 76 }
+        if !formula_expression(mut p,names,0) { return 76 }
+        skip_space(mut p)
+        let out:Vec<f64>=[0.0]
+        if p.at!=p.text.len() || evaluate_postfix(p.code,mut out)==0 { return 76 }
+        if declare {
+            if key=="pi" || key=="let" || function_opcode(key)!=0 || names.contains(key) || names.len()>=256 { return 76 }
+            names.insert(key.clone(),FormulaNumber {amount:out[0],unit:p.unit})
+        } else {
+            if !accepts_unit(f,key,p.unit) { return 76 }
+            // A ratio such as 1 ft / 6 in can land one ulp above 2.
+            // Keep the count cache integral without rounding fractional input.
+            if p.unit.explicit && (key=="nx" || key=="ny") &&
+                (out[0]-out[0].round()).abs()<=1e-15*out[0].abs() { out[0]=out[0].round() }
+            if !assigned.insert(key.clone()) { return 77 }
+            let constraint=bind_relation(mut f,key,out[0])
+            if constraint==0 && !bind_dimension(mut f,key,out[0]) { return 77 }
+            links.push(BoundDimension { index,key:key.clone(),value:out[0],constraint:if constraint==0 { .None } else { .Some(constraint) } })
+        }
+    }
+    0
+}
+
+priv fn resolve_dimensions(input:[Feature],mut solved:Vec<Feature>,mut links:Vec<BoundDimension>) -> u32 {
+    if input.len()>128 { return 12 }
+    let names:Map<str,FormulaNumber>=Map.new()
+    for i in 0..input.len() {
+        let f=input[i].clone()
+        if !f.parameters.is_empty() {
+            let code=feature_dimensions(mut f,i,mut names,mut links)
+            if code!=0 { return (i.to_u32()+1)*100+code }
+        }
+        solved.push(move f)
+    }
+    0
+}
+
+priv fn replay(input:[Feature],mut history:History) -> u32 {
+    for f in input {
+        if f.parameters.is_empty() { continue }
+        let solved:Vec<Feature>=[]
+        let links:Vec<BoundDimension>=[]
+        let status=resolve_dimensions(input,mut solved,mut links)
+        if status!=0 { return status }
+        return replay_resolved(solved,mut history)
+    }
+    replay_resolved(input,mut history)
+}
+
+@export("cad_dimensions")
+pub fn dimensions(data:[u8],mut out:[u8]) -> i32 {
+    let raw=data.to_str() ?? { return -13 }
+    let input=std.json.decode<Vec<Feature>>(raw) ?? { return -13 }
+    let solved:Vec<Feature>=[]
+    let links:Vec<BoundDimension>=[]
+    let status=resolve_dimensions(input,mut solved,mut links)
+    if status!=0 { return -status.to_i32() }
+    let text=std.json.encode(links)
+    if text.len()>out.len() { return text.len().to_i32() }
+    std.slice.copy_from(mut out,std.bytes.of_str(text)).to_i32()
+}
+
+test "parameters resolve in history order without mutating the author's dimensions" {
+    let first=Feature {parameters:"let stock = 5 * (8 + 4)\nwidth = stock\nlength = stock / 2"}
+    let next=Feature {parameters:"depth = max(2,stock/10)\nx = abs(-3) + sin(90)"}
+    let solved:Vec<Feature>=[]
+    let links:Vec<BoundDimension>=[]
+    assert resolve_dimensions([first.clone(),next.clone()],mut solved,mut links)==0
+    assert links.len()==4 && solved[0].width==60.0 && solved[0].length==30.0
+    assert solved[1].depth==6.0 && solved[1].x==4.0 && first.width==20.0
+    let invalid:Vec<Feature>=[]
+    assert resolve_dimensions([next.clone(),first.clone()],mut invalid,mut links)==176
+}

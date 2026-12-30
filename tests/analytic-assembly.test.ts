@@ -107,3 +107,19 @@ test('coincident occurrences of an analytic body retain independent STEP loops a
   assert.equal(cad.build([feature({})], [origin])!.analytic, null)
   assert.throws(() => cad.build([ring, turn], [{ ...pose, parent: 1 }]), /earlier instance/)
 })
+
+test('the analytic STEP frame, centroid and shell use the same driven connector pose', () => {
+  const inputs = [
+    { x: 100, y: 10, z: 2, angle: 90, fixed: true, suppressed: true },
+    { x: 20, y: 0, z: 3, angle: 0, parent: 1, mate: 3, spin: 90, travel: 8 },
+  ]
+  const solid = cad.build([feature({ shape: 1, x: 2, width: 6, depth: 4 })], inputs)!
+  assert(solid.analytic)
+  vector(solid.analytic.centroid, [98, 30, 15])
+  near(solid.analytic.volume, 36 * Math.PI)
+  inputs[1].travel = 0
+  const [frame] = inspect(solid, 'CYLINDRICAL_SURFACE', 1)
+  vector(frame.center, [98, 30, 13])
+  vector(frame.axis, [0, 0, 1])
+  vector(frame.ref, [-1, 0, 0])
+})

@@ -1,0 +1,118 @@
+namespace bloodform
+
+// An exchange fixture with one manufactured part, used twice. Write a
+// product graph instead of duplicating its closed shell in the DATA set.
+priv fn gallery_step_occurrences() -> GalleryCase {
+    GalleryCase {
+        title:"Rotated window pair",group:"Exchange",kind:.Assembly,occurrence_step:true,
+        check:"Open the STEP file. Two rotated placements share one editable window block. Updating the source changes both openings.",
+        input:r#"{"features":[],"components":[{"name":"Window block","material":"Aluminum","features":[
+            {"name":"Stock","x":4,"y":2,"width":20,"length":12,"depth":6},
+            {"name":"Window","x":4,"y":2,"width":8,"length":4,"cut":true,"through":true}]}],
+          "instances":[{"component":1,"x":20,"y":5,"z":0,"angle":90},{"component":1,"x":0,"y":35,"z":0,"angle":0,"angle_x":90}]}"#,
+        volume:.Some(2496.0),shells:2,euler:.Some(0)
+    }
+}
+
+priv fn window_exchange(c:GalleryCase,stamp:[u8],mut out:[u8]) -> u32 {
+    let model=std.json.decode<Assembly>(c.input) ?? { return 0 }
+    let timestamp=stamp.to_str() ?? { return 0 }
+    if model.components.len()!=1 || timestamp.len()!=24 || timestamp.contains("'") { return 0 }
+    let file=StepFile {}
+    step_header(mut file,timestamp)
+    let body=StepSource {}
+    if !step_source(model.components[0].features,true,mut body) ||
+        !step_occurrence(mut file,body,Instance {x:0.0,y:0.0,z:0.0,angle:0.0}) || file.last>=90001 { return 0 }
+    file.text.push(r#"
+#90001=PRODUCT('Installed fixture','Installed fixture','',(#3));
+#90002=PRODUCT_DEFINITION_FORMATION('','',#90001);
+#90003=PRODUCT_DEFINITION('design','',#90002,#6);
+#90004=PRODUCT_DEFINITION_SHAPE('','',#90003);
+#90005=SHAPE_DEFINITION_REPRESENTATION(#90004,#90006);
+#90006=SHAPE_REPRESENTATION('',(#90011,#90019,#90025),#13);
+#90007=DIRECTION('',(1.,0.,0.));
+#90008=DIRECTION('',(0.,1.,0.));
+#90009=DIRECTION('',(0.,0.,1.));
+#90010=CARTESIAN_POINT('',(0.,0.,0.));
+#90011=AXIS2_PLACEMENT_3D('',#90010,#90009,#90007);
+#90012=CARTESIAN_POINT('',(0.,0.,0.));
+#90013=AXIS2_PLACEMENT_3D('',#90012,#90009,#90007);
+#90014=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','A','',#90003,#7,$);
+#90015=PRODUCT_DEFINITION_SHAPE('','',#90014);
+#90016=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#90017,#90015);
+#90017=(REPRESENTATION_RELATIONSHIP('','',#16,#90006) REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#90018) SHAPE_REPRESENTATION_RELATIONSHIP());
+#90018=ITEM_DEFINED_TRANSFORMATION('','',#90013,#90019);
+#90019=AXIS2_PLACEMENT_3D('',#90020,#90009,#90008);
+#90020=CARTESIAN_POINT('',(20.,5.,0.));
+#90021=NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','B','',#90003,#7,$);
+#90022=PRODUCT_DEFINITION_SHAPE('','',#90021);
+#90023=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#90024,#90022);
+#90024=(REPRESENTATION_RELATIONSHIP('','',#16,#90006) REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#90026) SHAPE_REPRESENTATION_RELATIONSHIP());
+#90025=AXIS2_PLACEMENT_3D('',#90027,#90028,#90007);
+#90026=ITEM_DEFINED_TRANSFORMATION('','',#90013,#90025);
+#90027=CARTESIAN_POINT('',(0.,35.,0.));
+#90028=DIRECTION('',(0.,-1.,0.));
+"#)
+    file.solids="#90013,${file.solids}"
+    finish_step_solids(mut file,mut out)
+}
+
+// A single stored shell represents two occurrences. The installed parts
+// must agree after import in bounds, volume, surface area and centroid.
+priv fn window_exchange_check(bytes:[u8],text:str,model:EvaluatedPart) -> bool {
+    if !gallery_step_complete(text,1) { return false }
+    let file=StepInput {}
+    if !step_records(bytes,mut file) || !file.occurrences { return false }
+    let recipe=step_products(mut file)
+    let doc=std.json.decode<Assembly>(recipe) ?? { return false }
+    if doc.components.len()!=1 || doc.instances.len()!=2 ||
+        doc.instances[0].component!=1 || doc.instances[1].component!=1 { return false }
+    let p=EvaluatedPart {}
+    if evaluate_assembly(std.bytes.of_str(recipe),mut p)!=0 || p.stats.len()<21 || p.stats[17]!=model.stats[17] { return false }
+    for i in 0..11u64 { if (model.stats[i]-p.stats[i]).abs()>1e-6 { return false } }
+    true
+}
+
+test "STEP occurrences reuse one centered component and solve rotated positions" {
+    let c=gallery_step_occurrences()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable
+    let stamp=b"2026-01-01T00:00:00.000Z"
+    let out:Vec<u8>=[]
+    let size=window_exchange(c,stamp,mut out)
+    assert size>0
+    let step=Vec.filled<u8>(size.to_u64(),0)
+    assert window_exchange(c,stamp,mut step)==size && run.step.len()==step.len()
+    let n=import_step(step,mut out)
+    assert n>0
+    out=Vec.filled<u8>(n.to_u64(),0)
+    assert import_step(step,mut out)==n
+    let doc=std.json.decode<Assembly>(out.to_str()?)?
+    assert doc.components.len()==1 && doc.instances.len()==2
+    assert doc.instances[0].component==1 && doc.instances[1].component==1
+    let a=doc.instances[0]
+    let b=doc.instances[1]
+    assert (a.x-18.0).abs()<1e-7 && (a.y-9.0).abs()<1e-7 && (a.z-3.0).abs()<1e-7 && (a.angle-90.0).abs()<1e-7
+    assert (b.x-4.0).abs()<1e-7 && (b.y-32.0).abs()<1e-7 && (b.z-2.0).abs()<1e-7 && (b.angle_x-90.0).abs()<1e-7
+    let part=EvaluatedPart {}
+    assert evaluate_assembly(out,mut part)==0 && (part.stats[0]-2496.0).abs()<1e-7
+}
+
+
+test "STEP occurrences reject stale uses, impossible frames and unsupported mappings without writing" {
+    let c=gallery_step_occurrences()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    let text=run.step.to_str()?
+    let out:Vec<u8>=[9,8,7]
+    for bad in [
+        text.replace("#90017,#90015","#90017,#90022"),
+        text.replace("#90013,#90019","#90019,#90013"),
+        text.replace("#16,#90006","#90006,#16"),
+        text.replace("#90020,#90009,#90008","#90020,#90009,#90009"),
+        text.replace("#90003,#7","#90003,#90003"),
+        text.replace("ITEM_DEFINED_TRANSFORMATION","MAPPED_ITEM"),
+        text.replace("DATA;","DATA;#123456=SHAPE_REPRESENTATION('',(#90013),#13);")
+    ] {
+        assert bad!=text && import_step(std.bytes.of_str(bad),mut out)==0 && out[0]==9
+    }
+}

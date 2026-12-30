@@ -1,0 +1,146 @@
+namespace bloodform
+
+// The linked v1 rows remain the source of truth. This transient description
+// records original chord numbers, with actual sample counts for validation.
+@derive(Copy,std.Json)
+priv struct CurveSpan {
+    edge:u64,spans:u64=0,rise:f64=0.0,a:f64=0.0,b:f64=0.0
+}
+
+@derive(std.Json)
+priv struct CurveSeries { curve_segments:Vec<CurveSpan>=[] }
+
+priv fn edge_curve(op:u32) -> bool { op==5 || op==6 }
+
+// Leave single edges and all-arc sequences on their existing paths.
+priv fn mixed_chain(input:[Feature],index:u64,mut series:CurveSeries) -> u64 {
+    let id=index+1
+    let cubic=false
+    while id>0 && edge_curve(input[id-1].sketch_op) {
+        let f:view Feature=input[id-1]
+        if f.reference==0 || f.reference>=id || series.curve_segments.len()>=24 { return 0 }
+        if f.sketch_op==6 { cubic=true }
+        if (f.sketch_op==5)!=(f.arc_height!=0.0) { return 0 }
+        series.curve_segments.push(CurveSpan {edge:f.guide_edge,rise:f.arc_height,a:f.spline_start,b:f.spline_end})
+        id=f.reference
+    }
+    if !cubic || series.curve_segments.len()<2 { series.curve_segments=[] }
+    id
+}
+
+// Reserve four chords per arc and eight per cubic before apportioning
+// the remaining vertices. Keep even subdivisions for exact arc midpoints.
+priv fn mixed_profile(points:[XY],mut series:CurveSeries) -> Vec<XY> {
+    let n=points.len()
+    let count=series.curve_segments.len()
+    if n<3 || n>96 || count<2 || count>24 || count>n { return [] }
+    series.curve_segments.sort_by_key { item => item.edge }
+    let curved=Vec.filled<bool>(n,false)
+    let total=n
+    let minimum=n
+    let cubic=false
+    for m in mut series.curve_segments {
+        if m.edge==0 || m.edge>n || curved[m.edge-1] { return [] }
+        curved[m.edge-1]=true
+        if m.rise==0.0 {
+            if !m.a.is_finite() || !m.b.is_finite() || m.a.abs()>10000.0 || m.b.abs()>10000.0 ||
+                (m.a==0.0 && m.b==0.0) { return [] }
+            cubic=true
+            m.spans=SKETCH_CUBIC_STEPS
+            minimum+=7
+        } else {
+            if m.a!=0.0 || m.b!=0.0 { return [] }
+            let arc=sketch_chord(points[m.edge-1],points[m.edge%n],m.rise) ?? { return [] }
+            m.spans=arc_subdivisions(chord_sweep(arc))
+            minimum+=3
+        }
+        total+=m.spans-1
+    }
+    if !cubic || minimum>96 || !mixed_clear(points,series.curve_segments,curved) { return [] }
+    let path:Vec<XY>=[]
+    let owner:Vec<u64>=[]
+    let j=0u64
+    for i in 0..n {
+        path.push(points[i])
+        owner.push(0)
+        if !curved[i] { continue }
+        let m=series.curve_segments[j]
+        if total>96 {
+            let low=if m.rise==0.0 { 8u64 } else { 4u64 }
+            m.spans=low+2*((m.spans-low)*(96-minimum)/(total-minimum)/2)
+        }
+        if m.rise!=0.0 {
+            let arc=sketch_chord(points[i],points[(i+1)%n],m.rise) ?? { return [] }
+            append_chord(arc,m.spans,mut path)
+            for _ in 1..m.spans { owner.push(0) }
+        } else {
+            let control=spline_handles(points[i],points[(i+1)%n],m.a,m.b)
+            for k in 1..m.spans {
+                path.push(sketch_cubic(control,k.to_f64()/m.spans.to_f64()))
+                owner.push(j+1)
+            }
+        }
+        series.curve_segments[j]=m
+        j+=1
+    }
+    // The straight chord across a cubic inflection may pass through a
+    // sampled point. Omit that point only, never an original vertex.
+    let unit=unit_path(path)
+    if unit.is_empty() { return [] }
+    let result:Vec<XY>=[]
+    for i in 0..path.len() {
+        if owner[i]>0 && turn(unit[i-1],unit[i],unit[(i+1)%unit.len()]).abs()<=EPS {
+            let k=owner[i]-1
+            if series.curve_segments[k].spans<=2 { return [] }
+            series.curve_segments[k].spans-=1
+        } else { result.push(path[i]) }
+    }
+    result
+}
+
+priv fn mixed_annotations(input:[Feature],solved:[Feature],i:u64,mut series:CurveSeries) -> bool {
+    if !edge_curve(input[i].sketch_op) { return true }
+    let root=mixed_chain(input,i,mut series)
+    if root==0 { return false }
+    if series.curve_segments.is_empty() { return true }
+    let source:view Feature=solved[root-1]
+    let seed=unit_path(source.path)
+    for p in mut seed { p.x*=source.width; p.y*=source.length }
+    let joint=CurveSolution {}
+    if constrain_curves(input,solved,i,false,mut joint)!=0 { return false }
+    if !joint.heights.is_empty() {
+        let other=ArcSeries {}
+        apply_curve_solution(joint,mut other,mut series)
+        seed=move joint.corners
+    }
+    mixed_profile(seed,mut series).len()==solved[i].path.len()
+}
+
+// Recover straight vertices and regenerate every curve before trusting
+// the span metadata for exact export. Counts cannot swallow a seed corner.
+priv fn verified_mixed(f:Feature,marks:[CurveSpan],mut seed:Vec<XY>) -> bool {
+    let n=f.path.len()
+    if !f.sketch || f.shape!=4 || f.polar || f.nx!=1 || f.ny!=1 || marks.len()<2 ||
+        marks.len()>24 || n<3 || n>96 || !f.width.is_finite() || !f.length.is_finite() { return false }
+    let points=unit_path(f.path)
+    if points.len()!=n { return false }
+    for p in mut points { p.x*=f.width; p.y*=f.length }
+    let series=CurveSeries {}
+    let i=0u64
+    let j=0u64
+    while i<n {
+        seed.push(points[i])
+        if j==marks.len() || marks[j].edge>seed.len() { i+=1; continue }
+        let m=marks[j]
+        if m.edge!=seed.len() || m.spans<2 || m.spans>64 || i+m.spans>n { return false }
+        series.curve_segments.push(m)
+        i+=m.spans
+        j+=1
+    }
+    if j!=marks.len() || !simple(unit_path(seed)) { return false }
+    let check=mixed_profile(seed,mut series)
+    if check.len()!=n { return false }
+    for k in 0..j { if marks[k].spans!=series.curve_segments[k].spans { return false } }
+    for k in 0..n { if line_length(check[k],points[k])>TOL { return false } }
+    true
+}

@@ -1,0 +1,124 @@
+namespace bloodform
+
+// Binary32 in meters is the actual stored geometry. Recheck that every
+// shell, face orientation and intervening clearance survives conversion.
+priv fn glb_rounded(v:[f64],ids:[u32],mut rounded:Mesh,mut shells:Vec<Shell>) -> bool {
+    if v.len()%3!=0 || v.len()>9*GLB_TRIANGLES || ids.len()<12 || ids.len()%3!=0 || ids.len()>3*GLB_TRIANGLES { return false }
+    let meters:Vec<f64>=[]
+    for x in v {
+        if !x.is_finite() || x.abs()>1e8 { return false }
+        meters.push(x/1000.0)
+        rounded.vertices.push((x/1000.0).to_f32().to_f64())
+    }
+    if !stl_separated(meters,ids,rounded.vertices) {
+        if !stl_contact(meters,ids,mut rounded.vertices) || !stl_separated(meters,ids,rounded.vertices) { return false }
+    }
+    for x in mut rounded.vertices { x*=1000.0 }
+    let incidence=Incidence {}
+    if !boundary_shells(rounded.vertices,ids,[],mut incidence,mut shells) || shells.len()>128 ||
+        !stl_clearances(v,ids,rounded.vertices,incidence.normals) { return false }
+    for i in 0..(ids.len()/3) {
+        let p=at3(v,ids[i*3])
+        let n=cross(sub(at3(v,ids[i*3+1]),p),sub(at3(v,ids[i*3+2]),p))
+        if dot(n,incidence.normals[i])<=0.0 { return false }
+    }
+    for id in ids { rounded.indices.push(id) }
+    true
+}
+
+priv struct GlbWriter {
+    roots:str=""
+    nodes:str=""
+    meshes:str=""
+    views:str=""
+    accessors:str=""
+    parts:u64=0
+    bin:Vec<u8>=[]
+}
+
+priv fn glb_xyz(p:Point) -> str { "[${p.x},${p.y},${p.z}]" }
+
+// Each connected solid has its own mesh, including any enclosing shell
+// and its inner voids. All positions are already in world coordinates.
+priv fn glb_part(mut w:GlbWriter,m:Mesh) -> bool {
+    let id=w.parts
+    let pos=2*id
+    let index=pos+1
+    let count=m.vertices.len()/3
+    let n=m.indices.len()
+    let vertex_bytes=count*12
+    let base=w.bin.len()
+    let limit=base+vertex_bytes
+    if id>=32 || n%6!=0 || count>65535 || limit+n*2>1000000 { return false }
+    w.bin.append_move(Vec.filled<u8>(vertex_bytes+n*2,0))
+    let box=empty_box()
+    for i in 0..count {
+        let p=at3(m.vertices,i.to_u32())
+        let x=(p.x/1000.0).to_f32()
+        let y=(p.z/1000.0).to_f32()
+        let z=(-p.y/1000.0).to_f32()
+        grow(mut box,vec(x.to_f64(),y.to_f64(),z.to_f64()))
+        word(mut w.bin,base+12*i,x.to_bits())
+        word(mut w.bin,base+12*i+4,y.to_bits())
+        word(mut w.bin,base+12*i+8,z.to_bits())
+    }
+    for i in 0..n {
+        let key=m.indices[i]
+        w.bin[limit+2*i]=key.to_u8()
+        w.bin[limit+2*i+1]=(key>>8).to_u8()
+    }
+    if id!=0 {
+        w.roots.push(",")
+        w.nodes.push(",")
+        w.meshes.push(",")
+        w.views.push(",")
+        w.accessors.push(",")
+    }
+    w.roots.push("$id")
+    w.nodes.push("{\"name\":\"Solid ${id+1}\",\"mesh\":$id}")
+    w.meshes.push("{\"primitives\":[{\"attributes\":{\"POSITION\":$pos},\"indices\":$index}]}")
+    w.views.push("{\"buffer\":0,\"byteOffset\":$base,\"byteLength\":$vertex_bytes,\"target\":34962},")
+    w.views.push("{\"buffer\":0,\"byteOffset\":$limit,\"byteLength\":${2*n},\"target\":34963}")
+    w.accessors.push("{\"bufferView\":$pos,\"componentType\":5126,\"count\":$count,\"type\":\"VEC3\",")
+    w.accessors.push("\"min\":${glb_xyz(box.lo)},\"max\":${glb_xyz(box.hi)}},")
+    w.accessors.push("{\"bufferView\":$index,\"componentType\":5123,\"count\":$n,\"type\":\"SCALAR\"}")
+    w.parts+=1
+    true
+}
+
+@export("cad_glb")
+pub fn glb(v:[f64],ids:[u32],mut out:[u8]) -> u32 {
+    encode_glb(v,ids,mut out)
+}
+
+priv fn encode_glb(v:[f64],ids:[u32],mut out:[u8]) -> u32 {
+    let rounded=Mesh {}
+    let shells:Vec<Shell>=[]
+    if !glb_rounded(v,ids,mut rounded,mut shells) { return 0 }
+    let w=GlbWriter {}
+    for i in 0..shells.len() {
+        if shells[i].parent!=0 { continue }
+        let part=Output {box:empty_box()}
+        stl_component(rounded,shells,i,mut part)
+        if !glb_part(mut w,part.mesh) { return 0 }
+    }
+    if w.parts==0 { return 0 }
+    let text=r#"{"asset":{"version":"2.0","generator":"BloodForm"},"scene":0,"#
+    text.push("\"scenes\":[{\"nodes\":[${w.roots}]}],\"nodes\":[${w.nodes}],\"meshes\":[${w.meshes}],")
+    text.push("\"buffers\":[{\"byteLength\":${w.bin.len()}}],\"bufferViews\":[${w.views}],\"accessors\":[${w.accessors}]}")
+    while text.len()%4!=0 { text.push(" ") }
+    let next=20+text.len()
+    let size=next+8+w.bin.len()
+    if size>1000000 { return 0 }
+    if size>out.len() { return size.to_u32() }
+    word(mut out,0,GLB_MAGIC)
+    word(mut out,4,2)
+    word(mut out,8,size.to_u32())
+    word(mut out,12,text.len().to_u32())
+    word(mut out,16,GLB_JSON)
+    let _=std.slice.copy_from(mut out[20..next],std.bytes.of_str(text))
+    word(mut out,next,w.bin.len().to_u32())
+    word(mut out,next+4,GLB_BIN)
+    let _=std.slice.copy_from(mut out[(next+8)..size],w.bin)
+    size.to_u32()
+}

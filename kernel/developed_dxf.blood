@@ -1,0 +1,148 @@
+namespace bloodform
+
+priv fn flat_opening(c:FlatCut,mut out:str) {
+    if c.a==0.0 {
+        out.push("0\nCIRCLE\n100\nAcDbEntity\n8\nCUT\n100\nAcDbCircle\n10\n${c.center.x}\n20\n${c.center.y}\n40\n${c.r}\n")
+        return
+    }
+    out.push("0\nLWPOLYLINE\n100\nAcDbEntity\n8\nCUT\n100\nAcDbPolyline\n90\n4\n70\n1\n")
+    let profile=c.clone()
+    profile.b+=c.r
+    let points=core_corners(profile)
+    for i in 0..points.len() {
+        let p=points[i]
+        out.push("10\n${p.x}\n20\n${p.y}\n")
+        // Cut clockwise. Each slot end is one exact semicircle.
+        if c.r>0.0 && (i==0 || i==2) { out.push("42\n-1.0\n") }
+    }
+}
+
+priv fn flat_history(fs:[Feature]) -> bool {
+    if fs.len()<2 || fs[0].shell_kind!=22 || fs[0].hidden { return false }
+    for i in 1..fs.len() {
+        let f:view Feature=fs[i]
+        if f.shell_kind==49 || f.shell_kind==48 || f.shell_kind==30 || (f.shell_kind==31 && (i+1==fs.len() || f.hidden)) { continue }
+        let repeat=f.sketch && f.sketch_op==4
+        if f.hidden || f.shell_kind!=0 || f.transform!=0 || f.form!=0 || f.dress!=0 || f.datum!=0 ||
+            (f.sketch_op!=0 && !repeat) || !f.constraints.is_empty() || f.pattern_guide!=0 || f.shape>2 ||
+            (f.polar && f.nx<2) || f.bevel!=0.0 || f.radius!=0.0 || f.draft!=0.0 ||
+            f.support!=0 || (f.reference>1 && !repeat) || f.reference_b!=0 || f.reference_c!=0 || f.z!=0.0 ||
+            f.intersect || f.symmetric || f.second!=0.0 || f.edge!=0 || !f.path.is_empty() ||
+            f.axis_x!=0.0 || f.turn_degrees!=360.0 || f.end_scale!=1.0 || f.offset_x!=0.0 || f.offset_y!=0.0 { return false }
+        if f.sketch {
+            if f.cut || f.through || f.profile!=0 || (!repeat && (f.nx!=1 || f.ny!=1)) ||
+                (f.face>2 && (f.face<11 || f.face>14) && (f.face<20 || f.face>23)) { return false }
+        } else if !f.cut || !f.through || f.face!=0 { return false }
+    }
+    true
+}
+
+@export("cad_developed_dxf")
+pub fn developed_dxf(data:[u8],mut out:[u8]) -> u32 {
+    let raw=data.to_str() ?? { return 0 }
+    let input=std.json.decode<Vec<Feature>>(raw) ?? { return 0 }
+    let blank=develop_blank(input,false) ?? { return 0 }
+    let text=if !blank.windows.is_empty() { relief_blank(blank.stock,blank.windows) }
+        else if blank.layout.tabs.is_empty() { blank_outline(blank.stock) } else { tab_blank(blank.stock,blank.layout) }
+    for bead in blank.beads { bead_drawing(blank.stock,bead,blank.layout.before,mut text) }
+    for cut in blank.cuts { flat_opening(cut,mut text) }
+    finish_blank(mut text,mut out)
+}
+
+// Keep the development shared by the cutting file and the drawing.
+// The drawing also accepts a plain channel with no secondary operations.
+priv struct DevelopedBlank {
+    stock:Feature,layout:TabLayout,cuts:Vec<FlatCut>=[],beads:Vec<Feature>=[],windows:Vec<BendWindow>=[]
+}
+
+priv fn develop_blank(input:[Feature],allow_uncut:bool) -> Option<DevelopedBlank> {
+    let authored:Vec<Feature>=[]
+    let links:Vec<BoundDimension>=[]
+    if resolve_dimensions(input,mut authored,mut links)!=0 || authored.is_empty() { return .None }
+    // Suppressing the relief refold displays the cut blank. Revalidate
+    // its bend mapping on the export copy before marking any bend runs.
+    let end=authored.len()-1
+    if authored[end].shell_kind==32 && authored[end].open_face==1 { authored[end].hidden=false }
+    let last:view Feature=authored[end]
+    let refold=last.shell_kind==32 && !last.hidden
+    let conversion=for i in 0..authored.len() {
+        let j=authored.len()-1-i
+        let row:view Feature=authored[j]
+        if row.hidden { continue }
+        if row.shell_kind==41 || (row.shell_kind>=33 && row.shell_kind<=35) || (row.shell_kind==31 && row.reference!=1) { break j+1 }
+        break 0u64
+    } else { 0u64 }
+    let plain=allow_uncut && authored.len()==1 && !last.hidden && last.shell_kind==22
+    if conversion==0 && !refold && !plain && !flat_history(authored) { return .None }
+    let h=History {}
+    let fs:Vec<Feature>=[]
+    if resolve_profiles(authored,mut fs,mut h)!=0 || replay_solved(fs,mut h)!=0 || !h.inactive.is_empty() { return .None }
+    if conversion!=0 || (refold && h.converted.last==fs.len()) {
+        if h.converted.last!=conversion && !refold { return .None }
+        return finish_development(h.converted.stock,h.model.faces,h.flat_cuts,[])
+    }
+    if refold && last.open_face==1 { return relief_development(fs[0],h.model.faces,h.flat_cuts) }
+    if refold { return finish_development(fs[0],h.model.faces,h.flat_cuts,fs) }
+    let cuts:Vec<FlatCut>=[]
+    let formed=false
+    for i in 1..fs.len() {
+        let row:view Feature=fs[i]
+        if row.sketch || row.hidden || row.shell_kind==31 { continue }
+        if row.shell_kind==48 || row.shell_kind==49 { formed=true; continue }
+        if row.shell_kind==30 {
+            if !flat_perforations(fs[0],row,mut cuts) { return .None }
+            continue
+        }
+        let profile=fs[i].clone()
+        let frame=Frame {}
+        if row.profile!=0 {
+            // Replay puts the pattern on the through cut. Its seed sketch
+            // supplies the dimensions and the original sheet face.
+            let j=row.profile-1
+            let seed=if authored[j].sketch_op==4 { fs[j].reference-1 } else { j }
+            profile=fs[seed].clone()
+            frame=h.frames[j].clone()
+            if !inherit_sketch_pattern(mut profile,row) { return .None }
+        }
+        for n in 0..(row.nx*row.ny) {
+            if !map_flat_cut(fs,profile,frame,placement(profile,n),mut cuts) { return .None }
+        }
+    }
+    if !allow_uncut && !formed && cuts.is_empty() && (fs[fs.len()-1].shell_kind!=31 || fs[fs.len()-1].hidden) { return .None }
+    finish_development(fs[0],h.model.faces,cuts,fs)
+}
+
+// Each independent through cut adds one handle to the original shell.
+priv fn finish_development(stock:Feature,faces:[Polygon],cuts:[FlatCut],fs:[Feature]) -> Option<DevelopedBlank> {
+    let stats=properties(tessellate(faces),false)
+    let layout=tab_layout(stock,fs)
+    if stats.is_empty() || stats[17]!=1.0 || stats[18]!=0.0 || stats[19]!=2.0-2.0*(cuts.len()+layout.holes).to_f64() { return .None }
+    let blank=DevelopedBlank {stock:stock.clone(),layout:move layout}
+    for f in fs {
+        if f.hidden || f.shell_kind!=48 { continue }
+        if !bead_clears(stock,f,cuts) { return .None }
+        blank.beads.push(f.clone())
+    }
+    for cut in cuts {
+        let mark=cut.clone()
+        mark.center.y+=blank.layout.before
+        blank.cuts.push(move mark)
+    }
+    .Some(move blank)
+}
+
+test "developed DXF inherits a polar pattern on a flange and checks every station" {
+    let doc=r#"[{"shell_kind":22,"width":60,"length":100,"depth":25,"angle":90,"second":18,"draft":-90,"radius":3,"thickness":2},
+        {"sketch":true,"shape":1,"reference":1,"face":11,"width":2},
+        {"sketch":true,"sketch_op":4,"reference":2,"nx":4,"polar":true,"dx":6},
+        {"cut":true,"through":true,"profile":3}]"#
+    let out=Vec.filled<u8>(4096,0)
+    let n=developed_dxf(std.bytes.of_str(doc),mut out)
+    assert n>0
+    let drawing=out[0..n.to_u64()].to_str()?
+    assert drawing.split("0\nCIRCLE\n").len()==5
+    let tangent=r#"[{"shell_kind":22,"width":60,"length":100,"depth":25,"angle":90,"radius":3,"thickness":2},
+        {"shape":1,"width":6,"cut":true,"through":true,"nx":2,"dx":6}]"#
+    assert developed_dxf(std.bytes.of_str(tangent),mut out)==0
+    assert out[0..n.to_u64()].to_str()?==drawing
+}

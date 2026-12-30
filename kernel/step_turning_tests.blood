@@ -1,0 +1,22 @@
+namespace bloodform
+
+test "STEP bore spans may have one closed web, but no overlaps or enclosed voids" {
+    let lower=HalfWall {lo:0.0,hi:5.0,r:2.5,inside:true,start:vec(2.5,0.0,0.0)}
+    let upper=HalfWall {lo:10.0,hi:14.0,r:3.5,inside:true,start:vec(3.5,0.0,10.0)}
+    let pocket=HalfWall {lo:6.0,hi:8.0,r:2.0,inside:true,start:vec(2.0,0.0,6.0)}
+    let overlap=HalfWall {lo:4.0,hi:14.0,r:3.5,inside:true,start:vec(3.5,0.0,4.0)}
+    let stock=[HalfWall {lo:0.0,hi:14.0,r:35.0,inside:false,start:vec(35.0,0.0,0.0)}]
+    let rows:Vec<Feature>=[]
+    assert !step_bore_passes(stock,[pocket],mut rows)
+    assert !step_bore_passes(stock,[lower,pocket],mut rows)
+    assert !step_bore_passes(stock,[pocket,upper],mut rows)
+    assert !step_bore_passes(stock,[lower,pocket,upper],mut rows)
+    assert !step_bore_passes(stock,[lower,overlap],mut rows)
+    stock[0].hi=13.0
+    assert !step_bore_passes(stock,[lower,upper],mut rows)
+    stock[0].hi=14.0
+    assert rows.is_empty()
+    assert step_bore_passes(stock,[lower,upper],mut rows)
+    assert rows.len()==6 && rows[3].cut && rows[3].reverse && rows[5].cut && !rows[5].reverse
+    assert rows[3].z==0.0 && rows[3].depth==5.0 && rows[5].z==14.0 && rows[5].depth==4.0
+}

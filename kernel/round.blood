@@ -43,4 +43,6 @@ priv fn lathe(f:Feature,p:Pose,h:Span,owner:u32) -> Vec<Polygon> {
 }
 
 @export("cad_mass")
-pub fn mass(volume:f64,density:f64) -> f64 { volume*density/1000.0 }
+pub fn mass(volume:f64,density:f64) -> f64 { mass_grams(volume,density) }
+
+priv fn mass_grams(volume:f64,density:f64) -> f64 { volume*density/1000.0 }

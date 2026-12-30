@@ -1,0 +1,18 @@
+namespace bloodform
+
+// A finished intersection seam belongs to a Combine operation. Embed the
+// full uncut tool so edits re-evaluate the setback and both contact rims.
+priv fn step_finished_pair(p:RoundPair,kind:u32,size:f64,opposite:f64,mut rows:Vec<Feature>) -> bool {
+    let shape=if p.spherical { 7u32 } else { 1u32 }
+    let depth=if p.spherical { 8.0 } else { p.height }
+    let tool=Feature {shape,width:2.0*p.b,depth,z:if p.spherical { -p.b } else { 0.0 }}
+    let source=ToolSource {name:if p.spherical { "Sphere" } else { "Cylinder" },material:"Aluminum",features:[]}
+    if !step_features([move tool],mut source.features) { return false }
+    rows.push(Feature {shape,width:2.0*p.a,depth,z:if p.spherical { -p.a } else { 0.0 }})
+    rows.push(Feature {shell_kind:24,x:p.d,operand:.Some(move source),cut:p.op==1,intersect:p.op==2,
+        seam_kind:kind,seam_size:size,seam_opposite:opposite})
+    if p.spherical {
+        step_stock_pose(Frame {origin:p.frame.origin,u:p.frame.n,v:p.frame.u,n:p.frame.v},mut rows)
+    } else { step_stock_pose(p.frame,mut rows) }
+    true
+}

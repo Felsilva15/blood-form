@@ -1,0 +1,75 @@
+namespace bloodform
+
+// Keep planar outlines and exact spline supports separate. Both paths
+// validate the complete closed surface before admitting a solid to CSG.
+priv fn sew_sheets(mut h:History,f:Feature,id:u32,fs:[Feature]) -> u32 {
+    if f.profiles.len()<4 || f.profiles.len()>64 || f.reference!=0 || f.support!=0 ||
+        f.sketch || f.datum!=0 || f.transform!=0 || f.open_face!=0 || f.through ||
+        f.cut || f.intersect || f.reverse || f.thickness!=0.0 || f.nx!=1 || f.ny!=1 ||
+        f.polar || f.shape!=0 || f.radius!=0.0 || f.bevel!=0.0 || f.x!=0.0 || f.y!=0.0 ||
+        f.z!=0.0 || f.axis_x!=0.0 || f.turn_degrees!=360.0 || f.offset_x!=0.0 ||
+        f.offset_y!=0.0 || f.angle!=0.0 || f.end_scale!=1.0 || f.edge!=0 ||
+        !f.extra_edges.is_empty() || !f.path.is_empty() || !f.constraints.is_empty() { return 49 }
+    let edits=treatments(fs,id)
+    if !edits.is_empty() { return (edits[0].feature.to_u32()+1)*100+21 }
+    let seen:Set<u64>=Set.new()
+    let off=f.hidden
+    for link in f.profiles {
+        if link==0 || link>id.to_u64() || !seen.insert(link) { return 49 }
+        let kind=fs[link-1].datum
+        if (kind!=21 && !surface_datum(kind)) || (kind==21)!=(fs[f.profiles[0]-1].datum==21) { return 49 }
+        if h.frames[link-1].error!=0 { off=true }
+    }
+    if off {
+        if !f.hidden { h.inactive.push(id) }
+        h.planes.push(h.high)
+        h.frames.push(Frame {error:25})
+        return 0
+    }
+    if !h.model.faces.is_empty() { return 49 }
+    let out=Output {box:empty_box()}
+    let status=if surface_datum(fs[f.profiles[0]-1].datum) {
+        sew_patch_solid(f.profiles,h.patches,mut h.sewn,mut out)
+    } else { sew_planar_links(f.profiles,h.sheets,mut out) }
+    if status!=0 { return status }
+    sew_boundary(mut h,id,out)
+}
+
+priv fn sew_planar_links(links:[u64],sheets:[PlanarSheet],mut out:Output) -> u32 {
+    let request=SewInput {faces:[]}
+    for link in links {
+        for sheet in sheets {
+            if sheet.index.to_u64()+1!=link { continue }
+            // sheet_outline stores the ordered perimeter before any
+            // rendering. Never sew tessellated circles or rounded edges.
+            if sheet.ellipse || sheet.radius>0.0 { return 49 }
+            let points:Vec<Point>=[]
+            for i in 0..(sheet.mesh.vertices.len()/3) { points.push(at3(sheet.mesh.vertices,i.to_u32())) }
+            request.faces.push(SewFace {points:move points})
+            break
+        }
+    }
+    if request.faces.len()!=links.len() { return 49 }
+    sew_body(request,mut out)
+}
+
+priv fn sew_boundary(mut h:History,id:u32,out:Output) -> u32 {
+    let tool:Vec<Polygon>=[]
+    for i in 0..out.owners.len() {
+        let triangle:Vec<Point>=[]
+        for j in 0..3u64 { triangle.push(at3(out.mesh.vertices,out.mesh.indices[3*i+j])) }
+        poly(mut tool,move triangle,id)
+        if tool.len()!=i+1 { return 50 }
+        tool[i].support=support_key(id,out.owners[i]+1)
+    }
+    let code=apply_solid(mut h.model,move tool,0,id)
+    if code!=0 { return code }
+    let bounds=shell_box(h.model.faces)
+    h.turned.available=false
+    h.low=bounds.lo.z
+    h.high=bounds.hi.z
+    h.count+=1
+    h.planes.push(h.high)
+    h.frames.push(shifted(Frame {},h.high))
+    0
+}

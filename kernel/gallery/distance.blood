@@ -1,0 +1,21 @@
+namespace bloodform
+
+priv fn gallery_clearance() -> GalleryCase {
+    GalleryCase {
+        title:"Tilted shaft clearance",group:"Motion",kind:.Assembly,
+        check:"Two 10 mm shafts share a 30° tilt. Their axes are 13 mm apart, leaving 3 mm between the walls.",
+        input:r#"{"features":[{"name":"Shaft","shape":1,"width":10,"depth":16},
+            {"name":"Incline","transform":1,"dir_y":1,"dir_z":0,"angle":30}],
+            "instances":[{"x":0,"y":0,"z":0,"angle":0,"fixed":true},{"x":0,"y":13,"z":0,"angle":0}]}"#,
+        volume:.Some(800.0*PI),shells:2,check_clearance:true,euler:.Some(4),analytic:true
+    }
+}
+
+priv fn gallery_clearance_check(c:GalleryCase) -> str {
+    let out=Vec.filled<f64>(8,0.0)
+    if clearance_query(std.bytes.of_str(c.input),0,1,mut out)!=0 || out[7]!=1.0 ||
+        (out[0]-3.0).abs()>TOL || (out[2]-5.0).abs()>TOL || (out[5]-8.0).abs()>TOL {
+        return "Unexpected shaft clearance or closest point."
+    }
+    ""
+}

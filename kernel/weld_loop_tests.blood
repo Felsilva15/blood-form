@@ -1,0 +1,43 @@
+namespace bloodform
+
+test "closed weldment carries the unbroken void across all four miters" {
+    let fs=[Feature {sketch:true,width:80.0,length:60.0},
+        Feature {shell_kind:37,width:12.0,length:8.0,thickness:1.0,reference:1}]
+    let h=History {}
+    assert replay(fs,mut h)==0
+    assert (volume_of(h.model.faces)-10080.0).abs()<1e-7
+}
+
+test "closed weldment seam miters and transport preserve the section across all six legs" {
+    let pts=[vec(0.0,0.0,0.0),vec(80.0,0.0,0.0),vec(80.0,60.0,0.0),
+        vec(80.0,60.0,45.0),vec(0.0,60.0,45.0),vec(0.0,60.0,0.0)]
+    let f=Feature {shell_kind:37,width:12.0,length:8.0,thickness:1.0,angle:25.0}
+    for p in pts { f.rail.push(RailSection {x:p.x,y:p.y,z:p.z}) }
+    let run=WeldRun {}
+    assert weld_layout(History {},[],f,mut run)==0
+    let list=weld_list(f,run,0,"Steel")
+    assert list.rows.len()==6 && (list.length-370.0).abs()<1e-7
+    assert (list.rows[5].length-60.0).abs()<1e-7
+    assert (list.rows[5].end_angle-45.0).abs()<1e-7
+    assert (list.rows[0].start_angle-45.0).abs()<1e-7
+    let origin=weld_origin(run)
+    assert norm(sub(origin.n,vec(1.0,0.0,0.0)))<TOL
+    assert norm(sub(cross(origin.u,origin.v),origin.n))<TOL
+    for i in 0..6u64 {
+        let axis=run.rows[i+1].n
+        for j in 0..run.count {
+            let k=i*run.count+j
+            assert norm(cross(axis,sub(run.points[k+run.count],run.points[k])))<TOL
+        }
+    }
+}
+
+test "closed weldment cannot conceal a required twist or make the seam run backward" {
+    let rows:Vec<Frame>=[]
+    let ends=[vec(0.0,0.0,0.0),vec(80.0,0.0,0.0),vec(80.0,60.0,15.0),vec(0.0,60.0,0.0)]
+    assert !weld_loop_frames(ends,mut rows)
+    let f=Feature {shell_kind:37,width:12.0,length:8.0,thickness:1.0,reference:1}
+    let h=History {}
+    assert replay([Feature {sketch:true,width:80.0,length:12.0},f.clone()],mut h)==244
+    assert replay([Feature {sketch:true,shape:1,width:80.0,length:12.0},f],mut h)==244
+}

@@ -1,0 +1,25 @@
+namespace bloodform
+
+test "STEP finished cylinders retain the two original drums and both independent seam sizes" {
+    let size=[5.0f64,2.5,0.5,4.0,2.0,3.0,2.0]
+    for id in 119u32..126u32 {
+        let run=gallery_execute(gallery_case(id),"2026-01-01T00:00:00.000Z")
+        assert run.row.status=="pass" && run.part.stats.len()==26
+        let rows:Vec<Feature>=[]
+        assert step_recover(run.step,mut rows)
+        assert rows[0].shape==1 && rows[1].shell_kind==24 && rows[1].operand.is_some()
+        assert rows[1].seam_kind==(if id<=122 { 1 } else { 2 })
+        assert (rows[1].seam_size-size[id-119]).abs()<1e-7
+        let other=if id==121 { 1.5 } else if id==122 || id==125 { 0.0 } else { -1.0 }
+        assert (rows[1].seam_opposite-other).abs()<1e-7
+        assert rows[1].cut==(id==121 || id==125)
+        assert rows[1].intersect==(id==120 || id==123)
+        let p=EvaluatedPart {}
+        assert rebuild(rows,false,[],3,0.0,mut p)==0 && p.stats.len()==26
+        for j in 21..26u64 { assert (p.stats[j]-run.part.stats[j]).abs()<1e-6 }
+        rows[1].seam_size*=0.8
+        let changed=EvaluatedPart {}
+        assert rebuild(rows,false,[],3,0.0,mut changed)==0 && changed.stats.len()==26
+        assert (p.stats[21]-changed.stats[21]).abs()>TOL
+    }
+}

@@ -1,0 +1,32 @@
+namespace workbench
+
+test "replay actions is search only and requires a preview before applying" {
+    let s=State {region_name:"search"}
+    assert search(s).contains("Replay actions")
+    assert !ribbon(s).contains("Replay actions")
+    s.assembly=true
+    assert search(s).contains("Replay actions")
+    s.preview=true
+    assert !search(s).contains("Replay actions")
+    s.region_name="replay-actions"
+    s.query="</textarea><b>Untrusted</b>"
+    let html=panel(s)
+    assert html.contains("Preview actions") && !html.contains("Apply actions")
+    assert !html.contains("<b>Untrusted</b>")
+}
+
+test "replay actions validates order, targets, format and operations before returning any edits" {
+    let plan=replay_plan(r#"{"version":1,"actions":[{"op":"set","target":1,"params":{"width":90}},{"op":"instance","target":2,"params":{"appearance":null}}]}"#)
+    assert plan.error.is_empty() && plan.edits.len()==2
+    assert plan.edits[0].params==r#"{"width":90}"#
+    assert plan.edits[1].params==r#"{"appearance":null}"#
+    for raw in [r#"{"version":1,"actions":[]}"#,
+        r#"{"version":1,"actions":[{"op":"new","target":0,"params":{}}]}"#,
+        r#"{"version":1,"actions":[{"op":"material","target":1,"params":{"material":"Steel"}}]}"#,
+        r#"{"version":1,"actions":[{"op":"remove","target":0,"params":{}}]}"#,
+        r#"{"version":1,"actions":[{"op":"insert","target":1,"params":{}},{"op":"set","target":1,"params":{"x":9}}]}"#,
+        r#"{"version":1,"actions":[{"op":"instance","target":1,"params":{"x":0},"script":"unexpected"}]}"#] {
+        let rejected=replay_plan(raw)
+        assert !rejected.error.is_empty() && rejected.edits.is_empty()
+    }
+}

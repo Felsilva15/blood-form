@@ -1,0 +1,25 @@
+namespace bloodform
+
+priv fn gallery_svg() -> GalleryCase {
+    GalleryCase {
+        title:"Slotted encoder disk",group:"Sketches",check_svg:true,
+        check:"Select Tangent slots and export the profile as SVG. Four 12 × 4 mm slots follow a 32 mm pitch circle, fitting a 36 × 36 mm sheet.",
+        input:r#"[{"name":"Disk","shape":1,"width":46,"depth":4},
+            {"name":"Bore","shape":1,"width":6,"cut":true,"through":true},
+            {"name":"Pitch circle","shape":1,"sketch":true,"width":32},
+            {"name":"Tangent slots","shape":2,"width":12,"length":4,"through":true,"cut":true,"nx":4,"pattern_follow":true,"pattern_guide":3}]"#,
+        // Rebuild uses 128-sided circles. The SVG check below instead
+        // verifies an exact two-millimeter radius on all four slots.
+        volume:.Some((64.0*(529.0-9.0)*(PI/64.0).sin()-4.0*(32.0+256.0*(PI/64.0).sin()))*4.0),
+        euler:.Some(-8)
+    }
+}
+
+priv fn gallery_svg_check(c:GalleryCase) -> bool {
+    let out=Vec.filled<u8>(4096,0)
+    let count=pattern_file(std.bytes.of_str(c.input),.Svg,mut out)
+    if count==0 { return false }
+    let file=out[0..count.to_u64()].to_str() ?? { return false }
+    file.split("<rect ").len()==5 && file.split("rx=\"2.0\"").len()==5 &&
+        file.contains("width=\"36.0mm\" height=\"36.0mm\"") && file.ends_with("</svg>\n")
+}

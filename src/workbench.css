@@ -160,15 +160,21 @@ kbd {
   cursor: ns-resize;
   touch-action: none;
 }
+main.no-left #work {
+  --panel-top: 48px;
+}
+#properties,
+#inspect {
+  position: absolute;
+  left: 14px;
+  top: var(--panel-top, 14px);
+  max-height: calc(100% - var(--panel-top, 14px) - 14px);
+}
 #properties {
   /* Keep Chromium from clipping a vertically mirrored panel area out of WebGL. */
   opacity: 0.999;
   display: block;
   width: 258px;
-  position: absolute;
-  left: 14px;
-  top: 14px;
-  max-height: calc(100% - 32px);
   overflow: auto;
   scrollbar-width: thin;
   border-radius: 8px;
@@ -310,6 +316,20 @@ kbd {
 #ask:focus-within {
   border-color: var(--brand-ink);
 }
+#action-preview canvas {
+  display: block;
+  width: 100%;
+  height: 148px;
+}
+#action-editor textarea,
+#parameter-editor textarea {
+  width: 100%;
+  padding: 9px;
+  border: 1px solid var(--line);
+  color: inherit;
+  resize: vertical;
+  font: 13px/1.5 ui-monospace, monospace;
+}
 #ask textarea {
   font: inherit;
   line-height: 1.5;
@@ -332,23 +352,6 @@ kbd {
 footer {
   height: 38px;
 }
-@media (max-width: 980px) {
-  footer:has(#coords:not([hidden])) {
-    position: relative;
-    height: 59px;
-    padding-bottom: 21px;
-  }
-  #coords {
-    position: absolute;
-    bottom: 0;
-    left: 0;
-    right: 0;
-    height: 21px;
-    line-height: 21px;
-    text-align: center;
-    border-top: 1px solid var(--line);
-  }
-}
 @media (max-width: 800px) {
   footer > i {
     display: none;
@@ -358,12 +361,11 @@ footer {
     padding-right: 0;
   }
   .reopen {
-    top: 5px !important;
-    left: 4px !important;
+    top: 6px;
+    left: 6px;
   }
   #properties {
     left: 6px;
-    top: 46px;
     width: 226px;
   }
   #right {
@@ -371,9 +373,6 @@ footer {
   }
 }
 @media (max-width: 560px) {
-  footer:has(#coords:not([hidden])) {
-    height: 54px;
-  }
   footer > button:not([data-act='add-studio']),
   footer .push,
   footer .distance-unit,
@@ -385,12 +384,14 @@ footer {
     width: 210px;
     max-height: 40%;
     top: auto;
-    bottom: 7px;
+    bottom: var(--panel-bottom);
   }
   #message {
-    top: 7px;
+    top: 44px;
+    left: 6px;
+    transform: none;
     bottom: auto;
-    max-width: 60%;
+    max-width: calc(100% - 96px);
     font-size: 11px;
   }
 }
@@ -702,13 +703,9 @@ div.rollback-line:after {
   border-left: 1px solid var(--border);
 }
 #inspect {
-  position: absolute;
   z-index: 3;
-  left: 14px;
-  top: 14px;
   width: min(284px, calc(100% - 68px));
   display: block;
-  max-height: calc(100% - 28px);
   overflow: auto;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -881,7 +878,7 @@ div.rollback-line:after {
 @media (max-width: 560px) {
   #inspect {
     top: auto;
-    bottom: 7px;
+    bottom: var(--panel-bottom);
     left: 6px;
     max-height: 42%;
   }
@@ -967,4 +964,40 @@ div.rollback-line:after {
   background: var(--invalid-bg);
   color: var(--danger);
   border-color: var(--danger);
+}
+
+/* The airfoil importer shares the workbench's numeric field layout. */
+#foil-form .fields {
+  gap: 7px;
+}
+#foil-form input,
+#foil-form select {
+  height: 30px;
+}
+#foil-name {
+  width: 56%;
+}
+#foil-text {
+  width: 100%;
+  padding: 8px;
+  margin-top: 8px;
+  border: 1px solid var(--line);
+  color: inherit;
+  resize: vertical;
+  font: 12px/1.4 ui-monospace, monospace;
+}
+#foil-file {
+  padding: 0;
+  border: none;
+  background: none;
+}
+#foil-file::file-selector-button {
+  color: var(--ink);
+  background: var(--input-bg);
+  border: 1px solid var(--line);
+  border-radius: var(--control-radius);
+  height: 100%;
+  padding: 0 10px;
+  margin-right: 9px;
+  cursor: pointer;
 }

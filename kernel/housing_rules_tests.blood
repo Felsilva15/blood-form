@@ -1,0 +1,79 @@
+namespace bloodform
+
+priv fn cradle_rows() -> Vec<Feature> {
+    [Feature {width:80.0,length:50.0,depth:3.0},
+     Feature {shell_kind:28,thickness:2.0,second:0.5},
+     Feature {shell_kind:27,open_face:5,reference:1,face:1,reference_b:2,width:4.0,length:8.0,depth:12.0}]
+}
+
+// Integrate the linear cross sections independently of the construction.
+// The boss circles use 128 chords and the two gussets taper in both axes.
+priv fn cradle_volume(w:f64,l:f64,t:f64,clearance:f64,slope:f64) -> f64 {
+    let h=12.0
+    let wall=h*(w*l-(w-2.0*t)*(l-2.0*t))-2.0*(w+l-2.0*t)*slope*h*h
+    let post=h-t-clearance
+    let four=4.0*64.0*(PI/64.0).sin()*post*(4.0+t)*(t-post*slope)
+    let ribs=2.0*2.0*t*(h/2.0)*(t/4.0-slope*h/6.0)
+    let hooks=2.0*8.0*(h*(t-h*slope/2.0)+t*t/4.0)
+    3.0*w*l+wall+four+ribs+hooks
+}
+
+test "housing rules resize the walls, bosses, ribs and latches with the rectangular base" {
+    let rows=cradle_rows()
+    for size in [80.0f64,60.0,48.0] {
+        rows[0].width=size
+        rows[0].length=size-10.0
+        let h=History {}
+        assert replay(rows,mut h)==0
+        let info=properties(tessellate(h.model.faces),false)
+        assert info[17]==1.0 && info[19]==2.0
+        assert (info[0]-cradle_volume(size,size-10.0,2.0,0.5,0.0)).abs()<1e-6
+        let boss=sketch_support(h.model.faces,Feature {reference:3,face:21})
+        let latch=sketch_support(h.model.faces,Feature {reference:3,face:31})
+        let rib=sketch_support(h.model.faces,Feature {reference:3,face:41})
+        assert boss.error==0 && latch.error==0 && rib.error==0
+        assert norm(sub(boss.origin,vec(size*0.5-8.5,size*0.5-13.5,12.5)))<TOL
+        assert norm(sub(latch.origin,vec(size*0.5-3.5,0.0,15.0)))<TOL
+        assert norm(sub(rib.origin,vec(0.0,size*0.5-9.0,6.0)))<TOL
+    }
+}
+
+test "housing rules reject inadequate boss to rib and latch clearances before changing stock" {
+    let rows=cradle_rows()
+    for narrow in [true,false] {
+        rows[0].width=if narrow {26.9} else {80.0}
+        rows[0].length=if narrow {50.0} else {33.9}
+        let h=History {}
+        assert replay(rows,mut h)==343
+        assert (volume_of(h.model.faces)-rows[0].width*rows[0].length*3.0).abs()<TOL
+    }
+}
+
+test "housing rules taper follows linked wall and clearance edits and suppresses cleanly" {
+    let rows=cradle_rows()
+    rows[1].thickness=1.5
+    rows[1].second=0.4
+    rows[1].draft=1.0
+    let h=History {}
+    assert replay(rows,mut h)==0
+    let info=properties(tessellate(h.model.faces),false)
+    assert info[17]==1.0 && info[19]==2.0
+    let slope=(PI/180.0).sin()/(PI/180.0).cos()
+    assert (info[0]-cradle_volume(80.0,50.0,1.5,0.4,slope)).abs()<1e-6
+    rows[1].hidden=true
+    let off=History {}
+    assert replay(rows,mut off)==0
+    assert off.inactive.len()==1 && off.inactive[0]==2
+    assert (volume_of(off.model.faces)-12000.0).abs()<TOL
+}
+
+test "housing rules keep named posts and catches on their original side after a quarter turn" {
+    let rows=cradle_rows()
+    rows[0].angle=90.0
+    let h=History {}
+    assert replay(rows,mut h)==0
+    let post=sketch_support(h.model.faces,Feature {reference:3,face:21})
+    let latch=sketch_support(h.model.faces,Feature {reference:3,face:31})
+    assert norm(sub(post.origin,vec(-16.5,31.5,12.5)))<TOL
+    assert norm(sub(latch.origin,vec(0.0,36.5,15.0)))<TOL
+}

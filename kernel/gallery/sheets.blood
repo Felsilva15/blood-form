@@ -26,6 +26,7 @@ priv fn gallery_grid(s:Spline,amount:Option<f64>,mut mesh:Mesh) -> bool {
 priv fn gallery_surface(c:GalleryCase,stamp:str,mut run:GalleryRun) -> str {
     let sample=GallerySurface {}
     let valid=match c.kind {
+        .LinkedSheet=>gallery_surface_history(c,mut sample)
         .Patch=>gallery_patch(c,mut sample)
         .Shape=>gallery_shape(c.title,c.input,mut sample)
         .Intersect=>gallery_intersection(c.title,c.input,mut sample)
@@ -61,6 +62,7 @@ priv fn gallery_surface(c:GalleryCase,stamp:str,mut run:GalleryRun) -> str {
         if !gallery_step_complete(file.text,0) { return "Invalid open STEP shell." }
         run.step=std.slice.to_vec(std.bytes.of_str(file.text))
         run.row.sheet=true
+        run.row.editable=c.kind==.LinkedSheet
     }
     run.row.lines=move sample.lines
     run.row.preview=true

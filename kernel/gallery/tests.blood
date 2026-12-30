@@ -9,7 +9,7 @@ test "gallery titles are unique and expected rejections are explicit" {
         titles.insert(c.title.clone())
         if c.error!=0 || c.reject_trim { refused+=1 }
     }
-    assert GALLERY_COUNT==217 && refused==34
+    assert GALLERY_COUNT==466 && refused==36
 }
 
 // Separate expensive modeling families so each runs within Blood's per-test
@@ -27,7 +27,9 @@ priv fn gallery_test_range(first:u32,end:u32) {
         }
         assert r.status=="pass" && r.preview && r.surface!=r.solid
         assert r.solid==!run.stl.is_empty() && (r.solid || r.sheet)==!run.step.is_empty()
-        if r.editable { assert r.solid }
+        if c.kind==.Planar || c.kind==.LinkedSheet {
+            assert r.editable && r.sheet && !gallery_project(c).is_empty()
+        } else if r.editable { assert r.solid }
         if r.surface { assert r.sheet!=c.inspect_only }
     }
 }
@@ -40,7 +42,8 @@ test "gallery split, negative fixtures and compound bodies" { gallery_test_range
 test "gallery shells, rails and feature histories" { gallery_test_range(78,106) }
 test "gallery helical sweeps" { gallery_test_range(106,110) }
 test "gallery rounded and chamfered mouths" { gallery_test_range(110,113) }
-test "gallery four rim finishes and reflected bushing" { gallery_test_range(113,115) }
+test "gallery four rim finishes" { gallery_test_range(113,114) }
+test "gallery reflected bushing" { gallery_test_range(114,115) }
 test "gallery direct tube rims" { gallery_test_range(115,119) }
 test "gallery drum junctions" { gallery_test_range(119,128) }
 test "gallery spherical blends" { gallery_test_range(128,131) }
@@ -48,7 +51,25 @@ test "gallery spherical seam finishes" { gallery_test_range(131,134) }
 test "gallery fillet prisms and sewing" { gallery_test_range(134,151) }
 test "gallery constructed sheets and patch solids" { gallery_test_range(151,181) }
 test "gallery trimming and intersection traces" { gallery_test_range(181,200) }
-test "gallery skins, sweeps and thickening" { gallery_test_range(200,GALLERY_COUNT) }
+test "gallery skins, sweeps and thickening" { gallery_test_range(200,217) }
+test "gallery construction, constraints and mates" { gallery_test_range(217,240) }
+test "gallery editable exchange, arrays, relief and direct edits" { gallery_test_range(240,266) }
+test "gallery sheets, spatial sweeps and orientation" { gallery_test_range(266,300) }
+test "gallery edited parts and drawing sheets" { gallery_test_range(300,320) }
+test "gallery nested components, returns and curved walls" { gallery_test_range(320,326) }
+test "gallery dimensions, open arcs, linked tabs and drilling" { gallery_test_range(326,331) }
+test "gallery exchange, lofts and path patterns" { gallery_test_range(331,336) }
+test "gallery draft, curvature, comparison and inertia" { gallery_test_range(336,340) }
+test "gallery callouts, linkage, tangent and STEP recovery" { gallery_test_range(340,346) }
+test "gallery magnification, slider crank, splines and countersinks" { gallery_test_range(346,351) }
+test "gallery curve joins, cam follower and sheet perforation" { gallery_test_range(351,354) }
+test "gallery molded features" { gallery_test_range(354,358) }
+test "gallery developed rail and motion" { gallery_test_range(358,361) }
+test "gallery refold and threaded parts" { gallery_test_range(361,364) }
+test "gallery folded plate, contact and projected sketches" { gallery_test_range(364,367) }
+test "gallery surface connections and development" { gallery_test_range(367,371) }
+test "gallery drawing, structural member and vector import" { gallery_test_range(371,374) }
+test "gallery surface corners, trims and fairing" { gallery_test_range(374,380) }
 
 test "a different error or an unexpected success cannot satisfy a rejection" {
     let c=GalleryCase {title:"Bad cut",input:r#"[{"name":"Blank"},{"name":"Cut","cut":true,"depth":0}]"#,error:999}
@@ -72,3 +93,32 @@ test "gallery refuses incomplete STEP, mixed shells and truncated output buffers
     let short:Vec<u8>=[7]
     assert gallery_send(b"two",mut short)==3 && short[0]==7
 }
+test "gallery closed frame, drill chart and inset rail" { gallery_test_range(380,383) }
+test "gallery STEP sheets and control points" { gallery_test_range(383,387) }
+test "gallery probe, lattice and sketch inference" { gallery_test_range(387,390) }
+test "gallery plate joinery" { gallery_test_range(390,393) }
+test "gallery nested fixture, tangents and face edits" { gallery_test_range(393,398) }
+test "gallery pivot joints and construction tangents" { gallery_test_range(398,403) }
+test "gallery path flanges" { gallery_test_range(403,405) }
+test "gallery filled cells and domed caps" { gallery_test_range(405,409) }
+test "gallery imprinted supports and routed pipes" { gallery_test_range(409,413) }
+test "gallery neutral wall tapers and axis scaling" { gallery_test_range(413,417) }
+test "gallery equation guides and stamped channels" { gallery_test_range(417,421) }
+test "gallery mitered and intersecting webs" { gallery_test_range(421,423) }
+test "gallery history edits" { gallery_test_range(423,425) }
+test "gallery solid midsurfaces" { gallery_test_range(425,427) }
+test "gallery joint dynamics" { gallery_test_range(427,429) }
+test "gallery sheet tabs" { gallery_test_range(429,431) }
+test "gallery airfoil imports" { gallery_test_range(431,433) }
+test "gallery accessibility" { gallery_test_range(433,435) }
+test "gallery identical copies" { gallery_test_range(435,437) }
+test "gallery editable mesh imports" { gallery_test_range(437,443) }
+test "gallery body scopes and grouped sketches" { gallery_test_range(443,446) }
+test "gallery closed mechanisms and narrow stops" { gallery_test_range(446,448) }
+test "gallery matched profiles and reducer sweeps" { gallery_test_range(448,450) }
+test "gallery bend reliefs and column copes" { gallery_test_range(450,452) }
+test "gallery extended walls" { gallery_test_range(452,457) }
+test "gallery folded rails and trimmed sheet networks" { gallery_test_range(457,460) }
+test "gallery body copies and molded housings" { gallery_test_range(460,462) }
+test "gallery projected dimensions" { gallery_test_range(462,464) }
+test "gallery trimmed IGES and named 3MF" { gallery_test_range(464,GALLERY_COUNT) }

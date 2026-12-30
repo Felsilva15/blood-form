@@ -1,0 +1,36 @@
+namespace workbench
+
+priv fn sketch_fillet_draft(s:State,count:u32) -> str {
+    let source=s.selected.to_u32()+1
+    let n=sketch_edge_count(s,source)
+    if n<3 || n>92 { return "{}" }
+    std.json.encode(SketchToolDraft { name:"Sketch fillet $count",reference:source,
+        sketch_op:9,guide_edge:1,radius:1.0 })
+}
+
+priv fn sketch_fillet_fields(s:State,f:Row) -> str {
+    let corners=""
+    for i in 0..sketch_edge_count(s,f.reference) {
+        corners.push(option("${i+1}","Vertex ${i+1}",i+1==f.guide_edge.to_u64()))
+    }
+    let out=select_field("guide_edge",SelectLabel {text:"Corner",name:"Corner"},corners)
+    out.push(mm(s,"radius","Corner radius"))
+    out.push("<p>Choose a numbered vertex. The arc touches both edges and must leave at least 0.01 mm on each.</p>")
+    out
+}
+
+test "a sketch fillet uses source vertices and does not invite nested curves" {
+    let seed=Row {name:"Triangle",shape:4,sketch:true,cut:false,through:false,hidden:false,intersect:false,
+        polar:false,nx:1,ny:1,reference:0,path:[Corner{x:0.0,y:0.0},Corner{x:12.0,y:0.0},Corner{x:0.0,y:9.0}]}
+    let s=State {region_name:"search",rows:[seed],selected:0,tool_id:9}
+    assert sketch_tool_commands(s).contains("Sketch fillet")
+    let draft=std.json.decode<SketchToolDraft>(sketch_tool_draft(s))?
+    assert draft.sketch_op==9 && draft.guide_edge==1 && draft.radius==1.0
+    let rounded=Row {name:"Rounded",shape:4,sketch:true,cut:false,through:false,hidden:false,intersect:false,
+        polar:false,nx:1,ny:1,reference:1,sketch_op:9,guide_edge:3}
+    let fields=sketch_tool_editor(s,rounded)
+    assert fields.contains("Vertex 3") && fields.contains("Corner radius")
+    s.rows.push(rounded)
+    s.selected=1
+    assert sketch_tool_commands(s)==""
+}

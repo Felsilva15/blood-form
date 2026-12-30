@@ -1,4 +1,13 @@
-import { empty, feature, readProject, removeFeature, type EdgeRef, type Project } from './project.ts'
+import {
+  empty,
+  feature,
+  mateFields,
+  orientationFields,
+  readProject,
+  removeFeature,
+  type EdgeRef,
+  type Project,
+} from './project.ts'
 import { el, render } from './panels'
 import { initIcons } from './icons'
 import { errors, type Engine, type Part, type FaceRef } from './engine'
@@ -43,13 +52,20 @@ function update(text = current.status) {
   current.status = text
   if (context) chat(context.project, context.selected, context.preview, context.assembly)
 }
+let connectionCheck = 0
 export async function connect() {
   if (!online) return
+  const check = ++connectionCheck
+  let available = false
   try {
-    ready = !!(await (await fetch(endpoint, { headers })).json()).ready
+    available = !!(await (await fetch(endpoint, { headers })).json()).ready
   } catch {
-    ready = false
+    available = false
   }
+  // Opening the panel rechecks the connection. An unchanged or stale
+  // response must leave the focused editor and its caret in place.
+  if (check !== connectionCheck || ready === available) return
+  ready = available
   update()
 }
 export function stop() {
@@ -65,7 +81,13 @@ export function decide(accept: boolean) {
   current.messages.push({ user: false, text: accept ? 'Changes applied.' : 'Proposal discarded.' })
   current.status = ''
 }
-function modify(engine: Engine, base: Project, edits: { op: string; target: number; params: string }[]) {
+const placementKeys = ['x', 'y', 'z', 'angle', ...orientationFields]
+const jointKeys = [...placementKeys, 'parent', ...mateFields]
+export function modify(
+  engine: Engine,
+  base: Project,
+  edits: { op: string; target: number; params: string }[],
+) {
   let doc = structuredClone(base)
   let index = -1
   let assembly = false
@@ -80,25 +102,32 @@ function modify(engine: Engine, base: Project, edits: { op: string; target: numb
       if (
         !Number.isInteger(target) ||
         !row ||
-        Object.keys(data).some(
-          (key) => !['fixed', 'suppressed', 'x', 'y', 'z', 'angle', 'parent'].includes(key),
-        )
+        Object.keys(data).some((key) => !['fixed', 'suppressed', 'appearance', ...jointKeys].includes(key))
       )
         throw new Error('Choose an existing instance and supported placement parameters.')
-      if (row.fixed && data.fixed !== false && ['x', 'y', 'z', 'angle', 'parent'].some((key) => key in data))
+      if (row.mate === 15 && jointKeys.some((key) => key in data))
+        throw new Error('Release the rigid member before editing its placement.')
+      if (row.fixed && data.fixed !== false && jointKeys.some((key) => key in data))
         throw new Error('Unfix the instance before editing its placement.')
-      if ('parent' in data) {
-        if (!Number.isInteger(data.parent) || data.parent < 0 || data.parent > index)
+      if ('parent' in data || 'mate' in data || 'driver' in data) {
+        const parent = 'parent' in data ? data.parent : (row.parent ?? 0)
+        if (!Number.isInteger(parent) || parent < 0 || parent > index)
           throw new Error('Choose an earlier instance.')
-        Object.assign(row, engine.rebase(doc.instances, index, data.parent))
+        Object.assign(row, engine.rebase(doc.instances, index, parent, data.mate, data.driver))
       }
       Object.assign(row, data)
+      if (data.appearance === null) delete row.appearance
       assembly = true
       continue
     }
     if (op === 'insert') {
-      if (target !== 1 || Object.keys(data).some((k) => !['x', 'y', 'z', 'angle'].includes(k))) {
-        throw new Error('Insert requires Part 1 and only x, y, z and angle for placement.')
+      if (
+        target !== 1 ||
+        Object.keys(data).some((k) => !['component', 'appearance', ...placementKeys].includes(k))
+      ) {
+        throw new Error(
+          'Insert accepts a stored component number, XYZ offsets, rotation angles and appearance.',
+        )
       }
       index = doc.instances.push({ x: 0, y: 0, z: 0, angle: 0, ...data }) - 1
       assembly = true
@@ -122,8 +151,15 @@ function modify(engine: Engine, base: Project, edits: { op: string; target: numb
     }
     if (!Number.isInteger(target) || !doc.features[target - 1]) throw new Error('Unknown feature')
     index = target - 1
-    if (op === 'set') doc.features[index] = { ...doc.features[index], ...data }
-    else if (op === 'remove') {
+    if (op === 'set') {
+      doc.features[index] = { ...doc.features[index], ...data }
+      if (doc.features[index].parameters) {
+        for (const link of engine.parameterValues(doc.features.slice(0, index + 1))) {
+          if (link.index === index && Object.hasOwn(data, link.key))
+            throw new Error(link.key + ' is linked. Edit its parameter expression instead.')
+        }
+      }
+    } else if (op === 'remove') {
       removeFeature(doc, index)
       index = -1
     } else throw new Error('Unknown edit')
@@ -159,7 +195,12 @@ export async function ask(
           volume: (part.analytic ?? part).volume,
           area: (part.analytic ?? part).area,
           bounds: part.box,
-          analytic: !!part.analytic,
+          analytic: !!part.analytic && !part.weighed?.mixed,
+          ...(part.weighed && {
+            mixed: part.weighed.mixed,
+            massGrams: part.weighed.mass,
+            centerOfMass: part.weighed.center,
+          }),
           topology: part.topology,
         }
       : null,

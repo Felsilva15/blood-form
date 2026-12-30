@@ -1,0 +1,27 @@
+namespace bloodform
+
+test "IGES tooling bridge reimports its pockets as a closed editable body" {
+    let c=gallery_iges_bridge()
+    assert !c.input.is_empty()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass"
+    assert run.row.editable && !gallery_project(c).is_empty()
+}
+
+// Send a bridge through the actual IGES directory, topology and plane
+// readers before exposing the recovered feature history in the gallery.
+priv fn gallery_iges_bridge() -> GalleryCase {
+    let source=r#"[{"width":96,"length":24,"depth":38},
+        {"width":60,"length":30,"depth":26,"cut":true,"z":25},
+        {"width":8,"length":8,"nx":2,"dx":78,"cut":true,"through":true},
+        {"width":32,"length":14,"depth":6,"z":39,"cut":true}]"#
+    let p=EvaluatedPart {}
+    if evaluate_build(std.bytes.of_str(source),mut p)!=0 { return GalleryCase {} }
+    let text=iges_write(p.body.mesh)
+    let doc=std.json.decode<PartDocument>(iges_document(std.bytes.of_str(text))) ?? { return GalleryCase {} }
+    GalleryCase {
+        title:"IGES tooling bridge",group:"Exchange",input:std.json.encode(doc.features),
+        check:"The bridge clears a 60 × 25 mm opening. Two 8 mm square holes pass through the legs. A 5 mm pocket seats a tool on top.",
+        volume:.Some(96.0*24.0*38.0-60.0*24.0*25.0-2.0*8.0*8.0*38.0-32.0*14.0*5.0),euler:.Some(-2)
+    }
+}

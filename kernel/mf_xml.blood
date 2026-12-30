@@ -1,0 +1,153 @@
+namespace bloodform
+
+priv fn mf_namespace() -> str { "http://schemas.microsoft.com/3dmanufacturing/core/2015/02" }
+priv fn mf_rel_type() -> str { "http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel" }
+priv fn mf_rels_ns() -> str { "http://schemas.openxmlformats.org/package/2006/relationships" }
+priv fn mf_types_ns() -> str { "http://schemas.openxmlformats.org/package/2006/content-types" }
+priv fn mf_rels_mime() -> str { "application/vnd.openxmlformats-package.relationships+xml" }
+priv fn mf_model_mime() -> str { "application/vnd.ms-package.3dmanufacturing-3dmodel+xml" }
+
+// Parse only the known core grammar, with bounded attribute lengths. The
+// package reader has already established ASCII and valid XML whitespace.
+// Only names admit the five predefined XML character references.
+// No DTD, user-defined entities, processing instructions or extensions.
+priv struct MfTag {
+    name:str
+    close:bool=false
+    empty:bool=false
+    fields:Map<str,str>=Map.new()
+}
+
+priv fn mf_space(s:str,mut i:u64) -> bool {
+    loop {
+        svg_skip(s,mut i)
+        if i+4>s.len() || s[i..i+4]!="<!--" { return true }
+        i+=4
+        while i+2<s.len() && (s.byte(i)!=45 || s.byte(i+1)!=45) { i+=1 }
+        if i+2>=s.len() || s.byte(i+2)!=62 { return false }
+        i+=3
+    }
+}
+
+priv fn mf_key(s:str,mut i:u64) -> Option<str> {
+    if i+8<=s.len() && s[i..i+8]=="xml:lang" {
+        i+=8
+        return .Some("xml:lang")
+    }
+    svg_name(s,mut i)
+}
+
+priv fn mf_tag(s:str,mut i:u64) -> Option<MfTag> {
+    if !mf_space(s,mut i) || i+2>=s.len() || s.byte(i)!=60 { return .None }
+    i+=1
+    let close=s.byte(i)==47
+    if close { i+=1 }
+    let name=svg_name(s,mut i) ?? { return .None }
+    let tag=MfTag {name:move name,close}
+    loop {
+        let before=i
+        svg_skip(s,mut i)
+        if i>=s.len() { return .None }
+        if s.byte(i)==62 { i+=1; return .Some(move tag) }
+        if close { return .None }
+        if i+1<s.len() && s[i..i+2]=="/>" {
+            i+=2
+            tag.empty=true
+            return .Some(move tag)
+        }
+        if i==before || tag.fields.len()>=8 { return .None }
+        let key=mf_key(s,mut i) ?? { return .None }
+        if tag.fields.contains(key) { return .None }
+        svg_skip(s,mut i)
+        if i>=s.len() || s.byte(i)!=61 { return .None }
+        i+=1
+        svg_skip(s,mut i)
+        if i>=s.len() || (s.byte(i)!=34 && s.byte(i)!=39) { return .None }
+        let quote=s.byte(i)
+        i+=1
+        let start=i
+        while i<s.len() && s.byte(i)!=quote {
+            if (s.byte(i)==38 && key!="name") || s.byte(i)==60 || i-start>=640 { return .None }
+            i+=1
+        }
+        if i>=s.len() || i==start { return .None }
+        let value=s[start..i].clone()
+        if key=="name" && value.contains("&") {
+            let parts=value.split("&")
+            for j in 1..parts.len() {
+                let token:view str=parts[j]
+                if !token.starts_with("amp;") && !token.starts_with("apos;") && !token.starts_with("quot;") &&
+                    !token.starts_with("gt;") && !token.starts_with("lt;") { return .None }
+            }
+            value=value.replace("&lt;","<").replace("&gt;",">").replace("&apos;","'").replace("&quot;","\"").replace("&amp;","&")
+        }
+        tag.fields.insert(move key,move value)
+        i+=1
+    }
+}
+
+priv fn mf_root(s:str,mut i:u64,name:str,ns:str) -> Option<MfTag> {
+    if s.starts_with("<?xml") {
+        let decl=svg_tag(s,mut i) ?? { return .None }
+        let keys=decl.fields.keys_view()
+        if !decl.empty || !decl.fields.contains("version") || keys[0]!="version" ||
+            (keys.len()==3 && keys[1]!="encoding") { return .None }
+    }
+    let tag=mf_tag(s,mut i) ?? { return .None }
+    if tag.name!=name || tag.close || tag.empty || (tag.fields.lookup("xmlns") ?? "")!=ns { return .None }
+    .Some(move tag)
+}
+
+priv fn mf_open(s:str,mut i:u64,name:str) -> bool {
+    let t=mf_tag(s,mut i) ?? { return false }
+    !t.close && !t.empty && t.name==name && t.fields.len()==0
+}
+
+priv fn mf_close(s:str,mut i:u64,name:str) -> bool {
+    let t=mf_tag(s,mut i) ?? { return false }
+    t.close && t.name==name
+}
+
+priv fn mf_leaf(s:str,mut i:u64,t:MfTag) -> bool {
+    !t.close && (t.empty || mf_close(s,mut i,t.name))
+}
+
+priv fn mf_finish(s:str,mut i:u64,name:str) -> bool {
+    mf_close(s,mut i,name) && mf_space(s,mut i) && i==s.len()
+}
+
+priv fn mf_types(s:str,path:str) -> bool {
+    let i=0u64
+    let root=mf_root(s,mut i,"Types",mf_types_ns()) ?? { return false }
+    if root.fields.len()!=1 { return false }
+    let rels=false
+    let model=false
+    for _ in 0..2u64 {
+        let tag=mf_tag(s,mut i) ?? { return false }
+        if !mf_leaf(s,mut i,tag) || tag.fields.len()!=2 { return false }
+        let mime=tag.fields.lookup("ContentType") ?? ""
+        let ext=tag.fields.lookup("Extension") ?? ""
+        if tag.name=="Default" && ext=="rels" && mime==mf_rels_mime() { rels=true }
+        else if mime==mf_model_mime() && ((tag.name=="Default" && ext=="model") ||
+            (tag.name=="Override" && (tag.fields.lookup("PartName") ?? "")=="/$path")) { model=true }
+        else { return false }
+    }
+    rels && model && mf_finish(s,mut i,"Types")
+}
+
+priv fn mf_relationship(s:str,path:str) -> bool {
+    let i=0u64
+    let root=mf_root(s,mut i,"Relationships",mf_rels_ns()) ?? { return false }
+    if root.fields.len()!=1 { return false }
+    let tag=mf_tag(s,mut i) ?? { return false }
+    if tag.name!="Relationship" || !mf_leaf(s,mut i,tag) || (tag.fields.lookup("Type") ?? "")!=mf_rel_type() { return false }
+    let target=tag.fields.lookup("Target") ?? ""
+    if target!=path && target!="/$path" { return false }
+    if tag.fields.len()!=3 && (tag.fields.len()!=4 || (tag.fields.lookup("TargetMode") ?? "")!="Internal") { return false }
+    let id=tag.fields.lookup("Id") ?? { return false }
+    for j in 0..id.len() {
+        let c=id.byte(j)
+        if !svg_alpha(c) && c!=95 && (j==0 || (!digit(c) && c!=45 && c!=46)) { return false }
+    }
+    mf_finish(s,mut i,"Relationships")
+}

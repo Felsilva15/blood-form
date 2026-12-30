@@ -1,0 +1,62 @@
+namespace workbench
+
+priv fn corner_tool_commands(s:State) -> str {
+    let n=sketch_edge_count(s,s.selected.to_u32()+1)
+    let out=""
+    if n>=3 && n<96 {
+        out.push(button("sketch-tool7","Trim corner",Caption { icon:"sketch",help:"Cut the end corner of a polyline edge at two distances" }))
+    }
+    if n>=4 {
+        out.push(button("sketch-tool8","Extend corner",Caption { icon:"sketch",help:"Remove a flat by extending its neighboring edges" }))
+    }
+    out
+}
+
+priv fn corner_tool_draft(s:State,k:u32,count:u32) -> str {
+    let source=s.selected.to_u32()+1
+    let n=sketch_edge_count(s,source)
+    if k==7 {
+        if n<3 || n>=96 { return "{}" }
+        return std.json.encode(SketchToolDraft { name:"Trim corner $count",reference:source,
+            sketch_op:k,guide_edge:1,trim_in:1.0,trim_out:1.0 })
+    }
+    if n<4 { return "{}" }
+    let f:view Row=s.rows[source-1]
+    // A preceding trim inserted its flat immediately after the guide edge.
+    let flat=if f.sketch_op==7 { f.guide_edge%(n.to_u32()-1)+1 } else { 1u32 }
+    std.json.encode(SketchToolDraft { name:"Extend corner $count",reference:source,sketch_op:k,guide_edge:flat })
+}
+
+priv fn corner_tool_fields(s:State,trim:bool,edges:str) -> str {
+    let label=if trim { "Incoming edge" } else { "Remove edge" }
+    let out=select_field("guide_edge",SelectLabel {text:label.clone(),name:label},edges)
+    if trim {
+        out.push(mm(s,"trim_in","Incoming distance"))
+        out.push(mm(s,"trim_out","Outgoing distance"))
+        out.push("<p>Measure both distances from the end vertex of the incoming edge. Leave at least 0.01 mm on each edge.</p>")
+    } else {
+        out.push("<p>Remove the selected flat and extend its two neighbors until they meet.</p>")
+    }
+    out
+}
+
+test "corner tools track edge numbering through a trim on the closing edge and an extension" {
+    let seed=Row {name:"Triangle",shape:4,sketch:true,cut:false,through:false,hidden:false,intersect:false,
+        polar:false,nx:1,ny:1,reference:0,path:[Corner{x:0.0,y:0.0},Corner{x:12.0,y:0.0},Corner{x:0.0,y:9.0}]}
+    let s=State {region_name:"search",rows:[seed],selected:0,tool_id:7}
+    assert sketch_tool_commands(s).contains("Trim corner") && !sketch_tool_commands(s).contains("Extend corner")
+    let trim=std.json.decode<SketchToolDraft>(sketch_tool_draft(s))?
+    assert trim.trim_in==1.0 && trim.trim_out==1.0 && trim.reference==1
+    let link=Row {name:"Trimmed",shape:4,sketch:true,cut:false,through:false,hidden:false,intersect:false,
+        polar:false,nx:1,ny:1,reference:1,sketch_op:7,guide_edge:3}
+    s.rows.push(link.clone())
+    s.selected=1
+    s.tool_id=8
+    assert sketch_edge_count(s,2)==4 && sketch_tool_commands(s).contains("Extend corner")
+    let extend=std.json.decode<SketchToolDraft>(sketch_tool_draft(s))?
+    assert extend.guide_edge==1 && extend.reference==2 && extend.sketch_op==8
+    link.reference=2
+    link.sketch_op=8
+    s.rows.push(link)
+    assert sketch_edge_count(s,3)==3
+}

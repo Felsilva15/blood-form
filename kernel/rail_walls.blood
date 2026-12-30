@@ -29,7 +29,7 @@ priv fn separate_legs(points:[Point],rows:[Frame],i:u64,j:u64,n:u64) -> bool {
     false
 }
 
-priv fn path_clear(points:[Point],rows:[Frame],n:u64) -> bool {
+priv fn path_clear(points:[Point],rows:[Frame],n:u64,closed:bool) -> bool {
     let boxes:Vec<Bounds>=[]
     for i in 0..(rows.len()-1) {
         let box=empty_box()
@@ -39,11 +39,14 @@ priv fn path_clear(points:[Point],rows:[Frame],n:u64) -> bool {
             // At an excessively tight corner the miter overtakes the
             // previous one. No section edge is allowed to run backward.
             if dot(sub(b,a),rows[i+1].n)<=TOL { return false }
+            // A loop must close in actual wall coordinates too. An angular
+            // tolerance alone could hide a twisted wall on wide stock.
+            if closed && norm(cross(sub(b,a),rows[i+1].n))>TOL { return false }
             grow(mut box,a)
             grow(mut box,b)
         }
         for j in 0..i {
-            if j+1==i || disjoint(box,boxes[j]) { continue }
+            if j+1==i || (closed && j==0 && i+2==rows.len()) || disjoint(box,boxes[j]) { continue }
             if !separate_legs(points,rows,i,j,n) { return false }
         }
         boxes.push(box)
@@ -134,7 +137,7 @@ priv fn rail_sections(f:Feature,id:u32,rows:[Frame],mut tool:Vec<Polygon>,mut of
     for r in rows {
         for p in profile { points.push(world(r,p)) }
     }
-    if f.form==4 && !path_clear(points,rows,n) { return 44 }
+    if f.form==4 && !path_clear(points,rows,n,false) { return 44 }
     if !rail_walls(f,id,rows,n,points,mut tool,mut offsets) { return failure }
     // Retain ear-clipped caps of non-convex polylines.
     let caps=prism(f,pose,Span { low:0.0,high:1.0 },id)

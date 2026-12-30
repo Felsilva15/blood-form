@@ -1,0 +1,33 @@
+namespace bloodform
+
+priv fn gallery_reach_point() -> GalleryCase {
+    GalleryCase {
+        title:"Articulated probe arm",group:"Motion",kind:.Assembly,
+        check:"Run Reach point on instance 6. Leave the local point at zero and set world XYZ to (40, 30, 22) mm. The 40 and 30 mm arms settle at 0° and 90°, and the probe rises 2 mm.",
+        input:r#"{"features":[
+          {"name":"Pedestal","shape":1,"width":32,"depth":8},
+          {"name":"Shaft seat","shape":1,"width":6.2,"cut":true,"through":true}],
+          "components":[
+            {"name":"Shoulder","material":"Brass","features":[
+              {"name":"Lower arm","shape":2,"width":52,"length":12,"depth":5,"x":20},
+              {"name":"Bearings","shape":1,"width":6.2,"x":20,"nx":2,"dx":40,"through":true,"cut":true}]},
+            {"name":"Elbow","material":"Aluminum","features":[
+              {"name":"Upper arm","shape":2,"width":42,"length":12,"depth":5,"x":15},
+              {"name":"Bearings","shape":1,"width":6.2,"x":15,"nx":2,"dx":30,"through":true,"cut":true}]},
+            {"name":"Shoulder pin","material":"Steel","features":[
+              {"name":"Spindle","shape":1,"width":6,"depth":14}]},
+            {"name":"Elbow pin","material":"Steel","features":[
+              {"name":"Spindle","shape":1,"width":6,"depth":11}]},
+            {"name":"Probe","material":"Steel","features":[
+              {"name":"Sliding spindle","shape":1,"width":6,"depth":22,"z":-15},
+              {"name":"Cap","shape":1,"width":9,"depth":2,"z":7}]}],
+          "instances":[
+            {"x":0,"y":0,"z":0,"angle":0,"fixed":true},
+            {"component":1,"parent":1,"x":0,"y":0,"z":9,"angle":0,"mate":1,"spin":30,"spin_min":-150,"spin_max":150},
+            {"component":2,"parent":2,"x":40,"y":0,"z":6,"angle":0,"mate":1,"spin":60,"spin_min":0,"spin_max":135},
+            {"component":3,"parent":1,"x":0,"y":0,"z":0,"angle":0},
+            {"component":4,"parent":2,"x":40,"y":0,"z":0,"angle":0},
+            {"component":5,"parent":3,"x":30,"y":0,"z":5,"angle":0,"mate":2,"travel_min":-3,"travel_max":6}]}"#,
+        shells:6,euler:.Some(2),last_pose:[34.64101615137755,50.0,20.0,90.0]
+    }
+}

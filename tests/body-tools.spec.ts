@@ -84,3 +84,44 @@ test('a profile taller than the initial screw pitch stays open for correction', 
   await page.locator('#tree .row').last().dblclick()
   await expect(number(page, 'Pitch')).toHaveValue('45.00')
 })
+
+test('Align body uses existing references and inspector, guards repeated frames, then rebuilds after reload', async ({
+  page,
+}) => {
+  await page.context().setOffline(true)
+  await page.goto(pathToFileURL(resolve('dist/BloodForm.html')).href)
+  await expect(page.locator('#loading')).toBeHidden()
+  await openProject(page, {
+    ...empty(),
+    name: 'Upright guide',
+    features: [
+      feature({ name: 'Plate', width: 30, length: 16, depth: 8 }),
+      feature({ name: 'Mid thickness', datum: 1, z: 4 }),
+      feature({ name: 'Rear station', datum: 1, support: 1, z: 5 }),
+    ],
+  })
+  await button(page, 'Rear station').click()
+  await page.locator('#find').click()
+  await page.getByLabel('Search tools').fill('Align body')
+  await button(page, 'Align body').click()
+  const source = page.getByRole('combobox', { name: 'From frame' })
+  const target = page.getByRole('combobox', { name: 'To frame' })
+  await expect(target).toHaveValue('3')
+  await source.selectOption('3')
+  await expect(button(page, 'Accept')).toBeDisabled()
+  await source.selectOption('2')
+  await number(page, 'Twist').fill('30')
+  await number(page, 'Target Z').fill('4')
+  await button(page, 'Accept').click()
+  const row = async () =>
+    page.evaluate(() => JSON.parse(localStorage.getItem('bloodform:document:1')!).features.at(-1))
+  expect(await row()).toMatchObject({ transform: 4, reference: 2, reference_b: 3, angle: 30, z: 4 })
+  await page.reload()
+  await button(page, 'Align body 1').dblclick()
+  await expect(source).toHaveValue('2')
+  await target.selectOption('-2')
+  await button(page, 'Accept').click()
+  expect(await row()).toMatchObject({ transform: 4, reference: 2, reference_b: 0, support_b: 2 })
+  await page.keyboard.press('Control+z')
+  expect(await row()).toMatchObject({ reference_b: 3, support_b: 0 })
+})

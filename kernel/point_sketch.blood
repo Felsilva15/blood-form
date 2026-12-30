@@ -1,0 +1,154 @@
+namespace bloodform
+
+// Deriving a side from two decimal coordinates can push 0.01 or 10000
+// just outside the dimensional range. Correct only subtraction roundoff.
+priv fn rectangle_side(size:f64) -> f64 {
+    if size<0.01 && size>=0.01-1e-11 { return 0.01 }
+    if size>10000.0 && size<=10000.0+1e-11 { return 10000.0 }
+    size
+}
+
+// Only the replay copy receives dimensions. A stays the local origin.
+// Two-point tools inherit A's plane. Three-point tools use AB and AC.
+priv fn point_sketch(mut f:Feature,previous:[Feature],history:History,mut plane:Frame) -> u32 {
+    let three=f.sketch_op==10 || f.sketch_op==13
+    let shape=match f.sketch_op {10=>1u32,11=>2u32,12|13=>0u32,_=>{ return 69 }}
+    if !f.sketch || f.shape!=shape ||
+        f.profile!=0 || f.datum!=0 || f.form!=0 || f.shell_kind!=0 || f.dress!=0 || f.transform!=0 ||
+        f.x!=0.0 || f.y!=0.0 || f.z!=0.0 || f.angle!=0.0 || f.face!=0 || f.support!=0 ||
+        f.edge!=0 || !f.extra_edges.is_empty() || f.end_radius!=0.0 || f.second_bevel!=0.0 ||
+        f.nx!=1 || f.ny!=1 || f.polar || f.radius!=0.0 || f.bevel!=0.0 || f.equal || f.reverse ||
+        f.cut || f.intersect || f.through || !f.path.is_empty() || !f.constraints.is_empty() ||
+        f.reference==0 || f.reference_b==0 || f.reference==f.reference_b || three!=(f.reference_c!=0) ||
+        f.reference_c==f.reference || f.reference_c==f.reference_b { return 69 }
+    let inactive=false
+    for ref in [f.reference,f.reference_b,f.reference_c] {
+        if ref==0 { continue }
+        if ref>previous.len() || !point_datum(previous[ref-1].datum) { return 69 }
+        if history.frames[ref-1].error!=0 { inactive=true }
+    }
+    let a:view Frame=history.frames[f.reference-1]
+    let ab=sub(history.frames[f.reference_b-1].origin,a.origin)
+    if inactive {
+        f.hidden=true
+        if f.sketch_op!=11 { f.length=1.0 }
+        f.width=f.length
+    } else if three {
+        let refs=Feature {datum:6,reference:f.reference,reference_b:f.reference_b,reference_c:f.reference_c}
+        plane=construction_frame(history,refs,previous,a)
+        if plane.error!=0 { return 69 }
+        let c=unrotate(plane,sub(history.frames[f.reference_c-1].origin,a.origin))
+        if c.y<TOL { return 69 }
+        let d=norm(ab)
+        f.x=d*0.5
+        if f.sketch_op==13 {
+            // C fixes the opposite supporting line. Its displacement
+            // along AB has no effect on the height.
+            f.width=rectangle_side(d)
+            f.length=rectangle_side(c.y)
+            f.y=f.length*0.5
+        } else {
+            // Equate squared distances to A and C on x=d/2.
+            f.y=(c.x*(c.x-d)+c.y*c.y)/(2.0*c.y)
+            f.width=2.0*(f.x*f.x+f.y*f.y).sqrt()
+            f.length=f.width
+        }
+    } else {
+        let d=unrotate(a,ab)
+        if d.z.abs()>TOL { return 69 }
+        f.x=d.x*0.5
+        f.y=d.y*0.5
+        if f.sketch_op==12 {
+            // Keep the signed midpoint even if B lies below or left of A.
+            f.width=rectangle_side(d.x.abs())
+            f.length=rectangle_side(d.y.abs())
+        } else {
+            let span=(d.x*d.x+d.y*d.y).sqrt()
+            if span<0.01 { return 69 }
+            f.angle=d.y.atan2(d.x)*180.0/PI
+            f.width=span+f.length
+        }
+    }
+    f.sketch_op=0
+    f.reference_b=0
+    f.reference_c=0
+    issue(f,previous.len())
+}
+
+// The normal replay path records A as the origin, suppression and ownership.
+// Set the three-point orientation before any later row can consume its frame.
+priv fn replay_point_sketch(mut solved:Vec<Feature>,i:u64,mut history:History) -> u32 {
+    let before=replay_rows(solved,i,mut history)
+    if before!=0 { return before }
+    let f=solved[i].clone()
+    let three=f.reference_c!=0
+    let plane=Frame {}
+    let status=point_sketch(mut f,solved[0..i],history,mut plane)
+    if status!=0 { return (i.to_u32()+1)*100+status }
+    solved[i]=move f
+    let code=replay_rows(solved,i+1,mut history)
+    if code==0 && three && !solved[i].hidden { history.frames[i]=move plane }
+    code
+}
+
+test "a circle on three spatial points uses a right handed frame at A" {
+    let rows=[Feature {datum:3},Feature {datum:3,x:6.0},Feature {datum:3,y:4.8,z:6.4},
+        Feature {sketch:true,shape:1,sketch_op:10,reference:1,reference_b:2,reference_c:3}]
+    let history=History {}
+    let solved:Vec<Feature>=[]
+    assert resolve_profiles(rows,mut solved,mut history)==0
+    assert solved[3].reference_c==0 && rows[3].reference_c==3 && (solved[3].width-10.0).abs()<TOL
+    let plane:view Frame=history.frames[3]
+    assert norm(sub(plane.n,vec(0.0,-0.8,0.6)))<TOL
+    let center=world(plane,vec(solved[3].x,solved[3].y,0.0))
+    for i in 0..3u64 { assert (norm(sub(center,history.frames[i].origin))-5.0).abs()<TOL }
+    rows[2]=Feature {datum:3,x:9.0}
+    let bad=History {}
+    assert replay(rows,mut bad)==469
+}
+
+test "slot centers define an oriented capsule in the first point frame" {
+    let rows=[Feature {datum:3,support:1},Feature {datum:3,x:3.0,z:4.0},
+        Feature {sketch:true,shape:2,sketch_op:11,reference:1,reference_b:2,length:2.0}]
+    let history=History {}
+    let solved:Vec<Feature>=[]
+    assert resolve_profiles(rows,mut solved,mut history)==0
+    assert solved[2].width==7.0 && solved[2].x==1.5 && solved[2].y==2.0
+    assert (solved[2].angle-53.130102354156).abs()<TOL
+    rows[1].y=0.1
+    let bad=History {}
+    assert replay(rows,mut bad)==369
+}
+
+test "a diagonal rectangle rejects edge-on and flat pairs and respects the point frame" {
+    let rows=[Feature {datum:3,support:1},Feature {datum:3,x:4.0,z:-6.0},
+        Feature {sketch:true,sketch_op:12,reference:1,reference_b:2}]
+    let h=History {}
+    let solved:Vec<Feature>=[]
+    assert resolve_profiles(rows,mut solved,mut h)==0
+    assert solved[2].width==4.0 && solved[2].length==6.0
+    let center=world(h.frames[2],vec(solved[2].x,solved[2].y,0.0))
+    assert norm(sub(center,vec(2.0,0.0,-3.0)))<TOL
+    rows[1].y=0.01
+    let bad=History {}
+    assert replay(rows,mut bad)==369
+    rows[1].y=0.0
+    rows[1].z=0.0
+    let flat=History {}
+    assert replay(rows,mut flat)==303
+}
+
+test "the third point defines a parallel side of an oriented rectangle" {
+    let rows=[Feature {datum:3},Feature {datum:3,x:3.0,y:4.0},Feature {datum:3,x:6.0,y:8.0,z:7.0},
+        Feature {sketch:true,sketch_op:13,reference:1,reference_b:2,reference_c:3}]
+    let h=History {}
+    let solved:Vec<Feature>=[]
+    assert resolve_profiles(rows,mut solved,mut h)==0
+    assert (solved[3].width-5.0).abs()<TOL && (solved[3].length-7.0).abs()<TOL
+    assert norm(sub(h.frames[3].n,vec(0.8,-0.6,0.0)))<TOL
+    let center=world(h.frames[3],vec(solved[3].x,solved[3].y,0.0))
+    assert norm(sub(center,vec(1.5,2.0,3.5)))<TOL
+    rows[2].z=0.0
+    let flat=History {}
+    assert replay(rows,mut flat)==469
+}

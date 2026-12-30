@@ -1,0 +1,71 @@
+namespace bloodform
+
+// A component stores a reference and a placement, never another copy of
+// the mesh. Keep a resource's reachable objects separate from the ordered
+// list of instances: a repeated leaf counts once in the graph, but once
+// per occurrence against the assembly and triangle budgets.
+priv struct MfLeaf { id:u64,pose:Frame }
+priv struct MfObject {
+    name:str=""
+    children:Vec<MfLeaf>=[]
+    mesh:Mesh=Mesh {}
+    vertices:u64=0
+    triangles:u64=0
+    leaves:Vec<MfLeaf>=[]
+    reachable:Set<u64>=Set.new()
+}
+
+priv fn mf_regular(r:Frame) -> bool {
+    if !query_point(r.origin) || !query_point(r.u) || !query_point(r.v) || !query_point(r.n) { return false }
+    dot(cross(r.u,r.v),r.n).abs()>1e-12*norm(r.u)*norm(r.v)*norm(r.n)
+}
+
+// The 3MF row-vector matrix lists three basis vectors followed by the
+// translation. Keep both in model units throughout the component graph.
+priv fn mf_transform(t:MfTag) -> Option<Frame> {
+    let values=t.fields.lookup("transform") ?? { return .Some(Frame {}) }
+    let a:Vec<f64>=[]
+    let i=0u64
+    for _ in 0..12u64 {
+        svg_skip(values,mut i)
+        let start=i
+        while i<values.len() && !svg_space(values.byte(i)) { i+=1 }
+        let n=dxf_real(values[start..i]) ?? { return .None }
+        a.push(n)
+    }
+    svg_skip(values,mut i)
+    let pose=Frame {u:at3(a,0),v:at3(a,1),n:at3(a,2),origin:at3(a,3)}
+    if i!=values.len() || !mf_regular(pose) { return .None }
+    .Some(pose)
+}
+
+// Core references must target previously defined objects. A resource is
+// published only after all children have resolved, ruling out missing,
+// self and cyclic references without recursive descent into the graph.
+priv fn mf_references(s:str,mut i:u64,models:Map<u64,MfObject>,build:bool,mut target:MfObject) -> bool {
+    loop {
+        let t=mf_tag(s,mut i) ?? { return false }
+        if t.close {
+            return !target.leaves.is_empty() && t.name==if build { "build" } else { "components" }
+        }
+        if build {
+            if t.name!="item" || !mf_keys(t,["objectid","transform","partnumber"]) { return false }
+        } else if t.name!="component" || !mf_keys(t,["objectid","transform"]) { return false }
+        if !mf_leaf(s,mut i,t) { return false }
+        let id=dxf_natural(t.fields.lookup("objectid") ?? "") ?? { return false }
+        let .Some(source)=models.get_view(id) else { return false }
+        if target.leaves.len()+source.leaves.len()>32 ||
+            target.vertices+source.vertices>MF_TRIANGLES ||
+            target.triangles+source.triangles>MF_TRIANGLES { return false }
+        target.vertices+=source.vertices
+        target.triangles+=source.triangles
+        let parent=mf_transform(t) ?? { return false }
+        target.children.push(MfLeaf {id,pose:parent.clone()})
+        for leaf in source.leaves {
+            let pose=in_parent(parent,leaf.pose)
+            if !mf_regular(pose) { return false }
+            target.leaves.push(MfLeaf {id:leaf.id,pose})
+        }
+        for key in source.reachable.items_view() { target.reachable.insert(key) }
+    }
+}

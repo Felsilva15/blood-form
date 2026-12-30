@@ -2,11 +2,6 @@ namespace bloodform
 
 // Poses have already been composed through the fastened-mate chain. Both
 // measurement and STEP use the same right-handed transformation as the mesh.
-priv fn occurrence_frame(item:Instance) -> Frame {
-    let (s,c)=(item.angle*PI/180.0).sin_cos()
-    Frame { origin:vec(item.x,item.y,item.z),u:vec(c,s,0.0),v:vec(-s,c,0.0) }
-}
-
 priv fn placed_meridian(body:Meridian,item:Instance) -> Meridian {
     let r=occurrence_frame(item)
     let part=body.clone()

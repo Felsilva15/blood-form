@@ -1,0 +1,47 @@
+namespace bloodform
+
+priv fn flat_stock() -> Vec<Feature> {
+    let rows=corner_stock()
+    [rows[0].clone(),rows[1].clone()]
+}
+
+test "surface editing morph hits an interior handle exactly while fixing boundary derivatives" {
+    for order in 0..3u32 {
+        let fs=flat_stock()
+        fs.push(Feature {datum:51,profiles:[2],continuity:order,offset_x:0.4,offset_y:0.6,z:2.0,x:0.2,y: -0.1})
+        let h=History {}
+        assert replay(fs,mut h)==0
+        let s:view Spline=h.patches[1].patch
+        let p=trim_point(s,XY {x:0.4,y:0.6})
+        assert norm(sub(p.point,vec(14.6,7.1,2.0)))<TOL
+        for edge in 0..4u32 {
+            let net=sheet_chart(s,edge,false,false)
+            for j in 0..17u32 {
+                let t=j.to_f64()/16.0
+                let q=trim_point(net,XY {x:t,y:0.0})
+                assert q.point.z.abs()<TOL
+                if order>=1 { assert q.dv.z.abs()<TOL }
+                if order==2 { assert join_derivatives(net,t,0.0).vv.z.abs()<TOL }
+            }
+        }
+    }
+}
+
+test "surface editing fairing lowers the central bulge and preserves all four edges" {
+    let fs=flat_stock()
+    fs.push(Feature {datum:51,profiles:[2],continuity:1,offset_x:0.5,offset_y:0.5,z:4.0})
+    fs.push(Feature {datum:50,profiles:[3],continuity:0,tension:2.0})
+    let h=History {}
+    assert replay(fs,mut h)==0
+    let a:view Spline=h.patches[1].patch
+    let b:view Spline=h.patches[2].patch
+    let p=trim_point(b,XY {x:0.5,y:0.5})
+    assert p.point.z>0.0 && p.point.z<3.9
+    for edge in 0..4u32 {
+        for j in 0..17u32 {
+            let t=j.to_f64()/16.0
+            let uv=corner_uv(XY {x:t,y:0.0},edge,false)
+            assert norm(sub(trim_point(a,uv).point,trim_point(b,uv).point))<TOL
+        }
+    }
+}

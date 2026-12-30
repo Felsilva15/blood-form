@@ -1,0 +1,33 @@
+namespace workbench
+
+priv fn displaced_draft(s:State,k:u32) -> str {
+    let error=r#"{"error":"Select one active sheet built from open guides."}"#
+    if !selected(s) || s.picks.len()>1 { return error }
+    let source:view Row=s.rows[s.selected.to_u64()]
+    if source.hidden || !linked_sheet(source.datum) { return error }
+    let count=1u32
+    for row in s.rows { if row.datum==k { count+=1 } }
+    let draft=SurfaceDraft {name:"${surface_name(k)} $count",datum:k,profiles:[s.selected.to_u32()+1]}
+    if k==37 { draft.z=5.0 }
+    std.json.encode(draft)
+}
+
+priv fn displaced_editor(s:State,f:Row) -> str {
+    let out=editor_title(f.name,true)
+    out.push("<div class=\"section\"><div class=\"fields\">")
+    let options=""
+    for i in 0..s.selected.to_u64() {
+        let row:view Row=s.rows[i]
+        let selected_row= !f.profiles.is_empty() && f.profiles[0].to_u64()==i+1
+        if linked_sheet(row.datum) && (!row.hidden || selected_row) { options.push(option("${i+1}",row.name,selected_row)) }
+    }
+    out.push(select_field("surface.0",SelectLabel {text:"Sheet",name:"Source sheet"},options))
+    if f.datum==37 {
+        out.push(mm(s,"z","Offset"))
+        out.push("</div><p>Move along the sheet normals. Use a negative offset to move the other way. The spline fit and STEP export are approximate, checked to 0.003 mm at sample points. Reduce the offset if the sheet folds.</p>")
+    } else {
+        out.push("</div><p>Keep the same sheet and reverse its normals. Positive offsets will follow the new direction.</p>")
+    }
+    out.push("</div>")
+    out
+}

@@ -1,0 +1,153 @@
+namespace bloodform
+
+@derive(Copy,std.Json)
+priv struct EdgeComparison {
+    samples:u64=0
+    gap:f64=0.0,gap_at:f64=0.0
+    angle:f64=0.0,angle_at:f64=0.0
+    bend:f64=0.0,bend_at:f64=0.0
+}
+
+priv struct SeamFrame {
+    point:Point,normal:Point,along:f64,mixed:f64,across:f64
+}
+
+// The tangent follows the requested direction. The transverse vector
+// always points into retained material, even on a hole or a reversed edge.
+priv struct SeamPath {
+    patch:Spline,start:XY,end:XY,inward:XY
+}
+
+priv fn chart_path(s:Spline,a:XY,b:XY,flip:bool) -> SeamPath {
+    let p=XY {x:trim_knot(s.u,a.x),y:trim_knot(s.v,a.y)}
+    let q=XY {x:trim_knot(s.u,b.x),y:trim_knot(s.v,b.y)}
+    SeamPath {patch:s.clone(),start:if flip { q } else { p },end:if flip { p } else { q },
+        inward:XY {x:p.y-q.y,y:q.x-p.x}}
+}
+
+priv fn first_direction(p:SplineSample,t:XY) -> Point {
+    add(times(p.du,t.x),times(p.dv,t.y))
+}
+
+priv fn second_direction(d:SecondPartials,a:XY,b:XY) -> Point {
+    add(add(times(d.uu,a.x*b.x),times(d.uv,a.x*b.y+a.y*b.x)),times(d.vv,a.y*b.y))
+}
+
+// In an orthonormal frame along the seam and into the sheet,
+// D_along = D_u / speed and D_across = (D_v - shear D_u) / width.
+// Project second derivatives onto the unit normal to remove the
+// coordinate acceleration, including any variation in speed.
+priv fn seam_frame(path:SeamPath,t:f64,left:bool) -> Option<SeamFrame> {
+    let s:view Spline=path.patch
+    let xy=trim_lerp(path.start,path.end,t)
+    let a=XY {x:path.end.x-path.start.x,y:path.end.y-path.start.y}
+    let b=path.inward
+    let lx=if a.x==0.0 { b.x<0.0 } else { (a.x<0.0)!=left }
+    let ly=if a.y==0.0 { b.y<0.0 } else { (a.y<0.0)!=left }
+    let u=basis_limit(s.u,xy.x,lx)
+    let v=basis_limit(s.v,xy.y,ly)
+    let p=spline_sample(s,u,v)
+    if !regular_normal(p) { return .None }
+    let d=partials(s,p,u,v,second_limit(s.u,xy.x,u.first,lx),second_limit(s.v,xy.y,v.first,ly))
+    let along=first_direction(p,a)
+    let across=first_direction(p,b)
+    let n=unit(cross(along,across))
+    let speed=norm(along)
+    let shear=dot(along,across)/(speed*speed)
+    let width=norm(sub(across,times(along,shear)))
+    let l=dot(n,second_direction(d,a,a))
+    let m=dot(n,second_direction(d,a,b))
+    let h=dot(n,second_direction(d,b,b))
+    .Some(SeamFrame {point:p.point,normal:n,along:l/(speed*speed),
+        mixed:(m-shear*l)/(speed*width),across:(h-shear*(2.0*m-shear*l))/(width*width)})
+}
+
+priv fn next_seam_knot(a:KnotAxis,t:f64) -> f64 {
+    for i in (a.degree+1)..axis_count(a) {
+        let knot=(a.knots[i]-a.knots[a.degree])/slice_extent(a)
+        if knot>t { return knot }
+    }
+    1.0
+}
+
+// Compare corresponding edge parameters. The incident sheets extend
+// in opposite directions. To put the second shape operator in the first
+// frame, negate both its normal and its transverse axis. The mixed entry
+// keeps its sign. The spectral norm gives the largest directional error.
+priv fn compare_paths(a:SeamPath,b:SeamPath) -> Option<EdgeComparison> {
+    let out=EdgeComparison {}
+    let events:Vec<f64>=[0.0,1.0]
+    trim_breaks(a.patch.u,a.start.x,a.end.x,mut events)
+    trim_breaks(a.patch.v,a.start.y,a.end.y,mut events)
+    trim_breaks(b.patch.u,b.start.x,b.end.x,mut events)
+    trim_breaks(b.patch.v,b.start.y,b.end.y,mut events)
+    let breaks=trim_sorted(mut events)
+    for span in 1..breaks.len() {
+        let start=breaks[span-1]
+        let end=breaks[span]
+        for i in 0..17u64 {
+            let t=if i==16 { end } else { start+(end-start)*i.to_f64()/16.0 }
+            let p=seam_frame(a,t,i==16) ?? { return .None }
+            let q=seam_frame(b,t,i==16) ?? { return .None }
+            let gap=norm(sub(p.point,q.point))
+            let angle=norm(cross(p.normal,q.normal)).atan2(-dot(p.normal,q.normal))*180.0/PI
+            let l=p.along+q.along
+            let m=p.mixed-q.mixed
+            let h=p.across+q.across
+            let bend=0.5*((l+h).abs()+((l-h)*(l-h)+4.0*m*m).sqrt())
+            if !gap.is_finite() || !angle.is_finite() || !bend.is_finite() { return .None }
+            if gap>out.gap { out.gap=gap; out.gap_at=t }
+            if angle>out.angle { out.angle=angle; out.angle_at=t }
+            if bend>out.bend { out.bend=bend; out.bend_at=t }
+            out.samples+=1
+        }
+    }
+    .Some(move out)
+}
+
+priv fn comparison_edge(h:History,index:u32,edge:u32,flip:bool) -> Option<Spline> {
+    if edge>3 { return .None }
+    for s in h.patches {
+        if s.index==index && s.domain is .None { return .Some(sheet_chart(s.patch,edge,flip,false)) }
+    }
+    .None
+}
+
+priv fn edge_comparison(a:Spline,b:Spline) -> Option<EdgeComparison> {
+    let p=XY {x:0.0,y:0.0}
+    let q=XY {x:1.0,y:0.0}
+    compare_paths(chart_path(a,p,q,false),chart_path(b,p,q,false))
+}
+
+// Keep 0..3 for the original untrimmed sides. Number the spans of the
+// oriented outer boundary then each opening consecutively from 4.
+priv fn seam_path(h:History,index:u32,side:u32,flip:bool) -> Option<SeamPath> {
+    if side<4 {
+        let s=comparison_edge(h,index,side,flip) ?? { return .None }
+        return .Some(chart_path(s,XY {x:0.0,y:0.0},XY {x:1.0,y:0.0},false))
+    }
+    let id=side.to_u64()-4
+    for s in h.patches {
+        if s.index!=index { continue }
+        if s.domain is .Some(trim) {
+            for w in trim.wires {
+                if id<w.len() { return .Some(chart_path(s.patch,w[id],w[(id+1)%w.len()],flip)) }
+                id-=w.len()
+            }
+        }
+        break
+    }
+    .None
+}
+
+@export("cad_sheet_continuity")
+pub fn sheet_continuity(data:[u8],first:u32,side:u32,second:u32,target:u32,flip:u32,mut out:[u8]) -> i32 {
+    let h=History {}
+    if first==second || flip>1 || !sheet_history(data,mut h) { return 0 }
+    let a=seam_path(h,first,side,false) ?? { return 0 }
+    let b=seam_path(h,second,target,flip==1) ?? { return 0 }
+    let report=compare_paths(a,b) ?? { return -1 }
+    let encoded=std.json.encode(report)
+    if encoded.len()<=out.len() { std.slice.copy_from(mut out,std.bytes.of_str(encoded)) }
+    encoded.len().to_i32()
+}

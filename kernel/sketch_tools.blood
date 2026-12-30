@@ -1,0 +1,346 @@
+namespace bloodform
+
+// A miter moves linearly with the offset. Before its first topology change,
+// every edge translates parallel to itself without exchanging its endpoints.
+priv fn valid_offset_motion(start:[XY],finish:[XY]) -> bool {
+    let n=start.len()
+    for i in 0..n {
+        let j=(i+1)%n
+        let a=start[i]
+        let b=start[j]
+        let u=finish[i]
+        let v=finish[j]
+        let length=line_length(a,b)
+        let tx=(b.x-a.x)/length
+        let ty=(b.y-a.y)/length
+        let width=tx*(v.x-u.x)+ty*(v.y-u.y)
+        if width<=TOL { return false }
+        // A neck can close before the final position. Check the instant
+        // each nonincident vertex crosses this moving supporting line.
+        for k in 0..n {
+            if k==i || k==j { continue }
+            let x=start[k].x-a.x
+            let y=start[k].y-a.y
+            let p=finish[k].x-u.x
+            let q=finish[k].y-u.y
+            let before=tx*y-ty*x
+            let after=tx*q-ty*p
+            if before*after>=0.0 { continue }
+            let t=before/(before-after)
+            let station=(1.0-t)*(tx*x+ty*y)+t*(tx*p+ty*q)
+            if station>= -TOL && station<=(1.0-t)*length+t*width+TOL { return false }
+        }
+    }
+    true
+}
+
+priv fn miter_profile(points:[XY],distance:f64) -> Vec<XY> {
+    let n=points.len()
+    let area=0.0
+    let normals:Vec<XY>=[]
+    for i in 0..n {
+        let a=points[i]
+        let b=points[(i+1)%n]
+        let length=line_length(a,b)
+        if length<=TOL { return [] }
+        area+=a.x*b.y-a.y*b.x
+        normals.push(XY { x:(b.y-a.y)/length,y:(a.x-b.x)/length })
+    }
+    let signed=if area>0.0 { distance } else { -distance }
+    let result:Vec<XY>=[]
+    for i in 0..n {
+        let u=normals[(i+n-1)%n]
+        let v=normals[i]
+        // Intersection of the two offset lines in the normal bisector.
+        let scale=1.0+u.x*v.x+u.y*v.y
+        if scale<=1e-12 { return [] }
+        let k=signed/scale
+        result.push(XY { x:points[i].x+k*(u.x+v.x),y:points[i].y+k*(u.y+v.y) })
+    }
+    if !valid_offset_motion(points,result) { return [] }
+    result
+}
+
+priv fn mirror_profile(points:[XY],edge:u64) -> Vec<XY> {
+    let a=points[edge-1]
+    let b=points[edge%points.len()]
+    let length=line_length(a,b)
+    if length<=TOL { return [] }
+    let nx=(a.y-b.y)/length
+    let ny=(b.x-a.x)/length
+    let result:Vec<XY>=[]
+    for p in points {
+        let twice=2.0*((p.x-a.x)*nx+(p.y-a.y)*ny)
+        result.push(XY { x:p.x-twice*nx,y:p.y-twice*ny })
+    }
+    result
+}
+
+// Only the replay copy receives resolved coordinates. The editable recipe
+// keeps its source ID and settings, so rebasing and undo follow normal links.
+priv fn derive_sketch(mut f:Feature,previous:[Feature],frames:[Frame],mut arcs:ArcSeries,mut curves:CurveSeries,adjusted:[XY]) -> u32 {
+    let repeat=f.sketch_op==4
+    let arc=f.sketch_op==5
+    let spline=f.sketch_op==6
+    let invalid=match f.sketch_op { 4=>81u32,5=>84u32,6=>89u32,7 | 8=>91u32,9 | 14=>97u32,_=>73u32 }
+    if f.sketch_op!=7 && (f.trim_in!=0.0 || f.trim_out!=0.0) { return 91 }
+    if !spline && (f.spline_start!=0.0 || f.spline_end!=0.0) { return 89 }
+    if !arc && f.arc_height!=0.0 { return 84 }
+    if !f.sketch || (!repeat && f.shape!=4) || f.reference==0 || f.reference>previous.len() ||
+        f.profile!=0 || f.datum!=0 || f.dress!=0 || f.form!=0 || f.shell_kind!=0 || f.transform!=0 ||
+        !f.path.is_empty() || !f.constraints.is_empty() || f.face!=0 || f.support!=0 || f.x!=0.0 ||
+        f.y!=0.0 || f.z!=0.0 || f.angle!=0.0 || (!repeat && (f.nx!=1 || f.ny!=1 || f.polar)) ||
+        f.cut || f.intersect || f.through { return invalid }
+    let source:view Feature=previous[f.reference-1]
+    if !source.sketch || (!repeat && source.shape!=4 && f.sketch_op!=14) || source.nx!=1 || source.ny!=1 || source.polar ||
+        issue(source,f.reference-1)!=0 { return invalid }
+    if repeat { return repeat_sketch(mut f,source,previous.len()) }
+    let points=unit_path(source.path)
+    for p in mut points { p.x*=source.width; p.y*=source.length }
+    if !adjusted.is_empty() { points=std.slice.to_vec(adjusted) }
+    if f.sketch_op==1 {
+        if f.guide_edge!=0 || !f.sketch_offset.is_finite() || f.sketch_offset.abs()<1e-6 ||
+            f.sketch_offset.abs()>10000.0 { return 74 }
+        f.path=miter_profile(points,f.sketch_offset)
+    } else if f.sketch_op==2 {
+        if f.guide_edge<1 || f.guide_edge>points.len() || f.sketch_offset!=0.0 { return 73 }
+        f.path=mirror_profile(points,f.guide_edge)
+    } else if !curves.curve_segments.is_empty() {
+        if f.sketch_offset!=0.0 { return invalid }
+        f.path=mixed_profile(points,mut curves)
+        f.arc_height=0.0
+        f.spline_start=0.0
+        f.spline_end=0.0
+    } else if arc {
+        if f.sketch_offset!=0.0 { return 84 }
+        f.path=if arcs.arc_segments.is_empty() { arc_profile(points,f.guide_edge,f.arc_height,0) }
+               else { arc_chain_profile(points,mut arcs) }
+        f.arc_height=0.0
+    } else if spline {
+        if f.sketch_offset!=0.0 { return 89 }
+        f.path=spline_profile(points,f.guide_edge,f.spline_start,f.spline_end)
+        f.spline_start=0.0
+        f.spline_end=0.0
+    } else if f.sketch_op==14 {
+        if f.sketch_offset!=0.0 || f.reverse || f.edge!=0 || f.bevel!=0.0 { return 97 }
+        let outline=dogbone_source(source)
+        f.path=dogbone_profile(outline,f.guide_edge,f.radius,mut arcs)
+        // Suppressed construction points leave an inactive rectangle with
+        // placeholder dimensions. Keep its dependents inactive in replay.
+        if f.path.is_empty() && source.hidden && source.shape==0 && f.guide_edge<=4 &&
+            f.radius>=0.01 && f.radius<=10000.0 { f.path=move outline }
+        f.radius=0.0
+    } else if f.sketch_op==9 {
+        if f.sketch_offset!=0.0 { return 97 }
+        f.path=fillet_sketch_corner(points,f.guide_edge,f.radius)
+        f.radius=0.0
+    } else if f.sketch_op==7 || f.sketch_op==8 {
+        if f.sketch_offset!=0.0 { return 91 }
+        f.path=if f.sketch_op==7 { trim_sketch_corner(points,f.guide_edge,f.trim_in,f.trim_out) }
+               else { extend_sketch_corner(points,f.guide_edge) }
+        f.trim_in=0.0
+        f.trim_out=0.0
+    } else if f.sketch_op==3 {
+        if !project_profile(mut f,points,previous,frames) { return 78 }
+    } else { return 73 }
+    if !simple(unit_path(f.path)) {
+        return match f.sketch_op { 3=>78u32,5=>84u32,6=>89u32,7 | 8=>91u32,9 | 14=>97u32,_=>74u32 }
+    }
+    let box=empty_box()
+    for p in f.path { grow(mut box,vec(p.x,p.y,0.0)) }
+    f.width=box.hi.x-box.lo.x
+    f.length=box.hi.y-box.lo.y
+    // unit_path recenters its result. Restore that displacement on the
+    // original support, including any rotation of the source sketch.
+    let center=times(add(box.hi,box.lo),0.5)
+    if f.sketch_op==3 {
+        f.x=center.x
+        f.y=center.y
+        if f.width<0.01 || f.length<0.01 { return 78 }
+    } else {
+        let (s,c)=(source.angle*PI/180.0).sin_cos()
+        f.x=source.x+c*center.x-s*center.y
+        f.y=source.y+s*center.x+c*center.y
+        f.angle=source.angle
+    }
+    f.hidden=f.hidden || source.hidden
+    f.sketch_op=0
+    f.sketch_offset=0.0
+    f.guide_edge=0
+    issue(f,previous.len())
+}
+
+priv fn resolve_profiles(input:[Feature],mut solved:Vec<Feature>,mut history:History) -> u32 {
+    if input.len()>128 { return 12 }
+    // The full array is needed for lookahead when an earlier body has a
+    // later edge finish. Point-based and projected sketches use earlier frames.
+    for row in input { solved.push(row.clone()) }
+    for i in 0..input.len() {
+        if input[i].shell_kind==37 && input[i].reference>0 && input[i].reference<=i &&
+            !weld_polygon(input[input[i].reference-1]) { return (i.to_u32()+1)*100+44 }
+        let contact=input[i].sketch_op==16 || input[i].sketch_op==17
+        if !contact && input[i].sketch_op!=15 && (input[i].sketch_link!=0 || input[i].link_edge!=0) {
+            return (i.to_u32()+1)*100+35
+        }
+        let smooth=input[i].curve_curvature
+        if smooth>3 || smooth%2>input[i].curve_tangent%2 || smooth/2>input[i].curve_tangent/2 {
+            return (i.to_u32()+1)*100+35
+        }
+        if input[i].curve_tangent!=0 && (!edge_curve(input[i].sketch_op) || input[i].curve_tangent>3) {
+            return (i.to_u32()+1)*100+35
+        }
+        if spline_driven(input[i]) && input[i].sketch_op!=6 { return (i.to_u32()+1)*100+35 }
+        if input[i].arc_tangent!=0 && input[i].sketch_op!=5 { return (i.to_u32()+1)*100+35 }
+        if !corner_spec(input,i) { return (i.to_u32()+1)*100+60 }
+        if input[i].sketch_op==0 {
+            let id=input[i].profile
+            if id>0 && id<=i && input[id-1].sketch_op==4 &&
+                !inherit_sketch_pattern(mut solved[i],input[id-1]) { return (i.to_u32()+1)*100+81 }
+            let code=solve_profile(mut solved[i])
+            if code!=0 { return (i.to_u32()+1)*100+code }
+            continue
+        }
+        if contact {
+            let status=replay_contact_circle(input,mut solved,i,mut history)
+            if status!=0 { return status }
+            continue
+        }
+        if input[i].sketch_op==15 {
+            let status=replay_rows(solved,i,mut history)
+            if status!=0 { return status }
+            let f=input[i].clone()
+            let report=SketchReport {}
+            let code=solve_sketch_links(input,solved,history.frames,i,mut f,false,mut report)
+            if code!=0 { return (i.to_u32()+1)*100+code }
+            solved[i]=move f
+            continue
+        }
+        if input[i].sketch_op>=10 && input[i].sketch_op<=13 {
+            let status=replay_point_sketch(mut solved,i,mut history)
+            if status!=0 { return status }
+            continue
+        }
+        let parent=input[i].reference
+        if parent>0 && parent<=i {
+            if input[parent-1].sketch_op==5 && !edge_curve(input[i].sketch_op) { return (i.to_u32()+1)*100+84 }
+            if input[parent-1].sketch_op==6 && !edge_curve(input[i].sketch_op) { return (i.to_u32()+1)*100+89 }
+            if input[parent-1].sketch_op==9 || input[parent-1].sketch_op==14 { return (i.to_u32()+1)*100+97 }
+        }
+        if input[i].sketch_op==3 {
+            let status=replay_rows(solved,i,mut history)
+            if status!=0 { return status }
+        }
+        let f=input[i].clone()
+        let arcs=ArcSeries {}
+        let curves=CurveSeries {}
+        if edge_curve(f.sketch_op) && parent>0 && parent<=i && edge_curve(input[parent-1].sketch_op) {
+            // Evaluate the entire chain on the unsampled chord polygon.
+            // Its immediate parent still determines the frame and suppression.
+            f.reference=mixed_chain(input,i,mut curves)
+            if f.reference==0 { return (i.to_u32()+1)*100+if f.sketch_op==5 { 84 } else { 89 } }
+            if curves.curve_segments.is_empty() { f.reference=linked_arcs(input,i,mut arcs) }
+            f.hidden=f.hidden || solved[parent-1].hidden
+        }
+        let joint=CurveSolution {}
+        if edge_curve(f.sketch_op) {
+            let status=constrain_curves(input,solved,i,false,mut joint)
+            if status!=0 { return (i.to_u32()+1)*100+status }
+            if !joint.heights.is_empty() {
+                apply_curve_solution(joint,mut arcs,mut curves)
+                f.curve_tangent=0
+                f.curve_curvature=0
+                if f.sketch_op==6 {
+                    let pair=joint.handles[f.guide_edge-1]
+                    f.spline_start=pair.x
+                    f.spline_end=pair.y
+                    f.spline_tangent=0
+                    f.slope_start=.None
+                    f.slope_end=.None
+                } else if f.sketch_op==5 {
+                    let rise=joint.heights[f.guide_edge-1]
+                    if rise!=0.0 { f.arc_height=rise }
+                    f.arc_tangent=0
+                    f.radius=0.0
+                }
+            }
+        }
+        let code=derive_sketch(mut f,solved[0..i],history.frames,mut arcs,mut curves,joint.corners)
+        if !arcs.arc_segments.is_empty() || !curves.curve_segments.is_empty() { f.reference=parent }
+        if code!=0 { return (i.to_u32()+1)*100+code }
+        solved[i]=move f
+    }
+    0
+}
+
+@derive(std.Json)
+priv struct ResolvedSketch {
+    @std.Json(omit_empty) region_keys:Vec<u64>=[]
+    index:u64, path:Vec<XY>,width:f64,length:f64,x:f64,y:f64,angle:f64,hidden:bool
+    shape:u32,radius:f64,sides:u64
+    curve_curvature:u32=0,curve_tangent:u32=0,arc_tangent:u32=0,arc_height:f64=0.0,arc_edge:u64=0,arc_spans:u64=0,arc_rise:f64=0.0,arc_segments:Vec<ArcContour>=[]
+    @std.Json(omit_empty) corner_indices:Vec<u64>=[]
+    @std.Json(omit_empty) curve_segments:Vec<CurveSpan>=[]
+    spline_tangent:u32=0,slope_start:Option<f64>=.None,slope_end:Option<f64>=.None
+    spline_start:f64=0.0,spline_end:f64=0.0,spline_edge:u64=0,spline_spans:u64=0,spline_a:f64=0.0,spline_b:f64=0.0
+    sketch_link:u32=0,link_edge:u64=0,target_edge:u32=0
+    sketch_op:u32=0,sketch_offset:f64=0.0,guide_edge:u64=0,trim_in:f64=0.0,trim_out:f64=0.0
+    reference:u64,support:u32,reference_b:u64=0,support_b:u32=0,reference_c:u64=0
+}
+
+// Standalone outline and DXF queries need concrete profiles. Send just the
+// linked rows back to the display adapter, leaving all authored data intact.
+@export("cad_resolve_sketches")
+pub fn resolve_sketches(data:[u8],mut out:[u8]) -> i32 {
+    let raw=data.to_str() ?? { return -13 }
+    let input=std.json.decode<Vec<Feature>>(raw) ?? { return -13 }
+    let solved:Vec<Feature>=[]
+    let history=History {}
+    let code=resolve_profiles(input,mut solved,mut history)
+    if code!=0 { return -code.to_i32() }
+    let rows:Vec<ResolvedSketch>=[]
+    for i in 0..input.len() {
+        let f:view Feature=solved[i]
+        if grouped_sketch(f) {
+            let status=replay_rows(solved,i,mut history)
+            if status!=0 { return -status.to_i32() }
+            let loops:Vec<RegionLoop>=[]
+            let issue=region_loops(f.profiles,solved,history.frames,mut loops)
+            if issue==25 { continue }
+            if issue!=0 { return -83 }
+            let keys:Vec<u64>=[]
+            for row in loops { if row.level%2==0 { keys.push(row.key) } }
+            rows.push(ResolvedSketch { index:i,path:[],width:f.width,length:f.length,x:0.0,y:0.0,
+                angle:0.0,hidden:f.hidden,shape:0,radius:0.0,sides:6,reference:0,support:0,region_keys:move keys })
+            continue
+        }
+        if input[i].sketch_op==0 { continue }
+        let curves=CurveSeries {}
+        if !mixed_annotations(input,solved,i,mut curves) { return -89 }
+        let mixed=!curves.curve_segments.is_empty()
+        let segments=if mixed { [] } else { arc_annotations(input,solved,i) }
+        let missing=(segments.is_empty() && input[i].sketch_op==14) || (input[i].sketch_op==15 && f.hidden)
+        if missing && !f.hidden { return -97 }
+        if !mixed && segments.is_empty() && (input[i].sketch_op==5 || input[i].sketch_op==9) { return -84 }
+        let arc=if segments.len()==1 { segments[0] } else { ArcContour {} }
+        let spline=if !mixed && input[i].sketch_op==6 { spline_annotation(input,solved,i) } else { SplineContour {} }
+        // A suppressed tangent source has no circle. A pattern copies its
+        // replay placeholder, so check the seed even when exporting a copy.
+        // Hiding only the pattern leaves the real seed geometry intact.
+        let seed=if input[i].sketch_op==4 { input[i].reference-1 } else { i }
+        let no_circle=solved[seed].hidden && (input[seed].sketch_op==16 || input[seed].sketch_op==17)
+        // Never export a placeholder for an inactive relief or sketch link.
+        rows.push(ResolvedSketch { index:i,path:if missing { [] } else { f.path.clone() },
+            width:if no_circle { 0.0 } else { f.width },length:f.length,
+            arc_edge:arc.arc_edge,arc_spans:arc.arc_spans,arc_rise:arc.arc_rise,
+            corner_indices:curve_corners(input,i,f.path.len(),segments,curves.curve_segments,spline),
+            arc_segments:if segments.len()>1 { move segments } else { [] },
+            spline_edge:spline.spline_edge,spline_spans:spline.spline_spans,
+            spline_a:spline.spline_a,spline_b:spline.spline_b,
+            curve_segments:move curves.curve_segments,
+            shape:f.shape,radius:f.radius,sides:f.sides,
+            x:f.x,y:f.y,angle:f.angle,hidden:f.hidden,reference:f.reference,support:f.support })
+    }
+    let text=std.json.encode(rows)
+    if text.len()>out.len() { return text.len().to_i32() }
+    std.slice.copy_from(mut out,std.bytes.of_str(text)).to_i32()
+}

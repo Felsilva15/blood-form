@@ -1,0 +1,139 @@
+namespace bloodform
+
+// In the chord basis A=(0,0), B=(span,0) and positive Y points toward
+// the arc. The circle center is (span/2,-drop). Its upper half above
+// the chord is exactly the requested minor arc, including a semicircle.
+@derive(Copy)
+priv struct ChordArc {
+    start:XY, tx:f64,ty:f64,side:f64,span:f64,height:f64,drop:f64
+}
+
+priv fn chord_xy(arc:ChordArc,p:XY) -> XY {
+    let x=p.x-arc.start.x
+    let y=p.y-arc.start.y
+    XY { x:x*arc.tx+y*arc.ty,y:arc.side*(y*arc.tx-x*arc.ty) }
+}
+
+priv fn circle_residual(arc:ChordArc,p:XY) -> f64 {
+    p.x*(p.x-arc.span)+p.y*(p.y+2.0*arc.drop)
+}
+
+// Check the true arc against each remaining straight edge, including
+// tangency between two samples. The residual is a convex quadratic along
+// the part of the segment in the arc half-plane.
+priv fn arc_clear(arc:ChordArc,points:[XY],first:u64,curved:[bool]) -> bool {
+    let last=(first+1)%points.len()
+    for i in 0..points.len() {
+        if i==first || (!curved.is_empty() && curved[i]) { continue }
+        let j=(i+1)%points.len()
+        let p=chord_xy(arc,points[i])
+        let q=chord_xy(arc,points[j])
+        if i==last || j==first {
+            // An adjacent edge already meets the circle at t=0.
+            // Factor out that root and test the other intersection.
+            let end=if i==last { q } else { p }
+            if end.y<=0.0 { continue }
+            let dx=if i==last { end.x-arc.span } else { end.x }
+            let b=if i==last { arc.span } else { -arc.span }
+            let second= -(b*dx+2.0*arc.drop*end.y)/(dx*dx+end.y*end.y)
+            if second>EPS && second<=1.0+EPS { return false }
+            continue
+        }
+        if p.y<0.0 && q.y<0.0 { continue }
+        if p.y<0.0 { p=XY {x:p.x+(q.x-p.x)*p.y/(p.y-q.y),y:0.0} }
+        if q.y<0.0 { q=XY {x:q.x+(p.x-q.x)*q.y/(q.y-p.y),y:0.0} }
+        let a=circle_residual(arc,p)
+        let b=circle_residual(arc,q)
+        let tolerance=TOL*(arc.height+arc.drop)
+        if std.num.max(a,b)< -tolerance { continue }
+        if std.num.min(a,b)<=tolerance { return false }
+        let dx=q.x-p.x
+        let dy=q.y-p.y
+        let squared=dx*dx+dy*dy
+        if squared<=TOL*TOL { continue }
+        let t= -((p.x-arc.span/2.0)*dx+(p.y+arc.drop)*dy)/squared
+        if t>0.0 && t<1.0 && circle_residual(arc,XY{x:p.x+t*dx,y:p.y+t*dy})<=tolerance { return false }
+    }
+    true
+}
+
+priv fn arc_subdivisions(sweep:f64) -> u64 {
+    2*std.num.max(2u64,(QUARTER.to_f64()*sweep/PI-EPS).ceil().to_u64())
+}
+
+priv fn sketch_chord(a:XY,b:XY,sagitta:f64) -> Option<ChordArc> {
+    let span=line_length(a,b)
+    let half=span/2.0
+    let h=sagitta.abs()
+    if !h.is_finite() || h<1e-6 || h>half+EPS || span<0.01 { return .None }
+    h=std.num.min(h,half)
+    .Some(ChordArc { start:a,tx:(b.x-a.x)/span,ty:(b.y-a.y)/span,span,height:h,
+        side:if sagitta>0.0 { 1.0 } else { -1.0 },drop:(half-h)*(half+h)/(2.0*h) })
+}
+
+priv fn chord_sweep(arc:ChordArc) -> f64 { 4.0*arc.height.atan2(arc.span/2.0) }
+
+priv fn chord_sample(arc:ChordArc,x:f64,y:f64) -> XY {
+    XY {x:arc.start.x+arc.tx*x-arc.ty*arc.side*y,y:arc.start.y+arc.ty*x+arc.tx*arc.side*y}
+}
+
+priv fn append_chord(arc:ChordArc,count:u64,mut result:Vec<XY>) {
+    let sweep=chord_sweep(arc)
+    for j in 1..count {
+        let angle=sweep*(j.to_f64()/count.to_f64()-0.5)
+        let radius=arc.height+arc.drop
+        let x=arc.span/2.0+radius*angle.sin()
+        // Avoid subtracting near-equal radii for a shallow arc.
+        let s=(angle/2.0).sin()
+        result.push(chord_sample(arc,x,arc.height-2.0*radius*s*s))
+    }
+}
+
+priv fn arc_profile(points:[XY],edge:u64,sagitta:f64,spans:u64) -> Vec<XY> {
+    if edge==0 || edge>points.len() { return [] }
+    let arc=sketch_chord(points[edge-1],points[edge%points.len()],sagitta) ?? { return [] }
+    // An even count puts the third point exactly on the contour.
+    // Reuse the actual count when verifying a materialized DXF contour.
+    // Measuring the sagitta back can round across a subdivision boundary.
+    let count=if spans!=0 { spans } else { arc_subdivisions(chord_sweep(arc)) }
+    if points.len()+count-1>96 || !arc_clear(arc,points,edge-1,[]) { return [] }
+    let result:Vec<XY>=[]
+    for i in 0..points.len() {
+        result.push(points[i])
+        if i+1==edge { append_chord(arc,count,mut result) }
+    }
+    result
+}
+
+// Transport annotation for a resolved outline only. The project retains
+// the source reference, guide edge and signed sagitta in the linked row.
+@derive(Copy,std.Json)
+priv struct ArcContour {
+    arc_edge:u64=0,arc_spans:u64=0,arc_rise:f64=0.0
+}
+
+priv fn arc_dxf(f:Feature,info:ArcContour) -> str {
+    arcs_dxf(f,[info])
+}
+
+priv fn arcs_dxf(f:Feature,segments:[ArcContour]) -> str { arcs_dxf_at(f,segments,[]) }
+
+priv fn arcs_dxf_at(f:Feature,segments:[ArcContour],stations:[Pose]) -> str {
+    let seed:Vec<XY>=[]
+    let bulges:Vec<f64>=[]
+    if !verified_arcs(f,segments,mut seed,mut bulges) { return "" }
+    let out=dxf_header()
+    let count=if stations.is_empty() { 1u64 } else { stations.len() }
+    for j in 0..count {
+        let mesh=Mesh {}
+        let pose=if stations.is_empty() { placement(f,0) } else { stations[j] }
+        for p in seed { point(mut mesh,pose,p.x,p.y,0.0) }
+        out.push("0\nLWPOLYLINE\n100\nAcDbEntity\n8\n0\n100\nAcDbPolyline\n90\n${seed.len()}\n70\n1\n")
+        for i in 0..seed.len() {
+            out.push("10\n${mesh.vertices[i*3]}\n20\n${mesh.vertices[i*3+1]}\n")
+            if bulges[i]!=0.0 { out.push("42\n${bulges[i]}\n") }
+        }
+    }
+    out.push("0\nENDSEC\n0\nEOF\n")
+    out
+}

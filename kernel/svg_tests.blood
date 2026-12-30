@@ -1,0 +1,40 @@
+namespace bloodform
+
+test "SVG rejects partial outputs, oversized inputs, bad profiles and ambiguous curve hints atomically" {
+    let short:Vec<u8>=[17,19]
+    let data=std.bytes.of_str(gallery_svg().input)
+    assert svg(b"{\"width\":2}",mut short)==0 && pattern_svg(data,mut short)==0
+    assert short[0]==17 && short[1]==19
+    let out=Vec.filled<u8>(1024,7)
+    let large=Vec.filled<u8>(1048577,32)
+    assert svg(large,mut out)==0 && pattern_svg(large,mut out)==0
+    assert svg(b"bad",mut out)==0 && pattern_svg(b"[]",mut out)==0
+    for raw in [
+        r#"{"shape":2,"width":2,"length":4}"#,
+        r#"{"shape":1,"width":0}"#,
+        r#"{"width":2,"length":8,"radius":1.5}"#,
+        r#"{"shape":1,"arc_segments":[{}]}"#,
+        r#"{"shape":1,"arc_edge":2}"#,
+        r#"{"shape":1,"spline_a":1}"#
+    ] { assert svg(std.bytes.of_str(raw),mut out)==0 }
+    for byte in out { assert byte==7 }
+}
+
+test "SVG preserves each of 64 grid stations, reflected Y and actual profile units" {
+    let raw=r#"{"shape":1,"width":4,"nx":8,"ny":8,"dx":10,"dy":8,"y":11}"#
+    let out=Vec.filled<u8>(8192,0)
+    let n=svg(std.bytes.of_str(raw),mut out)
+    assert n>0
+    let file=out[0..n.to_u64()].to_str()?
+    assert file.contains("viewBox=\"-37.0 -41.0 74.0 60.0\"")
+    assert file.split("<circle ").len()==65 && file.split("r=\"2.0\"").len()==65
+    assert file.contains("transform=\"scale(1,-1)\"")
+}
+
+test "SVG gallery preserves editable slot stations and solid exports" {
+    let c=gallery_svg()
+    assert gallery_svg_check(c)
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && !gallery_project(c).is_empty()
+    assert !run.step.is_empty() && !run.stl.is_empty()
+}

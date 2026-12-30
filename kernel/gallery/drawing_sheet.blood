@@ -1,0 +1,45 @@
+namespace bloodform
+
+priv fn gallery_drawing_sheets() -> GalleryCase {
+    GalleryCase {
+        title:"Slide rail drawing set",group:"Inspection",
+        check:"Open Drawing sheets. Shop shows dimensions at full size on A3, and Outline fits the same guide to Letter at half size without hidden lines. Edit the base to regenerate both.",
+        input:r#"[{"name":"Guide plate","width":140,"length":64,"depth":12},
+            {"name":"Hold downs","width":14,"length":8,"nx":2,"ny":2,"dx":108,"dy":40,"through":true,"cut":true},
+            {"name":"Slide rail","width":128,"length":10,"depth":8,"z":12}]"#,
+        drawings:[
+            DrawingSpec {name:"Shop",revision:"B",paper:"A3",scale:1.0},
+            DrawingSpec {name:"Outline",revision:"A",paper:"Letter",scale:0.5,hidden:false,dimensions:false}
+        ],
+        volume:.Some((140.0*64.0-4.0*14.0*8.0)*12.0+128.0*10.0*8.0),euler:.Some(-6)
+    }
+}
+
+priv fn gallery_frame_check(c:GalleryCase) -> bool {
+    let source=if c.kind==.Assembly { std.json.decode<DrawingRequest>(c.input) ?? { return false } }
+        else { DrawingRequest {features:std.json.decode<Vec<Feature>>(c.input) ?? { return false }} }
+    let pages:Vec<PlotPage>=[]
+    for d in c.drawings {
+        let bytes=""
+        if !drawing_spec(mut source,d) { return false }
+        let page=PlotPage {}
+        if drawing_page(source,mut page)!=0 || plot_svg(page).is_empty() { return false }
+        pages.push(move page)
+        if drawing_sheet(source,mut bytes)!=0 ||
+            bytes.contains("8\nVIEW_LABELS\n")!=(d.hole_table.is_some() || !d.views.is_empty()) ||
+            bytes.contains("8\nHOLE_TABLE\n")!=d.hole_table.is_some() ||
+            bytes.contains("8\nDETAIL_OUTLINE\n")!=d.detail.is_some() ||
+            bytes.contains("0\nHATCH\n")!=d.section.is_some() ||
+            !bytes.contains("1\n${d.name}\n") || !bytes.contains("8\nFRAME\n") ||
+            bytes.contains("0\nDIMENSION\n")!=d.dimensions || bytes.contains("FRONT_HIDDEN")!=d.hidden { return false }
+    }
+    !plot_pdf(pages).is_empty()
+}
+
+test "gallery rail keeps two named drawings linked to one plate" {
+    let c=gallery_drawing_sheets()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable
+    let text=gallery_project(c)
+    assert text.contains("drawing_sheets") && text.contains("Shop") && text.contains("Outline")
+}

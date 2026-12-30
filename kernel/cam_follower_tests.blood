@@ -1,0 +1,74 @@
+namespace bloodform
+
+priv fn cam_rows() -> Vec<MateInput> {
+    std.json.decode<Vec<MateInput>>(r#"[
+        {"x":0,"y":0,"z":0,"angle":0,"fixed":true},
+        {"x":0,"y":0,"z":5,"angle":0,"mate":1,"parent":1},
+        {"x":0,"y":0,"z":2,"angle":0,"mate":14,"parent":2,"cam_base":14,"cam_nose":14,
+            "cam_lift":16,"roller_radius":5,"travel_min":19,"travel_max":35}
+    ]"#) ?? { [] }
+}
+
+test "cam roller follows both end circles and the tangent flank" {
+    let rows=cam_rows()
+    assert rows.len()==3
+    let poses:Vec<Instance>=[]
+    for spin in [0.0f64,60.0,90.0,180.0] {
+        rows[1].spin=spin
+        poses.clear()
+        assert mate_positions(rows,mut poses)==0
+        let expected=if spin==0.0 { 35.0 } else if spin==60.0 { 38.0/3.0f64.sqrt() } else { 19.0 }
+        assert (poses[2].travel-expected).abs()<1e-8
+        assert norm(sub(occurrence_frame(poses[2]).origin,vec(expected,0.0,7.0)))<1e-8
+    }
+}
+
+test "cam follows an offset guide in the grounded frame even with tilted passive datums" {
+    let rows=cam_rows()
+    rows[0].angle_x=34.0; rows[0].angle_y=90.0; rows[0].angle=21.0
+    rows[0].x= -35.0; rows[0].y=8.0; rows[0].z=77.0
+    rows[1].angle_x=83.0; rows[1].angle_y= -32.0; rows[1].angle= -4.0
+    rows[1].suppressed=true
+    rows[2].slide_angle=66.0; rows[2].slide_offset=12.0
+    rows[2].roller_radius=1.0; rows[2].travel_min=9.0
+    let poses:Vec<Instance>=[]
+    for spin in [66.0f64,-114.0] {
+        rows[1].spin=spin
+        poses.clear()
+        assert mate_positions(rows,mut poses)==0
+        let driver=occurrence_frame(poses[1])
+        let guide=spun_connector(driver,66.0-spin)
+        let follower=occurrence_frame(poses[2])
+        let travel=if spin==66.0 { 25.0 } else { 9.0 }
+        assert (poses[2].travel-travel).abs()<1e-8
+        assert norm(sub(follower.origin,world(guide,vec(travel,12.0,2.0))))<1e-8
+        assert norm(sub(follower.u,guide.u))<1e-8 && norm(sub(follower.n,guide.n))<1e-8
+    }
+}
+
+test "cam rejects missing ground, nested circles, grazing followers, stops and mixed fields" {
+    let rows=cam_rows()
+    let poses:Vec<Instance>=[]
+    rows[2].cam_nose=22.0
+    assert mate_positions(rows,mut poses)==67
+    rows[2].cam_nose=14.0
+    rows[2].slide_offset=19.0
+    poses.clear()
+    assert mate_positions(rows,mut poses)==67
+    rows[2].slide_offset=0.0
+    rows[2].travel_max=34.999
+    poses.clear()
+    assert mate_positions(rows,mut poses)==67
+    rows[2].travel_max=35.0
+    rows[2].branch=1
+    poses.clear()
+    assert mate_positions(rows,mut poses)==67
+    rows[2].branch=0
+    rows[0].fixed=false
+    poses.clear()
+    assert mate_positions(rows,mut poses)==67
+    rows[0].fixed=true
+    rows[1].roller_radius=1.0
+    poses.clear()
+    assert mate_positions(rows,mut poses)==67
+}

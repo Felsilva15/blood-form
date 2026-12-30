@@ -1,0 +1,139 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct LineTangentDraft { name:str,datum:u32,reference:u32=0,reference_b:u32=0 }
+
+priv fn point_tangent_input(s:State,i:u64) -> bool {
+    let row:view Row=s.rows[i]
+    if row.datum==35 {
+        let id=row.reference.to_u64()
+        return id>0 && id<=i && open_sketch(s.rows[id-1].datum)
+    }
+    open_sketch(row.datum) || tangent_source(s,i,60)
+}
+
+priv fn tangent_available(s:State,i:u64) -> bool {
+    !s.rows[i].hidden && (i>=s.issues.len() || s.issues[i]==0)
+}
+
+priv fn line_tangent_draft(s:State,k:u32) -> str {
+    if !selected(s) || s.assembly || s.preview { return "{}" }
+    let i=s.selected.to_u64()
+    if !tangent_available(s,i) { return "{}" }
+    let count=1u32
+    for row in s.rows { if row.datum==k { count+=1 } }
+    let draft=LineTangentDraft {name:"${reference_name(k)} $count",datum:k,reference:i.to_u32()+1}
+    if k==61 {
+        if !point_tangent_input(s,i) { return "{}" }
+    } else {
+        if !tangent_source(s,i,k) { return "{}" }
+        let picked=false
+        for j in 0..s.rows.len() {
+            if i==j || !tangent_available(s,j) || !tangent_source(s,j,k) { continue }
+            if s.picks.contains(j.to_i32()) {
+                if picked { return "{}" }
+                picked=true
+                draft.reference_b=j.to_u32()+1
+            } else if !picked { draft.reference_b=j.to_u32()+1 }
+        }
+        if draft.reference_b==0 { return "{}" }
+        // Use history order for a stable side convention across selections.
+        if draft.reference_b<draft.reference {
+            draft.reference=draft.reference_b
+            draft.reference_b=i.to_u32()+1
+        }
+    }
+    std.json.encode(draft)
+}
+
+priv fn line_tangent_commands(s:State) -> str {
+    let out=""
+    if line_tangent_draft(s,60)!="{}" {
+        out.push(button("construct60","Common tangent",Caption {icon:"sketch",help:"Join two circles or arcs with an external or internal tangent"}))
+    }
+    if line_tangent_draft(s,61)!="{}" {
+        out.push(button("construct61","Tangent at point",Caption {icon:"sketch",help:"Start a line at a fraction of a curve or a linked path point"}))
+    }
+    out
+}
+
+priv fn line_tangent_editor(s:State,f:Row) -> str {
+    let common=f.datum==60
+    let station=f.reference>0 && f.reference.to_u64()<=s.rows.len() && s.rows[f.reference-1].datum==35
+    let first=""
+    let second=""
+    for i in 0..s.selected.to_u64() {
+        let row:view Row=s.rows[i]
+        let a=i+1==f.reference.to_u64()
+        let b=i+1==f.reference_b.to_u64()
+        if row.hidden && !a && !b { continue }
+        if common {
+            if !tangent_source(s,i,60) { continue }
+            second.push(option("${i+1}",row.name,b))
+        } else if (row.datum==35)!=station || !point_tangent_input(s,i) { continue }
+        first.push(option("${i+1}",row.name,a))
+    }
+    let out=editor_title(f.name,true)
+    out.push("<div class=\"section\"><div class=\"fields\">")
+    if common {
+        out.push(select_field("base",SelectLabel {text:"First curve",name:"First curve"},first))
+        out.push(select_field("reference_b",SelectLabel {text:"Second curve",name:"Second curve"},second))
+        out.push("<div class=\"segments\">${segment("one-side","External",!f.symmetric)}${segment("symmetric","Internal",f.symmetric)}</div>")
+        out.push("<div class=\"segments\">${segment("flip-plane","Other side",f.reverse)}</div></div>")
+        out.push("<p>An internal tangent crosses the line between the centers. Both contacts must lie on the selected spans.</p>")
+    } else {
+        let label=if station { "Path point" } else { "Guide curve" }
+        out.push(select_field("base",SelectLabel {text:label.clone(),name:label.clone()},first))
+        if !station {
+            out.push(field("edge_fraction","Fraction",Quantity {value:value(s,"edge_fraction"),unit:"",linked:driven(s,"edge_fraction")}))
+        }
+        out.push(mm(s,"length","Length"))
+        out.push("<div class=\"segments\">${segment("flip-plane","Reverse direction",f.reverse)}</div></div>")
+        if station { out.push("<p>Edit the linked path point to move the contact.</p>") }
+        else { out.push("<p>Enter a fraction of the guide length from 0 to 1. A circle starts on its positive X radius. Avoid sharp corners.</p>") }
+    }
+    out.push("</div>")
+    out
+}
+
+test "line tangent drafts use picked sources and distinguish points along a planar path" {
+    let a=Row {name:"Driver",shape:1,sketch:true,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let s=State {region_name:"reference-draft",tool_id:60,rows:[a.clone()],selected:0}
+    assert !search(s).contains("Common tangent") && search(s).contains("Tangent at point")
+    s.rows.push(a.clone())
+    s.rows.push(a.clone())
+    s.selected=1
+    s.picks=[0,1]
+    assert search(s).contains("Common tangent")
+    let d=std.json.decode<LineTangentDraft>(panel(s))?
+    assert d.reference==1 && d.reference_b==2 && d.datum==60
+    a.shape=0
+    a.sketch=false
+    a.datum=60
+    a.reference=1
+    a.reference_b=2
+    s.rows.push(a.clone())
+    s.selected=3
+    assert reference_editor(s,a).contains("Internal")
+    s.tool_id=61
+    assert panel(s).contains("\"reference\":4")
+    a.datum=35
+    a.reference=4
+    a.reference_b=0
+    s.rows.push(a.clone())
+    s.selected=4
+    assert panel(s).contains("\"reference\":5")
+    a.datum=61
+    a.reference=5
+    s.rows.push(a.clone())
+    s.selected=5
+    assert reference_editor(s,a).contains("Path point")
+    assert !reference_editor(s,a).contains("Fraction")
+    assert spatial(60) && surface_input(61)
+    let gate=State {region_name:"command",tool_id:60,mode:"Plane",name:"symmetric",preview:true}
+    assert permit(gate)=="ok"
+    gate.name="one-side"
+    assert permit(gate)=="ok"
+    gate.tool_id=61
+    assert permit(gate)!="ok"
+}

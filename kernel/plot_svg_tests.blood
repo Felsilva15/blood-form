@@ -1,0 +1,34 @@
+namespace bloodform
+
+test "print image SVG keeps physical paper size, typography and paper coordinates" {
+    let a=vec(20.0,10.0,0.0)
+    let b=vec(8.0,24.0,0.0)
+    let c=vec(5.5,7.5,0.0)
+    let marks:Vec<PlotMark>=[
+        PlotMark {a:a,b:b,width:0.15,layer:"BACK_HIDDEN",hidden:true},
+        PlotMark {kind:1,a:a,b:b,c:c},
+        PlotMark {kind:2,a:a,radius:3.5,layer:"A\"B"},
+        PlotMark {kind:3,a:a,text:"Ø4 ±0.1 <2 & 3>",vertical:true,middle:true,align:1,factor:0.75}
+    ]
+    let file=plot_svg(PlotPage {width:297.0,height:210.0,title:"A&B",marks:marks})
+    assert file.contains("width=\"297.0mm\" height=\"210.0mm\" viewBox=\"0 0 297.0 210.0\"")
+    assert file.contains("<title>A&amp;B</title>") && file.contains("fill=\"white\"")
+    assert file.contains("x1=\"20.0\" y1=\"200.0\" x2=\"8.0\" y2=\"186.0\"")
+    assert file.contains("data-layer=\"BACK_HIDDEN\"") && file.contains("stroke-width=\"0.15\"")
+    assert file.split("stroke-dasharray=\"3 1.5\"").len()==2
+    assert file.contains("points=\"20.0,200.0 8.0,186.0 5.5,202.5\"")
+    assert file.contains("data-layer=\"A&quot;B\"") && file.contains("cx=\"20.0\" cy=\"200.0\" r=\"3.5\"")
+    assert file.contains("translate(20.0 200.0) rotate(-90) scale(0.75 1)")
+    assert file.contains("text-anchor=\"middle\"") && file.contains("y=\"1.25\"")
+    assert file.contains("Ø4 ±0.1 &lt;2 &amp; 3&gt;") && file.contains("</svg>")
+}
+
+test "print image SVG rejects invalid sheets and incomplete or unsupported marks" {
+    let a=vec(1.0,2.0,0.0)
+    assert plot_svg(PlotPage {}).is_empty()
+    assert plot_svg(PlotPage {width:297.0,height:210.0}).is_empty()
+    for m in [PlotMark {kind:4,a:a},PlotMark {kind:2,a:a},PlotMark {a:a,width:0.0},
+        PlotMark {a:a,kind:3,text:"A\nB"},PlotMark {a:a,kind:3,text:"A",factor:0.0}] {
+        assert plot_svg(PlotPage {width:297.0,height:210.0,marks:[m.clone()]}).is_empty()
+    }
+}

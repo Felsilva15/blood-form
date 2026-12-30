@@ -1,0 +1,39 @@
+namespace workbench
+
+priv fn member_row(f:Row) -> bool { f.shell_kind==36 || f.shell_kind==37 }
+
+priv fn polygon_route(f:Row) -> bool {
+    f.sketch && f.nx==1 && f.ny==1 && !f.polar && f.radius==0.0 &&
+        (f.shape==0 || f.shape==3 || f.shape==4) && f.sketch_op!=4 &&
+        !curve_operation(f.sketch_op) && f.sketch_op!=9 && f.sketch_op!=14
+}
+
+priv fn closed_member_draft(s:State) -> str {
+    let n=1u32
+    for row in s.rows { if row.shell_kind==37 { n+=1 } }
+    let draft=WeldDraft {name:"Closed structural member $n",shell_kind:37}
+    let points=sketch_points(s)
+    let message=r#"{"error":"Choose one straight-sided closed sketch or 3–64 points in order. Clear the selection for XYZ stations."}"#
+    for pick in s.picks {
+        if pick<0 || pick.to_u64()>=s.rows.len() { continue }
+        let i=pick.to_u64()
+        let f:view Row=s.rows[i]
+        if f.hidden || (i<s.issues.len() && s.issues[i]!=0) { return message }
+        if points.contains(pick.to_u32()+1) {
+            draft.profiles.push(pick.to_u32()+1)
+        } else if polygon_route(f) && draft.reference==0 {
+            draft.reference=pick.to_u32()+1
+        } else if f.sketch || f.datum!=0 { return message }
+    }
+    if s.picks.is_empty() && selected(s) && s.rows[s.selected.to_u64()].sketch {
+        let f:view Row=s.rows[s.selected.to_u64()]
+        if f.hidden || !polygon_route(f) { return message }
+        draft.reference=s.selected.to_u32()+1
+    }
+    if !draft.profiles.is_empty() {
+        if draft.reference!=0 || draft.profiles.len()<3 || draft.profiles.len()>64 { return message }
+    } else if draft.reference==0 {
+        draft.rail=[Station {},Station {x:80.0},Station {x:80.0,y:60.0},Station {y:60.0}]
+    }
+    std.json.encode(draft)
+}

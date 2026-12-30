@@ -1,0 +1,61 @@
+namespace bloodform
+
+// Only triangulate() creates these interior witnesses. Require the full
+// incident ring in emitted order, its arithmetic center, coplanarity and
+// consistent orientation. A rim sample, crease, corner or nonplanar star
+// is never eligible, regardless of how near another shell lies.
+priv fn stl_fan(v:[f64],ids:[u32],start:u64,count:u64,epsilon:f64) -> Option<Point> {
+    if count<4 || start%3!=0 || start+count*3>ids.len() { return .None }
+    let center=at3(v,ids[start])
+    let first=at3(v,ids[start+1])
+    let axis=unit(cross(sub(first,center),sub(at3(v,ids[start+2]),center)))
+    if norm(axis)<0.99 { return .None }
+    let mean=vec(0.0,0.0,0.0)
+    for i in 0..count {
+        let k=start+i*3
+        if ids[k]!=ids[start] || ids[k+2]!=ids[start+((i+1)%count)*3+1] { return .None }
+        let a=sub(at3(v,ids[k+1]),center)
+        let b=sub(at3(v,ids[k+2]),center)
+        if dot(axis,cross(a,b))<=TOL*TOL || dot(axis,a).abs()>epsilon { return .None }
+        mean=add(mean,a)
+    }
+    if norm(mean)>count.to_f64()*epsilon { return .None }
+    .Some(axis)
+}
+
+// Two opposed faces in contact can compute the same interior fan center
+// by different sequences of rigid transformations. Never snap or merge
+// vertices. Re-fan one patch a little toward its rim, in its own plane,
+// and send the entire mesh back through the normal binary32 checks.
+priv fn stl_contact(v:[f64],ids:[u32],mut rounded:[f64]) -> bool {
+    let total=v.len()/3
+    let start=Vec.filled<u64>(total,ids.len())
+    let count=Vec.filled<u64>(total,0)
+    for k in 0..ids.len() {
+        let i=ids[k].to_u64()
+        if i>=total { return false }
+        if count[i]==0 { start[i]=k }
+        count[i]+=1
+    }
+    let seen:Map<Key3,u32>=Map.new()
+    for i in ids {
+        let index=i.to_u64()
+        let p=at3(rounded,i)
+        let key=Key3 {x:stl_key(p.x),y:stl_key(p.y),z:stl_key(p.z)}
+        if seen.lookup(key) is .Some(j) {
+            if i==j { continue }
+            let center=at3(v,i)
+            let distance=norm(sub(center,at3(v,j)))
+            if distance==0.0 { continue }
+            let epsilon=8e-15*std.num.max(1.0,norm(center))
+            if distance>epsilon { return false }
+            let a=stl_fan(v,ids,start[index],count[index],epsilon) ?? { return false }
+            let b=stl_fan(v,ids,start[j.to_u64()],count[j.to_u64()],epsilon) ?? { return false }
+            if norm(add(a,b))>1e-10 { return false }
+            let edge=at3(v,ids[start[index]+1])
+            let q=add(center,times(sub(edge,center),0.125))
+            write_xyz(mut rounded,index*3,vec(q.x.to_f32().to_f64(),q.y.to_f32().to_f64(),q.z.to_f32().to_f64()))
+        } else { seen.insert(key,i) }
+    }
+    true
+}

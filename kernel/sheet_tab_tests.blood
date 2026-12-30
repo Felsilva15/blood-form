@@ -1,0 +1,115 @@
+namespace bloodform
+
+priv fn tab_channel() -> Feature {
+    Feature {shell_kind:22,width:60.0,length:100.0,depth:25.0,angle:90.0,second:18.0,draft: -90.0,
+        thickness:2.0,radius:3.0,edge_fraction:0.4}
+}
+
+priv fn tab_pair() -> Feature {
+    Feature {shell_kind:49,reference:1,width:12.0,length:14.0,bevel:2.0,dx:22.0,nx:2}
+}
+
+test "sheet tab joins a pair of clipped mounting ears at channel gauge on either end" {
+    let stock=tab_channel()
+    let plain=History {}
+    assert replay([stock.clone()],mut plain)==0
+    for length in [14.0f64,-14.0] {
+        let f=tab_pair()
+        f.length=length
+        let h=History {}
+        assert replay([stock.clone(),f],mut h)==0
+        let gain=2.0*2.0*(12.0*14.0-4.0)
+        assert (volume_of(h.model.faces)-volume_of(plain.model.faces)-gain).abs()<1e-6
+        let stats=properties(tessellate(h.model.faces),false)
+        assert stats[17]==1.0 && stats[19]==2.0 && h.frames[1].error==0
+    }
+}
+
+test "sheet tab refuses overlap, missing walls, consumed tips and bend tangency" {
+    let stock=tab_channel()
+    for k in 0..8u32 {
+        let f=tab_pair()
+        if k==0 { f.dx=12.0 }
+        if k==1 { f.open_face=3 }
+        if k==2 { f.length=0.0 }
+        if k==3 { f.bevel=6.0 }
+        if k==4 { f.offset_x=13.0 }
+        if k==5 { f.nx=0 }
+        if k==6 { f.radius=6.0 }
+        if k==7 { f.reference=0 }
+        let h=History {}
+        assert replay([stock.clone(),f],mut h)==243
+    }
+    let h=History {}
+    assert replay([stock,tab_pair(),tab_pair()],mut h)==343
+}
+
+test "sheet tab persists on unfolded and refolded stock with through cuts" {
+    let stock=tab_channel()
+    let tab=tab_pair()
+    tab.radius=2.0
+    let open=Feature {shell_kind:31,reference:1}
+    let hole=Feature {cut:true,through:true,shape:1,width:4.0}
+    let close=Feature {shell_kind:32,reference:3}
+    let h=History {}
+    assert replay([stock.clone(),tab.clone(),open.clone()],mut h)==0
+    let area=12.0*14.0-4.0-256.0*(PI/64.0).sin()
+    assert (volume_of(h.model.faces)-measure_channel(stock).blank_volume-4.0*area).abs()<1e-6
+    assert !machined(h.drill)
+    h=History {}
+    assert replay([stock,tab,open,hole,close],mut h)==0
+    let stats=properties(tessellate(h.model.faces),false)
+    assert stats[17]==1.0 && stats[19]== -4.0
+}
+
+test "sheet tab development includes a continuous outline, clipped tips, openings and shifted bend lines" {
+    let tab=tab_pair()
+    tab.length= -14.0
+    tab.radius=2.0
+    let stock=tab_channel()
+    let rows:Vec<Feature>=[stock.clone(),tab]
+    let raw=std.json.encode(rows)
+    let out=Vec.filled<u8>(4096,0)
+    let n=developed_dxf(std.bytes.of_str(raw),mut out)
+    assert n>0
+    let text=out[0..n.to_u64()].to_str()?
+    assert text.split("LWPOLYLINE").len()==2 && text.contains("90\n16\n70\n1")
+    assert text.split("CIRCLE").len()==3 && text.contains("20\n14.0\n30\n0")
+    let .Some(net)=stock_report(std.bytes.of_str(raw),1) else { assert false; return }
+    assert net.blank_length==114.0 && net.opening_count==2
+    assert (net.blank_area-measure_channel(stock).blank_area-2.0*(164.0-4.0*PI)).abs()<1e-6
+}
+
+test "sheet tab accepts refold cuts within the real end profile and rejects an overrun" {
+    let stock=tab_channel()
+    let tab=tab_pair()
+    tab.radius=1.0
+    let open=Feature {shell_kind:31,reference:1}
+    let hole=Feature {cut:true,through:true,shape:1,width:2.0,x:11.0,y:61.0}
+    let close=Feature {shell_kind:32,reference:3}
+    let h=History {}
+    assert replay([stock.clone(),tab.clone(),open.clone(),hole.clone(),close.clone()],mut h)==0
+    let stats=properties(tessellate(h.model.faces),false)
+    assert stats[17]==1.0 && stats[19]== -4.0
+    for p in [XY {x:11.0,y:50.0},XY {x:11.0,y:58.0},XY {x:15.5,y:62.5}] {
+        hole.x=p.x
+        hole.y=p.y
+        h=History {}
+        assert replay([stock.clone(),tab.clone(),open.clone(),hole.clone(),close.clone()],mut h)!=0
+    }
+}
+
+test "sheet tab punched flange retains oriented STL triangles at large translations" {
+    let stock=tab_channel()
+    stock.x=9811.0
+    stock.y= -9670.0
+    stock.z=9704.0
+    stock.draft=90.0
+    let ear=Feature {shell_kind:49,reference:1,open_face:1,width:9.0,length:14.0,bevel:1.5,radius:1.5}
+    let h=History {}
+    assert replay([stock,ear],mut h)==0
+    let out=tessellate(h.model.faces)
+    let m:view Mesh=out.mesh
+    let buffer=Vec.filled<u8>(84+50*(m.indices.len()/3),0)
+    assert encode_stl(m.vertices,m.indices,mut buffer).to_u64()==buffer.len()
+}

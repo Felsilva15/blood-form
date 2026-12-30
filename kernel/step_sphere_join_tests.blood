@@ -1,0 +1,38 @@
+namespace bloodform
+
+test "STEP finished sphere pair recovers the fillet radius or chamfer setback and embedded tool" {
+    for id in [128u32,129,130,131,132,133] {
+        let run=gallery_execute(gallery_case(id),"2026-01-01T00:00:00.000Z")
+        assert run.row.status=="pass" && run.part.stats.len()==26
+        let rows:Vec<Feature>=[]
+        assert step_recover(run.step,mut rows)
+        assert rows[0].shape==7 && rows[1].shell_kind==24 && rows[1].operand.is_some()
+        assert rows[1].seam_kind==(if id<=130 { 1 } else { 2 })
+        assert (rows[1].seam_size-[4.0f64,2.0,1.4,2.0,2.0,1.5][(id-128).to_u64()]).abs()<=TOL
+        assert rows[1].cut==(id==130 || id==133) && rows[1].intersect==(id==129 || id==131)
+        let part=EvaluatedPart {}
+        assert rebuild(rows,false,[],3,0.0,mut part)==0 && part.stats.len()==26
+        for i in 21..26u64 { assert (part.stats[i]-run.part.stats[i]).abs()<1e-7 }
+        let doc=PartDocument {name:"Imported part"}
+        assert step_features(rows,mut doc.features)
+        let read=std.json.decode<Vec<Feature>>(std.json.encode(doc.features))?
+        assert read[1].operand.is_some() && read[1].seam_kind==rows[1].seam_kind
+    }
+}
+
+test "STEP finished sphere pair rejects an inverted or incomplete rolling surface" {
+    let run=gallery_execute(gallery_case(128),"2026-01-01T00:00:00.000Z")
+    let text=run.step.to_str()?
+    let buffer:Vec<u8>=[37,41]
+    for bad in [
+        text.replace("#88,#89","#88"),
+        text.replace("#63,.F.","#63,.T."),
+        text.replace("#67,4.0","#67,4.1"),
+        text.replace("#73,4.0","#73,4.1"),
+        text.replace("#68,.T.","#68,.F."),
+        text.replace("#69,.T.","#75,.T.")
+    ] {
+        assert text!=bad
+        assert import_step(std.bytes.of_str(bad),mut buffer)==0 && buffer[0]==37 && buffer[1]==41
+    }
+}

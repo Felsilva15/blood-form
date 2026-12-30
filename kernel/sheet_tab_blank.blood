@@ -1,0 +1,62 @@
+namespace bloodform
+
+// The perimeter is one closed CCW contour. Tab shoulders are shared
+// with the stock and must never appear as separate laser cuts.
+priv fn tab_outline(width:f64,length:f64,layout:TabLayout) -> Vec<XY> {
+    let low=layout.before
+    let high=low+length
+    let outline:Vec<XY>=[XY {x:0.0,y:low}]
+    for tab in layout.tabs {
+        if tab.length>0.0 { continue }
+        for p in tab_rim(tab) { outline.push(XY {x:p.x,y:low+p.y}) }
+    }
+    outline.push(XY {x:width,y:low})
+    outline.push(XY {x:width,y:high})
+    for i in 0..layout.tabs.len() {
+        let tab=layout.tabs[layout.tabs.len()-1-i]
+        if tab.length<0.0 { continue }
+        let path=tab_rim(tab)
+        path.reverse()
+        for p in path { outline.push(XY {x:p.x,y:high+p.y}) }
+    }
+    outline.push(XY {x:0.0,y:high})
+    move outline
+}
+
+priv fn tab_blank(f:Feature,layout:TabLayout) -> str {
+    let sheet=measure_channel(f)
+    let low=layout.before
+    let high=low+f.length
+    let outline=tab_outline(sheet.blank_width,f.length,layout)
+    let out=dxf_header()
+    out.push("0\nLWPOLYLINE\n100\nAcDbEntity\n8\nCUT\n100\nAcDbPolyline\n90\n${outline.len()}\n70\n1\n")
+    for p in outline { out.push("10\n${p.x}\n20\n${p.y}\n") }
+    for bend in sheet.bends { bend_line(mut out,bend.flat_center,"$low",high,bend.angle) }
+    for tab in layout.tabs {
+        if tab.radius<=0.0 { continue }
+        let y=if tab.length<0.0 { low } else { high }
+        let center=vec(tab.x,y+0.5*tab.length,0.0)
+        flat_opening(FlatCut {center,u:vec(1.0,0.0,0.0),v:vec(0.0,1.0,0.0),a:0.0,b:0.0,r:tab.radius},mut out)
+    }
+    out
+}
+
+// Each tab replaces its root edge with two sides, a shorter tip and
+// two diagonal clips. Stock reports and DXF retain exact circles.
+priv fn add_tab_stock(mut net:SheetStock,layout:TabLayout) {
+    if layout.tabs.is_empty() { return }
+    net.tab_count=.Some(layout.tabs.len())
+    net.blank_length+=layout.before+layout.after
+    for tab in layout.tabs {
+        let hole=PI*tab.radius*tab.radius
+        if hole>0.0 { net.opening_count+=1; net.opening_area+=hole }
+        let area=tab.width*tab.length.abs()-tab.bevel*tab.bevel-hole
+        let perimeter=2.0*(tab.length.abs()+(2.0f64.sqrt()-2.0)*tab.bevel+PI*tab.radius)
+        let surface=2.0*area+perimeter*net.thickness
+        net.blank_area+=area
+        net.blank_surface_area+=surface
+        net.folded_area+=surface
+        net.blank_volume+=area*net.thickness
+        net.folded_volume+=area*net.thickness
+    }
+}

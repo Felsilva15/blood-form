@@ -1,0 +1,61 @@
+namespace workbench
+
+test "cam follower adds one guided occurrence through Search on a grounded drive only" {
+    let row=Row {name:"Cam",shape:9,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let s=State {region_name:"search",name:"cam-follower",assembly:true,rows:[row.clone(),row.clone()],selected:1}
+    s.rows[1].parent=1; s.rows[1].mate=1; s.rows[1].component=2
+    assert !search(s).contains("Cam follower")
+    s.rows[0].fixed=true
+    assert search(s).contains("Cam follower") && !ribbon(s).contains("Cam follower")
+    let draft=linkage_plan(s)
+    assert draft.contains(r#""cam_lift":16"#) && draft.contains(r#""component":2"#)
+    s.rows.push(row)
+    s.rows[2].mate=14; s.rows[2].parent=2
+    s.selected=2
+    let editor=instance_editor(s)
+    assert editor.contains("Roller radius") && editor.contains("Guide offset") && !editor.contains("Rotation X")
+    assert search(s).contains("Dissolve cam follower") && linkage_plan(s)=="[2]"
+    s.preview=true
+    assert linkage_plan(s)=="null"
+}
+
+@derive(std.Json)
+priv struct CamFollowerDraft {
+    @std.Json(omit_empty) component:Option<u32> = .None
+    parent:u32,mate:u32=14,x:f64=0.0,y:f64=0.0,z:f64=0.0,angle:f64=0.0
+    cam_base:f64=14.0,cam_nose:f64=14.0,cam_lift:f64=16.0,roller_radius:f64=5.0
+    slide_angle:f64=0.0,slide_offset:f64=0.0
+    travel_min:f64=0.0,travel_max:f64=10000.0
+}
+
+priv fn cam_follower_draft(s:State,row:Row) -> str {
+    let follower=CamFollowerDraft {parent:s.selected.to_u32()+1}
+    if row.component!=0 { follower.component=.Some(row.component) }
+    "[${std.json.encode(follower)}]"
+}
+
+priv fn cam_follower_editor(s:State,row:Row) -> str {
+    let out=mm(s,"cam_base","Base radius")
+    out.push(mm(s,"cam_nose","Nose radius"))
+    out.push(mm(s,"cam_lift","Cam lift"))
+    out.push(motion_field(s,"roller_radius","Roller radius",Quantity {unit:"mm",value:"0.00"}))
+    out.push(motion_field(s,"slide_angle","Guide angle",Quantity {unit:"°",value:"0.00"}))
+    out.push(motion_field(s,"slide_offset","Guide offset",Quantity {unit:"mm",value:"0.00"}))
+    out.push(mm(s,"z","Axial offset"))
+    out.push(motion_field(s,"travel_min","Min travel",Quantity {unit:"mm",value:"-100.00"}))
+    out.push(motion_field(s,"travel_max","Max travel",Quantity {unit:"mm",value:"100.00"}))
+    out.push("<p>The nose points along +X at zero spin. Set roller radius to zero for a knife edge. Change spin on input ${row.parent} to drive the follower.</p>")
+    out.push("<p>Match these dimensions to the solids. Use Replace component after accepting to choose the follower.</p>")
+    out
+}
+
+test "the last available placement can take a follower but cannot take a two-part linkage" {
+    let row=Row {name:"Cam",shape:9,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let s=State {region_name:"search",assembly:true,rows:[row.clone(),row.clone()],selected:1}
+    s.rows[0].fixed=true; s.rows[1].mate=7; s.rows[1].parent=1
+    for _ in 2..31 { s.rows.push(row.clone()) }
+    let actions=linkage_commands(s)
+    assert actions.contains("Cam follower") && !actions.contains("Four-bar") && !actions.contains("Slider-crank")
+    s.rows.push(row)
+    assert linkage_commands(s).is_empty()
+}

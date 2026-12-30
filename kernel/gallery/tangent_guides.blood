@@ -1,0 +1,38 @@
+namespace bloodform
+
+priv fn gallery_tangent_arc() -> GalleryCase {
+    GalleryCase {
+        title:"Tangent elbow",group:"Sweeps"
+        check:"The lead-in fixes the elbow direction. Move the outlet point to change the radius and sweep. The default quarter turn has 16 chords."
+        input:r#"[{"name":"Lead-in","datum":39,"support":1,"rail":[{"x":-24,"y":0,"z":0},{"x":0,"y":0,"z":0}]},
+            {"name":"Outlet","datum":3,"x":28,"z":28},
+            {"name":"Tangent arc","datum":58,"reference":1,"reference_b":2},
+            {"name":"Elbow section","sketch":true,"reference":3,"width":4,"length":6},
+            {"name":"Bent rail","form":4,"profile":4,"reference_c":3}]"#
+        volume:.Some(24.0*16.0*56.0*(PI/64.0).sin()),euler:.Some(2)
+    }
+}
+
+priv fn gallery_tangent_line() -> GalleryCase {
+    // At the post the stays overlap in a kite with 2.4 and 2.5 mm diagonals.
+    GalleryCase {
+        title:"Twin tangent stays",group:"Sweeps"
+        check:"Two 24 mm stays run from the pitch circle to the same post. Flip Other tangent to switch contact or move the post to change both lengths."
+        input:r#"[{"name":"Pitch circle","sketch":true,"shape":1,"width":36},
+            {"name":"Post","datum":3,"x":30},
+            {"name":"Near tangent","datum":59,"reference":1,"reference_b":2},
+            {"name":"Far tangent","datum":59,"reference":1,"reference_b":2,"reverse":true},
+            {"name":"Near section","sketch":true,"reference":3,"width":5,"length":3},
+            {"name":"Near stay","form":4,"profile":5,"reference_c":3},
+            {"name":"Far section","sketch":true,"reference":4,"width":5,"length":3},
+            {"name":"Far stay","form":4,"profile":7,"reference_c":4}]"#
+        volume:.Some(2.0*24.0*3.0*5.0-2.4*2.5*0.5*5.0),euler:.Some(2)
+    }
+}
+
+test "tangent guide gallery solids replay with editable linked guides" {
+    for c in [gallery_tangent_arc(),gallery_tangent_line()] {
+        let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+        assert run.row.status=="pass" && run.row.solid && run.row.editable && !gallery_project(c).is_empty()
+    }
+}

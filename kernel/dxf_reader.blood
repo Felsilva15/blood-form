@@ -1,0 +1,237 @@
+namespace bloodform
+
+// Read line pairs, never search through arbitrary text for a profile.
+// Retaining a bounded list permits the complete document to be checked
+// before any entity can be turned into a sketch.
+priv struct DxfTag { code:u64,text:str }
+priv struct DxfContext {
+    scale:f64=1.0
+    layers:Map<str,bool>=Map.new()
+    model:str=""
+    start:u64=0
+    end:u64=0
+}
+
+priv fn dxf_natural(token:str) -> Option<u64> {
+    if token.is_empty() || token.len()>10 { return .None }
+    let n=0u64
+    for i in 0..token.len() {
+        if !digit(token.byte(i)) { return .None }
+        n=n*10+(token.byte(i)-48).to_u64()
+    }
+    .Some(n)
+}
+
+priv fn dxf_real(token:str) -> Option<f64> {
+    let n=token.len()
+    if n==0 || n>48 { return .None }
+    let i=0u64
+    if token.byte(i)==43 || token.byte(i)==45 { i+=1 }
+    let digits=0u64
+    let nonzero=false
+    let decimal=false
+    while i<n {
+        let ch=token.byte(i)
+        if digit(ch) { digits+=1; nonzero=nonzero || ch!=48 }
+        else if ch==46 && !decimal { decimal=true }
+        else { break }
+        i+=1
+    }
+    if digits==0 { return .None }
+    if i<n && (token.byte(i)==69 || token.byte(i)==101) {
+        i+=1
+        if i<n && (token.byte(i)==43 || token.byte(i)==45) { i+=1 }
+        if i==n || n-i>3 { return .None }
+        let exponent=dxf_natural(token[i..n]) ?? { return .None }
+        if exponent>308 { return .None }
+        i=n
+    }
+    if i!=n { return .None }
+    let x=std.num.parse_f64(token) ?? { return .None }
+    if !x.is_finite() || (x==0.0 && nonzero) { return .None }
+    .Some(x)
+}
+
+priv fn dxf_read_line(data:[u8],mut pos:u64) -> Option<str> {
+    if pos>=data.len() { return .None }
+    let start=pos
+    while pos<data.len() && data[pos]!=10 && data[pos]!=13 {
+        if pos-start>=1024 || (data[pos]<32 && data[pos]!=9) { return .None }
+        pos+=1
+    }
+    let line=data[start..pos].to_str() ?? { return .None }
+    if pos<data.len() && data[pos]==13 { pos+=1 }
+    if pos<data.len() && data[pos]==10 { pos+=1 }
+    .Some(line.trim())
+}
+
+priv fn dxf_read_groups(data:[u8],mut groups:Vec<DxfTag>) -> bool {
+    if data.is_empty() || data.len()>1048576 { return false }
+    let i=0u64
+    if data.len()>=3 && data[0]==239 && data[1]==187 && data[2]==191 { i=3 }
+    let count=0u32
+    while i<data.len() {
+        count+=1
+        if count>32768 { return false }
+        let token=dxf_read_line(data,mut i) ?? { return false }
+        let code=dxf_natural(token) ?? { return false }
+        let text=dxf_read_line(data,mut i) ?? { return false }
+        if code>1071 { return false }
+        if code!=999 { groups.push(DxfTag {code,text:move text}) }
+    }
+    groups.len()>=5
+}
+
+priv fn dxf_options(tags:[DxfTag],mut file:DxfContext) -> bool {
+    let i=0u64
+    let units=false
+    while i<tags.len() {
+        if tags[i].code!=9 || !tags[i].text.starts_with("$$") { return false }
+        let start=i
+        i+=1
+        while i<tags.len() && tags[i].code!=9 {
+            if tags[i].code==0 { return false }
+            i+=1
+        }
+        if i==start+1 { return false }
+        if tags[start].text.upper()!="$$INSUNITS" { continue }
+        if units || i!=start+2 || tags[start+1].code!=70 { return false }
+        units=true
+        let id=dxf_natural(tags[start+1].text) ?? { return false }
+        file.scale=match id { 0 | 4=>1.0,1=>25.4,5=>10.0,6=>1000.0,_=>{ return false } }
+    }
+    true
+}
+
+priv fn dxf_handle(s:str) -> bool {
+    if s.is_empty() || s.len()>16 { return false }
+    for i in 0..s.len() {
+        let c=s.byte(i)
+        if !digit(c) && (c<65 || c>70) && (c<97 || c>102) { return false }
+    }
+    true
+}
+
+priv fn dxf_layer(tags:[DxfTag],mut file:DxfContext) -> bool {
+    let name=""
+    let visible=true
+    let seen:Set<u64>=Set.new()
+    for tag in tags {
+        if tag.code==440 { return false }
+        if tag.code!=2 && tag.code!=70 && tag.code!=62 && tag.code!=290 { continue }
+        if !seen.insert(tag.code) { return false }
+        if tag.code==2 { name=tag.text.lower() }
+        if tag.code==70 {
+            let flags=dxf_natural(tag.text) ?? { return false }
+            if flags%2!=0 { visible=false }
+        }
+        if tag.code==62 {
+            let color=dxf_real(tag.text) ?? { return false }
+            if color.floor()!=color || color.abs()>255.0 || color==0.0 { return false }
+            if color<0.0 { visible=false }
+        }
+        if tag.code==290 && tag.text!="1" { visible=false }
+    }
+    if name.is_empty() || file.layers.contains(name) || file.layers.len()>=512 { return false }
+    file.layers.insert(move name,visible)
+    true
+}
+
+priv fn dxf_tables(tags:[DxfTag],mut file:DxfContext) -> bool {
+    let table=""
+    let defined:Set<str>=Set.new()
+    let owners:Set<str>=Set.new()
+    let i=0u64
+    while i<tags.len() {
+        if tags[i].code!=0 { return false }
+        let kind:view str=tags[i].text
+        let start=i+1
+        i=start
+        while i<tags.len() && tags[i].code!=0 { i+=1 }
+        if kind=="TABLE" {
+            if !table.is_empty() || start==i || tags[start].code!=2 { return false }
+            table=tags[start].text.clone()
+            if !defined.insert(table.clone()) { return false }
+            match table {
+                "APPID" | "BLOCK_RECORD" | "DIMSTYLE" | "LAYER" | "LTYPE" | "STYLE" | "UCS" | "VIEW" | "VPORT"=>{}
+                _=>{ return false }
+            }
+        } else if kind=="ENDTAB" {
+            if table.is_empty() || start!=i { return false }
+            table=""
+        } else if kind!=table || table.is_empty() { return false }
+        else if kind=="LAYER" {
+            if !dxf_layer(tags[start..i],mut file) { return false }
+        } else if kind=="BLOCK_RECORD" {
+            let name=""
+            let handle=""
+            for item in tags[start..i] {
+                if item.code==2 {
+                    if !name.is_empty() || item.text.is_empty() { return false }
+                    name=item.text.upper()
+                }
+                if item.code==5 {
+                    if !handle.is_empty() || !dxf_handle(item.text) { return false }
+                    handle=item.text.upper()
+                }
+            }
+            if name.is_empty() || handle.is_empty() || !owners.insert(handle.clone()) { return false }
+            if name=="*MODEL_SPACE" {
+                if !file.model.is_empty() { return false }
+                file.model=move handle
+            }
+        }
+    }
+    table.is_empty()
+}
+
+// Empty layout block declarations and common non-drawing records are
+// harmless. A block containing geometry is outside the single-region format.
+priv fn dxf_metadata(section:str,tags:[DxfTag]) -> bool {
+    let block=false
+    if !tags.is_empty() && tags[0].code!=0 { return false }
+    for t in tags {
+        if t.code!=0 { continue }
+        if section=="BLOCKS" {
+            if t.text=="BLOCK" && !block { block=true }
+            else if t.text=="ENDBLK" && block { block=false }
+            else { return false }
+        } else if section=="CLASSES" {
+            if t.text!="CLASS" { return false }
+        } else {
+            match t.text {
+                "ACDBDICTIONARYWDFLT" | "ACDBPLACEHOLDER" | "DICTIONARY" | "DICTIONARYVAR" |
+                "LAYOUT" | "MATERIAL" | "MLEADERSTYLE" | "MLINESTYLE" | "XRECORD"=>{}
+                _=>{ return false }
+            }
+        }
+    }
+    !block
+}
+
+priv fn dxf_sections(tags:[DxfTag],mut file:DxfContext) -> bool {
+    let i=0u64
+    let order=0u32
+    while i<tags.len() {
+        if tags[i].code!=0 { return false }
+        if tags[i].text=="EOF" { return i+1==tags.len() && file.start<file.end }
+        if i+1>=tags.len() || tags[i].text!="SECTION" || tags[i+1].code!=2 { return false }
+        let section:view str=tags[i+1].text
+        let rank=match section { "HEADER"=>1u32,"CLASSES"=>2,"TABLES"=>3,"BLOCKS"=>4,"ENTITIES"=>5,"OBJECTS"=>6,_=>0 }
+        if rank<=order { return false }
+        order=rank
+        let start=i+2
+        i=start
+        while i<tags.len() && !(tags[i].code==0 && tags[i].text=="ENDSEC") { i+=1 }
+        if i>=tags.len() { return false }
+        let ok=match section {
+            "HEADER"=>dxf_options(tags[start..i],mut file)
+            "TABLES"=>dxf_tables(tags[start..i],mut file)
+            "ENTITIES"=>{ file.start=start; file.end=i; start<i }
+            _=>dxf_metadata(section,tags[start..i])
+        }
+        if !ok { return false }
+        i+=1
+    }
+    false
+}

@@ -1,0 +1,63 @@
+namespace workbench
+
+priv fn drawing_ribbon(s:State) -> str {
+    let ready=can_draw(s)
+    let setup=ribbon_action("drawing-sheets","Sheets",Caption {icon:"cad-drawing",help:"Drawing sheets · Manage views, dimensions, annotations and title blocks"},!s.preview)
+    setup.push(ribbon_action("drawing-templates","Templates",Caption {icon:"cad-template",help:"Drawing templates · Save and reuse sheet layouts"},!s.preview))
+    setup.push(ribbon_action("arrange-drawing","Arrange views",Caption {icon:"cad-layout",help:"Arrange drawing views · Fit the model to paper at a chosen scale"},ready))
+    let files=ribbon_action("drawing-pdf","PDF",Caption {icon:"file",help:"Export drawing PDF · Save one sheet or the complete drawing set"},ready)
+    files.push(ribbon_action("drawing-svg","SVG",Caption {icon:"layers",help:"Export drawing SVG · Vector drawing in millimeters"},ready))
+    files.push(ribbon_action("drawing-png","PNG",Caption {icon:"cad-camera",help:"Export drawing PNG · Six pixels per millimeter"},ready))
+    files.push(ribbon_action("drawing-dxf","DXF",Caption {icon:"cad-plane",help:"Export drawing DXF · Project orthographic views"},ready))
+    let print=ribbon_action("drawing-print","Print",Caption {icon:"cad-print",help:"Print drawing sheets at actual size"},ready)
+    let out=command_group("Drawing setup",setup)
+    out.push(command_group("Export",files))
+    out.push(command_group("Print",print))
+    out
+}
+
+priv fn exchange_ribbon(s:State) -> str {
+    let ready=s.final_view && can_draw(s)
+    let files=ribbon_action("iges","IGES",Caption {icon:"cad-surface",help:"Export the solid as IGES"},ready)
+    files.push(ribbon_action("obj","OBJ",Caption {icon:"cad-solid",help:"Export the mesh as OBJ in millimeters"},ready))
+    files.push(ribbon_action("glb","GLB",Caption {icon:"cad-view",help:"Export the mesh as binary glTF in meters"},ready))
+    files.push(ribbon_action("3mf","3MF",Caption {icon:"cad-print",help:"Export a 3MF mesh in millimeters"},ready))
+    if !s.assembly {
+        files.push(ribbon_action("body-export","Body",Caption {icon:"cad-bodies",help:"Export body · Save only the selected solid"},!s.preview && s.has_part))
+    }
+    let tree=ribbon_action("open-step-assembly","Open STEP",Caption {icon:"open",help:"Open STEP assembly · Keep the product tree and shared parts"},!s.preview)
+    if s.assembly {
+        tree.push(ribbon_action("assembly-step","STEP tree",Caption {icon:"cad-assembly",help:"Export STEP assembly · Preserve names, materials and placements"},ready))
+        tree.push(ribbon_action("assembly-3mf","3MF tree",Caption {icon:"cad-bodies",help:"Export 3MF assembly · Keep repeated components"},ready))
+        tree.push(ribbon_action("assembly-urdf","URDF",Caption {icon:"cad-mate",help:"Export URDF · Save robot links, joints and meshes"},ready))
+        tree.push(ribbon_action("bom-export","BOM CSV",Caption {icon:"list",help:"Export the bill of materials"},ready))
+        tree.push(ribbon_action("placement-export","Poses CSV",Caption {icon:"axis",help:"Export instance placements CSV"},!s.preview && !s.rows.is_empty()))
+    } else {
+        let kind=export_sheet_kind(s)
+        tree.push(ribbon_action("sheet-step","Face STEP",Caption {icon:"cad-surface",help:"Export surface STEP · Select a planar or linked surface"},kind!=0))
+        tree.push(ribbon_action("sheet-iges","Face IGES",Caption {icon:"cad-trim",help:"Export surface IGES · Select a linked spline surface"},linked_sheet(kind)))
+    }
+    let out=command_group("Formats",files)
+    out.push(command_group("CAD exchange",tree))
+    out
+}
+
+priv fn analysis_ribbon(s:State) -> str {
+    let ready=can_draw(s)
+    if s.assembly {
+        let tools=ribbon_action("inspect-occurrence","Occurrence",Caption {icon:"cad-inspect",help:"Inspect occurrence · Measure the installed parts and center of mass"},ready)
+        tools.push(ribbon_action("identical-copies","Find copies",Caption {icon:"cad-bodies",help:"Find identical copies and shared sources"},ready))
+        tools.push(ribbon_action("interference","Interference",Caption {icon:"cad-interference",help:"Check interference at the current pose"},ready))
+        tools.push(ribbon_action("clearance","Clearance",Caption {icon:"cad-measure",help:"Measure the minimum distance between two instances"},ready))
+        return command_group("Assembly checks",tools)
+    }
+    let tools=ribbon_action("compare-parts","Compare",Caption {icon:"cad-bodies",help:"Compare parts · Report added, removed and shared material"},ready)
+    tools.push(ribbon_action("classify-points","Classify",Caption {icon:"aim",help:"Classify construction points against a solid"},ready))
+    tools.push(ribbon_action("access-analysis","Accessibility",Caption {icon:"cad-inspect",help:"Find overhangs and blocked walls"},ready && s.final_view))
+    tools.push(ribbon_action("draft-analysis","Draft",Caption {icon:"cad-loft",help:"Inspect draft relative to the pull direction"},ready && s.final_view))
+    let sheet=ribbon_action("curvature","Curvature",Caption {icon:"cad-surface",help:"Select a spatial curve or spline sheet to measure curvature"},curvature_available(s))
+    sheet.push(ribbon_action("continuity","Continuity",Caption {icon:"cad-sew",help:"Select a spline sheet and a second surface to check a seam"},continuity_available(s)))
+    let out=command_group("Analysis",tools)
+    out.push(command_group("Surface analysis",sheet))
+    out
+}

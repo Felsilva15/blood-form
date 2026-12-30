@@ -1,0 +1,68 @@
+namespace bloodform
+
+priv fn four_bar_test_items() -> Vec<MateInput> {
+    std.json.decode<Vec<MateInput>>(r#"[
+        {"x":0,"y":0,"z":0,"angle":0,"fixed":true},
+        {"x":0,"y":0,"z":4,"angle":0,"mate":1,"parent":1},
+        {"x":0,"y":0,"z":4,"angle":0,"mate":10,"parent":2,"crank_radius":12,"coupler_length":45,"rocker_length":27,"pivot_x":48,"pivot_y":0,"branch":1},
+        {"x":0,"y":0,"z":0,"angle":0,"mate":11,"parent":3}
+    ]"#) ?? { [] }
+}
+
+test "four-bar resolves the two joint axes at a 36 by 27 right triangle" {
+    let entries=four_bar_test_items()
+    let poses:Vec<Instance>=[]
+    assert mate_positions(entries,mut poses)==0
+    assert poses.len()==4
+    let coupler=occurrence_frame(poses[2])
+    let rocker=occurrence_frame(poses[3])
+    assert norm(sub(coupler.origin,vec(12.0,0.0,8.0)))<1e-8
+    assert norm(sub(world(coupler,vec(45.0,0.0,0.0)),vec(48.0,27.0,8.0)))<1e-8
+    assert norm(sub(world(rocker,vec(27.0,0.0,0.0)),vec(48.0,27.0,4.0)))<1e-8
+}
+
+test "four-bar both branches close in an oblique frame even if a datum is suppressed" {
+    let entries=four_bar_test_items()
+    entries[0].x=61.0; entries[0].y= -35.0; entries[0].angle=26.0
+    entries[0].angle_x= -37.0; entries[0].angle_y=90.0; entries[0].suppressed=true
+    entries[1].x=11.0; entries[1].angle_y=14.0; entries[1].angle= -31.0
+    let poses:Vec<Instance>=[]
+    for side in [1u32,2] {
+        entries[2].branch=side
+        for spin in [-180.0f64,-124.0,0.0,87.0,180.0] {
+            entries[1].spin=spin
+            poses.clear()
+            assert mate_positions(entries,mut poses)==0
+            let drive=occurrence_frame(poses[1])
+            let coupler=occurrence_frame(poses[2])
+            let rocker=occurrence_frame(poses[3])
+            assert norm(sub(coupler.origin,world(drive,vec(12.0,0.0,4.0))))<1e-8
+            let c=world(coupler,vec(45.0,0.0,-4.0))
+            assert norm(sub(c,world(rocker,vec(27.0,0.0,0.0))))<1e-8
+            let sign=dot(cross(sub(rocker.origin,coupler.origin),sub(c,coupler.origin)),drive.n)
+            assert (sign>0.0)==(side==1)
+        }
+    }
+}
+
+test "four-bar rejects internal and external tangency, unreachable or coincident pivots and mixed mates" {
+    let entries=four_bar_test_items()
+    let poses:Vec<Instance>=[]
+    for x in [0.0f64,12.0,29.0,30.0,84.0,85.0] {
+        entries[2].pivot_x=x
+        poses.clear()
+        assert mate_positions(entries,mut poses)==67
+    }
+    entries[2].pivot_x=48.0
+    entries[3].spin=1.0
+    poses.clear()
+    assert mate_positions(entries,mut poses)==67
+    entries[3].spin=0.0
+    entries[0].fixed=false
+    poses.clear()
+    assert mate_positions(entries,mut poses)==67
+    entries[0].fixed=true
+    entries[0].branch=2
+    poses.clear()
+    assert mate_positions(entries,mut poses)==67
+}

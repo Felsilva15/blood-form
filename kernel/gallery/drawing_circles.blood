@@ -1,0 +1,36 @@
+namespace bloodform
+
+priv fn gallery_drawing_circles() -> GalleryCase {
+    let factor=64.0*(PI/64.0).sin()
+    GalleryCase {
+        title:"Pivot arm callouts",group:"Inspection",
+        check:"Open Drawing sheets. Export Bearing fit for the bore diameter and Return end for the left radius. Edit the through bore or the arm length and export again.",
+        input:r#"[{"name":"Pivot arm","shape":2,"width":50,"length":18,"depth":8},
+            {"name":"Through bore","shape":1,"width":6,"x":16,"cut":true,"through":true}]"#,
+        drawings:[
+            DrawingSpec {name:"Bearing fit",revision:"B",paper:"A4",scale:2.0,
+                annotation:.Some(DrawingAnnotation {axis:3,from:2,to:0,upper:0.02,lower:0.0,rim:.Some(1)})},
+            DrawingSpec {name:"Return end",revision:"B",paper:"Letter",scale:1.0,
+                annotation:.Some(DrawingAnnotation {axis:4,from:1,to:0,upper:0.05,lower:0.05,rim:.Some(2)})}
+        ],
+        volume:.Some((32.0*18.0+72.0*factor)*8.0),euler:.Some(0)
+    }
+}
+
+test "gallery pivot arm saves linked nominal measurements for the end and the bore" {
+    let c=gallery_drawing_circles()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable
+    let project=gallery_project(c)
+    assert project.contains("drawing_sheets") && project.contains("Bearing fit") && project.contains("\"rim\":2")
+    let rows=std.json.decode<Vec<Feature>>(c.input)?
+    let text=""
+    let q=DrawingRequest {features:rows.clone(),dimensions:true,annotation:c.drawings[0].annotation,scale:2.0}
+    assert drawing_sheet(q,mut text)==0 && text.contains("%%c6 +0.02/-0")
+    q.features[1].width=7.0
+    assert drawing_sheet(q,mut text)==0 && text.contains("%%c7 +0.02/-0")
+    q.annotation=c.drawings[1].annotation
+    assert drawing_sheet(q,mut text)==0 && text.contains("R9 %%p0.05")
+    q.features[0].length=20.0
+    assert drawing_sheet(q,mut text)==0 && text.contains("R10 %%p0.05")
+}

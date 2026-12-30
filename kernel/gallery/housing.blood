@@ -1,0 +1,15 @@
+namespace bloodform
+
+priv fn gallery_molded_housing() -> GalleryCase {
+    // Section integrals for the floor, rim, four 128-sided annuli,
+    // two tapered gussets and two cantilevers with triangular catches.
+    GalleryCase {
+        title:"Monitor housing",group:"History",
+        check:"Resize the floor or edit the plastic rule. The rim, four pilot posts, two reinforcing ribs and opposed catches must fit together and leave the specified side clearance.",
+        input:r#"[{"name":"Housing floor","width":80,"length":50,"depth":3},
+            {"name":"Wall and fit","shell_kind":28,"thickness":1.5,"second":0.4,"draft":1},
+            {"name":"Molded housing","shell_kind":27,"open_face":5,"reference":1,"face":1,"reference_b":2,
+             "width":4,"length":8,"depth":12}]"#,
+        volume:.Some(12000.0+3933.563545186+923.656163946+12.243235325+276.891765203),euler:.Some(2)
+    }
+}

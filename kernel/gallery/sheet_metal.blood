@@ -1,0 +1,28 @@
+namespace bloodform
+
+priv fn gallery_sheet_metal() -> GalleryCase {
+    // A chord strip has area (R²-r²) sin(delta)/2. Check the folded
+    // boundary separately from the neutral-axis flat development.
+    let right=64.0*(PI/128.0).sin()
+    let left=54.0*(75.0*PI/(180.0*54.0)).sin()
+    GalleryCase {
+        title:"Offset Z bracket",group:"Body",
+        check:"Two opposing flanges bend by 90° and −75° on a 3 mm inside radius. At K = 0.4 the flat blank measures 113.943 × 100 mm.",
+        input:r#"[{"name":"Offset Z bracket","shell_kind":22,"width":60,"length":100,"depth":25,"angle":90,
+            "second":18,"draft":-75,"thickness":2,"radius":3,"edge_fraction":0.4}]"#,
+        volume:.Some(100.0*(2.0*103.0+8.0*(right+left))),euler:.Some(2)
+    }
+}
+
+test "sheet metal gallery exports an editable bracket with opposing bends" {
+    let c=gallery_sheet_metal()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && !run.step.is_empty() && !run.stl.is_empty()
+    let doc=gallery_project(c)
+    assert doc.contains("edge_fraction") && doc.contains("shell_kind")
+    let rows=std.json.decode<Vec<Feature>>(c.input) ?? []
+    assert rows.len()==1
+    let f:view Feature=rows[0]
+    let blank=f.second+bend_allowance(f,f.draft)+f.width+bend_allowance(f,f.angle)+f.depth
+    assert (blank-113.943).abs()<0.0005
+}

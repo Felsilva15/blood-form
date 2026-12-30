@@ -1,0 +1,102 @@
+import { expect, test, type Page } from '@playwright/test'
+import { readFile } from 'node:fs/promises'
+import { resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { empty, feature, readProject } from '../src/project.ts'
+import { extrusion } from './fixtures.ts'
+import { pickPoint } from './fixture-picks'
+import { openProject } from './open-project.ts'
+
+const button = (p: Page, name: string) => p.getByRole('button', { name, exact: true })
+const picker = (p: Page, name: string) => p.getByRole('combobox', { name, exact: true })
+const slot = (p: Page) => picker(p, 'Openings')
+const face = (p: Page) => picker(p, 'Opening face')
+const thickness = (p: Page) => p.getByRole('spinbutton', { name: 'Thickness', exact: true })
+async function open(p: Page, angle = 0) {
+  await p.context().setOffline(true)
+  await p.goto(pathToFileURL(resolve('dist/BloodForm.html')).href)
+  await expect(p.locator('#loading')).toBeHidden()
+  await openProject(p, {
+    ...empty(),
+    name: 'Sleeve',
+    features: [feature({ name: 'Stock', width: 40, length: 30, depth: 20, angle })],
+  })
+  await p.locator('#find').click()
+  await p.getByLabel('Search tools').fill('multi-face shell')
+  await button(p, 'Multi-face shell').click()
+  await expect(slot(p)).toBeVisible()
+}
+test('edit, add and remove opening faces through Search, then save and reopen offline', async ({ page }) => {
+  await open(page)
+  await thickness(page).fill('2')
+  await expect(button(page, 'Accept')).toBeEnabled()
+  await expect(face(page)).toHaveValue('0.1')
+  await expect(slot(page).locator('option')).toHaveCount(3)
+  await slot(page).selectOption({ label: 'Add opening' })
+  await face(page).selectOption('0.3')
+  await expect(button(page, 'Accept')).toBeEnabled()
+  await expect(slot(page).locator('option')).toHaveCount(4)
+  await slot(page).selectOption({ label: 'Add opening' })
+  await face(page).selectOption('0.4')
+  await expect(button(page, 'Accept')).toBeDisabled()
+  await expect(page.locator('#error')).toContainText(/disconnects/)
+  await face(page).selectOption('remove')
+  await expect(button(page, 'Accept')).toBeEnabled()
+  await button(page, 'Accept').click()
+  await page.keyboard.press('Control+z')
+  await expect(page.locator('#tree .row')).toHaveCount(1)
+  await page.keyboard.press('Control+Shift+z')
+  await expect(page.locator('#tree .row')).toHaveCount(2)
+  const [file] = await Promise.all([page.waitForEvent('download'), page.keyboard.press('Control+s')])
+  const doc = readProject(await readFile(await file.path(), 'utf8'))
+  expect(doc.features[1].opening_faces?.map((f) => f.face)).toEqual([1, 2, 3])
+  await page.reload()
+  await page.locator('#tree .row').last().dblclick()
+  await expect(thickness(page)).toHaveValue('2.00')
+  await slot(page).selectOption('2')
+  await face(page).selectOption('remove')
+  await button(page, 'Accept').click()
+  await expect(page.locator('#details')).toContainText('5.28 cm³')
+})
+test('inclined support faces remain available after the shell removes them', async ({ page }) => {
+  await open(page, 30)
+  await slot(page).selectOption('1')
+  await face(page).selectOption('1.14')
+  await expect(button(page, 'Accept')).toBeEnabled()
+  await face(page).selectOption('1.1')
+  await expect(button(page, 'Accept')).toBeDisabled()
+  await face(page).selectOption('1.14')
+  await thickness(page).fill('2')
+  await button(page, 'Accept').click()
+  await page.reload()
+  await page.locator('#tree .row').last().dblclick()
+  await slot(page).selectOption('1')
+  await expect(face(page)).toHaveValue('1.14')
+  await expect(face(page).locator('option:checked')).toContainText('Stock · Side face 4')
+  await face(page).selectOption('1.12')
+  await expect(button(page, 'Accept')).toBeEnabled()
+  await page.keyboard.press('Escape')
+  const text = await page.evaluate(() => localStorage.getItem('bloodform:document:1')!)
+  expect(readProject(text).features[1].opening_faces?.[1]).toEqual({ reference: 1, face: 14 })
+})
+
+test('Shift-picked solid faces become stable local shell openings', async ({ page }) => {
+  await page.context().setOffline(true)
+  await page.goto(pathToFileURL(resolve('dist/BloodForm.html')).href)
+  await expect(page.locator('#loading')).toBeHidden()
+  await openProject(page, extrusion())
+  await page.mouse.click(...(await pickPoint(page, 'topFace')))
+  await expect(page.locator('#message')).toContainText('Top face')
+  await page.keyboard.down('Shift')
+  await page.mouse.click(...(await pickPoint(page, 'frontFace')))
+  await page.keyboard.up('Shift')
+  await page.locator('#find').click()
+  await page.getByLabel('Search tools').fill('multi-face shell')
+  await button(page, 'Multi-face shell').click()
+  await expect(face(page)).toHaveValue('2.1')
+  await slot(page).selectOption('1')
+  await expect(face(page)).toHaveValue(/^2\.1[1-4]$/)
+  await button(page, 'Accept').click()
+  const text = await page.evaluate(() => localStorage.getItem('bloodform:document:1')!)
+  expect(readProject(text).features[2].opening_faces?.map((item) => item.reference)).toEqual([2, 2])
+})

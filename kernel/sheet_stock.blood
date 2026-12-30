@@ -1,0 +1,212 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct SheetBend {
+    side:str,angle:f64,flange:f64,inside_arc:f64,outside_arc:f64,allowance:f64
+    flat_start:f64,flat_center:f64,flat_end:f64
+    mid_x:f64,mid_y:f64,mid_z:f64
+    @std.Json(omit_empty) run_length:Option<f64> = .None
+}
+
+@derive(std.Json)
+priv struct SheetStock {
+    @std.Json(omit_empty) tab_count:Option<u64>=.None
+    @std.Json(omit_empty) bead_count:Option<u64>=.None
+    recognized:bool=false,converted:bool=false
+    refolded:bool=false,opening_count:u64=0,opening_area:f64=0.0
+    web_width:f64,blank_width:f64,blank_length:f64,thickness:f64
+    inside_radius:f64,outside_radius:f64,neutral_radius:f64,k_factor:f64
+    straight_length:f64,allowance:f64,folded_length:f64
+    blank_area:f64,blank_surface_area:f64,blank_volume:f64
+    folded_area:f64,folded_volume:f64,bends:Vec<SheetBend>
+}
+
+priv fn sheet_bend(f:Feature,left:bool,hem:bool,start:f64,allowance:f64) -> SheetBend {
+    let b=if hem { hem_fold(f,left) } else { sheet_fold(f,left) }
+    let side=if left { "Left" } else { "Right" }
+    let angle=if left { f.draft } else { f.angle }
+    if hem {
+        side.push(" hem")
+        angle=if left { f.left_hem_angle } else { f.right_hem_angle }
+    }
+    bend_record(f,b,side,angle,start,allowance)
+}
+
+priv fn bend_record(f:Feature,b:Fold,side:str,angle:f64,start:f64,allowance:f64) -> SheetBend {
+    // On a downward bend the lower skin is the inside of the arc.
+    let half=fold_section(f,b,0.5*b.sweep,0.0)
+    let k=if b.rise>0.0 { f.edge_fraction } else { 1.0-f.edge_fraction }
+    let p=add(half.top,times(sub(half.bottom,half.top),k))
+    SheetBend {
+        side:side.clone(),angle,
+        flange:b.flange,inside_arc:f.radius*b.sweep,outside_arc:(f.radius+f.thickness)*b.sweep,
+        allowance,flat_start:start,flat_center:start+0.5*allowance,flat_end:start+allowance,
+        mid_x:p.x,mid_y:f.y,mid_z:p.z
+    }
+}
+
+// For an uncut constant-thickness channel, the annular sector's area
+// equals thickness times the arc at mid-thickness. K affects only the
+// developed blank and neutral arc, never the ideal folded solid.
+priv fn measure_channel(f:Feature) -> SheetStock {
+    let layout=blank_layout(f)
+    let bends:Vec<SheetBend>=[]
+    if f.left_hem>0.0 { bends.push(sheet_bend(f,true,true,f.left_hem,layout.left_hem)) }
+    if f.second>0.0 { bends.push(sheet_bend(f,true,false,layout.left_start,layout.left)) }
+    if f.depth>0.0 { bends.push(sheet_bend(f,false,false,layout.right_start,layout.right)) }
+    if f.right_hem>0.0 { bends.push(sheet_bend(f,false,true,layout.right_hem_start,layout.right_hem)) }
+    let straight=f.width+f.second+f.depth+f.left_hem+f.right_hem
+    let total=layout.left+layout.right+layout.left_hem+layout.right_hem
+    if f.shell_kind==41 {
+        for left in [true,false] {
+            let x=if left { layout.left_start } else { layout.right_start }
+            let folds=flange_run(f,left)
+            for i in 0..folds.len() {
+                let angle=f.rail[i].y
+                let arc=bend_allowance(f,angle)
+                let side=if left { "Left" } else { "Right" }
+                let start=if left { x-arc } else { x }
+                let leg=folds[i].flange
+                bends.push(bend_record(f,folds[i],"$side ${i+1}",angle,start,arc))
+                straight+=leg
+                total+=arc
+                x=if left { start-leg } else { start+arc+leg }
+            }
+            if left { bends.reverse() }
+        }
+    }
+    let folded=straight
+    for b in bends { folded+=0.5*(b.inside_arc+b.outside_arc) }
+    let t=f.thickness
+    let length=f.length
+    SheetStock {
+        web_width:f.width,blank_width:layout.width,blank_length:length,thickness:t,
+        inside_radius:f.radius,outside_radius:f.radius+t,neutral_radius:f.radius+f.edge_fraction*t,
+        k_factor:f.edge_fraction,straight_length:straight,allowance:total,
+        folded_length:folded,blank_area:layout.width*length,
+        blank_surface_area:2.0*(layout.width*(length+t)+length*t),
+        blank_volume:layout.width*length*t,folded_area:2.0*(folded*(length+t)+length*t),
+        folded_volume:folded*length*t,bends:move bends
+    }
+}
+
+priv fn stock_report(data:[u8],index:u32) -> Option<SheetStock> {
+    let raw=data.to_str() ?? { return .None }
+    let rows=std.json.decode<Vec<Feature>>(raw) ?? { return .None }
+    let i=index.to_u64()
+    if rows.len()>128 || i>=rows.len() || rows[i].hidden { return .None }
+    let conversion=rows[i].shell_kind==41 || (rows[i].shell_kind>=33 && rows[i].shell_kind<=35)
+    if !conversion && rows[i].shell_kind!=22 && rows[i].shell_kind!=49 && rows[i].shell_kind!=48 && rows[i].shell_kind!=30 && rows[i].shell_kind!=31 && rows[i].shell_kind!=32 { return .None }
+    // The original channel remains nominal. Perforations, Unfold and
+    // Refold report net material through the selected row only.
+    let solved:Vec<Feature>=[]
+    let links:Vec<BoundDimension>=[]
+    let history=History {}
+    if resolve_dimensions(rows[0..(i+1)],mut solved,mut links)!=0 ||
+        replay_resolved(solved,mut history)!=0 || history.model.faces.is_empty() { return .None }
+    if solved[i].shell_kind==22 { return .Some(measure_channel(solved[i])) }
+    if conversion || history.converted.last==i+1 || (solved[i].shell_kind==31 && solved[i].reference!=1) {
+        if history.converted.last!=i+1 { return .None }
+        let report=converted_report(history.converted,history.flat_cuts,false)
+        report.refolded=solved[i].shell_kind==32
+        return .Some(move report)
+    }
+    if solved[0].hidden { return .None }
+    let net=measure_channel(solved[0])
+    let openings:Vec<FlatCut>=[]
+    if solved[i].shell_kind==32 { net.refolded=true; openings=move history.flat_cuts }
+    else {
+        for j in 1..(i+1) {
+            let row:view Feature=solved[j]
+            if row.hidden || row.shell_kind==31 || row.shell_kind==49 || row.shell_kind==48 { continue }
+            if !flat_perforations(solved[0],row,mut openings) { return .None }
+        }
+    }
+    if solved[i].shell_kind==32 && solved[i].open_face==1 {
+        let windows=bend_windows(solved[0],openings)?
+        let _=subtract_windows(mut net,windows)
+    } else { subtract_openings(mut net,openings) }
+    add_tab_stock(mut net,tab_layout(solved[0],solved))
+    let count=0u64
+    for row in solved {
+        if !row.hidden && row.shell_kind==48 {
+            bead_measures(mut net,row)
+            count+=1
+        }
+    }
+    if count>0 { net.bead_count=.Some(count) }
+    .Some(move net)
+}
+
+priv fn subtract_openings(mut net:SheetStock,openings:[FlatCut]) {
+    for c in openings {
+        let area=4.0*c.a*c.b+4.0*c.a*c.r+PI*c.r*c.r
+        let rim=(4.0*(c.a+c.b)+2.0*PI*c.r)*net.thickness
+        net.opening_count+=1
+        net.opening_area+=area
+        net.blank_area-=area
+        net.blank_volume-=area*net.thickness
+        net.folded_volume-=area*net.thickness
+        net.blank_surface_area+=rim-2.0*area
+        net.folded_area+=rim-2.0*area
+    }
+}
+
+priv fn converted_report(source:ConvertedSheet,openings:[FlatCut],recognized:bool) -> SheetStock {
+    let net=measure_channel(source.stock)
+    net.recognized=recognized
+    net.converted=!recognized
+    for bend in mut net.bends {
+        let p=world(source.frame,vec(bend.mid_x,bend.mid_y,bend.mid_z))
+        bend.mid_x=p.x
+        bend.mid_y=p.y
+        bend.mid_z=p.z
+    }
+    subtract_openings(mut net,openings)
+    net
+}
+
+@export("cad_recognize_sheet")
+pub fn recognize_sheet(data:[u8],mut out:[u8]) -> u32 {
+    let raw=data.to_str() ?? { return 0 }
+    let rows=std.json.decode<Vec<Feature>>(raw) ?? { return 0 }
+    let h=History {}
+    if replay(rows,mut h)!=0 || !h.inactive.is_empty() { return 0 }
+    let converted=ConvertedSheet {}
+    let cuts:Vec<FlatCut>=[]
+    let profile=stock_profile(h.model.faces) ?? { return 0 }
+    if !recognize_plate(profile,false,mut converted,mut cuts) &&
+        !recognize_folded(profile,mut converted) { return 0 }
+    stock_output(std.json.encode(converted_report(converted,cuts,true)),mut out)
+}
+
+priv fn stock_output(text:str,mut out:[u8]) -> u32 {
+    if text.len()>out.len() { return text.len().to_u32() }
+    std.slice.copy_from(mut out,std.bytes.of_str(text)).to_u32()
+}
+
+@export("cad_sheet_stock")
+pub fn sheet_stock(data:[u8],index:u32,mut out:[u8]) -> u32 {
+    let s=stock_report(data,index) ?? { return 0 }
+    stock_output(std.json.encode(s),mut out)
+}
+
+@export("cad_bend_csv")
+pub fn bend_csv(data:[u8],index:u32,mut out:[u8]) -> u32 {
+    let s=stock_report(data,index) ?? { return 0 }
+    let text="Side,Angle deg,Flange mm,Inside radius mm,Outside radius mm,K-factor,Neutral radius mm,"
+    text.push("Inside arc mm,Outside arc mm,Allowance mm,Flat start X mm,Flat center X mm,Flat end X mm,")
+    text.push("Mid X mm,Mid Y mm,Mid Z mm,Web width mm,Blank width mm,Blank length mm,Thickness mm,")
+    text.push("Straight length mm,Total allowance mm,Folded length mm,Blank area mm2,Blank surface area mm2,")
+    let run=if !s.bends.is_empty() && s.bends[0].run_length.is_some() { "Net bend length mm," } else { "" }
+    text.push("Blank volume mm3,Folded surface area mm2,${run}Folded volume mm3\r\n")
+    for b in s.bends {
+        text.push("${b.side},${b.angle},${b.flange},${s.inside_radius},${s.outside_radius},${s.k_factor},${s.neutral_radius},")
+        text.push("${b.inside_arc},${b.outside_arc},${b.allowance},${b.flat_start},${b.flat_center},${b.flat_end},")
+        text.push("${b.mid_x},${b.mid_y},${b.mid_z},${s.web_width},${s.blank_width},${s.blank_length},${s.thickness},")
+        text.push("${s.straight_length},${s.allowance},${s.folded_length},${s.blank_area},${s.blank_surface_area},")
+        let length=if b.run_length is .Some(r) { "$r," } else { "" }
+        text.push("${s.blank_volume},${s.folded_area},${length}${s.folded_volume}\r\n")
+    }
+    stock_output(text,mut out)
+}

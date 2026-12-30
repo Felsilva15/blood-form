@@ -1,0 +1,51 @@
+namespace bloodform
+
+// The two 90° bends have a 4 mm mid-surface radius. Chord lengths
+// govern mesh measures while exact circles govern the unfolded STEP.
+priv fn gallery_sheet_perforation() -> GalleryCase {
+    let strip=2.0*(60.0+25.0+18.0)+8.0*128.0*(PI/128.0).sin()
+    let hole=16.0*5.0*5.0*(PI/64.0).sin()
+    GalleryCase {
+        title:"Staggered ventilation rail",group:"Body",
+        check:"Inspect the twelve openings in the web. Select Vents to see net sheet properties and export a developed DXF with twelve circles and two bends.",
+        input:r#"[{"name":"Channel","shell_kind":22,"width":60,"length":100,"depth":25,"angle":90,"second":18,
+            "draft":90,"thickness":2,"radius":3,"edge_fraction":0.4},
+            {"name":"Vents","shell_kind":30,"reference":1,"cut":true,"through":true,"width":5,
+            "nx":3,"ny":4,"dx":14,"dy":16,"radius":7,"thickness":4}]"#,
+        volume:.Some(100.0*strip-24.0*hole),euler:.Some(-22)
+    }
+}
+
+priv fn gallery_unfold_sheet() -> GalleryCase {
+    let width=60.0+25.0+18.0+3.8*PI
+    GalleryCase {
+        title:"Unfolded mounting rail",group:"Exchange",analytic:true,check_drills:6,
+        check:"Three holes on each flange line up after folding. Select Flat blank and run Refold sheet. Restore it for the developed DXF or the STEP with cylindrical through holes.",
+        input:r#"[{"name":"Channel","shell_kind":22,"width":60,"length":100,"depth":25,"angle":90,"second":18,
+            "draft":90,"thickness":2,"radius":3,"edge_fraction":0.4},
+            {"name":"Right bolts","shell_kind":30,"reference":1,"cut":true,"through":true,"width":6,
+             "ny":3,"dy":28,"thickness":3,"open_face":1,"offset_x":-3.5},
+            {"name":"Left bolts","shell_kind":30,"reference":1,"cut":true,"through":true,"width":6,
+             "ny":3,"dy":28,"thickness":3,"open_face":2},
+            {"name":"Flat blank","shell_kind":31,"reference":1}]"#,
+        volume:.Some(2.0*(100.0*width-54.0*PI)),euler:.Some(-10)
+    }
+}
+
+test "sheet perforation and unfold galleries include editable projects, valid solids and linked developments" {
+    for c in [gallery_sheet_perforation(),gallery_unfold_sheet()] {
+        let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+        assert run.row.status=="pass" && run.row.editable && !run.step.is_empty() && !run.stl.is_empty()
+        assert gallery_project(c).contains(r#""shell_kind":30"#)
+        let out=Vec.filled<u8>(4096,0)
+        let size=developed_dxf(std.bytes.of_str(c.input),mut out)
+        assert size>0
+        let text=out[..size.to_u64()].to_str()?
+        let count=if c.analytic { 6u64 } else { 12u64 }
+        assert text.split("0\nCIRCLE\n").len()==count+1 && text.split("BEND_UP").len()==3
+        let i=if c.analytic { 3u32 } else { 1u32 }
+        let stock=stock_report(std.bytes.of_str(c.input),i) ?? measure_channel(Feature {})
+        assert stock.opening_count==count && stock.bends.len()==2
+        if c.analytic { assert (stock.blank_volume-run.part.stats[21]).abs()<1e-6 }
+    }
+}

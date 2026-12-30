@@ -1,0 +1,89 @@
+namespace bloodform
+
+priv struct OpenArc {center:Point,arm:Point,axis:Point,sweep:f64}
+
+priv fn arc_direction(arc:OpenArc,angle:f64) -> Point {
+    let (sn,cs)=angle.sin_cos()
+    add(times(arc.arm,cs),times(cross(arc.axis,arc.arm),sn))
+}
+
+priv fn sample_open_arc(arc:OpenArc,mut points:Vec<Point>) {
+    let steps=std.num.min(64u64,std.num.max(2u64,arc_divisions(arc.sweep,32)))
+    for i in 0..(steps+1) {
+        let arm=arc_direction(arc,arc.sweep*i.to_f64()/steps.to_f64())
+        points.push(add(arc.center,arm))
+    }
+}
+
+// Use a chord-local basis. The oriented triangle normal selects the
+// positive sweep through the second point, including the major arc.
+priv fn through_arc(points:[Point]) -> Option<OpenArc> {
+    let b=sub(points[1],points[0])
+    let c=sub(points[2],points[0])
+    if norm(b)<0.01 || norm(c)<0.01 || norm(sub(c,b))<0.01 { return .None }
+    let u=unit(b)
+    let n=cross(u,c)
+    if norm(n)<TOL { return .None }
+    let axis=unit(n)
+    let v=cross(axis,u)
+    let x=0.5*norm(b)
+    let y=(dot(c,c)-dot(b,c))/(2.0*dot(c,v))
+    let arm=add(times(u,-x),times(v,-y))
+    let r=norm(arm)
+    if r<0.01 || r>10000.0 || !r.is_finite() { return .None }
+    let end=add(c,arm)
+    let sweep=dot(cross(arm,end),axis).atan2(dot(arm,end))
+    if sweep<=0.0 { sweep+=2.0*PI }
+    if sweep<1e-6 || sweep>=2.0*PI-1e-6 { return .None }
+    .Some(OpenArc {center:sub(points[0],arm),arm,axis,sweep})
+}
+
+// Roundoff near an exact angular division must not add a chord or
+// rational span after changing frames or exchanging a DXF.
+priv fn arc_divisions(sweep:f64,per_half:u64) -> u64 {
+    std.num.max(1u64,(sweep*per_half.to_f64()/PI-EPS).ceil().to_u64())
+}
+
+// Each circular span has one interior pole at the intersection of its
+// endpoint tangents. Split into arcs of at most a quarter revolution.
+priv fn open_arc_section(arc:OpenArc) -> Spline {
+    let spans=std.num.min(4u64,arc_divisions(arc.sweep,2))
+    let half=arc.sweep/(2.0*spans.to_f64())
+    let s=Spline {u:KnotAxis {degree:2,knots:[0.0]},points:[]}
+    for i in 0..(2*spans+1) {
+        let angle=half*i.to_f64()
+        let w=if i%2==0 { 1.0 } else { half.cos() }
+        s.points.push(add(arc.center,times(arc_direction(arc,angle),1.0/w)))
+        s.weights.push(w)
+        if i%2==0 {
+            let t=i.to_f64()/(2.0*spans.to_f64())
+            s.u.knots.push(t)
+            s.u.knots.push(t)
+        }
+    }
+    s.u.knots.push(1.0)
+    s
+}
+
+// DXF's arbitrary-axis algorithm defines the angle origin and local
+// center coordinates. Use the same basis for both exchange directions.
+priv fn dxf_arc_frame(n:Point) -> Frame {
+    let helper=if n.x.abs()<1.0/64.0 && n.y.abs()<1.0/64.0 { vec(0.0,1.0,0.0) } else { vec(0.0,0.0,1.0) }
+    let u=unit(cross(helper,n))
+    Frame {u,v:cross(n,u),n}
+}
+
+priv fn open_arc_dxf(arc:OpenArc) -> str {
+    let n=arc.axis
+    let frame=dxf_arc_frame(n)
+    let x=frame.u
+    let y=frame.v
+    let start=dot(arc.arm,y).atan2(dot(arc.arm,x))*180.0/PI
+    if start<0.0 { start+=360.0 }
+    let end=start+arc.sweep*180.0/PI
+    if end>=360.0 { end-=360.0 }
+    let out="0\nARC\n100\nAcDbEntity\n8\n0\n100\nAcDbCircle\n"
+    out.push("10\n${dot(arc.center,x)}\n20\n${dot(arc.center,y)}\n30\n${dot(arc.center,n)}\n40\n${norm(arc.arm)}\n")
+    out.push("210\n${n.x}\n220\n${n.y}\n230\n${n.z}\n100\nAcDbArc\n50\n$start\n51\n$end\n")
+    out
+}

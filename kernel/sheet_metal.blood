@@ -1,0 +1,215 @@
+namespace bloodform
+
+// The web is parallel to XY, with bends along Y. The flange dimensions
+// start at the bend tangencies, not the theoretical sharp intersection.
+priv fn sheet_metal_issue(f:Feature) -> u32 {
+    if f.shell_kind!=22 || f.form!=0 || f.shape!=0 || f.datum!=0 || f.dress!=0 || f.transform!=0 ||
+        f.profile!=0 || !f.profiles.is_empty() || f.support!=0 || f.support_b!=0 || f.support_c!=0 ||
+        f.reference!=0 || f.reference_b!=0 || f.reference_c!=0 || f.face!=0 || f.edge!=0 ||
+        f.open_face!=0 || f.sketch || f.sketch_op!=0 || f.equal || f.cut || f.through || f.intersect ||
+        f.reverse || f.symmetric || f.polar || f.nx!=1 || f.ny!=1 || !f.path.is_empty() ||
+        !f.constraints.is_empty() || !f.rail.is_empty() || !f.extra_edges.is_empty() ||
+        f.bevel!=0.0 || f.second_bevel!=0.0 || f.end_radius!=0.0 || f.axis_x!=0.0 ||
+        f.turn_degrees!=360.0 || f.end_scale!=1.0 || f.offset_x!=0.0 || f.offset_y!=0.0 ||
+        f.pitch!=0.0 || f.turns!=0.0 || f.pattern_guide!=0 { return 43 }
+    for d in [f.width,f.length,f.depth,f.radius,f.thickness] {
+        if !d.is_finite() || d<0.01 || d>10000.0 { return 43 }
+    }
+    for d in [f.x,f.y,f.z,f.angle,f.draft,f.second,f.edge_fraction] {
+        if !d.is_finite() || d.abs()>10000.0 { return 43 }
+    }
+    if !hem_settings(f) { return 43 }
+    if f.edge_fraction<0.0 || f.edge_fraction>0.5 || f.angle.abs()<1.0 || f.angle.abs()>170.0 { return 43 }
+    if f.second==0.0 && f.draft!=0.0 { return 43 }
+    if f.second!=0.0 && (f.second<0.01 || f.draft.abs()<1.0 || f.draft.abs()>170.0) { return 43 }
+    0
+}
+
+@derive(Copy)
+priv struct Fold { center:Point,side:f64,rise:f64,sweep:f64,flange:f64,heading:f64=0.0 }
+@derive(Copy)
+priv struct FoldSection { bottom:Point,top:Point }
+
+priv fn sheet_fold(f:Feature,left:bool) -> Fold {
+    let angle=if left { f.draft } else { f.angle }
+    let side=if left { -1.0f64 } else { 1.0f64 }
+    let rise=if angle<0.0 { -1.0f64 } else { 1.0f64 }
+    let z=f.z+if angle<0.0 { -f.radius } else { f.thickness+f.radius }
+    Fold { center:vec(f.x+side*f.width*0.5,f.y-f.length*0.5,z),side,rise,
+        sweep:angle.abs()*PI/180.0,flange:if left { f.second } else { f.depth } }
+}
+
+// Concentric inner and outer arcs share a single rotation center. For
+// a downward fold it is the lower web skin that follows the inside radius.
+priv fn fold_section(f:Feature,b:Fold,theta:f64,extension:f64) -> FoldSection {
+    let (s,c)=(b.heading+b.rise*theta).sin_cos()
+    let radius=vec(b.side*b.rise*s,0.0,-b.rise*c)
+    let tangent=vec(b.side*c,0.0,s)
+    let inside=add(add(b.center,times(radius,f.radius)),times(tangent,extension))
+    let outside=add(inside,times(radius,f.thickness))
+    if b.rise>0.0 { FoldSection { bottom:outside,top:inside } }
+    else { FoldSection { bottom:inside,top:outside } }
+}
+
+priv fn fold_samples(f:Feature,b:Fold,mut path:Vec<FoldSection>) {
+    if b.flange==0.0 {
+        path.push(fold_section(f,b,0.0,0.0))
+        return
+    }
+    path.push(fold_section(f,b,0.0,0.0))
+    append_bend(f,b,mut path)
+    let hem=hem_fold(f,b.side<0.0)
+    if hem.flange>0.0 { append_bend(f,hem,mut path) }
+}
+
+priv fn append_bend(f:Feature,b:Fold,mut path:Vec<FoldSection>) {
+    let steps=bend_steps(b)
+    for i in 1..(steps+1) {
+        path.push(fold_section(f,b,b.sweep*i.to_f64()/steps.to_f64(),0.0))
+    }
+    path.push(fold_section(f,b,b.sweep,b.flange))
+}
+
+// Keep a return flange clear of the *circular* bend opposite it. Clip its
+// rectangle to the sector's two radial half-planes, then compare the whole
+// range of distances to the material's inner and outer radii.
+priv fn fold_clip(points:[Point],n:Point) -> Vec<Point> {
+    let result:Vec<Point>=[]
+    for i in 0..points.len() {
+        let a=points[i]
+        let b=points[(i+1)%points.len()]
+        let u=dot(a,n)
+        let v=dot(b,n)
+        if u>=0.0 { result.push(a) }
+        if (u>=0.0)!=(v>=0.0) { result.push(add(a,times(sub(b,a),u/(u-v)))) }
+    }
+    result
+}
+
+priv fn flange_hits_bend(f:Feature,flange:Fold,b:Fold) -> bool {
+    let start=fold_section(f,flange,flange.sweep,0.0)
+    let end=fold_section(f,flange,flange.sweep,flange.flange)
+    strip_hits_bend(f,start,end,b)
+}
+
+priv fn strip_hits_bend(f:Feature,start:FoldSection,end:FoldSection,b:Fold) -> bool {
+    let corners:Vec<Point>=[]
+    for p in [start.bottom,start.top,end.top,end.bottom] { corners.push(bend_coordinates(b,p)) }
+    let (s,c)=b.sweep.sin_cos()
+    let clipped=fold_clip(fold_clip(corners,vec(1.0,0.0,0.0)),vec(-c,s,0.0))
+    let lo=1e30
+    let hi=0.0
+    for i in 0..clipped.len() {
+        let a=clipped[i]
+        let d=sub(clipped[(i+1)%clipped.len()],a)
+        let t=std.num.clamp(-dot(a,d)/std.num.max(1e-30,dot(d,d)),0.0,1.0)
+        lo=std.num.min(lo,norm(add(a,times(d,t))))
+        hi=std.num.max(hi,norm(a))
+    }
+    lo<=f.radius+f.thickness+TOL && hi>=f.radius-TOL
+}
+
+priv fn channel_path(f:Feature,mut path:Vec<FoldSection>) -> u64 {
+    let left=sheet_fold(f,true)
+    let right=sheet_fold(f,false)
+    if f.second!=0.0 && f.depth!=0.0 && (flange_hits_bend(f,left,right) || flange_hits_bend(f,right,left)) { return 0 }
+    if (f.right_hem>0.0 || f.left_hem>0.0) && !clear_returns(f,left,right) { return 0 }
+    fold_samples(f,left,mut path)
+    path.reverse()
+    let web=path.len()
+    fold_samples(f,right,mut path)
+    web
+}
+
+priv fn folded_path(f:Feature,mut path:Vec<FoldSection>) -> u64 {
+    let web=if f.shell_kind==41 { flange_path(f,mut path) } else { channel_path(f,mut path) }
+    if web==0 { return 0 }
+    // The complete profile also checks tip contact and flange crossings.
+    let outline:Vec<XY>=[]
+    for leg in path { outline.push(XY {x:leg.bottom.x,y:leg.bottom.z}) }
+    for i in 0..path.len() {
+        let p=path[path.len()-1-i].top
+        outline.push(XY {x:p.x,y:p.z})
+    }
+    if !simple(outline) { return 0 }
+    web
+}
+
+// Tile each end face with convex strips. Only true flat faces get stable
+// sketch references. Facets approximating a bend are not support planes.
+priv fn folded_tool(f:Feature,id:u32,path:[FoldSection],web:u64) -> Vec<Polygon> {
+    let faces:Vec<Polygon>=[]
+    let run=vec(0.0,f.length,0.0)
+    // A return takes its own wall and tip references. Primary flange
+    // faces retain the same identity as the return is edited or removed.
+    let left=if f.left_hem==0.0 { 1u64 } else { 2+bend_steps(hem_fold(f,true)) }
+    let right=path.len()-if f.right_hem==0.0 { 1u64 } else { 2+bend_steps(hem_fold(f,false)) }
+    let flats:Map<u64,u32>=Map.new()
+    if f.shell_kind==41 {
+        for l in [true,false] {
+            let bends=flange_run(f,l)
+            let index=web
+            for j in 0..bends.len() {
+                let span=bend_steps(bends[j])+1
+                index=if l { index-span } else { index+span }
+                flats.insert(index,(if l { 140u32 } else { 100u32 })+2*j.to_u32())
+            }
+        }
+    }
+    for i in 1..path.len() {
+        let a=path[i-1].bottom
+        let b=path[i].bottom
+        let c=path[i-1].top
+        let d=path[i].top
+        let aa=add(a,run)
+        let bb=add(b,run)
+        let cc=add(c,run)
+        let dd=add(d,run)
+        let j=faces.len()
+        poly(mut faces,[c,d,dd,cc],id)
+        poly(mut faces,[a,aa,bb,b],id)
+        poly(mut faces,[a,b,d,c],id)
+        poly(mut faces,[aa,cc,dd,bb],id)
+        if faces.len()!=j+4 { return [] }
+        let flat=if i==web { 1u32 } else if f.shell_kind==41 { flats.lookup(i) ?? 0u32 } else if i==left { 13u32 } else if i==right { 11u32 }
+            else if i==1 { 22u32 } else if i+1==path.len() { 20u32 } else { 0u32 }
+        if flat!=0 {
+            faces[j].support=support_key(id,flat)
+            faces[j+1].support=support_key(id,flat+1)
+        }
+        faces[j+2].support=support_key(id,17)
+        faces[j+3].support=support_key(id,18)
+        if i==1 {
+            poly(mut faces,[a,c,cc,aa],id)
+            if faces.len()!=j+5 { return [] }
+            // The exposed end of an unbent web is not a flange tip.
+            faces[j+4].support=support_key(id,if f.shell_kind==41 && f.open_face!=0 { 15 } else if f.second==0.0 { 19 } else if f.left_hem>0.0 { 25 } else { 15 })
+        }
+        if i+1==path.len() {
+            let end=faces.len()
+            poly(mut faces,[b,bb,dd,d],id)
+            if faces.len()!=end+1 { return [] }
+            faces[end].support=support_key(id,if f.right_hem>0.0 { 24 } else { 16 })
+        }
+    }
+    faces
+}
+
+priv fn apply_sheet_metal(mut history:History,f:Feature,id:u32,fs:[Feature]) -> u32 {
+    let edits=treatments(fs,id)
+    if !edits.is_empty() { return (edits[0].feature.to_u32()+1)*100+21 }
+    if f.hidden {
+        history.planes.push(history.high)
+        history.frames.push(Frame {error:25})
+        return 0
+    }
+    if history.count!=0 || !history.model.faces.is_empty() { return 43 }
+    let path:Vec<FoldSection>=[]
+    let web=folded_path(f,mut path)
+    if web==0 { return 43 }
+    let code=apply_solid(mut history.model,folded_tool(f,id,path,web),0,id)
+    if code!=0 { return code }
+    history.count+=1
+    finish_on_face(mut history,id)
+    0
+}

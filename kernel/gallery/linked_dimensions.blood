@@ -1,0 +1,43 @@
+namespace bloodform
+
+priv fn gallery_dimensioned_ramp() -> GalleryCase {
+    GalleryCase {
+        title:"Projected ramp gauge",group:"Sketches",
+        check:"The guide sets the heel 1 mm above the projected line. A 30° rise across 20 mm adds 20/√3 mm. The extrusion is a quarter inch deep.",
+        input:r#"[{"name":"Ramp outline","sketch":true,"shape":4,"width":20,"length":12,
+            "path":[{"x":-10,"y":-6},{"x":10,"y":-6},{"x":10,"y":6},{"x":-10,"y":6}],
+            "constraints":[{"kind":5,"a":0},{"kind":5,"a":1},{"kind":2,"a":0,"b":3},{"kind":2,"a":1,"b":2}]},
+          {"name":"Guide","sketch":true,"shape":4,"width":24,"length":2,"y":6,"z":8,
+            "path":[{"x":-12,"y":-1},{"x":12,"y":-1},{"x":12,"y":1},{"x":-12,"y":1}],
+            "parameters":"let rise = 0.1 cm\nwidth = 2.4 cm"},
+          {"name":"Heel offset","sketch":true,"shape":4,"sketch_op":15,"reference":1,"reference_b":2,
+            "guide_edge":4,"link_edge":1,"sketch_link":9,"sketch_offset":1,"parameters":"sketch_offset = rise"},
+          {"name":"Ramp slope","sketch":true,"shape":4,"sketch_op":15,"reference":3,"reference_b":2,
+            "guide_edge":3,"link_edge":3,"sketch_link":10,"angle":30,"parameters":"angle = 1 rad * pi / 6"},
+          {"name":"Wedge","profile":4,"depth":6.35,"parameters":"depth = 0.25 in"}]"#,
+        volume:.Some(20.0*(12.0+10.0/3.0f64.sqrt())*6.35),euler:.Some(2)
+    }
+}
+
+priv fn gallery_tangent_stop() -> GalleryCase {
+    GalleryCase {
+        title:"Gauge ring stop",group:"Sketches",
+        check:"The top edge touches an 8 mm circle on a parallel plane. Changing the projected diameter from 8 to 10 mm raises the stop by 1 mm.",
+        input:r#"[{"name":"Stop outline","sketch":true,"shape":4,"width":20,"length":12,
+            "path":[{"x":-10,"y":-6},{"x":10,"y":-6},{"x":10,"y":6},{"x":-10,"y":6}],
+            "constraints":[{"kind":5,"a":0},{"kind":5,"a":1},{"kind":2,"a":0,"b":3},{"kind":2,"a":1,"b":2},{"kind":1,"a":2,"b":3}]},
+          {"name":"Gauge ring","sketch":true,"shape":1,"width":8,"z":4},
+          {"name":"Ring contact","sketch":true,"shape":4,"sketch_op":15,"reference":1,"reference_b":2,
+            "guide_edge":3,"sketch_link":11},
+          {"name":"Stop","profile":3,"depth":5}]"#,
+        volume:.Some(20.0*(6.0+4.0)*5.0),euler:.Some(2)
+    }
+}
+
+test "dimensioned links export editable gallery solids with solved profiles and authored source dimensions" {
+    for sample in [gallery_dimensioned_ramp(),gallery_tangent_stop()] {
+        let run=gallery_execute(sample,"2026-01-01T00:00:00.000Z")
+        assert run.row.status=="pass" && run.row.editable && !run.step.is_empty() && !run.stl.is_empty()
+        assert gallery_project(sample).contains("sketch_link")
+    }
+}

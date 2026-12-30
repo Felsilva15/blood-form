@@ -1,0 +1,81 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct AutoPreview {
+    additions:Vec<Relation>
+    report:SketchReport
+    max_shift:f64
+    limited:bool
+}
+
+priv fn auto_commands(s:State) -> str {
+    if !selected(s) || s.assembly || (s.preview && s.mode!="Sketch") { return "" }
+    let f:view Row=s.rows[s.selected.to_u64()]
+    if f.hidden || !f.sketch || f.sketch_op!=0 || f.shape!=4 || f.path.len()<3 { return "" }
+    let out=button("auto-constrain","Auto constrain",Caption { icon:"measure",
+        help:"Review suggested constraints on the closed polyline before applying them" })
+    if s.preview {
+        out.push(button("auto-finish","Finish with auto constraints",Caption { icon:"measure",
+            help:"Review suggested constraints and finish the sketch in one step" }))
+    }
+    out
+}
+
+priv fn auto_quantity(key:str,name:str,q:Quantity,maximum:u32) -> str {
+    let e=entry(name,Entry {attrs:"type=\"number\" data-key=\"$key\" min=\"0\" max=\"$maximum\" step=\"any\" required",value:q.value.clone()})
+    "<label>${label_text(name)}<span class=\"field\">$e<span class=\"unit\">${q.unit}</span></span></label>"
+}
+
+priv fn auto_dialog(s:State) -> str {
+    let finish=s.name=="auto-finish"
+    let out=heading(if finish { "Finish with auto constraints" } else { "Auto constrain" })
+    out.push("<p>Keep existing constraints. Limit vertex movement to 0–5 mm and direction differences to 0–10°. Equal lengths must already agree within 3% and the movement limit.</p>")
+    out.push("<form><div class=\"fields\">")
+    out.push(auto_quantity("distance","Maximum movement",Quantity {value:"0.25",unit:"mm"},5))
+    out.push(auto_quantity("angle","Angle tolerance",Quantity {value:"2",unit:"°"},10))
+    let choices=option("7","Directions and equal lengths",true)
+    choices.push(option("3","All directions",false))
+    choices.push(option("1","Horizontal and vertical",false))
+    choices.push(option("2","Parallel and perpendicular",false))
+    choices.push(option("4","Equal lengths",false))
+    out.push(select_field("groups",SelectLabel {text:"Detect",name:"Detect constraints"},choices))
+    out.push("</div><div id=\"auto-result\" aria-live=\"polite\"></div>")
+    out.push(form_actions("Cancel",if finish { "Finish sketch" } else { "Apply" }))
+    out.push("</form>")
+    out
+}
+
+priv fn auto_summary(s:State) -> str {
+    let info=s.auto_result ?? { return "" }
+    let out=""
+    if info.additions.is_empty() {
+        out.push("<p>No new independent constraints within tolerance.</p>")
+    } else {
+        out.push("<div class=\"stat\">New constraints<b>${info.additions.len()}</b></div>")
+        out.push("<ul class=\"finish-edges\" aria-label=\"Suggested constraints\">")
+        for r in info.additions { out.push("<li class=\"reference\"><span>${relation_label(r)}</span></li>") }
+        out.push("</ul>")
+        out.push("<div class=\"stat\">Largest movement<b>${coordinate_number(info.max_shift)} mm</b></div>")
+    }
+    out.push("<div class=\"stat\">Remaining degrees of freedom<b>${info.report.degrees}</b></div>")
+    if info.limited { out.push("<p>Reached the constraint or solve limit. Some suggestions were skipped.</p>") }
+    out
+}
+
+test "auto constrain is a contextual search action with an optional sketch finish" {
+    let f=Row {sketch:true,name:"Angle",shape:4,cut:false,intersect:false,through:false,
+        hidden:false,polar:false,nx:1,ny:1,reference:0,
+        path:[Corner{x:0.0,y:0.0},Corner{x:5.0,y:0.0},Corner{x:3.0,y:4.0}]}
+    let s=State {region_name:"search",mode:"Select",selected:0,rows:[f]}
+    assert search(s).contains("Auto constrain") && !auto_commands(s).contains("Finish with auto constraints")
+    s.preview=true
+    assert auto_commands(s)==""
+    s.mode="Sketch"
+    s.name="auto-finish"
+    assert permit(s)=="ok" && search(s).contains("Finish with auto constraints")
+    assert auto_dialog(s).contains("Finish sketch")
+    s.auto_result=.Some(AutoPreview {additions:[Relation{kind:1,a:0,b:1}],report:SketchReport{degrees:5},max_shift:0.2,limited:false})
+    assert auto_summary(s).contains("Horizontal 1–2") && auto_summary(s).contains("0.2000 mm")
+    s.rows[0].sketch_op=1
+    assert auto_commands(s)==""
+}

@@ -1,0 +1,49 @@
+namespace workbench
+
+priv fn sheet_ribbon(s:State) -> str {
+    let tools=sheet_tools(s)
+    let stock=ribbon_action("modify22","Channel",Caption {icon:"cad-sheetmetal",help:"Sheet metal channel · Start with an empty part and set the web, flanges and bend radius"},
+        !s.preview && !s.assembly && !s.has_part)
+    stock.push(ribbon_option(tools,"recognize-sheet","Recognize",Caption {icon:"cad-inspect",help:"Measure a flat plate or folded channel before conversion"}))
+    stock.push(ribbon_option(tools,"modify41","Convert",Caption {icon:"cad-plane",help:"Start with a solid plate or an imported channel"}))
+    let bends=ribbon_option(tools,"modify42","Edge flange",Caption {icon:"cad-fold",help:"Convert a plate and choose a free edge"})
+    bends.push(ribbon_option(tools,"modify43","Bend",Caption {icon:"cad-sheetmetal",help:"Convert a plate and leave a free edge to bend"}))
+    bends.push(ribbon_option(tools,"modify49","Path flange",Caption {icon:"cad-polyline",help:"Convert a plate before adding a path along a free edge"}))
+    let details=ribbon_option(tools,"modify31","Perforate",Caption {icon:"cad-pattern",help:"Choose a channel wall without perforations before unfolding"})
+    details.push(ribbon_option(tools,"modify58","Tab",Caption {icon:"cad-insert",help:"Add up to 16 tabs to a channel before unfolding"}))
+    details.push(ribbon_option(tools,"modify56","Bead",Caption {icon:"cad-slot",help:"Stamp up to eight beads on the web before unfolding"}))
+    let flat=ribbon_option(tools,"modify38","Unfold",Caption {icon:"cad-unfold",help:"Use a channel, a bent plate or a selected Refold feature"})
+    flat.push(ribbon_option(tools,"modify39","Refold",Caption {icon:"cad-fold",help:"Select the last Unfold feature or cut a through opening in the flat sheet"}))
+    flat.push(ribbon_option(tools,"modify61","Reliefs",Caption {icon:"cad-relief",help:"Unfold a plain channel and cut up to eight rectangular openings across bends"}))
+    let report=ribbon_option(tools,"sheet-stock","Stock",Caption {icon:"cad-measure",help:"Select a sheet metal feature to measure the stock"})
+    report.push(ribbon_option(tools,"bend-csv","Bends CSV",Caption {icon:"cad-grid",help:"Select a bent sheet feature to export its bend table"}))
+    report.push(ribbon_option(tools,"flat-dxf","Flat DXF",Caption {icon:"cad-drawing",help:"Select the original channel to export the uncut flat pattern"}))
+    report.push(ribbon_option(tools,"developed-dxf","Developed DXF",Caption {icon:"download",help:"Select a converted sheet or a channel with flat edits"}))
+    let out=command_group("Stock",stock)
+    out.push(command_group("Bends",bends))
+    out.push(command_group("Details",details))
+    out.push(command_group("Development",flat))
+    out.push(command_group("Reports",report))
+    out
+}
+
+test "sheet ribbon keeps channel operations in place through both fold toggles" {
+    let s=State {region_name:"ribbon"}
+    let start=sheet_ribbon(s)
+    assert start.contains("Channel") && start.contains("Flat DXF") && start.contains("disabled")
+    let f=Row {name:"Channel",shell_kind:22,shape:0,cut:false,through:false,intersect:false,
+        hidden:false,nx:1,ny:1,polar:false,reference:0}
+    s.rows.push(f.clone())
+    s.has_part=true
+    s.selected=0
+    assert sheet_ribbon(s).contains("Develop the linked channel")
+    f.shell_kind=31
+    f.reference=1
+    s.rows.push(f)
+    s.selected=1
+    assert sheet_ribbon(s).contains("data-act=\"suppress\" title=\"Refold sheet")
+    s.rows[1].hidden=true
+    assert sheet_ribbon(s).contains("data-act=\"suppress\" title=\"Unfold sheet")
+    s.preview=true
+    assert !sheet_ribbon(s).contains("data-act=\"suppress\"")
+}

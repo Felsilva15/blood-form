@@ -1,0 +1,97 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct DynamicLimits {
+    axis:u32, effort:Option<f64>=.None,velocity:Option<f64>=.None
+    damping:Option<f64>=.None,friction:Option<f64>=.None
+}
+
+@derive(Copy,std.Json)
+priv struct ResponseSample {position:f64,speed:f64,stop:u32}
+
+@derive(std.Json)
+priv struct DynamicSummary {
+    axis:u32,mass:f64,effective:f64,applied:f64,peak:f64,rows:Vec<ResponseSample>
+}
+
+priv fn dynamics_dialog(s:State) -> str {
+    let out=heading("Joint dynamics")
+    let choices=independent_coordinates(s)
+    if choices.is_empty() {
+        out.push("<p>Choose an independent moving joint in an assembly with two or more active instances.</p>")
+        out.push(push_button("type=\"button\" id=\"cancel\" class=\"primary\"","Done"))
+        return out
+    }
+    out.push("<form><div class=\"fields\">")
+    out.push(select_field("joint",SelectLabel {text:"Driver",name:"Driver"},choices))
+    out.push("</div><div id=\"dynamic-fields\"></div><div id=\"dynamic-report\" aria-live=\"polite\"></div>")
+    out.push(form_actions("Done","Run study"))
+    out.push("</form>")
+    out
+}
+
+priv fn dynamic_field(key:str,label:str,units:str,value:Option<f64>,study:bool) -> str {
+    let attrs=if study { "required" } else { "min=\"0\" data-setting" }
+    let current=if value is .Some(n) { "$n" } else { "" }
+    let field=entry(label,Entry {attrs:"type=\"number\" name=\"$key\" step=\"any\" $attrs",value:current})
+    "<label>${label_text(label)} ($units)<span class=\"field\">$field</span></label>"
+}
+
+priv fn dynamics_fields(s:State) -> str {
+    let d=DynamicLimits {axis:s.tool_id.to_u32()}
+    for row in s.dynamics { if row.axis==d.axis { d=row.clone() } }
+    let spin=d.axis==0
+    let effort=if spin { "N·m" } else { "N" }
+    let speed=if spin { "rad/s" } else { "m/s" }
+    let damping=if spin { "N·m·s/rad" } else { "N·s/m" }
+    let out="<p>Blank limits are unlimited. Blank damping and friction are zero.</p><div class=\"fields\">"
+    out.push(dynamic_field("effort","Effort limit",effort,d.effort,false))
+    out.push(dynamic_field("velocity","Speed limit",speed,d.velocity,false))
+    out.push(dynamic_field("damping","Damping",damping,d.damping,false))
+    out.push(dynamic_field("friction","Friction",effort,d.friction,false))
+    out.push("</div>")
+    out.push(push_button("type=\"button\" id=\"save-dynamics\"","Save settings"))
+    out.push("<p>Study this coordinate with the other joints held and no collisions. Running a study leaves the assembly unchanged.</p><div class=\"fields\">")
+    out.push(dynamic_field("force",if spin { "Torque" } else { "Force" },effort,.Some(0.0),true))
+    out.push(dynamic_field("speed","Initial speed",speed,.Some(0.0),true))
+    out.push(dynamic_field("duration","Duration","s",.Some(1.0),true))
+    let options=option("1","World −Z",true)
+    options.push(option("0","Off",false))
+    out.push(select_field("gravity",SelectLabel {text:"Gravity",name:"Gravity"},options))
+    out.push("</div>")
+    out
+}
+
+priv fn dynamics_summary(s:State) -> str {
+    let .Some(report)=s.response else { return "" }
+    if report.rows.is_empty() { return "" }
+    let last=report.rows[report.rows.len()-1]
+    let speed=if report.axis==0 { "rad/s" } else { "m/s" }
+    let effort=if report.axis==0 { "N·m" } else { "N" }
+    let out="<div class=\"stat\">Moving mass<b>${gallery_measure(report.mass*1000.0)} g</b></div>"
+    if report.axis==0 { out.push("<div class=\"stat\">Effective inertia<b>${gallery_measure(report.effective*1e6)} kg·mm²</b></div>") }
+    out.push("<div class=\"stat\">Applied effort<b>${coordinate_number(report.applied)} $effort</b></div>")
+    out.push("<div class=\"stat\">Peak speed<b>${coordinate_number(report.peak)} $speed</b></div>")
+    out.push("<div class=\"stat\">Final position<b>${sweep_value(last.position,report.axis)}</b></div>")
+    out.push("<div class=\"stat\">Final speed<b>${coordinate_number(last.speed)} $speed</b></div>")
+    if last.stop==1 { out.push("<p>Lower stop reached.</p>") }
+    if last.stop==2 { out.push("<p>Upper stop reached.</p>") }
+    out.push(push_button("type=\"button\" id=\"dynamic-download\"","Export dynamics CSV"))
+    out
+}
+
+test "joint dynamics uses only Assembly search and preserves explicit zero settings" {
+    let s=State {region_name:"search"}
+    assert !search(s).contains("Joint dynamics")
+    s.assembly=true
+    assert search(s).contains("Joint dynamics") && !ribbon(s).contains("Joint dynamics")
+    assert !dynamics_dialog(s).contains("Run study")
+    s.tool_id=0
+    s.dynamics.push(DynamicLimits {axis:0,damping:.Some(0.0),effort:.Some(1.75)})
+    let spin=dynamics_fields(s)
+    assert spin.contains("N·m·s/rad") && spin.contains("1.75") && spin.contains("Torque")
+    assert dynamic_field("damping","Damping","N·s/m",.Some(0.0),false)!=dynamic_field("damping","Damping","N·s/m",.None,false)
+    s.tool_id=1
+    let slide=dynamics_fields(s)
+    assert slide.contains("N·s/m") && !slide.contains("1.75") && slide.contains("Force")
+}

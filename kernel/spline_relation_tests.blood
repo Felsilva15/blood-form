@@ -1,0 +1,64 @@
+namespace bloodform
+
+priv fn flared_layout() -> Feature {
+    Feature { sketch:true,shape:4,width:30.0,length:8.0,path:[XY{x:0.0,y:0.0},XY{x:18.0,y:0.0},
+        XY{x:24.0,y:8.0},XY{x:-6.0,y:8.0}],constraints:[SketchConstraint{kind:5,a:0},SketchConstraint{kind:5,a:1},
+        SketchConstraint{kind:1,a:2,b:3},SketchConstraint{kind:11,a:1,b:2,value:8.0}] }
+}
+
+test "spline relations derive both handles and extrude the curve between the sloping flanks" {
+    let f=std.json.decode<Feature>(r#"{"sketch":true,"shape":4,"sketch_op":6,"reference":1,"guide_edge":1,"spline_start":-1,"spline_end":-1,"spline_tangent":3}"#)?
+    let rows=[flared_layout(),f,Feature{profile:2,depth:3.0}]
+    let solved:Vec<Feature>=[]
+    let h=History {}
+    assert resolve_profiles(rows,mut solved,mut h)==0
+    assert (solved[1].length-14.0).abs()<TOL && (solved[1].y+3.0).abs()<TOL
+    assert replay(rows,mut h)==0
+    assert (volume_of(h.model.faces)-3.0*(192.0+72.0*(1.0-1.0/2304.0))).abs()<1e-6
+}
+test "spline relations combine prescribed slopes and tangency to drive the outer corners" {
+    let f=std.json.decode<Feature>(r#"{"sketch":true,"shape":4,"sketch_op":6,"reference":1,"guide_edge":1,"spline_start":-1,"spline_end":-1,"spline_tangent":3,"slope_start":-45,"slope_end":45}"#)?
+    let rows=[flared_layout(),f,Feature{profile:2,depth:3.0}]
+    let solved:Vec<Feature>=[]
+    let h=History {}
+    assert resolve_profiles(rows,mut solved,mut h)==0
+    assert (solved[1].width-34.0).abs()<TOL && (solved[1].length-12.5).abs()<TOL
+    assert solved[0].width==30.0
+    rows[0].constraints.push(SketchConstraint{kind:5,a:3})
+    assert replay(rows,mut h)==237
+}
+
+test "spline relations diagnostics use true endpoint directions, independent of chords" {
+    let c=gallery_spline_relations()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && !run.stl.is_empty() && !run.step.is_empty()
+    let text=gallery_project(c)
+    assert text.contains("\"spline_tangent\":3") && !text.contains("\"slope_start\":null")
+    let data=std.bytes.of_str(c.input)
+    let small:Vec<u8>=[42]
+    let n=analyze_spline(data,1,mut small)
+    assert n>1 && small[0]==42
+    let out=Vec.filled<u8>(n.to_u64(),0)
+    assert analyze_spline(data,1,mut out)==n
+    let r=std.json.decode<SketchReport>(out.to_str()?)?
+    assert r.equations==10 && r.rank==10 && r.degrees==0
+    assert analyze_spline(data,0,mut out)== -35 && analyze_arc(data,1,mut out)== -35
+}
+test "spline relations reject driven curves outside of the valid slope domain and a curved neighbor" {
+    let rows=std.json.decode<Vec<Feature>>(gallery_spline_relations().input)?
+    let h=History {}
+    rows[1].slope_end=.Some(90.0)
+    assert replay(rows,mut h)==235
+    rows[1].slope_end=.Some(45.0)
+    rows[1].spline_tangent=7
+    assert replay(rows,mut h)==235
+    rows[1].spline_tangent=3
+    rows[2]=Feature {sketch:true,shape:4,sketch_op:5,reference:2,guide_edge:2,arc_height: -1.0}
+    assert replay(rows,mut h)==335
+    rows[2].guide_edge=3
+    let solved:Vec<Feature>=[]
+    assert resolve_profiles(rows,mut solved,mut h)==0
+    let series=CurveSeries {}
+    assert mixed_annotations(rows,solved,2,mut series)
+    assert (series.curve_segments[0].a+6.0).abs()<TOL && (series.curve_segments[0].b+6.0).abs()<TOL
+}

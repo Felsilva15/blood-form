@@ -1,0 +1,144 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct DirectDraft {
+    name:str,shell_kind:u32=11,reference:u32,face:u32,reference_b:u32=0,thickness:f64=1.0
+}
+
+priv fn direct_plane(f:Row) -> bool {
+    !f.hidden && f.datum!=0 && (reference_icon(f.datum)=="plane" || f.datum==5)
+}
+
+priv fn direct_draft(s:State,name:str,kind:u32) -> str {
+    if s.picks.len()!=1 || !s.face_selected || s.face_owner<0 || s.face_code==0 {
+        return r#"{"error":"Select one planar face first."}"#
+    }
+    let draft=DirectDraft { name:name.clone(),shell_kind:kind,reference:s.face_owner.to_u32()+1,face:s.face_code }
+    if kind!=11 { draft.thickness=0.0 }
+    if kind==12 {
+        for j in 0..s.rows.len() {
+            if direct_plane(s.rows[j]) { draft.reference_b=j.to_u32()+1 }
+        }
+        if draft.reference_b==0 {
+            return r#"{"error":"Create a target datum plane before replacing a face."}"#
+        }
+    }
+    std.json.encode(draft)
+}
+
+priv fn direct_editor(s:State,f:Row) -> str {
+    let support=escape(face_name(s,f.reference.to_i32()-1,f.face))
+    let out="<div class=\"section\"><div class=\"reference\">${glyph("plane")}$support</div>"
+    if f.shell_kind==14 {
+        out.push("<p>Extend neighboring planes to close the solid. The original face returns when you suppress this edit.</p></div>")
+        return out
+    }
+    out.push("<div class=\"fields\">")
+    if f.shell_kind==43 {
+        let modes=option("0","Elliptic",f.open_face==0)
+        modes.push(option("1","Spherical",f.open_face==1))
+        out.push(select_field("open_face",SelectLabel {text:"Profile",name:"Dome profile"},modes))
+        out.push(mm(s,"thickness","Height"))
+        out.push("</div><p>Height follows the outward face normal. An elliptic profile follows any convex rim. Spherical caps need a circular rim.</p></div>")
+    } else if f.shell_kind==40 {
+        for axis in ["X","Y","Z"] { out.push(mm(s,axis.lower(),"Move $axis")) }
+        out.push(field("angle","Rotation",Quantity {value:value(s,"angle"),linked:driven(s,"angle"),unit:"°"}))
+        for axis in ["X","Y","Z"] {
+            let key="dir_${axis.lower()}"
+            out.push(field(key,"Axis $axis",Quantity {value:value(s,key),unit:""}))
+        }
+        for axis in ["X","Y","Z"] { out.push(mm(s,"pivot_${axis.lower()}","Pivot $axis")) }
+        out.push("</div><p>Rotate about the pivot, then translate the face. Keep the solid convex.</p></div>")
+    } else if f.shell_kind==11 || f.shell_kind==39 {
+        out.push(mm(s,"thickness","Distance"))
+        out.push("</div><p>Positive distances move the face outward. Negative distances move it inward.</p></div>")
+    } else {
+        let choices=""
+        for j in 0..s.selected.to_u64() {
+            let source:view Row=s.rows[j]
+            if direct_plane(source) || f.reference_b.to_u64()==j+1 {
+                choices.push(option("${j+1}",source.name,f.reference_b.to_u64()==j+1))
+            }
+        }
+        out.push(select_field("reference_b",SelectLabel { text:"Target plane",name:"Target plane" },choices))
+        out.push("</div><p>Trim or extend the neighboring walls to the target plane. Keep every edge intact.</p></div>")
+    }
+    out
+}
+
+test "direct face commands require a planar pick and link the last active datum plane" {
+    let s=State {region_name:"body-draft",tool_id:16,has_part:true}
+    assert panel(s).contains("one planar face")
+    s.picks=[0]
+    s.face_selected=true
+    s.face_owner=0
+    s.face_code=14
+    let step=std.json.decode<DirectDraft>(panel(s))?
+    assert step.name=="Move face 1" && step.face==14 && step.reference==1 && step.thickness==1.0
+    s.tool_id=19
+    let heal=std.json.decode<DirectDraft>(panel(s))?
+    assert heal.name=="Delete face 1" && heal.shell_kind==14 && heal.thickness==0.0 && heal.face==14
+    assert body_commands(true,true).contains("Delete face") && !body_commands(false,true).contains("Delete face")
+    s.tool_id=17
+    assert panel(s).contains("Create a target datum plane")
+    let plane=Row {name:"Base",shape:0,reference:0,cut:false,intersect:false,through:false,hidden:false,
+        polar:false,nx:1,ny:1}
+    s.rows.push(plane.clone())
+    plane.datum=1
+    s.rows.push(plane.clone())
+    plane.datum=3
+    s.rows.push(plane)
+    let target=std.json.decode<DirectDraft>(panel(s))?
+    assert target.name=="Replace face 1" && target.reference_b==2
+    assert body_commands(true,true).contains("Move face") && !body_commands(false,true).contains("Replace face")
+}
+
+@derive(std.Json)
+priv struct FaceEditDraft {name:str,shell_kind:u32,reference:u32,face:u32,thickness:f64=0.0,x:f64=0.0,y:f64=0.0,z:f64=0.0}
+
+priv fn face_edit_draft(s:State) -> str {
+    let press=s.tool_id==47
+    if s.assembly || !s.has_part || s.preview { return r#"{"error":"Choose a solid in Model first."}"# }
+    if press && s.edge_count>0 && s.edge_count.to_u64()==s.picks.len() { return r#"{"edge_tool":"Fillet"}"# }
+    if s.picks.len()!=1 || !s.face_selected || s.face_owner<0 || s.face_code==0 {
+        if s.tool_id==51 { return r#"{"error":"Select one exposed planar face with a convex rim first."}"# }
+        if press { return r#"{"error":"Select one planar face or one or more edges first."}"# }
+        return r#"{"error":"Select one planar face of a convex solid first."}"#
+    }
+    let k=s.tool_id.to_u32()-8
+    let count=1u32
+    for row in s.rows { if row.shell_kind==k { count+=1 } }
+    let f=FaceEditDraft {name:"${body_label(k+8)} $count",shell_kind:k,reference:s.face_owner.to_u32()+1,face:s.face_code}
+    if press { f.thickness=1.0 } else if k==43 { f.thickness=5.0 } else { f.z=1.0 }
+    std.json.encode(f)
+}
+
+test "face operations route edge sets into the existing fillet transaction" {
+    let s=State {region_name:"body-draft",has_part:true,tool_id:47,picks:[0,1],edge_count:2}
+    assert panel(s).contains("Fillet")
+    s.edge_count=1
+    assert panel(s).contains("error")
+    s.edge_count=0
+    s.picks=[0]
+    s.face_selected=true
+    s.face_owner=0
+    s.face_code=1
+    let f=std.json.decode<FaceEditDraft>(panel(s))?
+    assert f.shell_kind==39 && f.name=="Press Pull 1" && f.thickness==1.0
+    s.tool_id=48
+    let g=std.json.decode<FaceEditDraft>(panel(s))?
+    assert g.shell_kind==40 && g.face==1 && g.name=="Transform face 1"
+}
+
+test "Dome uses a single picked support from search and leaves the body menu unchanged" {
+    let s=State {region_name:"body-draft",has_part:true,tool_id:51,picks:[0]}
+    assert panel(s).contains("one exposed planar face")
+    s.face_selected=true
+    s.face_owner=1
+    s.face_code=1002
+    let f=std.json.decode<FaceEditDraft>(panel(s))?
+    assert f.name=="Dome 1" && f.shell_kind==43 && f.reference==2 && f.face==1002 && f.thickness>0.0
+    assert body_commands(true,true).contains("Dome") && !body_commands(false,true).contains("Dome")
+    s.assembly=true
+    assert panel(s).contains("error")
+}

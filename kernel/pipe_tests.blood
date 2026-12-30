@@ -1,0 +1,49 @@
+namespace bloodform
+
+priv fn pipe_path() -> Feature {
+    Feature {datum:39,rail:[RailSection{x:1.0,y:2.0,z:0.0},RailSection{x:16.0,y:22.0,z:0.0}]}
+}
+
+test "straight pipe has a true linked bore in an arbitrary direction" {
+    let h=History {}
+    let tube=Feature {shell_kind:45,reference:1,width:10.0,thickness:1.0}
+    assert replay([pipe_path(),tube],mut h)==0
+    assert h.turned.available && h.turned.bands.len()==1
+    let band=h.turned.bands[0]
+    assert band.outer==5.0 && band.inner==4.0
+    assert (band.high-band.low-25.0).abs()<TOL
+    assert norm(sub(h.frames[1].origin,vec(16.0,22.0,0.0)))<TOL
+}
+
+test "pipe miter shares one station without an internal cap and permits a solid rod" {
+    let path=pipe_path()
+    path.rail.push(RailSection{x:0.0,y:34.0,z:0.0})
+    for wall in [0.0f64,1.5] {
+        let h=History {}
+        let tube=Feature {shell_kind:45,reference:1,width:8.0,thickness:wall}
+        assert replay([path.clone(),tube],mut h)==0
+        assert !h.turned.available
+        let bore=if wall==0.0 { 0.0 } else { 4.0-wall }
+        let exact=45.0*PI*(16.0-bore*bore)
+        assert (volume_of(h.model.faces)/exact-1.0).abs()<0.002
+    }
+}
+
+test "pipe refuses invalid walls and miters that consume a leg" {
+    for wall in [-1.0f64,0.001,4.9999,5.0,20.0] {
+        let h=History {}
+        assert replay([pipe_path(),Feature{shell_kind:45,reference:1,width:10.0,thickness:wall}],mut h)==288
+    }
+    let path=pipe_path()
+    path.rail.push(RailSection{x:15.2,y:22.6,z:0.0})
+    let h=History {}
+    assert replay([path,Feature{shell_kind:45,reference:1,width:10.0}],mut h)==288
+}
+
+test "pipe end frames preserve the plane normal of a tilted line through a miter" {
+    let path=pipe_path()
+    path.rail.push(RailSection{x:0.0,y:34.0,z:0.0})
+    let h=History {}
+    assert replay([path,Feature{shell_kind:45,reference:1,width:6.0,thickness:1.0}],mut h)==0
+    assert norm(sub(h.frames[1].u,h.frames[0].u))<TOL
+}

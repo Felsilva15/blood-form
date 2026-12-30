@@ -1,0 +1,61 @@
+namespace bloodform
+
+priv fn gallery_step_tree() -> GalleryCase {
+    GalleryCase {
+        title:"Duplex valve station",group:"Exchange",kind:.Assembly,structured_step:true,
+        check:"Open the STEP using Open STEP assembly. Open a manifold and inspect its two shared collars. The two manifold placements use a single definition.",
+        input:r#"{"name":"Duplex valve station","features":[],"components":[
+          {"name":"Manifold","features":[],"material":"Aluminum","components":[
+            {"name":"Base","features":[{"name":"Foot","width":36,"length":20,"depth":6}],"material":"Aluminum"},
+            {"name":"Collar","features":[{"name":"Sleeve","shape":8,"width":12,"length":6,"depth":14}],"material":"Brass"}],
+           "instances":[{"component":1,"x":0,"y":0,"z":0,"angle":0,"fixed":true},
+                        {"component":2,"x":-9,"y":0,"z":6,"angle":0,"parent":1},
+                        {"component":2,"x":9,"y":0,"z":6,"angle":0,"parent":1}]}],
+          "instances":[{"component":1,"x":0,"y":-18,"z":0,"angle":0},
+                       {"component":1,"x":0,"y":18,"z":4,"angle":180,"angle_x":15}]}"#,
+        volume:.Some(2.0*36.0*20.0*6.0+4.0*27.0*PI*14.0),shells:6,euler:.Some(4),analytic:true
+    }
+}
+
+priv fn step_tree_check(bytes:[u8],text:str,model:EvaluatedPart) -> bool {
+    if !gallery_step_complete(text,2) || text.split("=NEXT_ASSEMBLY_USAGE_OCCURRENCE(").len()!=6 { return false }
+    let out:Vec<u8>=[9]
+    let n=read_step_assembly(bytes,mut out)
+    if n<2 || out[0]!=9 { return false }
+    out=Vec.filled<u8>(n.to_u64(),0)
+    if read_step_assembly(bytes,mut out)!=n { return false }
+    let raw=out.to_str() ?? { return false }
+    let doc=std.json.decode<Assembly>(raw) ?? { return false }
+    if doc.instances.len()!=2 || doc.components.len()!=1 || doc.components[0].name!="Manifold" { return false }
+    let group:view ComponentPart=doc.components[0]
+    if group.components.len()!=2 || group.instances.len()!=3 || group.components[1].name!="Collar" ||
+        group.instances[1].component!=group.instances[2].component { return false }
+    let p=EvaluatedPart {}
+    if evaluate_assembly(out,mut p)!=0 || p.stats.len()!=26 || p.stats[17]!=6.0 || model.stats.len()!=26 { return false }
+    for i in 0..26u64 {
+        if i>=11 && i<17 { continue }
+        if (model.stats[i]-p.stats[i]).abs()>1e-6 { return false }
+    }
+    true
+}
+
+test "structured STEP gallery preserves two stored bodies in six placed parts" {
+    let c=gallery_step_tree()
+    let stamp="2026-01-01T00:00:00.000Z"
+    let run=gallery_execute(c,stamp)
+    assert run.row.status=="pass" && run.row.editable
+    let small:Vec<u8>=[42]
+    assert assembly_step(std.bytes.of_str(c.input),std.bytes.of_str(stamp),mut small)==run.step.len().to_u32()
+    assert small[0]==42
+    assert assembly_step(std.bytes.of_str(c.input),b"invalid",mut small)==0
+    assert import_step_assembly(b"invalid",mut small)==0 && small[0]==42
+}
+
+test "structured STEP product titles are independent of syntax and entity references" {
+    for title in ["A#15;#3'B","\\X2\\fake","Fixture Ø 右","Rotor 🔩"] {
+        assert product_name(std.bytes.of_str(product_literal(title)))==title
+    }
+    for bad in ["\\X4\\FFFFFFFF\\X0\\","\\X2\\DFFF\\X0\\","\\X2\\00ff","\\X4\\123","\\","'"] {
+        assert product_name(std.bytes.of_str(bad)).is_empty()
+    }
+}

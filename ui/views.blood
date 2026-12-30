@@ -8,18 +8,48 @@ priv struct Corner { x:f64,y:f64 }
 
 @derive(std.Json)
 priv struct Row {
+    appearance:str=""
+    body_id:u32=0,target_body:u32=0
+    parameters:str=""
+    lettering:str=""
+    equation_x:str="",equation_y:str="",equation_z:str=""
     path:Vec<Corner> = []
     constraints:Vec<Relation> = []
+    sketch_op:u32=0
+    sides:u32=6
+    guide_edge:u32=0
+    sketch_link:u32=0
+    link_edge:u32=0
+    arc_tangent:u32=0
+    curve_tangent:u32=0
+    curve_curvature:u32=0
+    spline_tangent:u32=0
+    slope_start:Option<f64>=.None
+    slope_end:Option<f64>=.None
+    radius:f64=0.0
     name: str
     folder:str = ""
     fixed:bool = false
+    component:u32 = 0
     parent:u32 = 0
+    mate:u32 = 0
+    driver:u32 = 0
+    link_source:u32=0, link_target:u32=0
+    branch:u32=0
+    mirror_axis:u32=0
+    mirror_heading:u32=0
     equal:bool = false
     datum:u32 = 0
+    reference_b:u32 = 0
+    reference_c:u32 = 0
+    support_b:u32 = 0
+    support_c:u32 = 0
     support:u32 = 0
     face:u32 = 0
     symmetric:bool = false
     second:f64 = 0.0
+    right_hem:f64=0.0
+    left_hem:f64=0.0
     dress:u32 = 0
     end_radius:f64=0.0
     second_bevel:f64=0.0
@@ -27,10 +57,22 @@ priv struct Row {
     extra_edges:Vec<EdgeRef> = []
     sketch: bool = false
     profile: u32 = 0
+    profiles:Vec<u32> = []
+    corner_radii:Vec<f64>=[]
     form: u32 = 0
+    reducer:bool=false
     rail:Vec<Station>=[]
     shell_kind:u32=0
+    operand:Option<PartLabel> = .None
+    operand_b:Option<PartLabel> = .None
+    pole_u:u32=1,pole_v:u32=1
+    trim_wires:Vec<Vec<SheetUV>>=[]
+    sheet_edge:u32=1,target_edge:u32=0,continuity:u32=1,target_continuity:u32=1
+    seam_kind:u32=0
+    seam_size:f64=0.0
+    seam_opposite:f64= -1.0
     open_face:u32=0
+    opening_faces:Vec<OpeningFace>=[]
     transform:u32=0
     keep:bool=false
     reverse: bool = false
@@ -40,6 +82,8 @@ priv struct Row {
     through: bool
     hidden: bool
     intersect: bool
+    pattern_guide:u32=0
+    pattern_follow:bool=false
     polar: bool
     nx: u32
     ny: u32
@@ -51,15 +95,51 @@ priv struct State {
     region_name: str
     anchor:MenuAnchor=MenuAnchor {}
     pointer:ViewportPointer=ViewportPointer {}
+    components:Vec<PartLabel>=[]
+    open_parts:Vec<PartLabel>=[]
+    comparison:Vec<f64>=[]
+    body_measures:Vec<BodyVolume>=[]
+    inertia:Option<InertiaReport> = .None
+    link_tabs:Vec<LinkTab>=[]
     document_name:str = ""
+    clipboard_count:u32 = 0
+    playback:str = ""
     document_open:bool = true
     features_open:bool = true
     parts_open:bool = true
     name: str = ""
     names:Vec<str> = []
     rows: Vec<Row> = []
+    placements:Vec<f64>=[]
+    config_material:str=""
+    configurations:Vec<PartConfig>=[]
+    drawing_sheets:Vec<DrawingSheet>=[]
+    sheet_templates:Vec<DrawingSheet>=[]
+    drawing_draft:Option<DrawingSheet> = .None
+    assembly_current:Option<AssemblyConfig>=.None
+    assembly_configurations:Vec<AssemblyConfig>=[]
+    config_values:Vec<Map<str,f64>>=[]
+    bindings:Vec<DimensionBinding>=[]
+    access_info:Option<AccessReport> = .None
+    draft_info:Option<DraftReport> = .None
+    reach:Option<ReachSummary> = .None
+    dynamics:Vec<DynamicLimits>=[]
+    response:Option<DynamicSummary>=.None
+    limits:Option<JointLimitSummary> = .None
+    sweep:Option<JointSummary> = .None
+    continuity_report:Option<EdgeComparison> = .None
+    curvature:Option<CurvatureReport> = .None
+    copies:Option<CopyReport>=.None
+    occurrence:Option<OccurrenceReport>=.None
+    overlaps: Vec<Overlap> = []
+    classified:Vec<f64>=[]
+    weld_info:Option<WeldInfo> = .None
+    stock_info:Option<StockReport> = .None
+    section_info:Option<SectionReport> = .None
+    clearance:Option<GapReport> = .None
     selected: i32 = -1
     picks:Vec<i32> = []
+    region_keys:Vec<u32> = []
     face_selected:bool = false
     final_view:bool = true
     limit:i32 = -1
@@ -73,12 +153,19 @@ priv struct State {
     sketch_ref:i32 = -1
     face_owner:i32 = -1
     face_code:u32 = 0
+    face_normal:Vec<f64> = []
+    opening_picks:Vec<OpeningFace>=[]
+    opening_options:Vec<OpeningFace>=[]
+    opening_slot:u32=0
     pocket_sketch:bool = false
     show_planes:bool = false
     query:str = ""
+    patch_grids:Vec<PatchGrid> = []
     issues:Vec<u32> = []
     has_part: bool = false
     edge_selected:bool = false
+    edge_code:u32=0
+    edge_source:u32=0
     edge_count:u32 = 0
     ribbon_tab:str = ""
     studio_open:bool = true
@@ -86,6 +173,9 @@ priv struct State {
     assembly: bool = false
     tool_id: i32 = -1
     projected:Vec<Corner> = []
+    traces:Vec<Vec<Corner>>=[]
+    sketch_report:SketchReport=SketchReport {}
+    auto_result:Option<AutoPreview>=.None
     rule_edge:u64=0
     rule_other:u64=1
     rule_length:f64=0.0
@@ -110,11 +200,13 @@ priv fn selected(s: State) -> bool { s.selected>=0 && s.selected.to_u64()<s.rows
 
 priv fn patterned(f: Row) -> bool { f.polar || f.nx>1 || f.ny>1 }
 priv fn symbol(f: Row) -> str {
-    if f.datum!=0 { return "plane" }
+    if f.datum!=0 { return reference_icon(f.datum) }
     if f.dress==1 { return "radius" }
     if f.dress==2 { return "tangent" }
     if f.sketch { return "sketch" }
-    if f.shell_kind!=0 { return body_icon(f.shell_kind) }
+    if f.shell_kind!=0 { return body_icon(shell_tool(f)) }
+    if f.transform==5 { return "box" }
+    if f.transform==4 { return "move" }
     if f.transform!=0 { return body_icon(f.transform+4) }
     if f.form!=0 { return form_icon(f.form) }
     if f.profile>0 { return if f.cut { "pocket" } else { "extrude" } }
@@ -132,6 +224,10 @@ priv fn tool(action:str,title:str,caption:Caption,active:bool) -> str {
 }
 
 priv fn preview_name(s:State) -> str {
+    if s.mode=="Plane" && selected(s) { return reference_name(s.rows[s.selected.to_u64()].datum) }
+    if s.mode=="PickProfile" {
+        return if s.pocket_sketch { "Pocket" } else { form_label(s.tool_id.to_u32()) }
+    }
     if s.mode=="Extrude" && selected(s) {
         let row:view Row=s.rows[s.selected.to_u64()]
         if row.form!=0 { return form_label(row.form) }
@@ -142,6 +238,8 @@ priv fn preview_name(s:State) -> str {
 
 priv fn panel(s:State) -> str {
     match s.region_name {
+        "fill-mode"=>fill_mode(s)
+        "seam-change"=>seam_change(s)
         "toast" | "alert"=>notice(s)
         "theme"=>theme_css()
         "context"=>contextual(s)
@@ -150,12 +248,91 @@ priv fn panel(s:State) -> str {
         "folder"=>folder_form(s)
         "dependencies"=>dependencies(s)
         "bom"=>assembly_info(s)
+        "linkage-plan" | "four-bar-plan"=>linkage_plan(s)
+        "mirror-instance-draft"=>mirror_instance_draft(s)
+        "split-members"=>split_members(s)
+        "arrange-drawing"=>arrange_form(s)
+        "arrange-change"=>std.json.encode(arrange_change(s))
+        "drawing-sheets"=>drawing_sheets(s)
+        "sheet-change"=>std.json.encode(sheet_change(s))
+        "drawing-templates"=>drawing_templates(s)
+        "template-change"=>std.json.encode(template_change(s))
+        "drawing-plot"=>plot_form(s)
+        "plot-job"=>std.json.encode(plot_job(s))
+        "print-pages"=>print_pages(s)
+        "drawing-form"=>drawing_form(s)
+        "component-guard"=>empty_source_guard(s)
+        "component-editor"=>component_editor(s)
+        "live-links"=>std.json.encode(live_plan(s))
+        "saved-link-status"=>saved_link_status(s.components)
+        "plate-form"=>plate_form(s)
+        "plate-summary"=>plate_summary(s)
+        "instance-pattern"=>instance_pattern_editor(s)
+        "instance-pattern-count"=>instance_pattern_count(s)
+        "configurations"=>configuration_editor(s)
+        "configuration-change"=>std.json.encode(configuration_change(s))
+        "constraint-guard"=>constraint_guard(s)
+        "assembly-change"=>std.json.encode(assembly_config_change(s))
+        "parameters"=>parameter_editor(s)
+        "parameter-results"=>parameter_results(s)
+        "continuity"=>continuity_dialog(s)
+        "wire-trim"=>wire_dialog(s)
+        "wire-change"=>wire_change(s)
+        "seam-options"=>if selected(s) { seam_options(s,s.selected.to_u64(),0) } else { "" }
+        "continuity-summary"=>continuity_summary(s)
+        "curvature"=>curvature_dialog(s)
+        "curvature-summary"=>curvature_summary(s)
+        "access-analysis"=>access_dialog(s)
+        "access-summary"=>access_summary(s)
+        "draft-analysis"=>draft_dialog(s)
+        "draft-summary"=>draft_summary(s)
+        "as-built-joint"=>as_built_dialog(s)
+        "joint-anchor"=>if s.tool_id<0 { "" } else { joint_anchors(s,s.tool_id.to_u64()) }
+        "rigid-dialog"=>rigid_dialog(s)
+        "rigid-members"=>if s.tool_id<0 { "" } else { rigid_members(s,s.tool_id.to_u64()) }
+        "reach-point"=>reach_dialog(s)
+        "reach-summary"=>reach_summary(s)
+        "occurrence-appearance"=>occurrence_editor(s)
+        "inspect-occurrence"=>occurrence_editor(s)
+        "occurrence-details"=>occurrence_details(s)
+        "joint-dynamics"=>dynamics_dialog(s)
+        "dynamics-fields"=>dynamics_fields(s)
+        "dynamics-summary"=>dynamics_summary(s)
+        "joint-limits"=>limit_dialog(s)
+        "limits-summary"=>limit_summary(s)
+        "joint-sweep"=>sweep_dialog(s)
+        "joint-summary"=>sweep_summary(s)
+        "identical-copies"=>copy_report(s)
+        "interference"=>interference_report(s)
+        "inertia"=>inertia_report(s)
+        "compute-report"=>compute_report(s)
+        "history-step"=>history_step(s)
+        "sketch-regions"=>regions_form(s)
+        "airfoil"=>foil_form(s)
+        "history-edit"=>history_edit(s)
+        "body-mirror"=>body_repeat_panel(s,true)
+        "body-linear"=>body_repeat_panel(s,false)
+        "body-mirror-change"=>std.json.encode(body_repeat_change(s,true))
+        "body-linear-change"=>std.json.encode(body_repeat_change(s,false))
+        "body-targets"=>body_targets(s)
+        "body-export"=>body_export_dialog(s)
+        "body-target-change"=>std.json.encode(body_target_change(s))
+        "compare-parts"=>compare_dialog(s)
+        "compare-report"=>comparison_report(s)
+        "classify-picks"=>classify_picks(s)
+        "classify-points"=>classify_report(s)
+        "clearance-pair"=>clearance_pair(s)
+        "weld-cut-list"=>weld_report(s)
+        "sheet-stock"=>stock_report(s)
+        "section-properties"=>section_report(s)
+        "clearance"=>clearance_report(s)
         "csv"=>bom_csv(s)
+        "placement-csv"=>placement_csv(s)
         "project-tabs"=>project_tabs(s)
         "project-change"=>std.json.encode(project_change(s))
         "close-project"=>close_project(s)
         "ribbon" => ribbon(s)
-        "preview-status" => "${preview_name(s)} · Preview"
+        "preview-status" => if s.mode=="PickProfile" { "${preview_name(s)} · Select a sketch" } else { "${preview_name(s)} · Preview" }
         "command" => permit(s)
         "viewport-gesture" => viewport_gesture(s.mode,s.pointer)
         "box-direction" => box_direction(s.pointer)
@@ -180,13 +357,37 @@ priv fn panel(s:State) -> str {
         "stats" => stats(s)
         "parts" => parts(s)
         "tree" => tree(s)
+        "sketch-tool-draft" => sketch_tool_draft(s)
+        "sketch-link-source" => change_link_source(s)
+        "sketch-link-relation" => change_link_relation(s)
+        "arc-radius" => arc_radius_form(s)
+        "spline-slope" => spline_slope_form(s)
+        "arc-tangent" | "spline-tangent" | "curve-tangent" | "curve-curvature" => arc_switch(s)
+        "sketch-diagnostics" => sketch_diagnostics(s)
+        "auto-constrain" => auto_dialog(s)
+        "auto-result" => auto_summary(s)
+        "constraint-value" => relation_form(s)
         "constraint-draft" => constraint_draft(s)
         "vertex-labels" => vertex_labels(s)
+        "reference-hint" => if selected(s) { "${reference_name(s.rows[s.selected.to_u64()].datum)} selected · Sketch or press N for normal view" } else { "" }
+        "surface-draft" => surface_draft(s)
+        "patch-mark" => patch_mark(s)
+        "curve-mark" => curve_mark(s)
+        "guide-draft" => guide_draft(s)
+        "extent-draft" => extent_draft(s)
+        "pattern-draft" => pattern_draft(s)
+        "reference-draft" => reference_draft(s)
+        "tangent-target" => tangent_target(s)
+        "reference-mark" => reference_mark(s)
         "body-draft" => body_draft(s)
+        "web-guides" => web_links(s)
         "rail-draft" => rail_draft(s)
         "form-draft" => form_draft(s)
         "section-files" => section_files(s)
         "properties" => inspector(s)
+        "replay-actions"=>replay_dialog(s)
+        "replay-plan"=>std.json.encode(replay_plan(s.query))
+        "replay-preview"=>replay_preview(s)
         "agent" => agent(s)
         _ => ""
     }

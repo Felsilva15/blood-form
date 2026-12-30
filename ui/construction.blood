@@ -9,8 +9,23 @@ priv fn plane_name(s:State,id:i32) -> str {
 priv fn face_name(s:State,owner:i32,code:u32) -> str {
     if owner<0 || owner.to_u64()>=s.rows.len() || code==0 { return "Missing face" }
     let f:view Row=s.rows[owner.to_u64()]
+    if f.shell_kind==27 && f.open_face==5 {
+        if code==1 { return "${f.name} · Rim" }
+        if code>=21 && code<=24 { return "${f.name} · Boss ${code-20}" }
+        if code==31 || code==32 { return "${f.name} · Latch ${code-30}" }
+        if code==41 || code==42 { return "${f.name} · Rib ${code-40}" }
+    }
+    if (f.shell_kind==2 || f.shell_kind==4) && f.opening_faces.is_empty() && code>=11 { return "${f.name} · Inset wall ${code-10}" }
+    if f.shell_kind==46 { return "${f.name} · Drafted wall $code" }
+    if f.shell_kind==44 { return "${f.name} · Region $code" }
+    if f.shell_kind==38 { return cell_title(f.name,code) }
+    if f.shell_kind==39 || f.shell_kind==40 {
+        let end=if code==1 { "Edited face" } else { "Side patch $code" }
+        return "${f.name} · $end"
+    }
     let side=code%1000
-    let title=if side==1 { if f.cut { "Floor" } else { "Top face" } }
+    let title=if f.shell_kind==11 || f.shell_kind==12 { "Edited face" }
+        else if side==1 { if f.cut { "Floor" } else { "Top face" } }
         else if side==2 { if f.cut { "Ceiling" } else { "Bottom face" } }
         else if side>=201 { "Bevel face ${side-200}" }
         else if side>=11 { "Side face ${side-10}" }
@@ -38,6 +53,7 @@ priv fn supports(s:State,f:Row) -> str {
 }
 
 priv fn plane_editor(s:State,f:Row) -> str {
+    if f.datum>=3 { return reference_editor(s,f) }
     let out=editor_title(f.name,true)
     out.push("<div class=\"section\"><div class=\"segments\">")
     out.push(segment("plane-offset","Offset",f.datum==1))
@@ -57,11 +73,13 @@ priv fn plane_editor(s:State,f:Row) -> str {
 }
 
 priv fn feature_kind(f:Row) -> str {
-    if f.datum!=0 { return "Plane" }
+    if f.datum!=0 { return reference_name(f.datum) }
     if f.sketch { return "Sketch" }
     if f.dress==1 { return "Fillet" }
     if f.dress==2 { return "Chamfer" }
-    if f.shell_kind!=0 { return body_label(f.shell_kind) }
+    if f.shell_kind!=0 { return body_label(shell_tool(f)) }
+    if f.transform==5 { return body_label(57) }
+    if f.transform==4 { return "Align body" }
     if f.transform!=0 { return body_label(f.transform+4) }
     if f.profile!=0 { return form_label(f.form) }
     if f.cut { return "Cut" }

@@ -1,0 +1,314 @@
+namespace workbench
+
+// Only scalar values vary. A saved measurement identifies an existing
+// constraint, without replacing its kind, vertex links or sketch geometry.
+@derive(std.Json)
+priv struct ConfigMeasure { index:u64,key:str,value:f64 }
+
+@derive(std.Json)
+priv struct ConfigOverride {
+    feature:u64
+    hidden:bool
+    parameters:str
+    dimensions:Map<str,f64>=Map.new()
+    @std.Json(omit_empty) measures:Vec<ConfigMeasure>=[]
+}
+@derive(std.Json)
+priv struct PartConfig {
+    name:str,overrides:Vec<ConfigOverride>=[]
+    @std.Json(omit_empty) material:str=""
+}
+
+@derive(std.Json)
+priv struct ConfigChange {
+    error:str=""
+    index:i32= -1
+    @std.Json(omit_empty) save:Option<PartConfig>=.None
+    @std.Json(omit_empty) apply:Vec<ConfigOverride>=[]
+    @std.Json(omit_empty) material:str=""
+    remove:bool=false
+}
+
+priv fn config_datum(f:Row) -> str {
+    match f.datum {
+        1 | 37 | 52=>"z"
+        2 | 19=>"angle"
+        3 | 54=>"x y z"
+        4 | 5=>if f.reference_b==0 { "x y z dir_x dir_y dir_z angle" } else { "x y z angle" }
+        16 | 35 | 36=>"edge_fraction"
+        61=>"edge_fraction length"
+        62=>"t_start t_end"
+        21=>"z offset_x"
+        22=>"width pitch turns"
+        24=>"width length"
+        26=>"angle offset_y"
+        27=>"depth dir_x dir_y dir_z"
+        30=>"turn_degrees"
+        42 | 43 | 44 | 45 | 46 | 47 | 50 | 51 | 55=>sheet_join_fields(f)
+        _=>""
+    }
+}
+
+priv fn config_pattern(f:Row) -> str {
+    if f.pattern_guide!=0 { return "nx pattern_start pattern_span" }
+    if f.polar { return "nx dx" }
+    if patterned(f) || f.sketch_op==4 { return "nx ny dx dy" }
+    ""
+}
+
+priv fn config_fields(s:State,f:Row) -> str {
+    if f.datum==61 && f.reference>0 && f.reference.to_u64()<=s.rows.len() && s.rows[f.reference-1].datum==35 { return "length" }
+    if f.datum!=0 { return config_datum(f) }
+    if f.dress==1 { return "radius end_radius" }
+    if f.dress==2 { return "bevel second_bevel" }
+    if f.shell_kind!=0 {
+        return match f.shell_kind {
+            46=>"angle thickness"
+            44=>"thickness"
+            45=>"width thickness"
+            47=>if f.reference_b==0 { "depth thickness draft offset_x offset_y open_face" } else { "thickness draft offset_x offset_y open_face" }
+            36 | 37=>"width length thickness angle open_face"
+            29=>"pitch turns thickness second z"
+            27 | 28=>molding_fields(f)
+            25=>drill_fields(f)
+            24=>if f.seam_kind==0 { "x y z angle" }
+                else if f.seam_opposite<0.0 { "x y z angle seam_size" }
+                else { "x y z angle seam_size seam_opposite" }
+            33=>"radius edge_fraction open_face"
+            34 | 35=>"angle depth open_face"
+            31 | 32=>""
+            43=>"thickness open_face"
+            40=>"x y z angle dir_x dir_y dir_z pivot_x pivot_y pivot_z"
+            38=>if f.through { "width nx ny thickness radius angle offset_x offset_y open_face" }
+                else { "width nx ny thickness radius angle offset_x offset_y open_face depth" }
+            50=>"width length depth x y z"
+            49=>"width length offset_x bevel radius nx dx open_face"
+            48=>"width length depth radius second thickness offset_x offset_y angle"
+            30=>"width nx ny dx dy radius thickness offset_x offset_y open_face"
+            22=>"width length depth second angle draft thickness radius edge_fraction x y z right_hem left_hem right_hem_angle left_hem_angle"
+            9=>"length depth thickness angle offset_x offset_y"
+            10=>"depth"
+            12 | 14 | 16 | 23=>""
+            13=>"length depth offset_x offset_y angle"
+            _=>"thickness"
+        }
+    }
+    if f.transform!=0 {
+        let keys=match f.transform {1 | 4=>"x y z angle",3=>"factor",5=>"dir_x dir_y dir_z",_=>""}
+        if f.reference==0 && f.transform!=4 {
+            if f.transform!=3 && f.transform!=5 { keys.push(" dir_x dir_y dir_z") }
+            keys.push(" pivot_x pivot_y pivot_z")
+        }
+        return keys
+    }
+    if f.sketch_op!=0 {
+        return match f.sketch_op {
+            1=>"sketch_offset"
+            15 if f.sketch_link==9=>"sketch_offset"
+            15 if f.sketch_link==10=>"angle"
+            4=>config_pattern(f)
+            5=>"arc_height radius"
+            6=>{
+                let fields="spline_start spline_end"
+                if f.slope_start is .Some(_) { fields.push(" slope_start") }
+                if f.slope_end is .Some(_) { fields.push(" slope_end") }
+                fields
+            }
+            7=>"trim_in trim_out"
+            9 | 14 | 16=>"radius"
+            11=>"length"
+            _=>""
+        }
+    }
+    if f.form!=0 {
+        return match f.form {
+            1=>"axis_x turn_degrees z"
+            2=>"depth offset_x offset_y z"
+            3=>"depth offset_x offset_y end_scale z"
+            6=>"axis_x pitch turns z"
+            _=>"z"
+        }
+    }
+    let keys=""
+    if f.profile==0 {
+        keys.push("x y")
+        if f.shape!=1 { keys.push(" angle") }
+        if f.constraints.is_empty() {
+            keys.push(" width")
+            if !f.equal && f.shape!=1 && f.shape!=3 && f.shape!=7 { keys.push(" length") }
+            if f.shape==0 { keys.push(" radius") }
+            if f.shape==3 { keys.push(" sides") }
+        }
+    }
+    if !f.sketch {
+        if f.profile!=0 && f.reference_b!=0 { keys.push(" z") }
+        else if !f.through {
+            keys.push(" z")
+            if f.shape!=7 { keys.push(" depth") }
+            if f.shape<4 { keys.push(" bevel") }
+            if f.profile!=0 {
+                if f.second>0.0 { keys.push(" second") }
+                else if !f.symmetric && f.shape<4 { keys.push(" draft") }
+            }
+        }
+        if !uses_sketch_pattern(s,f) { keys.push(" ${config_pattern(f)}") }
+    }
+    keys
+}
+
+priv fn capture_configuration(s:State) -> ConfigChange {
+    let name=s.name.trim()
+    if name.is_empty() { return ConfigChange {error:"Enter a configuration name."} }
+    if s.config_values.len()!=s.rows.len() { return ConfigChange {error:"Missing feature values."} }
+    let index=s.configurations.len().to_i32()
+    for i in 0..s.configurations.len() {
+        if s.configurations[i].name.lower()==name.lower() { index=i.to_i32(); break }
+    }
+    if index>=32 { return ConfigChange {error:"Delete a configuration before saving another."} }
+    let save=PartConfig {name:name.clone(),material:s.config_material.clone()}
+    for i in 0..s.rows.len() {
+        let f:view Row=s.rows[i]
+        let row=ConfigOverride {feature:i+1,hidden:f.hidden,parameters:f.parameters.clone()}
+        for key in config_fields(s,f).split(" ") {
+            if key.is_empty() { continue }
+            let val=s.config_values[i].lookup(key) ?? {
+                let fallback=if f.shell_kind==22 { hem_default(key) } else if joining_sheet(f.datum) { "1" } else { "" }
+                std.num.parse_f64(fallback) ?? { return ConfigChange {error:"Missing $key on ${f.name}."} }
+            }
+            row.dimensions.insert(key.clone(),val)
+        }
+        for j in 0..f.constraints.len() {
+            let r=f.constraints[j]
+            let key=measure_key(r)
+            if !key.is_empty() { row.measures.push(ConfigMeasure {index:j+1,key,value:r.value}) }
+        }
+        save.overrides.push(move row)
+    }
+    ConfigChange {index,save:.Some(move save)}
+}
+
+priv fn configuration_change(s:State) -> ConfigChange {
+    if s.assembly || s.preview || s.rows.is_empty() { return ConfigChange {error:"Open a part with features first."} }
+    if s.mode=="save" { return capture_configuration(s) }
+    let index=s.tool_id
+    if index<0 || index.to_u64()>=s.configurations.len() { return ConfigChange {error:"Choose a saved configuration."} }
+    if s.mode=="delete" { return ConfigChange {index,remove:true} }
+    let config:view PartConfig=s.configurations[index.to_u64()]
+    if s.mode!="apply" || config.overrides.is_empty() { return ConfigChange {error:"Choose a configuration to apply."} }
+    let used:Set<u64>=Set.new()
+    for row in config.overrides {
+        if row.feature==0 || row.feature>s.rows.len() || !used.insert(row.feature) {
+            return ConfigChange {error:"This configuration has invalid feature references."}
+        }
+        let f:view Row=s.rows[row.feature-1]
+        for m in row.measures {
+            if m.index==0 || m.index>f.constraints.len() || measure_key(f.constraints[m.index-1])!=m.key {
+                return ConfigChange {error:"${f.name} no longer has the saved constraints. Update this configuration first."}
+            }
+        }
+        let valid=0u64
+        for key in config_fields(s,f).split(" ") {
+            if !key.is_empty() && row.dimensions.contains(key) { valid+=1 }
+        }
+        if valid!=row.dimensions.len() {
+            return ConfigChange {error:"${f.name} no longer has the saved dimensions. Update this configuration first."}
+        }
+    }
+    ConfigChange {index,apply:config.overrides.clone(),material:config.material.clone()}
+}
+
+priv fn configuration_editor(s:State) -> str {
+    let title=if s.assembly { "Assembly configurations" } else { "Part configurations" }
+    let out=heading(title)
+    let empty=if s.assembly { match s.assembly_current { .Some(c)=>c.instances.is_empty(),.None=>true } }
+        else { s.rows.is_empty() }
+    if empty {
+        out.push(if s.assembly { "<p>Insert an instance before saving a configuration.</p>" }
+            else { "<p>Create a feature before saving a configuration.</p>" })
+        out.push(push_button("type=\"button\" id=\"cancel\" class=\"primary\"","Done"))
+        return out
+    }
+    let names:Vec<str>=[]
+    if s.assembly {
+        out.push("<p>Save the current placements, mates, fixed and suppressed states, and materials. Choose a name below to apply it.</p>")
+        for config in s.assembly_configurations { names.push(config.name.clone()) }
+    } else {
+        out.push("<p>Save dimensions, sketch values, expressions, suppression and material. Choose a name below to apply it.</p>")
+        for config in s.configurations { names.push(config.name.clone()) }
+    }
+    for i in 0..names.len() {
+        let label=escape(names[i])
+        out.push("<div class=\"saved-view\">")
+        out.push(control("data-change=\"apply\" data-index=\"$i\" aria-label=\"Apply $label\"",names[i],
+            Control {lead:glyph("sliders"),ellipsis:true}))
+        out.push(control("data-change=\"delete\" data-index=\"$i\" aria-label=\"Delete $label\" title=\"Delete $label\"","",Control {lead:glyph("trash")}))
+        out.push("</div>")
+    }
+    out.push("<form>")
+    out.push(entry("Configuration name",Entry {attrs:"required maxlength=\"64\"",placeholder:"Configuration name"}))
+    out.push("<p>Use the same name to replace a configuration. Undo restores the previous state.</p>")
+    out.push("<div id=\"configuration-feedback\" aria-live=\"polite\"></div>${form_actions("Close","Save configuration")}</form>")
+    out
+}
+
+
+test "part configurations stay in search during ordinary modeling" {
+    let s=State {region_name:"search"}
+    assert search(s).contains("Part configurations")
+    assert !ribbon(s).contains("Part configurations")
+    s.assembly=true
+    assert !search(s).contains("Part configurations")
+    s.assembly=false
+    s.preview=true
+    assert !search(s).contains("Part configurations")
+}
+
+test "configuration capture picks only available dimensions, references remain in history" {
+    let f=Row { name:"Plate",shape:0,sketch:true,cut:false,intersect:false,through:false,
+        hidden:true,polar:false,nx:1,ny:1,reference:0,parameters:"width = 16" }
+    let dim:Map<str,f64>=Map.new()
+    for key in ["x","y","width","angle","length","radius","reference","depth","face","datum"] {
+        dim.insert(key.clone(),16.0)
+    }
+    let s=State {region_name:"configuration-change",rows:[f],mode:"save",name:"  Compact & flat  ",config_values:[dim]}
+    let change=std.json.decode<ConfigChange>(panel(s))?
+    assert change.index==0 && change.error==""
+    let config=change.save ?? PartConfig {name:""}
+    assert config.name=="Compact & flat"
+    let row:view ConfigOverride=config.overrides[0]
+    assert row.hidden && row.parameters=="width = 16" && row.feature==1
+    assert row.dimensions.len()==6 && (row.dimensions.lookup("width") ?? 0.0)==16.0
+    assert !row.dimensions.contains("reference") && !row.dimensions.contains("depth")
+    s.configurations.push(config.clone())
+    assert configuration_editor(s).contains("Apply Compact &amp; flat")
+    s.name="COMPACT & Flat"
+    assert configuration_change(s).index==0
+    s.mode="apply"
+    s.tool_id=0
+    assert configuration_change(s).apply.len()==1
+    s.rows[0].shape=1
+    assert configuration_change(s).error.contains("Plate")
+    s.mode="delete"
+    assert configuration_change(s).remove
+}
+
+test "suppressed configurations reject missing or repeated links and non-dimensional edits" {
+    let f=Row { name:"Pocket",shape:0,profile:1,cut:true,intersect:false,through:false,
+        hidden:false,polar:false,nx:1,ny:1,reference:0 }
+    let row=ConfigOverride {feature:2,hidden:true,parameters:""}
+    row.dimensions.insert("depth",2.25)
+    let s=State {region_name:"configuration-change",mode:"apply",tool_id:0,
+        rows:[f.clone(),f],configurations:[PartConfig {name:"New",overrides:[row.clone()]}]}
+    assert configuration_change(s).apply[0].hidden
+    s.configurations[0].overrides.push(row.clone())
+    assert configuration_change(s).error.contains("references")
+    s.configurations[0].overrides=[row.clone()]
+    s.configurations[0].overrides[0].feature=3
+    assert configuration_change(s).error.contains("references")
+    s.configurations[0].overrides=[row.clone()]
+    s.configurations[0].overrides[0].dimensions.insert("profile",1.0)
+    assert configuration_change(s).error.contains("Pocket")
+    s.mode="save"
+    s.name="   "
+    assert configuration_change(s).error.contains("name")
+}

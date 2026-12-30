@@ -1,0 +1,45 @@
+namespace workbench
+
+priv fn foil_form(s:State) -> str {
+    let out="<form id=\"foil-form\">${heading("Insert airfoil")}<p>Choose a .dat file or paste one X Y pair per line.</p>"
+    out.push(entry("Airfoil file",Entry {attrs:"type=\"file\" accept=\".dat,.txt\" id=\"foil-file\""}))
+    out.push(entry("Coordinates",Entry {multiline:true,attrs:"id=\"foil-text\" rows=\"3\" maxlength=\"262144\" required spellcheck=\"false\"",placeholder:"Normalized X Y coordinates"}))
+    out.push("<div class=\"fields\">")
+    let name=entry("Sketch name",Entry {attrs:"id=\"foil-name\" maxlength=\"64\" required",value:"Airfoil ${s.rows.len()+1}"})
+    out.push("<label>Name$name</label>")
+    let formats=option("0","Automatic",true)
+    formats.push(option("1","Selig",false))
+    formats.push(option("2","Lednicer",false))
+    out.push(select_field("format",SelectLabel {text:"Format",name:"Coordinate format"},formats))
+    let target=if s.plane && s.sketch_ref<0 && s.sketch_ref>= -3 { s.sketch_ref } else { -1i32 }
+    if selected(s) && trim_plane(s.rows[s.selected.to_u64()]) && !s.rows[s.selected.to_u64()].hidden { target=s.selected }
+    let planes=""
+    for id in [-1i32,-2,-3] { planes.push(option("$id",plane_name(s,id),target==id)) }
+    for i in 0..s.rows.len() {
+        if trim_plane(s.rows[i]) && !s.rows[i].hidden { planes.push(option("$i",s.rows[i].name,target==i.to_i32())) }
+    }
+    out.push(select_field("plane",SelectLabel {text:"Plane",name:"Sketch plane"},planes))
+    out.push(field("chord","Chord",Quantity {value:"100",unit:"mm"}))
+    out.push(field("pivot","Pivot fraction",Quantity {value:"0",unit:""}))
+    out.push(field("angle","Angle",Quantity {value:"0",unit:"°"}))
+    out.push(field("x","Pivot X",Quantity {value:"0",unit:"mm"}))
+    out.push(field("y","Pivot Y",Quantity {value:"0",unit:"mm"}))
+    let sides=option("0","As drawn",true)
+    sides.push(option("1","Flip about chord",false))
+    out.push(select_field("flip",SelectLabel {text:"Orientation",name:"Orientation"},sides))
+    out.push("</div>")
+    let limits=field("tolerance","Join tolerance",Quantity {value:"0.0001",unit:"mm"})
+    limits.push(field("deviation","Maximum deviation",Quantity {value:"0.02",unit:"mm"}))
+    out.push(section("foil-limits","Point tolerances",false,limits))
+    out.push("<div role=\"alert\"></div>${form_actions("Cancel","Insert")}</form>")
+    out
+}
+
+test "airfoil uses the current principal plane without adding a ribbon button" {
+    let s=State {region_name:"search",plane:true,sketch_ref: -2}
+    assert panel(s).contains("Insert airfoil") && !ribbon(s).contains("Insert airfoil")
+    s.region_name="airfoil"
+    let dialog=panel(s)
+    assert dialog.contains("Selig") && dialog.contains("Lednicer") && dialog.contains("Pivot fraction")
+    assert dialog.contains("value=\"-2\" selected") && dialog.contains("Maximum deviation")
+}

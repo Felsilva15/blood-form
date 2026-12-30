@@ -1,0 +1,91 @@
+namespace bloodform
+
+priv fn weld_member(k:u32) -> bool { k==36 || k==37 }
+
+// Only straight-edged profiles can supply saw stations. Check the authored
+// operation before sketch solving replaces arcs or splines with chord samples.
+priv fn weld_polygon(s:Feature) -> bool {
+    s.sketch && s.nx==1 && s.ny==1 && !s.polar && s.radius==0.0 && s.bevel==0.0 &&
+        (s.shape==0 || s.shape==3 || s.shape==4) && s.sketch_op!=4 &&
+        !edge_curve(s.sketch_op) && s.sketch_op!=9 && s.sketch_op!=14
+}
+
+priv fn weld_sketch(h:History,fs:[Feature],index:u64,mut centers:Vec<Point>) -> u32 {
+    if !weld_polygon(fs[index]) { return 44 }
+    let frame:view Frame=h.frames[index]
+    if frame.error!=0 { return 25 }
+    let source=fs[index].clone()
+    if source.equal { source.length=source.width }
+    for p in guide_points(source) { centers.push(world(frame,p)) }
+    0
+}
+
+// A solved point can retain tiny residuals out of its sketch plane.
+// Normalize only within the kernel's distance tolerance, so adjacent
+// coplanar STEP faces cannot disagree at the closing corner.
+priv fn weld_planarity(mut centers:Vec<Point>) {
+    let origin=centers[0]
+    let normal=unit(polygon_area_vector(centers))
+    if norm(normal)<0.99 { return }
+    for p in centers {
+        if dot(sub(p,origin),normal).abs()>TOL { return }
+    }
+    for p in mut centers { p=sub(p,times(normal,dot(sub(p,origin),normal))) }
+}
+
+// Set local V normal to the starting turn. On planar paths choose the
+// winding normal, even if the first corner is reflex or a straight splice.
+priv fn weld_initial(centers:[Point],first:Point,last:Point) -> Point {
+    let area=polygon_area_vector(centers)
+    let v=cross(last,first)
+    if norm(v)<=TOL { v=sub(area,times(first,dot(area,first))) }
+    if dot(v,area)<0.0 { v=times(v,-1.0) }
+    unit(v)
+}
+
+// For a closed polygon the last transported section must already line up
+// at the first miter. Distributing a residual rotation between stations
+// would twist straight stock. Reject that case instead of bending a wall.
+priv fn weld_loop_frames(centers:[Point],mut rows:Vec<Frame>) -> bool {
+    let n=centers.len()
+    if n<3 { return false }
+    let legs:Vec<Point>=[]
+    for i in 0..n {
+        let d=sub(centers[(i+1)%n],centers[i])
+        if !query_point(centers[i]) || norm(d)<0.01 { return false }
+        legs.push(unit(d))
+    }
+    let first=legs[0]
+    let last=legs[n-1]
+    if dot(first,last)< -0.999999 { return false }
+    let v0=weld_initial(centers,first,last)
+    if norm(v0)<0.99 { return false }
+    let u0=unit(cross(v0,first))
+    let u=u0
+    let v=v0
+    // The same section can be projected either forward along the incoming
+    // leg or backward along the outgoing leg onto the common bisector.
+    let seam=Frame {origin:centers[0],u:miter_vector(u,first,last),v:miter_vector(v,first,last),n:last}
+    rows.push(seam.clone())
+    for i in 1..n {
+        let a=legs[i-1]
+        let b=legs[i]
+        if dot(a,b)< -0.999999 { return false }
+        rows.push(Frame {origin:centers[i],u:miter_vector(u,a,b),v:miter_vector(v,a,b),n:a})
+        u=transport(u,a,b)
+        v=transport(v,a,b)
+    }
+    if norm(sub(miter_vector(u,last,first),seam.u))>1e-10 ||
+        norm(sub(miter_vector(v,last,first),seam.v))>1e-10 { return false }
+    rows.push(move seam)
+    true
+}
+
+// Downstream features require an orthonormal frame. Use the first stock
+// direction and remove the miter projection at the seam.
+priv fn weld_origin(run:WeldRun) -> Frame {
+    let first:view Frame=run.rows[0]
+    let n=unit(sub(run.rows[1].origin,first.origin))
+    let u=unit(sub(first.u,times(n,dot(first.u,n))))
+    Frame {origin:first.origin,u,v:cross(n,u),n}
+}

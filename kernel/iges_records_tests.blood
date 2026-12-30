@@ -1,0 +1,146 @@
+namespace bloodform
+
+priv fn iges_test_line(text:str,tag:str) -> str {
+    let s=text.clone()
+    while s.len()<72 { s.push(" ") }
+    s.push(tag)
+    s.push("\n")
+    s
+}
+
+priv fn iges_test_record() -> str {
+    let text=iges_test_line("fixed fixture","S      1")
+    text.push(iges_test_line(",,3HCAD,8Hpart.igs,3HCAD,4Htest,32,38,6,308,15,,1.25D-1,2,2HMM,","G0000001"))
+    text.push(iges_test_line("1,0.01,15H20260101.000000,1.E-6,30.,,,11,0,,;","G0000002"))
+    text.push(iges_test_line("     110       1       0       0       0       0       0       000010200","D0000001"))
+    text.push(iges_test_line("     110       0       0       1       0                               0","D0000002"))
+    text.push(iges_test_line("110,0.,+1.0D-03,,20.,-.75,0.;                                    0000001","P0000001"))
+    text.push(iges_test_line("S      1G      2D      2P      1","T0000001"))
+    text
+}
+
+test "IGES fixed records retain fields, subordinate status, units and D exponents" {
+    let fixture=iges_test_record()
+    assert fixture.len()==7*81
+    let file=IgesFile {}
+    assert iges_records(std.bytes.of_str(fixture),mut file)
+    assert file.rows.len()==1 && file.mm==8.0
+    let row:view IgesRow=file.rows[0]
+    assert row.kind==110 && row.form==0 && row.matrix==0 && row.status==10200
+    assert row.subordinate==1 && row.usage==2 && row.blank==0 && row.hierarchy==0
+    assert row.fields.len()==7 && row.fields[0]=="110" && row.fields[3]==""
+    assert (iges_real(row.fields[2]) ?? 0.0)==0.001
+    assert (iges_int("-000012") ?? 0)== -12
+}
+
+test "IGES accepts common line separators and custom delimiters with Hollerith data" {
+    let sample=iges_test_record()
+    for text in [sample.replace("\n",""),sample.replace("\n","\r"),sample.replace("\n","\r\n"),
+        sample[..sample.len()-1].clone()] {
+        let file=IgesFile {}
+        assert iges_records(std.bytes.of_str(text),mut file)
+        assert file.rows.len()==1 && file.mm==8.0
+    }
+    let original=iges_test_line(",,3HCAD,8Hpart.igs,3HCAD,4Htest,32,38,6,308,15,,1.25D-1,2,2HMM,","G0000001")
+    let other=iges_test_line("1H||1H!|3HA!||8Hpart.igs|3HCAD|4Htest|32|38|6|308|15||2.|1|2HIN|","G0000001")
+    let custom=sample.replace(original,other).replace(",","|").replace(";","!")
+    let file=IgesFile {}
+    assert iges_records(std.bytes.of_str(custom),mut file)
+    assert file.rows[0].fields[2]=="+1.0D-03" && file.rows[0].fields[3]==""
+    assert file.mm==12.7
+}
+
+test "IGES preserves a Hollerith field spanning records and ignores delimiters inside" {
+    let text=iges_test_record()
+    let prefix=text[..(4*81)].clone()
+    prefix.push(iges_test_line("     110       0       0       2       0                               0","D0000002"))
+    let body="commas,;,and blanks  "
+    while body.len()<75 { body.push("x") }
+    let payload="110,75H$body,0.;"
+    prefix.push(iges_test_line("${payload[..64]} 0000001","P0000001"))
+    let tail=payload[64..].clone()
+    while tail.len()<64 { tail.push(" ") }
+    prefix.push(iges_test_line("$tail 0000001","P0000002"))
+    prefix.push(iges_test_line("S      1G      2D      2P      2","T0000001"))
+    let file=IgesFile {}
+    assert iges_records(std.bytes.of_str(prefix),mut file)
+    assert file.rows[0].fields.len()==3 && file.rows[0].fields[1]=="75H$body"
+    for bad in [prefix.replace("75H","74H"),prefix.replace("75H","99H"),prefix.replace("75H","00H"),
+        prefix.replace("0000001P0000002","0000003P0000002")] {
+        assert !iges_records(std.bytes.of_str(bad),mut file)
+    }
+}
+
+test "IGES directory pointers and matrix chains must resolve even when P entries are reordered" {
+    let sample=iges_test_record()
+    let text=sample[..(3*81)].clone()
+    text.push(iges_test_line("     110       2       0       0       0       0       3       000000000","D0000001"))
+    text.push(iges_test_line("     110       0       0       1       0                               0","D0000002"))
+    text.push(iges_test_line("     124       1       0       0       0       0       0       000010000","D0000003"))
+    text.push(iges_test_line("     124       0       0       1       0                               0","D0000004"))
+    let param="124,1.,0.,0.,4.,0.,1.,0.,5.,0.,0.,1.,6.;"
+    while param.len()<64 { param.push(" ") }
+    text.push(iges_test_line("$param 0000003","P0000001"))
+    text.push(iges_test_line("110,0.,+1.0D-03,,20.,-.75,0.;                                    0000001","P0000002"))
+    text.push(iges_test_line("S      1G      2D      4P      2","T0000001"))
+    let file=IgesFile {}
+    assert iges_records(std.bytes.of_str(text),mut file)
+    assert file.rows.len()==2 && file.rows[0].matrix==3 && file.rows[1].kind==124
+    for bad in [text.replace("124","110"),text.replace("3       000000000D","2       000000000D"),
+        text.replace("0       000010000D","3       000010000D"),text.replace("110       2","110       1")] {
+        assert bad!=text && !iges_records(std.bytes.of_str(bad),mut file)
+    }
+}
+
+test "IGES rejects mismatched physical records without modifying the last good file" {
+    let fixture=iges_test_record()
+    let good=std.bytes.of_str(fixture)
+    let file=IgesFile {}
+    assert iges_records(good,mut file)
+    for at in [0u64,71,72,79,80,81,162,3*81,4*81,5*81,6*81,7*81-2] {
+        assert !iges_records(good[..at],mut file)
+    }
+    for (at,value) in [(72u64,71u8),(79,50),(79+81,51),(3*81+72,80),(3*81+70,57),
+        (4*81+7,53),(4*81+31,50),(5*81+64,48),(5*81+71,50),(5*81+6,59),(5*81+2,50),
+        (6*81+15,52),(6*81+31,55),(6*81+72,68),(6*81+79,48),(2,0),(3,255)] {
+        let bad=good.clone()
+        assert bad[at]!=value
+        bad[at]=value
+        assert !iges_records(bad,mut file)
+    }
+    for bad in [fixture.replace("1.25D-1","0.00D-1"),fixture.replace("2,2HMM","0,2HMM"),
+        fixture.replace("2,2HMM","3,2H??"),fixture.replace("1.E-6","0.E-6"),
+        fixture.replace("20.,","NaN,"),fixture.replace("0.;","0.,"),
+        fixture.replace("+1.0D-03","+1.0D309"),fixture.replace("D0000002","D0000001"),
+        fixture.replace("S      1G","G      1S")] {
+        assert bad!=fixture && !iges_records(std.bytes.of_str(bad),mut file)
+    }
+    assert !iges_records(Vec.filled<u8>(IGES_BYTES+1,32),mut file)
+    assert file.rows.len()==1 && file.rows[0].kind==110 && file.mm==8.0
+}
+
+test "IGES numeric readers reject overflow and do not reinterpret string fields" {
+    assert (iges_int("+003") ?? 0)==3
+    assert (iges_real("-.25D2") ?? 0.0)== -25.0
+    for bad in ["","-","1 2","3H123","9223372036854775808","1D2","-1."] {
+        assert !iges_int(bad).is_some()
+    }
+    for bad in ["","-","1 2","3H123","NaN","1D","1.D-","1.3D1D","3E999","1,5"] {
+        assert !iges_real(bad).is_some()
+    }
+    let units=[25.4f64,1.0,1.0,304.8,1609344.0,1000.0,1000000.0,0.0254,0.001,10.0,0.0000254]
+    for i in 0..units.len() { assert iges_unit(i.to_i64()+1,"2HMM")==units[i] }
+}
+
+test "IGES global metadata enforces timestamp and version syntax" {
+    let sample=iges_test_record()
+    let file=IgesFile {}
+    for bad in [sample.replace("20260101.000000","20260101X000000"),
+        sample.replace("20260101.000000","20261301.000000"),
+        sample.replace("20260101.000000","20260431.000000"),
+        sample.replace("20260101.000000","20260101.240000"),
+        sample.replace("11,0,,;",".1,0,,;")] {
+        assert !iges_records(std.bytes.of_str(bad),mut file)
+    }
+    assert iges_records(std.bytes.of_str(sample.replace("20260101.000000","20240229.235959")),mut file)
+}

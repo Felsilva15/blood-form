@@ -3,11 +3,15 @@ namespace bloodform
 // d²N[i,p] combines two first derivatives of degree p-1. Trimming the
 // outer two knots keeps the same domain and shifts the lower indices by one.
 priv fn basis_second(a:KnotAxis,t:f64,first:u64) -> Vec<f64> {
+    second_limit(a,t,first,false)
+}
+
+priv fn second_limit(a:KnotAxis,t:f64,first:u64,left:bool) -> Vec<f64> {
     let p=a.degree
     let values=Vec.filled<f64>(p+1,0.0)
     if p<2 { return values }
     let k:view Vec<f64>=a.knots
-    let lower=spline_basis(KnotAxis {degree:p-1,knots:k.slice(1,k.len()-1)},t)
+    let lower=basis_limit(KnotAxis {degree:p-1,knots:k.slice(1,k.len()-1)},t,left)
     for j in 0..p {
         let i=first+j+1
         let slope=p.to_f64()*lower.d[j]/(k[i+p]-k[i])

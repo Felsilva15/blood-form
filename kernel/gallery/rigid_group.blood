@@ -1,0 +1,34 @@
+namespace bloodform
+
+priv fn gallery_rigid_group() -> GalleryCase {
+    GalleryCase {
+        title:"Rotary fixture nest",kind:.Assembly,group:"Motion",
+        check:"Rotate the table on instance 2. Both fences and locating pins follow. Run Release rigid group to free the pins in place, then Rigid group to capture them on the table again.",
+        input:r#"{"features":[
+          {"name":"Base","width":96,"length":84,"depth":5,"radius":6},
+          {"name":"Mounting holes","shape":1,"width":6,"nx":2,"ny":2,"dx":78,"dy":68,"cut":true,"through":true}],
+          "components":[
+            {"name":"Table","material":"Steel","features":[
+              {"name":"Rotary plate","shape":1,"width":74,"depth":5},
+              {"name":"Pivot bore","shape":1,"width":8,"cut":true,"through":true},
+              {"name":"Locating holes","shape":1,"width":6.2,"x":14,"ny":2,"dy":34,"cut":true,"through":true}]},
+            {"name":"Spindle","material":"Brass","features":[
+              {"name":"Shaft","shape":1,"width":7.9,"depth":7},
+              {"name":"Head","shape":1,"width":12,"z":7,"depth":3}]},
+            {"name":"Fence","material":"Brass","features":[
+              {"name":"Rail","width":32,"length":6,"depth":12,"radius":1},
+              {"name":"Mounting holes","shape":1,"width":3.5,"nx":2,"dx":22,"cut":true,"through":true}]},
+            {"name":"Stop pin","material":"Aluminum","features":[
+              {"name":"Pin","shape":1,"width":6,"depth":14},
+              {"name":"Button","shape":1,"width":8,"depth":3,"z":14}]}],
+          "instances":[
+            {"x":0,"y":0,"z":0,"angle":0,"fixed":true},
+            {"component":1,"x":0,"y":0,"z":7,"angle":0,"parent":1,"mate":1,"spin":30},
+            {"component":2,"x":0,"y":0,"z":5,"angle":0,"parent":1},
+            {"component":3,"x":-14,"y":-16,"z":5,"angle":0,"parent":2,"mate":15},
+            {"component":3,"x":-14,"y":16,"z":5,"angle":0,"parent":2,"mate":15},
+            {"component":4,"x":14,"y":-17,"z":0,"angle":0,"parent":2,"mate":15},
+            {"component":4,"x":14,"y":17,"z":0,"angle":0,"parent":2,"mate":15}]}"#,
+        shells:7,euler:.Some(-8),last_pose:[3.6243556529821426,21.72243186433546,7.0,30.0]
+    }
+}

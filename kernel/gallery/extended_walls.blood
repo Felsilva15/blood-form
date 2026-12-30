@@ -1,0 +1,61 @@
+namespace bloodform
+
+priv fn gallery_mitered_window() -> GalleryCase {
+    GalleryCase {
+        title:"Mitered guide window",group:"History",
+        check:"Open an 8 mm square window and bevel all four entry edges. The 1 mm axial drop and 2 mm transverse setback produce a 12 mm square mouth.",
+        input:r#"[{"name":"Guide block","width":40,"length":30,"depth":8},
+            {"name":"Guide window","cut":true,"through":true,"reference":1,"width":8,"length":8},
+            {"name":"Entry bevel","dress":2,"reference":2,"edge":1,"bevel":1,"second_bevel":2,
+                "extra_edges":[{"reference":2,"edge":2},{"reference":2,"edge":3},{"reference":2,"edge":4}]}]"#,
+        volume:.Some(9600.0-7.0*64.0-(64.0+96.0+144.0)/3.0),euler:.Some(0)
+    }
+}
+
+priv fn gallery_pierced_shell() -> GalleryCase {
+    GalleryCase {
+        title:"Twin duct tray",group:"History",
+        check:"Shell a punched plate from the top. Edit the 0.5 mm thickness to adjust the outer rim, the two internal sleeves and the floor together.",
+        input:r#"[{"name":"Tray blank","width":40,"length":30,"depth":8},
+            {"name":"Ducts","cut":true,"through":true,"width":8,"length":6,"nx":2,"dx":20},
+            {"name":"Thin shell","shell_kind":2,"open_face":1,"thickness":0.5}]"#,
+        volume:.Some(8.0*(1200.0-96.0)-7.5*(39.0*29.0-2.0*9.0*7.0)),euler:.Some(-2)
+    }
+}
+
+priv fn gallery_elbow_draft() -> GalleryCase {
+    GalleryCase {
+        title:"Tapered corner stop",group:"History",
+        check:"Extend the L-shaped top by 2 mm. Draft the end wall to 45° while retaining the footprint and the inside corner.",
+        input:r#"[{"name":"Corner block","shape":4,"width":40,"length":30,"depth":8,
+             "path":[{"x":0,"y":0},{"x":40,"y":0},{"x":40,"y":10},{"x":10,"y":10},{"x":10,"y":30},{"x":0,"y":30}]},
+            {"name":"Raise cap","shell_kind":11,"reference":1,"face":1,"thickness":2},
+            {"name":"Taper end","shell_kind":46,"angle":45,"opening_faces":[{"reference":1,"face":12}]}]"#,
+        volume:.Some(10.0*(600.0+500.0)/2.0),euler:.Some(2)
+    }
+}
+
+priv fn gallery_elbow_slope() -> GalleryCase {
+    GalleryCase {
+        title:"Sloped return rail",group:"History",
+        check:"Replace the top of a return rail with an inclined datum. The two legs meet at the same height along their shared corner.",
+        input:r#"[{"name":"Return rail","shape":4,"width":40,"length":30,"depth":8,
+             "path":[{"x":0,"y":0},{"x":40,"y":0},{"x":40,"y":10},{"x":10,"y":10},{"x":10,"y":30},{"x":0,"y":30}]},
+            {"name":"Inclined seat","datum":5,"z":12,"dir_y":1,"dir_z":4},
+            {"name":"Seat surface","shell_kind":12,"reference":1,"face":1,"reference_b":2}]"#,
+        volume:.Some(400.0*(12.0+10.0/4.0)+200.0*(12.0-5.0/4.0)),euler:.Some(2)
+    }
+}
+
+priv fn gallery_tapered_pocket() -> GalleryCase {
+    let quarter=1.0-16.0*(PI/64.0).sin()
+    GalleryCase {
+        title:"Graduated pocket corners",group:"History",
+        check:"Round the four vertical corners of a blind recess. Each fillet grows from 1 mm at the floor to 3 mm at the entry.",
+        input:r#"[{"name":"Pocket stock","width":40,"length":30,"depth":8},
+            {"name":"Recess","cut":true,"depth":5,"reference":1,"width":24,"length":14},
+            {"name":"Tapered corners","dress":1,"reference":2,"edge":201,"radius":1,"end_radius":3,
+                "extra_edges":[{"reference":2,"edge":202},{"reference":2,"edge":203},{"reference":2,"edge":204}]}]"#,
+        volume:.Some(9600.0-5.0*24.0*14.0+4.0*quarter*5.0*13.0/3.0),euler:.Some(2)
+    }
+}

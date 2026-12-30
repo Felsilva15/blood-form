@@ -1,0 +1,111 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct WeldRequest {
+    features:Vec<Feature>,material:str="Aluminum"
+}
+
+@derive(Copy,std.Json)
+priv struct WeldRow {
+    length:f64,stock:f64,start_angle:f64,end_angle:f64,volume:f64,mass:f64
+}
+
+@derive(std.Json)
+priv struct WeldReport {
+    @std.Json(omit_empty) cope:Option<u64>=.None
+    section:str,width:f64,height:f64,thickness:f64,roll:f64,material:str
+    area:f64,length:f64=0.0,stock:f64=0.0,mass:f64=0.0,rows:Vec<WeldRow>=[],csv:str=""
+}
+
+// A saw cut is z = slope_u*u + slope_v*v in the stock's local frame.
+// Keep both signed slopes for compound miters. The angle is the unsigned
+// deviation from a square end, not the bend angle at the joint.
+priv fn weld_list(f:Feature,run:WeldRun,id:u32,material:str) -> WeldReport {
+    let t=if f.open_face==5 { 0.0 } else { f.thickness }
+    let w=f.width
+    let h=f.length
+    let area=match f.open_face {
+        0=>2.0*t*(w+h-2.0*t)
+        1|3=>t*(2.0*w+h-2.0*t)
+        2|4=>t*(w+h-t)
+        _=>w*h
+    }
+    let section=match f.open_face {
+        0=>"Rectangular tube",1=>"Channel",2=>"Angle",3=>"I beam",4=>"T bar",_=>"Solid bar"
+    }
+    let report=WeldReport {section:section.clone(),width:w,height:h,thickness:t,roll:f.angle,material:material.clone(),area}
+    let text="Feature,Piece,Section,Width mm,Height mm,Wall mm,Roll deg,Material,Area mm2,Center length mm,Stock mm,Start deg,End deg,"
+    text.push("Start U slope,Start V slope,End U slope,End V slope,Volume mm3,Mass g,Start X mm,Start Y mm,Start Z mm,End X mm,End Y mm,End Z mm,U X,U Y,U Z")
+    if !run.coped.is_empty() {
+        report.cope=.Some(f.reference_b)
+        text.push(",End cope feature")
+    }
+    text.push("\r\n")
+    for i in 0..(run.rows.len()-1) {
+        let a=run.rows[i]
+        let b=run.rows[i+1]
+        let d=sub(b.origin,a.origin)
+        let axis=unit(d)
+        let su=dot(axis,a.u)
+        let sv=dot(axis,a.v)
+        let eu=dot(axis,b.u)
+        let ev=dot(axis,b.v)
+        let u=sub(a.u,times(axis,su))
+        let lo=1e30
+        let hi= -1e30
+        for j in 0..run.count {
+            let k=i*run.count+j
+            lo=std.num.min(lo,dot(axis,sub(run.points[k],a.origin)))
+            hi=std.num.max(hi,dot(axis,sub(run.points[k+run.count],a.origin)))
+        }
+        let leg=weld_piece(run,i,id)
+        if !run.coped.is_empty() {
+            hi=0.0
+            for face in leg {
+                for point in face.pts { hi=std.num.max(hi,dot(axis,sub(point,a.origin))) }
+            }
+        }
+        let v=volume_of(leg)
+        let row=WeldRow {
+            length:norm(d),stock:hi-lo,volume:v,mass:v*component_density(material)/1000.0,
+            start_angle:(su*su+sv*sv).sqrt().atan2(1.0)*180.0/PI,
+            end_angle:(eu*eu+ev*ev).sqrt().atan2(1.0)*180.0/PI
+        }
+        report.length+=row.length
+        report.stock+=row.stock
+        report.mass+=row.mass
+        text.push("${id+1},${i+1},$section,$w,$h,$t,${f.angle},$material,$area,${row.length},${row.stock},${row.start_angle},${row.end_angle},")
+        text.push("$su,$sv,$eu,$ev,$v,${row.mass},${a.origin.x},${a.origin.y},${a.origin.z},${b.origin.x},${b.origin.y},${b.origin.z},${u.x},${u.y},${u.z}")
+        if !run.coped.is_empty() { text.push(",${f.reference_b}") }
+        text.push("\r\n")
+        report.rows.push(row)
+    }
+    report.csv=move text
+    move report
+}
+
+// Piece zero requests the cut list. Numbered pieces are standalone,
+// capped solids at their as-welded locations, before later machining.
+@export("cad_weldment")
+pub fn weldment(data:[u8],index:u32,piece:u32,stamp:[u8],mut out:[u8]) -> u32 {
+    let raw=data.to_str() ?? { return 0 }
+    let doc=std.json.decode<WeldRequest>(raw) ?? { return 0 }
+    let i=index.to_u64()
+    if doc.features.len()>128 || i>=doc.features.len() || doc.features[i].hidden ||
+        !weld_member(doc.features[i].shell_kind) || component_density(doc.material)==0.0 { return 0 }
+    let solved:Vec<Feature>=[]
+    let links:Vec<BoundDimension>=[]
+    let h=History {}
+    // Linked and constrained sketches must supply the same solved ring
+    // to the cut list and the solid. Keep the replayed recipe for both.
+    let sized:Vec<Feature>=[]
+    if resolve_dimensions(doc.features[0..(i+1)],mut sized,mut links)!=0 ||
+        resolve_profiles(sized,mut solved,mut h)!=0 || replay_solved(solved,mut h)!=0 || h.frames[i].error!=0 || h.inactive.contains(index) { return 0 }
+    let f:view Feature=solved[i]
+    let run=WeldRun {}
+    if weld_layout(h,solved,f,mut run)!=0 || piece.to_u64()>=run.rows.len() { return 0 }
+    if piece==0 { return stock_output(std.json.encode(weld_list(f,run,index,doc.material)),mut out) }
+    let leg=weld_piece(run,piece.to_u64()-1,index)
+    let mesh=tessellate(leg)
+    encode_step(mesh.mesh.vertices,mesh.mesh.indices,[],stamp,mut out)
+}

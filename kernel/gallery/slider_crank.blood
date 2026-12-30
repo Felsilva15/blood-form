@@ -1,0 +1,48 @@
+namespace bloodform
+
+priv fn gallery_slider_crank() -> GalleryCase {
+    GalleryCase {
+        title:"Offset slider crank",group:"Motion",kind:.Assembly,
+        check:"The 12 mm crank drives a 41 mm rod between parallel guides. A 9 mm guide offset puts the crosshead at X = 52 mm at zero spin. Sweep the revolute input to read the stroke.",
+        input:r#"{"features":[
+            {"name":"Slide bed","x":27,"y":6,"width":86,"length":34,"depth":3,"radius":5},
+            {"name":"Shaft bearing","shape":1,"width":4,"cut":true,"through":true},
+            {"name":"Travel window","x":40,"y":9,"shape":2,"width":38,"length":6,"cut":true,"through":true}],
+            "components":[
+            {"name":"Crank","material":"Brass","features":[
+                {"name":"Crank arm","x":6,"width":22,"length":10,"depth":4,"radius":4},
+                {"name":"Shaft","shape":1,"width":4,"cut":true,"through":true},
+                {"name":"Crank pin","shape":1,"width":4,"x":12,"cut":true,"through":true}]},
+            {"name":"Guide","material":"Steel","features":[
+                {"name":"Guide rail","width":44,"length":3,"depth":5}]},
+            {"name":"Connecting rod","material":"Steel","features":[
+                {"name":"Rod","x":20.5,"width":50,"length":8,"depth":3,"radius":3},
+                {"name":"Crank pin","shape":1,"width":4,"cut":true,"through":true},
+                {"name":"Wrist pin","shape":1,"width":4,"x":41,"cut":true,"through":true}]},
+            {"name":"Crosshead","material":"Brass","features":[
+                {"name":"Carriage","width":14,"length":12,"depth":4,"radius":1},
+                {"name":"Wrist pin","shape":1,"width":4,"cut":true,"through":true}]}],
+            "instances":[
+            {"x":0,"y":0,"z":0,"angle":0,"fixed":true},
+            {"x":0,"y":0,"z":4,"angle":0,"parent":1,"mate":1,"component":1},
+            {"x":42,"y":0.5,"z":3.5,"angle":0,"parent":1,"component":2},
+            {"x":42,"y":17.5,"z":3.5,"angle":0,"parent":1,"component":2},
+            {"x":0,"y":0,"z":5,"angle":0,"parent":2,"mate":12,"component":3,
+                "crank_radius":12,"coupler_length":41,"slide_angle":0,"slide_offset":9,"branch":1},
+            {"x":0,"y":0,"z":0,"angle":0,"parent":5,"mate":13,"component":4,"travel_min":27,"travel_max":53}]}"#,
+        shells:6,euler:.Some(-2),last_pose:[52.0,9.0,4.0,0.0]
+    }
+}
+
+test "slider-crank gallery restores editable travel, pin spacing and all six occurrences" {
+    let c=gallery_slider_crank()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    if run.row.status!="pass" { assert run.row.note=="" }
+    assert run.row.status=="pass" && run.row.editable && !run.step.is_empty() && !run.stl.is_empty()
+    let doc=std.json.decode<Assembly>(gallery_project(c))?
+    let poses:Vec<Instance>=[]
+    doc.instances[1].spin=180.0
+    assert mate_positions(doc.instances,mut poses)==0 && poses.len()==6
+    assert (poses[5].travel-28.0).abs()<1e-8
+    assert doc.instances[5].travel_max==53.0
+}

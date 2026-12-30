@@ -1,0 +1,56 @@
+namespace bloodform
+
+priv fn gallery_components(bridge:bool) -> GalleryCase {
+    if bridge {
+        return GalleryCase {
+            title:"Tooling bridge",group:"Motion",kind:.Assembly,
+            check:"The base supports two steel standoffs and an independent brass bar. Each fastened link has a 2 mm inspection gap.",
+            input:r#"{"features":[{"name":"Foot","width":80,"length":28,"depth":5}],
+                "components":[
+                    {"name":"Standoff","material":"Steel","features":[{"name":"Post","shape":1,"width":14,"depth":16}]},
+                    {"name":"Crossbar","material":"Brass","features":[{"name":"Bar","width":70,"length":16,"depth":6}]}],
+                "instances":[
+                    {"x":0,"y":0,"z":0,"angle":0,"fixed":true},
+                    {"component":1,"x":-27,"y":0,"z":7,"angle":0,"parent":1},
+                    {"component":1,"x":27,"y":0,"z":7,"angle":0,"parent":1},
+                    {"component":2,"x":27,"y":0,"z":18,"angle":0,"parent":2}]}"#,
+            volume:.Some(80.0*28.0*5.0+2.0*49.0*PI*16.0+70.0*16.0*6.0),
+            shells:4,euler:.Some(8),last_pose:[0.0,0.0,25.0,0.0]
+        }
+    }
+    GalleryCase {
+        title:"Journal and thrust washers",group:"Motion",kind:.Assembly,
+        check:"A 10 mm steel shaft runs in a brass sleeve with 1 mm radial clearance. Both graphite washers reuse the same component.",
+        input:r#"{"features":[],"components":[
+            {"name":"Journal","material":"Steel","features":[{"name":"Shaft","shape":1,"width":10,"depth":46}]},
+            {"name":"Bearing","material":"Brass","features":[{"name":"Sleeve","shape":8,"width":30,"length":12,"depth":30}]},
+            {"name":"Washer","material":"Graphite","features":[{"name":"Ring","shape":8,"width":24,"length":12,"depth":2}]}],
+            "instances":[
+                {"component":1,"x":0,"y":0,"z":0,"angle":0,"fixed":true},
+                {"component":2,"x":0,"y":0,"z":8,"angle":0,"parent":1,"mate":1,"spin":30},
+                {"component":3,"x":0,"y":0,"z":4,"angle":0,"parent":1},
+                {"component":3,"x":0,"y":0,"z":40,"angle":0,"parent":1}]}"#,
+        volume:.Some(7252.0*PI),shells:4,euler:.Some(2),analytic:true
+    }
+}
+
+test "source-aware gallery assemblies verify radial and vertical gaps and downloadable component histories" {
+    for bridge in [true,false] {
+        let c=gallery_components(bridge)
+        let gap=Vec.filled<f64>(8,0.0)
+        assert clearance_query(std.bytes.of_str(c.input),0,1,mut gap)==0
+        let expected=if bridge { 2.0 } else { 1.0 }
+        assert (gap[0]-expected).abs()<1e-7
+        let doc=gallery_project(c)
+        assert doc.contains(r#""components":["#) && doc.contains(r#""material":"Steel""#)
+        let req=std.json.decode<DrawingRequest>(doc)?
+        let drawing=""
+        assert drawing_sheet(req,mut drawing)==0
+        let edges=drawing.split("2\nENTITIES\n")[1]
+        for label in ["FRONT_VISIBLE","RIGHT_VISIBLE","TOP_VISIBLE"] { assert edges.contains(label) }
+        if !bridge { assert edges.contains("FRONT_HIDDEN") && edges.contains("RIGHT_HIDDEN") }
+        let p=EvaluatedPart {}
+        assert evaluate_assembly(std.bytes.of_str(doc),mut p)==0 && p.stats[17]==4.0
+        if !bridge { assert (p.weighed[3]-23.0).abs()<1e-7 }
+    }
+}

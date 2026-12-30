@@ -1,0 +1,41 @@
+namespace workbench
+
+priv fn body_export_dialog(s:State) -> str {
+    if s.preview || s.assembly || s.body_measures.is_empty() { return "" }
+    let current=0u32
+    if s.selected>=0 && s.selected.to_u64()<s.rows.len() {
+        let row:view Row=s.rows[s.selected.to_u64()]
+        current=if row.body_id!=0 { row.body_id } else { row.target_body }
+    }
+    let bodies=""
+    for body in s.body_measures {
+        let label="${body_volume_label(s,body)} · ${coordinate_number(body.volume)} mm³"
+        bodies.push(option("${body.id}",label,body.id==current))
+    }
+    let formats=option("step","STEP",true)
+    for format in ["STL","IGES","OBJ","GLB","3MF"] {
+        formats.push(option(format.lower(),format,false))
+    }
+    let out="<form>${heading("Export body")}<div class=\"fields\">"
+    out.push(select_field("body",SelectLabel {text:"Body",name:"Body"},bodies))
+    out.push(select_field("format",SelectLabel {text:"Format",name:"Format"},formats))
+    out.push("</div><p>Export this body in its current position. Volumes use the faceted boundary. STEP retains the body name and number.</p>")
+    out.push("<div role=\"alert\"></div>${form_actions("Cancel","Download")}</form>")
+    out
+}
+
+test "body exchange defaults to the selected cut's body without changing the ribbon" {
+    let row=Row {name:"Top & base",shape:0,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let s=State {region_name:"search",rows:[row.clone(),row],selected:1,has_part:true}
+    s.rows[0].body_id=70; s.rows[1].target_body=70; s.rows[1].cut=true
+    s.body_measures=[BodyVolume {id:0,source:0,volume:20.0},BodyVolume {id:70,source:1,volume:6.0}]
+    assert search(s).contains("Export body") && !ribbon(s).contains("Export body")
+    s.region_name="body-export"
+    let html=panel(s)
+    assert html.contains("Top &amp; base") && html.contains("value=\"70\" selected")
+    assert html.contains("STEP") && html.contains("STL") && html.contains("3MF")
+    s.assembly=true
+    assert !search(s).contains("Export body") && panel(s)==""
+    s.assembly=false; s.preview=true
+    assert !search(s).contains("Export body") && panel(s)==""
+}

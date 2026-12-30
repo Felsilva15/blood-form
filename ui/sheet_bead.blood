@@ -1,0 +1,57 @@
+namespace workbench
+
+priv fn bead_available(s:State) -> bool {
+    if !can_unfold(s) { return false }
+    let count=0u32
+    for row in s.rows { if !row.hidden && row.shell_kind==48 { count+=1 } }
+    count<8
+}
+
+@derive(std.Json)
+priv struct BeadDraft {
+    name:str,shell_kind:u32=48,reference:u32=1,width:f64=16.0,length:f64=40.0
+    depth:f64=3.0,radius:f64=4.0,second:f64=6.0,thickness:f64=2.0
+}
+
+priv fn bead_draft(s:State) -> str {
+    if !bead_available(s) { return r#"{"error":"Choose a channel before unfolding. Use up to eight separate beads on its web."}"# }
+    let n=1u32
+    for row in s.rows { if row.shell_kind==48 { n+=1 } }
+    std.json.encode(BeadDraft {name:"Sheet bead $n"})
+}
+
+priv fn bead_editor(s:State) -> str {
+    let out="<div class=\"section\"><div class=\"fields\">"
+    out.push(mm(s,"width","Foot width"))
+    out.push(mm(s,"length","Foot length"))
+    out.push(mm(s,"depth","Signed depth"))
+    out.push(mm(s,"radius","Side ramp"))
+    out.push(mm(s,"second","End ramp"))
+    out.push(mm(s,"thickness","Clearance"))
+    out.push(mm(s,"offset_x","Across web"))
+    out.push(mm(s,"offset_y","Along web"))
+    out.push(field("angle","Rotation",Quantity {value:value(s,"angle"),unit:"°",linked:driven(s,"angle")}))
+    out.push("</div><p>Positive depth raises the web. Negative depth presses it down. Ramp lengths are measured on the blank. Leave room for the sheet thickness at the crown.</p></div>")
+    out
+}
+
+test "sheet bead uses search in a channel and disappears on the unfolded blank" {
+    let row=Row {name:"Base",shell_kind:22,shape:0,cut:false,through:false,intersect:false,
+        hidden:false,nx:1,ny:1,polar:false,reference:0}
+    let s=State {region_name:"body-draft",has_part:true,tool_id:56}
+    assert !search(s).contains("modify56")
+    s.rows.push(row.clone())
+    s.selected=0
+    assert search(s).contains("modify56") && !ribbon(s).contains("modify56")
+    let draft=std.json.decode<BeadDraft>(panel(s))?
+    assert draft.shell_kind==48 && draft.reference==1 && draft.depth==3.0
+    row.shell_kind=48
+    row.reference=1
+    s.rows.push(row.clone())
+    s.selected=1
+    assert inspector(s).contains("End ramp") && inspector(s).contains("Signed depth")
+    assert flat_pattern_command(s).contains("Export developed DXF") && search(s).contains("Unfold sheet")
+    row.shell_kind=31
+    s.rows.push(row)
+    assert !search(s).contains("modify56")
+}

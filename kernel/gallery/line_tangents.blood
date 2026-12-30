@@ -1,0 +1,38 @@
+namespace bloodform
+
+priv fn gallery_common_tangent() -> GalleryCase {
+    GalleryCase {
+        title:"Pulley belt runs",group:"Sweeps"
+        check:"Two straight 49.64 mm belt runs touch both pitch circles. Edit a diameter or move the second center to update both runs."
+        input:r#"[{"name":"Drive pitch","sketch":true,"shape":1,"width":32},
+            {"name":"Driven pitch","sketch":true,"shape":1,"width":20,"x":50},
+            {"name":"Upper tangent","datum":60,"reference":1,"reference_b":2},
+            {"name":"Return tangent","datum":60,"reference":1,"reference_b":2,"reverse":true},
+            {"name":"Upper section","sketch":true,"reference":3,"width":6,"length":2},
+            {"name":"Upper belt","form":4,"profile":5,"reference_c":3},
+            {"name":"Lower section","sketch":true,"reference":4,"width":6,"length":2},
+            {"name":"Return belt","form":4,"profile":7,"reference_c":4}]"#
+        volume:.Some(24.0*2464.0f64.sqrt()),euler:.Some(4),shells:2
+    }
+}
+
+priv fn gallery_point_tangent() -> GalleryCase {
+    GalleryCase {
+        title:"Spline tangent rail",group:"Sweeps"
+        check:"A 32 mm rail leaves the spline at the selected path station. Move the station along the guide to turn the rail."
+        input:r#"[{"name":"Cam guide","datum":41,"support":1,"rail":[{"x":-30,"y":0,"z":0},
+            {"x":-16,"y":36,"z":0},{"x":8,"y":28,"z":0},{"x":30,"y":-6,"z":0}]},
+            {"name":"Follower point","datum":35,"reference":1,"edge_fraction":0.35},
+            {"name":"Tangent at follower","datum":61,"reference":2,"length":32},
+            {"name":"Rail section","sketch":true,"reference":3,"width":8,"length":3},
+            {"name":"Follower rail","form":4,"profile":4,"reference_c":3}]"#
+        volume:.Some(768.0),euler:.Some(2)
+    }
+}
+
+test "linked line tangent examples build editable rectangular sweeps" {
+    for c in [gallery_common_tangent(),gallery_point_tangent()] {
+        let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+        assert run.row.status=="pass" && run.row.solid && run.row.editable && !gallery_project(c).is_empty()
+    }
+}

@@ -1,0 +1,15 @@
+namespace bloodform
+
+priv fn gallery_coped_tie() -> GalleryCase {
+    GalleryCase {title:"Coped column tie",group:"Weldments",shells:1,euler:.Some(2),volume:.Some(6800.0),
+        check:"Select Tie and open Weldment cut list. Increase the column wall from 2 to 3 mm. The stock length falls from 29 to 28.5 mm and both ends of the rebate follow the flanges.",
+        input:r#"[{"name":"Column","shell_kind":36,"open_face":3,"width":12,"length":12,"thickness":2,
+        "rail":[{"x":0,"y":0,"z":0},{"x":0,"y":0,"z":80}]},
+        {"name":"Tie","shell_kind":36,"open_face":5,"width":6,"length":10,"reference_b":1,
+         "rail":[{"x":-30,"y":0,"z":40},{"x":0,"y":0,"z":40}]}]"#}
+}
+
+test "coped tie gallery project retains its column and both flanges" {
+    let run=gallery_execute(gallery_coped_tie(),"2026-12-30T00:00:00.000Z")
+    assert run.row.editable && run.row.status=="pass"
+}

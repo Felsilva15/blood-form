@@ -1,0 +1,52 @@
+namespace bloodform
+
+priv fn stop_instances(service:bool) -> str {
+    let rows=r#"[{"x":0,"y":0,"z":0,"angle":0,"fixed":true},
+        {"component":2,"x":-23,"y":0,"z":5,"angle":0,"parent":1},
+        {"component":2,"x":23,"y":0,"z":5,"angle":0,"parent":1},
+        {"component":1,"x":-23,"y":0,"z":7,"angle":0,"parent":1,"mate":1,"spin_min":0,"spin_max":90,"spin":"#
+    rows.push(if service { "90" } else { "30" })
+    rows.push(r#"},{"component":1,"x":23,"y":0,"z":7,"angle":180,"parent":1,"mate":7,"driver":4,"ratio":-1}]"#)
+    rows
+}
+
+priv fn gallery_assembly_configs() -> GalleryCase {
+    let data=r#"{"features":[{"name":"Fixture plate","width":92,"length":42,"depth":5}],
+        "components":[
+          {"name":"Stop","material":"Brass","features":[{"name":"Lever","x":8,"width":24,"length":8,"depth":4},
+            {"name":"Clearance","cut":true,"through":true,"width":6,"length":6}]},
+          {"name":"Pivot","material":"Steel","features":[{"name":"Pin","shape":1,"width":4,"depth":8}]}],
+        "instances":"#
+    data.push(stop_instances(false))
+    data.push("}")
+    GalleryCase {
+        kind:.Assembly,group:"Motion",variants:gallery_assembly_configs_field(),title:"Paired swing stops",
+        check:"Two linked brass stops turn in opposite directions. Apply Service in Assembly configurations to rotate both upright and switch their material to steel.",
+        input:move data,shells:5,euler:.Some(6),last_pose:[23.0,0.0,7.0,150.0],
+        volume:.Some(92.0*42.0*5.0+2.0*(24.0*8.0-6.0*6.0)*4.0+64.0*PI)
+    }
+}
+
+priv fn gallery_assembly_configs_field() -> Option<std.json.Value> {
+    let data=r#"[{"name":"Working","material":"Aluminum","materials":["Brass","Steel"],"instances":"#
+    data.push(stop_instances(false))
+    data.push(r#"},{"name":"Service","material":"Aluminum","materials":["Steel","Steel"],"instances":"#)
+    data.push(stop_instances(true))
+    data.push("}]")
+    let rows=std.json.Value.parse(data) ?? { return .None }
+    .Some(move rows)
+}
+
+test "assembly configurations gallery retains both drive settings and all component materials" {
+    let c=gallery_case(306)
+    assert c.kind==.Assembly && c.variants is .Some(_)
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable
+    assert !run.stl.is_empty() && !run.step.is_empty()
+    let doc=std.json.decode<Assembly>(c.input)?
+    doc.instances=std.json.decode<Vec<MateInput>>(stop_instances(true))?
+    let poses:Vec<Instance>=[]
+    assert mate_positions(doc.instances,mut poses)==0 && poses[3].angle==90.0 && poses[4].angle==90.0
+    let text=gallery_project(c)
+    assert text.contains(r#""assembly_configurations":"#) && text.contains("Service")
+}

@@ -1,0 +1,25 @@
+namespace bloodform
+
+test "reducer sweep integrates two varying legs with full section through the miter" {
+    let doc=r#"[{"sketch":true,"width":8,"length":6},
+        {"profile":1,"form":4,"reducer":true,"rail":[{"x":0,"y":0,"z":40,"scale":0.5},{"x":50,"y":0,"z":40,"scale":1.5}]}]"#
+    // A quarter-length of straight stock at each end, joined by a
+    // half-length frustum. The halves of each symmetric miter cancel.
+    // 48 * [40 * (1.25/4 + 1.75/6) + 50 * (2.5/4 + 3.25/6)] = 3960.
+    let p=EvaluatedPart {}
+    assert evaluate_build(std.bytes.of_str(doc),mut p)==0
+    assert (p.stats[0]-3960.0).abs()<TOL && p.stats[17]==1.0 && p.stats[19]==2.0
+    let invalid=doc.replace("\"scale\":1.5","\"scale\":0.0")
+    assert evaluate_build(std.bytes.of_str(invalid),mut p)==244
+    assert (p.stats[0]-3960.0).abs()<TOL
+}
+
+test "reducer sweep supports a straight reverse passage and rejects a miter crossing its landing" {
+    let doc=r#"[{"sketch":true,"width":8,"length":6},
+        {"profile":1,"form":4,"reducer":true,"reverse":true,"rail":[{"x":0,"y":0,"z":40,"scale":0.5}]}]"#
+    let p=EvaluatedPart {}
+    assert evaluate_build(std.bytes.of_str(doc),mut p)==0
+    assert (p.stats[0]-1160.0).abs()<TOL
+    let bad=doc.replace(r#"{"x":0,"y":0,"z":40,"scale":0.5}"#,r#"{"x":0,"y":0,"z":4,"scale":1.5},{"x":40,"y":0,"z":4,"scale":1.0}"#)
+    assert evaluate_build(std.bytes.of_str(bad),mut p)==244
+}

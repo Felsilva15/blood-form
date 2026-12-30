@@ -1,0 +1,108 @@
+namespace bloodform
+
+// Keep destination and source declarations separate even when the two
+// designs use the same parameter name. A declaration belongs to its row.
+priv struct CopyNames {
+    declared:Map<str,u64>=Map.new()
+    reserved:Set<str>=Set.new()
+    renamed:Map<str,str>=Map.new()
+    missing:u64=0
+}
+
+priv fn history_names(text:str,id:u64,mut names:CopyNames) {
+    for line in text.lines() {
+        let p=Formula {text:std.bytes.of_str(line)}
+        if identifier(mut p)!="let" { continue }
+        let name=identifier(mut p)
+        if id==0 { names.reserved.insert(name.clone()) }
+        else { names.declared.insert(name.clone(),id) }
+    }
+}
+
+priv fn history_alias(name:str,mut names:CopyNames) -> str {
+    let text=std.bytes.of_str(name)
+    for i in 1..514u64 {
+        let suffix=if i==1 { "_copy" } else { "_copy$i" }
+        let base=text[0..std.num.min(text.len(),32-suffix.len())].to_str() ?? { return "" }
+        let candidate="$base$suffix"
+        if names.declared.contains(candidate) || !names.reserved.insert(candidate.clone()) { continue }
+        return candidate
+    }
+    ""
+}
+
+priv fn history_text(text:str,curve:bool,shared:u64,mut names:CopyNames) -> Option<str> {
+    let p=Formula {text:std.bytes.of_str(text)}
+    let out=""
+    let start=0u64
+    let rhs=curve
+    while p.at<p.text.len() {
+        let ch=p.text[p.at]
+        if ch==10 { rhs=curve }
+        if ch==61 { rhs=true }
+        if digit(ch) || ch==46 {
+            if !decimal_token(mut p) { return .None }
+            continue
+        }
+        if ch==41 {
+            p.at+=1
+            if unit_suffix(mut p) is .None { return .None }
+            continue
+        }
+        if !letter(ch) { p.at+=1; continue }
+        let at=p.at
+        let name=identifier(mut p)
+        if name.is_empty() { return .None }
+        if !rhs && name!="let" { continue }
+        if !rhs {
+            skip_space(mut p)
+            let before=p.at
+            name=identifier(mut p)
+            if name.is_empty() { return .None }
+            at=before
+        }
+        if curve && (name=="t" || name=="mm" || name=="cm" || name=="inch" || name=="rad") { continue }
+        let .Some(source)=names.declared.lookup(name) else { continue }
+        let .Some(alias)=names.renamed.lookup(name) else {
+            if source>shared { names.missing=source }
+            continue
+        }
+        if alias==name { continue }
+        out.push(p.text[start..at].to_str() ?? { return .None })
+        out.push(alias)
+        start=p.at
+    }
+    if start==0 { return .None }
+    out.push(p.text[start..p.text.len()].to_str() ?? { return .None })
+    .Some(move out)
+}
+
+priv fn history_parameters(q:TimelineInput,mut patches:Vec<HistoryPatch>) -> str {
+    let names=CopyNames {}
+    if q.destination.len()>128 { return "Too many destination features." }
+    for text in q.destination { history_names(text,0,mut names) }
+    for i in 0..q.features.len() { history_names(q.features[i].parameters,i+1,mut names) }
+    if names.declared.len()==0 { return "" }
+    let j=0u64
+    for i in 0..q.features.len() {
+        if !q.ids.contains(i+1) { continue }
+        let f:view Feature=q.features[i]
+        for line in f.parameters.lines() {
+            let p=Formula {text:std.bytes.of_str(line)}
+            if identifier(mut p)!="let" { continue }
+            let name=identifier(mut p)
+            let alias=if names.reserved.contains(name) { history_alias(name,mut names) } else { name.clone() }
+            if alias.is_empty() { return "Could not assign a unique parameter name." }
+            names.renamed.insert(name.clone(),alias.clone())
+        }
+        patches[j].parameters=history_text(f.parameters,false,q.shared,mut names)
+        if f.datum==62 {
+            patches[j].equation_x=history_text(f.equation_x,true,q.shared,mut names)
+            patches[j].equation_y=history_text(f.equation_y,true,q.shared,mut names)
+            patches[j].equation_z=history_text(f.equation_z,true,q.shared,mut names)
+        }
+        if names.missing!=0 { return "Include the parameter definition from step ${names.missing} in the copy." }
+        j+=1
+    }
+    ""
+}

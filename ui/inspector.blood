@@ -1,7 +1,7 @@
 namespace workbench
 
 priv fn value(s:State,key:str) -> str { s.values.lookup(key) ?? "" }
-priv fn mm(s:State,key:str,label:str) -> str { field(key,label,Quantity { value:value(s,key), unit:"mm" }) }
+priv fn mm(s:State,key:str,label:str) -> str { field(key,label,Quantity { value:value(s,key), unit:"mm",linked:driven(s,key) }) }
 
 priv fn size_fields(s:State,f:Row) -> str {
     if !f.constraints.is_empty() { return "" }
@@ -33,15 +33,17 @@ priv fn placement_fields(s:State,f:Row) -> str {
 }
 priv fn repeat_fields(s:State,f:Row) -> str {
     let out = "<div class=\"segments\">"
-    out.push(segment("single","None",!patterned(f)))
-    out.push(segment("grid-pattern","Grid",patterned(f)&&!f.polar))
+    if f.sketch_op!=4 { out.push(segment("single","None",!patterned(f))) }
+    out.push(segment("grid-pattern","Grid",(f.sketch_op==4||patterned(f))&&!f.polar&&f.pattern_guide==0))
     out.push(segment("polar","Circular",f.polar))
     out.push("</div>")
-    if patterned(f) {
-        out.push(field("nx",if f.polar { "Count" } else { "Columns" },Quantity { value:value(s,"nx"), unit:"" }))
+    if f.pattern_guide!=0 {
+        out.push(pattern_inspector(s,f))
+    } else if f.sketch_op==4 || patterned(f) {
+        out.push(field("nx",if f.polar { "Count" } else { "Columns" },Quantity { value:value(s,"nx"), unit:"",linked:driven(s,"nx") }))
         if f.polar { out.push(mm(s,"dx","Radius")) }
         else {
-            out.push(field("ny","Rows",Quantity { value:value(s,"ny"), unit:"" }))
+            out.push(field("ny","Rows",Quantity { value:value(s,"ny"), unit:"",linked:driven(s,"ny") }))
             out.push(mm(s,"dx","X spacing"))
             out.push(mm(s,"dy","Y spacing"))
         }
@@ -53,31 +55,107 @@ priv fn editor_title(title:str,ok:bool) -> str {
     "<div class=\"editor-title\">${card_title(title)}$accept${button("discard","",Caption { icon:"close", help:"Cancel (Esc)" })}</div><div id=\"error\" role=\"alert\"></div>"
 }
 
+priv fn motion_field(s:State,key:str,label:str,q:Quantity) -> str {
+    field(key,label,Quantity { value:s.values.lookup(key) ?? q.value.clone(),unit:q.unit.clone() })
+}
+
+priv fn motion_editor(s:State,kind:u32) -> str {
+    let index=s.selected.to_u64()
+    let row:view Row=s.rows[index]
+    let drivers=""
+    for j in 0..index {
+        let other:view Row=s.rows[j]
+        if other.parent==row.parent && (other.mate==1 || other.mate==7) {
+            drivers.push(option("${j+1}","${mate_name(other.mate)} · ${j+1}",row.driver.to_u64()==j+1))
+        }
+    }
+    let choices=""
+    let end=if drivers.is_empty() { 7u32 } else { 9u32 }
+    for i in 0..end { choices.push(option("$i",mate_name(i),i==kind)) }
+    let out=select_field("mate",SelectLabel { text:"Mate type",name:"Mate type" },choices)
+    if row.link_target!=0 { out.push(motion_link_editor(s,index)) }
+    if kind==7 || kind==8 {
+        out.push(select_field("driver",SelectLabel { text:"Driver",name:"Driver" },drivers))
+        out.push(motion_field(s,"drive_zero","Driver zero",Quantity { unit:"°",value:"0.00" }))
+        if kind==7 { out.push(motion_field(s,"ratio","Gear ratio",Quantity { unit:"×",value:"-1.00" })) }
+        else { out.push(motion_field(s,"lead","Travel / turn",Quantity { unit:"mm",value:"1.00" })) }
+    }
+    if kind!=0 && kind!=2 && kind!=8 {
+        if kind!=7 { out.push(motion_field(s,"spin",if row.link_target==1 { "Spin at zero" } else { "Spin" },Quantity { unit:"°",value:"0.00" })) }
+        out.push(motion_field(s,"spin_min","Min spin",Quantity { unit:"°",value:"-180.00" }))
+        out.push(motion_field(s,"spin_max","Max spin",Quantity { unit:"°",value:"180.00" }))
+    }
+    if kind==2 || kind==3 || kind==5 || kind==6 || kind==8 {
+        let axis=if row.link_target==2 { "Travel at zero" } else if kind>=5 { "X travel" } else { "Travel" }
+        if kind!=8 { out.push(motion_field(s,"travel",axis,Quantity { unit:"mm",value:"0.00" })) }
+        out.push(motion_field(s,"travel_min",if kind>=5 { "Min X" } else { "Min travel" },Quantity { unit:"mm",value:"-100.00" }))
+        out.push(motion_field(s,"travel_max",if kind>=5 { "Max X" } else { "Max travel" },Quantity { unit:"mm",value:"100.00" }))
+    }
+    if kind==5 {
+        out.push(motion_field(s,"cross_travel",if row.link_target==3 { "Y at zero" } else { "Y travel" },Quantity { unit:"mm",value:"0.00" }))
+        out.push(motion_field(s,"cross_min","Min Y",Quantity { unit:"mm",value:"-100.00" }))
+        out.push(motion_field(s,"cross_max","Max Y",Quantity { unit:"mm",value:"100.00" }))
+    }
+    if kind==4 { out.push(motion_field(s,"lead","Lead / turn",Quantity { unit:"mm",value:"1.00" })) }
+    if kind>=1 && kind<=6 { out.push(joint_editor(s)) }
+    out
+}
+
 priv fn instance_editor(s:State) -> str {
-    let out = editor_title(if s.mode=="Insert" { "Insert part" } else if s.mode=="Mate" { "Fastened mate" } else { "Transform instance" },selected(s))
+    let kind=if selected(s) { s.rows[s.selected.to_u64()].mate } else { 0u32 }
+    let out = editor_title(if s.mode=="Insert" { "Insert part" } else if s.mode=="Mate" { "${mate_name(kind)} mate" } else { "Transform instance" },selected(s))
     out.push("<div class=\"section\"><div class=\"sub\">Source part</div>")
-    if !s.has_part { out.push("<p>Choose Design → Model and make a solid first.</p>") }
+    if !selected(s) { out.push(part_choices(s)) }
     else {
-        if !selected(s) { out.push(button("pick-part","Part 1",Caption { icon:"box", help:"Insert a linked instance" })) }
-        if selected(s) {
-            out.push("<div class=\"fields\">")
+        out.push("<div class=\"fields\">")
+        if kind==10 || kind==11 { out.push(four_bar_editor(s,s.rows[s.selected.to_u64()])) }
+        else if kind==12 || kind==13 { out.push(slider_crank_editor(s,s.rows[s.selected.to_u64()])) }
+        else if kind==15 { out.push(rigid_editor(s)) }
+        else if kind==14 { out.push(cam_follower_editor(s,s.rows[s.selected.to_u64()])) }
+        else if kind==9 { out.push(mirror_editor(s)) }
+        else {
             if s.selected>0 { out.push(mate_input(s)) }
+            if s.mode=="Mate" && s.rows[s.selected.to_u64()].parent>0 { out.push(motion_editor(s,kind)) }
             out.push(mm(s,"x","X offset"))
             out.push(mm(s,"y","Y offset"))
             out.push(mm(s,"z","Z offset"))
+            out.push(motion_field(s,"angle_x","Rotation X",Quantity { value:"0.00",unit:"°" }))
+            out.push(motion_field(s,"angle_y","Rotation Y",Quantity { value:"0.00",unit:"°" }))
             out.push(field("angle","Rotation Z",Quantity { value:value(s,"angle"), unit:"°" }))
-            out.push("</div>")
         }
+        out.push("</div>")
     }
     out.push("</div>")
     out
 }
 
+priv fn profile_picker(s:State) -> str {
+    let choices=""
+    for i in 0..s.rows.len() {
+        let row:view Row=s.rows[i]
+        if !row.sketch || row.hidden || (i<s.issues.len() && s.issues[i]!=0) { continue }
+        choices.push(control("class=\"link-row\" data-act=\"pick-profile$i\"",row.name,
+            Control { lead:glyph("sketch"),ellipsis:true,tail:glyph("next") }))
+    }
+    let out=editor_title(preview_name(s),false)
+    out.push("<div class=\"links\"><h4>Profile</h4>")
+    if choices=="" {
+        out.push("<p>Draw a closed sketch to start.</p>")
+    } else {
+        out.push("<p>Choose a sketch here or click its shaded region.</p>$choices")
+    }
+    out.push(button("sketch","New sketch",Caption { icon:"plus",help:"Draw a profile for this operation" }))
+    out.push("</div>")
+    out
+}
+
 priv fn inspector(s:State) -> str {
+    if s.mode=="PickProfile" { return profile_picker(s) }
     if s.mode=="Rollback" { return history_panel(s) }
     if s.mode=="Plane" && selected(s) { return plane_editor(s,s.rows[s.selected.to_u64()]) }
     if s.mode=="Fillet" || s.mode=="Chamfer" { return edge_editor(s) }
     if s.mode=="Section" { return section_editor(s) }
+    if s.mode=="Exploded view" { return exploded_editor(s) }
     if s.assembly { return instance_editor(s) }
     if !selected(s) {
         let out = editor_title(s.name,false)
@@ -90,9 +168,11 @@ priv fn inspector(s:State) -> str {
         return out
     }
     let f: view Row = s.rows[s.selected.to_u64()]
+    if s.mode=="Corner radii" { return "${editor_title(f.name,false)}${corner_fields(s,f)}" }
     let out = editor_title(f.name,true)
     if f.shell_kind!=0 { out.push(shell_editor(s,f)); return out }
     if f.transform!=0 { out.push(transform_editor(s,f)); return out }
+    if f.sketch_op!=0 { return sketch_tool_editor(s,f) }
     if f.sketch {
         let source=if f.reference>0 { f.reference.to_i32()-1 } else { -1-f.support.to_i32() }
         let support=if f.face!=0 { escape(face_name(s,source,f.face)) } else { plane_name(s,source) }
@@ -112,9 +192,13 @@ priv fn inspector(s:State) -> str {
         return out
     }
     out.push("<div class=\"section\">")
+    let grouped=false
     if f.profile>0 && f.profile.to_u64()<=s.rows.len() {
-        let ref = escape(s.rows[f.profile.to_u64()-1].name)
-        out.push("<div class=\"reference\">${glyph("sketch")}$ref · Region 1</div>")
+        let profile:view Row=s.rows[f.profile.to_u64()-1]
+        let ref=escape(profile.name)
+        grouped=profile.sketch && !profile.profiles.is_empty()
+        let regions=if grouped { "${s.region_keys.len()} regions" } else if profile.sketch_op==4 { "${profile.nx*profile.ny} regions" } else { "Region 1" }
+        out.push("<div class=\"reference\">${glyph("sketch")}$ref · $regions</div>")
     }
     out.push("<div class=\"segments\">")
     out.push(segment("join","Join",!f.cut&&!f.intersect))
@@ -125,7 +209,8 @@ priv fn inspector(s:State) -> str {
         out.push(form_editor(s,f))
         return out
     }
-    if f.cut {
+    let linked=f.profile>0 && f.reference_b!=0
+    if f.cut && !linked {
         out.push("<div class=\"fields\"><div class=\"segments\">")
         out.push(segment("blind","Blind",!f.through))
         out.push(segment("through","Through all",f.through))
@@ -134,16 +219,18 @@ priv fn inspector(s:State) -> str {
     if f.profile>0 {
         let unit = if f.inch { "in" } else { "mm" }
         out.push("<div class=\"fields\">")
-        if !f.through {
+        if grouped { out.push(region_selector(s,f)) }
+        if linked { out.push(extent_fields(s,f)) }
+        else if !f.through {
             let units="${option("mm","Millimeters",!f.inch)}${option("in","Inches",f.inch)}"
             out.push(select_field("inch",SelectLabel { text:"Units",name:"Units" },units))
-            out.push(field("depth","Depth",Quantity { value:value(s,"depth"), unit:unit.clone() }))
+            out.push(field("depth","Depth",Quantity { value:value(s,"depth"), unit:unit.clone(),linked:driven(s,"depth") }))
             out.push("<div class=\"segments\">${segment("forward","Forward",!f.reverse)}${segment("reverse","Reverse",f.reverse)}</div>")
             let one=if f.cut { "One side" } else { "Blind" }
             out.push("<div class=\"segments\">${segment("one-side",one,!f.symmetric && f.second==0.0)}${segment("symmetric","Symmetric",f.symmetric)}${segment("two-sides","Two sides",f.second>0.0)}</div>")
             if f.second>0.0 { out.push(field("second","Second depth",Quantity { value:value(s,"second"), unit:unit.clone() })) }
-            out.push(field("z","Starting offset",Quantity { value:value(s,"z"), unit:unit.clone() }))
-            if f.shape<4 {
+            out.push(field("z","Starting offset",Quantity { value:value(s,"z"), unit:unit.clone(),linked:driven(s,"z") }))
+            if !grouped && f.shape<4 && f.corner_radii.is_empty() {
                 if !f.symmetric && f.second==0.0 { out.push(field("draft","Draft angle",Quantity { value:value(s,"draft"), unit:"°" })) }
                 out.push(mm(s,"bevel","Chamfer"))
             }
@@ -154,7 +241,8 @@ priv fn inspector(s:State) -> str {
         out.push(section("size","Dimensions",s.size,size_fields(s,f)))
         out.push(section("position","Position",s.position,placement_fields(s,f)))
     }
-    out.push(section("pattern","Pattern",s.pattern,repeat_fields(s,f)))
+    if !f.corner_radii.is_empty() { out.push(corner_fields(s,f)) }
+    else if !grouped && !uses_sketch_pattern(s,f) { out.push(section("pattern","Pattern",s.pattern,repeat_fields(s,f))) }
     out
 }
 
@@ -209,6 +297,12 @@ priv fn edge_row(s:State,target:EdgeRef,index:u64) -> str {
     let remove=control("data-act=\"remove-edge$index\" aria-label=\"Remove $name from $label\" title=\"Remove $name\"","",Control { lead:glyph("close") })
     "<li class=\"reference\">${glyph("aim")}<span>$label · $name</span>$remove</li>"
 }
+priv fn variable_edge(s:State,f:Row) -> bool {
+    if f.edge==0 || f.edge>=300 || f.reference==0 || f.reference.to_u64()>s.rows.len() { return false }
+    let source:view Row=s.rows[f.reference-1]
+    if !source.cut || f.dress==2 || f.edge>200 { return true }
+    return !source.through && ((f.edge>100)!=source.reverse)
+}
 priv fn edge_editor(s:State) -> str {
     let out = editor_title(s.name,selected(s))
     out.push("<div class=\"section\">")
@@ -229,7 +323,7 @@ priv fn edge_editor(s:State) -> str {
         else { out.push(mm(s,"bevel","Distance")) }
         out.push("</div>")
         let unequal=f.end_radius!=0.0 || f.second_bevel!=0.0
-        if unequal || (f.edge>0 && f.edge<300 && f.reference>0 && f.reference.to_u64()<=s.rows.len() && !s.rows[f.reference-1].cut) {
+        if unequal || variable_edge(s,f) {
             let title=if f.dress==1 { "Variable radius" } else { "Unequal setbacks" }
             let field=if f.dress==1 { mm(s,"end_radius","End radius") } else { mm(s,"second_bevel","Second distance") }
             let hint=if f.dress==1 { "Enter zero to keep a constant radius." } else { "Enter zero to use equal distances." }
@@ -264,4 +358,45 @@ test "a tube identifies all four end circles in the edge editor" {
         assert html.contains(if code<=302 { "outer rim" } else { "bore rim" })
         assert html.contains(if code%2==1 { "Top" } else { "Bottom" })
     }
+}
+
+test "profile selection offers usable sketches and never commits a missing profile" {
+    let row=Row { name:"Sketch 1",sketch:true,shape:0,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0 }
+    let s=State { region_name:"properties",mode:"PickProfile",tool_id:0 }
+    assert inspector(s).contains("Extrude")
+    assert inspector(s).contains("New sketch")
+    assert inspector(s).contains("disabled")
+    s.rows=[row.clone(),row.clone(),row.clone(),row]
+    s.rows[1].hidden=true
+    s.rows[2].sketch=false
+    s.issues=[0,0,0,1]
+    let panel=inspector(s)
+    assert panel.contains("pick-profile0")
+    assert !panel.contains("pick-profile1")
+    assert !panel.contains("pick-profile2")
+    assert !panel.contains("pick-profile3")
+    s.tool_id=1
+    assert preview_name(s)=="Revolve"
+    s.pocket_sketch=true
+    assert preview_name(s)=="Pocket"
+}
+
+test "extended walls expose unequal distances only for straight aperture edges" {
+    let cut=Row {name:"Window",cut:true,shape:0,intersect:false,through:true,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let finish=Row {name:"Entry bevel",dress:2,cut:false,shape:0,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:1,edge:1}
+    let s=State {region_name:"properties",mode:"Chamfer",selected:1,rows:[cut,finish]}
+    let html=panel(s)
+    assert html.contains("Unequal setbacks") && html.contains("Second distance")
+    s.rows[1].edge=301
+    assert !panel(s).contains("Second distance")
+    s.rows[1].edge=1
+    s.rows[1].dress=1
+    s.mode="Fillet"
+    assert !panel(s).contains("Variable radius")
+    s.rows[1].edge=201
+    assert panel(s).contains("Variable radius")
+    s.rows[1].edge=101
+    assert !panel(s).contains("Variable radius")
+    s.rows[0].through=false
+    assert panel(s).contains("Variable radius")
 }

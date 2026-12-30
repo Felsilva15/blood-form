@@ -1,0 +1,131 @@
+namespace workbench
+
+@derive(Copy,std.Json)
+priv struct SheetCut { axis:u32,percent:f64 }
+@derive(std.Json)
+priv struct DrawingSheet {
+    name:str="",revision:str="",assembly:bool=false,paper:str="A4"
+    scale:f64=1.0,hidden:bool=true,dimensions:bool=false
+    section:Option<SheetCut> = .None
+    @std.Json(omit_empty) hole_table:Option<DrawingHoleTable> = .None
+    @std.Json(omit_empty) views:Vec<DrawingView>=[]
+    @std.Json(omit_empty) detail:Option<DrawingDetail> = .None
+    @std.Json(omit_empty) annotation:Option<DrawingAnnotation> = .None
+}
+@derive(std.Json)
+priv struct SheetChange {
+    error:str="",index:i32= -1,remove:bool=false,save:Option<DrawingSheet> = .None
+}
+
+priv fn drawing_edit(s:State) -> DrawingSheet {
+    if s.selected>=0 && s.selected.to_u64()<s.drawing_sheets.len() {
+        let sheet=s.drawing_sheets[s.selected.to_u64()].clone()
+        if sheet.assembly==s.assembly { return sheet }
+    }
+    DrawingSheet {assembly:s.assembly}
+}
+
+priv fn drawing_sheets(s:State) -> str {
+    let out=heading("Drawing sheets")
+    let label=if s.assembly { "assembly" } else { "part" }
+    out.push("<p>Export rebuilds each sheet from the current $label. The title block and views must fit at the chosen scale.</p>")
+    for i in 0..s.drawing_sheets.len() {
+        let sheet:view DrawingSheet=s.drawing_sheets[i]
+        if sheet.assembly!=s.assembly { continue }
+        let name=escape(sheet.name)
+        out.push("<div class=\"saved-view\">")
+        out.push(control("data-change=\"edit\" data-index=\"$i\" aria-label=\"Edit $name\"",sheet.name,Control {lead:glyph("edit"),ellipsis:true}))
+        out.push(control("data-change=\"export\" data-index=\"$i\" aria-label=\"Export $name\" title=\"Export $name as DXF\"","",Control {lead:glyph("download")}))
+        out.push(control("data-change=\"delete\" data-index=\"$i\" aria-label=\"Delete $name\" title=\"Delete $name\"","",Control {lead:glyph("trash")}))
+        out.push("</div>")
+    }
+    let current=drawing_edit(s)
+    out.push("<form><div class=\"fields\">")
+    let name=entry("Sheet name",Entry {attrs:"data-key=\"name\" maxlength=\"40\" required",value:current.name.clone(),placeholder:"Sheet name"})
+    let rev=entry("Revision",Entry {attrs:"data-key=\"revision\" maxlength=\"8\"",value:current.revision.clone(),placeholder:"Optional"})
+    out.push("<label>${label_text("Sheet name")}$name</label><label>${label_text("Revision")}$rev</label>")
+    let papers=""
+    for p in ["A4","A3","Letter"] { papers.push(option(p,p,p==current.paper)) }
+    out.push(select_field("paper",SelectLabel {text:"Landscape",name:"Paper"},papers))
+    out.push(drawing_fields(current))
+    out.push("</div>${annotation_fields(s,current)}${hole_fields(current)}${view_layout_fields(current,true)}<p>Use the same name to update a sheet or enter a new name to save a copy.</p><div role=\"alert\"></div>${form_actions("Close","Save sheet")}</form>")
+    out
+}
+
+priv fn sheet_label_error(name:str,revision:str) -> str {
+    if name.is_empty() || name.len()>40 || revision.len()>8 {
+        return "Enter a sheet name up to 40 characters and a revision up to 8."
+    }
+    for text in [name.clone(),revision.clone()] {
+        for j in 0..text.len() {
+            let c=text.byte(j)
+            if c<32 || c>126 || c==37 || c==92 { return "Use printable ASCII without percent or backslash in the DXF title block." }
+        }
+    }
+    ""
+}
+
+priv fn sheet_change(s:State) -> SheetChange {
+    let i=s.tool_id
+    if s.mode=="delete" && i>=0 && i.to_u64()<s.drawing_sheets.len() && s.drawing_sheets[i.to_u64()].assembly==s.assembly {
+        return SheetChange {index:i,remove:true}
+    }
+    let .Some(input)=s.drawing_draft else { return SheetChange {error:"Select a sheet."} }
+    let sheet=input.clone()
+    sheet.name=sheet.name.trim()
+    sheet.revision=sheet.revision.trim()
+    let label_error=sheet_label_error(sheet.name,sheet.revision)
+    if !label_error.is_empty() { return SheetChange {error:label_error} }
+    if sheet.scale<0.001 || sheet.scale>100.0 { return SheetChange {error:"Choose a scale from 0.001 to 100."} }
+    if sheet.section is .Some(section) {
+        if section.axis>2 || section.percent<=0.0 || section.percent>=100.0 {
+            return SheetChange {error:"Use an interior section between 0 and 100 percent."}
+        }
+    }
+    if sheet.detail is .Some(d) {
+        let error=detail_error(d)
+        if !error.is_empty() { return SheetChange {error} }
+    }
+    if sheet.annotation is .Some(a) {
+        if a.axis>=3 {
+            let rim=a.rim ?? 1u32
+            if !sheet.dimensions || a.axis>4 || a.from==0 || a.to!=0 || s.assembly || rim==0 || rim>24 {
+                return SheetChange {error:"Choose a circular feature and a rim number from 1 to 24."}
+            }
+        } else if !sheet.dimensions || a.rim.is_some() || a.pattern.is_some() || (a.from!=0 && a.from==a.to) || (s.assembly && (a.from!=0 || a.to!=0)) {
+            return SheetChange {error:"Choose distinct references for the linear dimension."}
+        }
+        if a.upper<0.0 || a.lower<0.0 || a.upper>10000.0 || a.lower>10000.0 {
+            return SheetChange {error:"Enter tolerance amounts from 0 to 10,000 mm."}
+        }
+    }
+    if sheet.hole_table is .Some(t) {
+        if s.assembly { return SheetChange {error:"Hole tables require a part sheet."} }
+        if t.x.is_some()!=t.y.is_some() { return SheetChange {error:"Enter both table coordinates or clear both for automatic placement."} }
+    }
+    let invalid=placement_error(sheet)
+    if !invalid.is_empty() { return SheetChange {error:invalid} }
+    sheet.assembly=s.assembly
+    let index=s.drawing_sheets.len().to_i32()
+    for j in 0..s.drawing_sheets.len() {
+        let item:view DrawingSheet=s.drawing_sheets[j]
+        if item.assembly==s.assembly && item.name.lower()==sheet.name.lower() { index=j.to_i32(); break }
+    }
+    if index>=32 { return SheetChange {error:"Delete a sheet before adding another."} }
+    SheetChange {index,save:.Some(move sheet)}
+}
+
+test "sheet names are unique in each workspace and editing preserves the paper and scale" {
+    let s=State {region_name:"drawing-sheets",drawing_sheets:[DrawingSheet {name:"Top",paper:"A3",scale:0.25}]}
+    s.drawing_draft=.Some(DrawingSheet {name:" top ",scale:0.5})
+    assert sheet_change(s).index==0
+    s.selected=0
+    let form=drawing_sheets(s)
+    assert form.contains("Edit Top") && form.contains("0.25")
+    s.assembly=true
+    assert sheet_change(s).index==1 && !drawing_sheets(s).contains("Edit Top")
+    s.drawing_draft=.Some(DrawingSheet {name:"CUT",section:.Some(SheetCut {axis:1,percent:25.0})})
+    assert sheet_change(s).error.is_empty()
+    s.drawing_draft=.Some(DrawingSheet {name:"CUT",section:.Some(SheetCut {axis:1,percent:100.0})})
+    assert !sheet_change(s).error.is_empty()
+}

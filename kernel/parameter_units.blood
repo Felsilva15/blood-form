@@ -1,0 +1,101 @@
+namespace bloodform
+
+// Names retain the powers of their length and angle factors. Legacy
+// expressions without a suffix keep using the field's native units.
+@derive(Copy)
+priv struct FormulaUnit { length:i32=0,angle:i32=0,explicit:bool=false }
+@derive(Copy)
+priv struct FormulaNumber { amount:f64,unit:FormulaUnit=FormulaUnit {} }
+
+priv fn unit_suffix(mut p:Formula) -> Option<FormulaNumber> {
+    skip_space(mut p)
+    let start=p.at
+    let suffix=identifier(mut p)
+    if suffix.is_empty() {
+        // identifier also returns an empty name for an overlong token.
+        return if start==p.at { .Some(FormulaNumber {amount:1.0}) } else { .None }
+    }
+    let amount=match suffix {
+        "mm"=>1.0
+        "cm"=>10.0
+        "m"=>1000.0
+        "in" | "inch"=>25.4
+        "ft"=>304.8
+        "deg"=>1.0
+        "rad"=>180.0/PI
+        _=>return .None
+    }
+    let unit=if suffix=="deg" || suffix=="rad" { FormulaUnit {angle:1,explicit:true} }
+        else { FormulaUnit {length:1,explicit:true} }
+    .Some(FormulaNumber {amount,unit})
+}
+
+priv fn unit_literal(mut p:Formula,number:f64) -> bool {
+    let suffix=unit_suffix(mut p) ?? { return false }
+    let amount=number*suffix.amount
+    if !amount.is_finite() { return false }
+    p.unit=suffix.unit
+    p.code.push(0.0)
+    p.code.push(amount)
+    true
+}
+
+// Parentheses disambiguate the units of a fraction, as in (3 / 8) in.
+priv fn unit_group(mut p:Formula) -> bool {
+    let suffix=unit_suffix(mut p) ?? { return false }
+    if !suffix.unit.explicit { return true }
+    if p.unit.length!=0 || p.unit.angle!=0 { return false }
+    p.unit=suffix.unit
+    p.code.push(0.0)
+    p.code.push(suffix.amount)
+    p.code.push(3.0)
+    true
+}
+
+// Addition, subtraction and min/max use the same dimensions. A plain
+// numeric addend uses millimeters or degrees alongside a typed value.
+priv fn compatible_units(mut p:Formula,left:FormulaUnit) -> bool {
+    if !left.explicit { return true }
+    if !p.unit.explicit { p.unit=left; return true }
+    left.length==p.unit.length && left.angle==p.unit.angle
+}
+
+priv fn product_units(mut p:Formula,left:FormulaUnit,divide:bool) -> bool {
+    let sign=if divide { -1i32 } else { 1i32 }
+    let length=left.length+sign*p.unit.length
+    let angle=left.angle+sign*p.unit.angle
+    // Bound powers even for repeated squaring through a chain of names.
+    if length.abs()>128 || angle.abs()>128 { return false }
+    p.unit=FormulaUnit {length,angle,explicit:left.explicit || p.unit.explicit}
+    true
+}
+
+priv fn function_units(mut p:Formula,op:u32) -> bool {
+    if !p.unit.explicit { return true }
+    if op==8 {
+        if p.unit.length%2!=0 || p.unit.angle%2!=0 { return false }
+        p.unit.length/=2
+        p.unit.angle/=2
+    }
+    if op==10 || op==11 {
+        if p.unit.length!=0 || p.unit.angle!=1 { return false }
+        p.unit=FormulaUnit {}
+    }
+    true
+}
+
+priv fn accepts_unit(f:Feature,key:str,unit:FormulaUnit) -> bool {
+    if !unit.explicit { return true }
+    if key.starts_with("angle_") || key=="angle" || key=="draft" || key=="turn_degrees" ||
+        key=="slope_start" || key=="slope_end" || key=="right_hem_angle" || key=="left_hem_angle" {
+        return unit.angle==1 && unit.length==0
+    }
+    if key.starts_with("ratio_") || key=="edge_fraction" || key=="nx" || key=="ny" ||
+        key=="dir_x" || key=="dir_y" || key=="dir_z" || key=="factor" || key=="end_scale" ||
+        key=="tension" || key=="target_tension" || key=="turns" || key=="pattern_span" ||
+        key=="pattern_start" || key=="t_start" || key=="t_end" ||
+        (f.datum==51 && (key=="offset_x" || key=="offset_y")) {
+        return unit.angle==0 && unit.length==0
+    }
+    unit.length==1 && unit.angle==0
+}

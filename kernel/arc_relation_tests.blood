@@ -1,0 +1,78 @@
+namespace bloodform
+
+priv fn relation_rectangle() -> Feature {
+    Feature {sketch:true,shape:4,width:20.0,length:10.0,path:[XY{x:0.0,y:0.0},XY{x:20.0,y:0.0},
+        XY{x:20.0,y:10.0},XY{x:0.0,y:10.0}],constraints:[
+        SketchConstraint{kind:5,a:0},SketchConstraint{kind:1,a:0,b:1},SketchConstraint{kind:2,a:1,b:2},
+        SketchConstraint{kind:1,a:2,b:3},SketchConstraint{kind:2,a:3,b:0},SketchConstraint{kind:3,a:1,b:2,value:10.0}]}
+}
+
+test "arc relations solve the chord, true radius and both tangents with the line rules" {
+    let arc=std.json.decode<Feature>(r#"{"sketch":true,"shape":4,"sketch_op":5,"reference":1,"guide_edge":1,"arc_height":-2,"radius":12,"arc_tangent":3}"#)?
+    let rows=[relation_rectangle(),arc,Feature {profile:2,depth:3.0}]
+    let solved:Vec<Feature>=[]
+    let h=History {}
+    assert resolve_profiles(rows,mut solved,mut h)==0
+    assert (solved[1].width-24.0).abs()<TOL && (solved[1].length-22.0).abs()<TOL
+    assert (solved[1].x-2.0).abs()<TOL && (solved[1].y+6.0).abs()<TOL
+    assert solved[0].width==20.0 && rows[0].path[1].x==20.0
+    let marks=arc_annotations(rows,solved,1)
+    assert marks.len()==1 && (marks[0].arc_rise+12.0).abs()<TOL && marks[0].arc_spans==64
+    assert arcs_dxf(solved[1],marks).contains("42\n")
+    let body=History {}
+    assert replay(rows,mut body)==0
+    assert (volume_of(body.model.faces)-3.0*(240.0+32.0*144.0*(PI/64.0).sin())).abs()<1e-6
+}
+
+test "arc relations change the height of a fixed chord and reject an impossible radius" {
+    let stock=relation_rectangle()
+    stock.constraints.push(SketchConstraint {kind:3,a:0,b:1,value:20.0})
+    let rows=[stock,Feature {sketch:true,shape:4,sketch_op:5,reference:1,guide_edge:1,arc_height: -1.0,radius:12.0}]
+    let solved:Vec<Feature>=[]
+    let h=History {}
+    assert resolve_profiles(rows,mut solved,mut h)==0
+    assert (solved[1].length-22.0+44.0f64.sqrt()).abs()<TOL
+    rows[1].radius=9.0
+    let bad=History {}
+    assert replay(rows,mut bad)==237
+}
+
+test "arc relations rank excludes sampled points and reports the dependent second tangent" {
+    let input=std.json.decode<Vec<Feature>>(gallery_arc_relations().input)?
+    let data=std.bytes.of_str(std.json.encode(input))
+    let small:Vec<u8>=[17,18]
+    let n=analyze_arc(data,1,mut small)
+    assert n>2 && small[0]==17 && small[1]==18
+    let out=Vec.filled<u8>(n.to_u64(),0)
+    assert analyze_arc(data,1,mut out)==n
+    let report=std.json.decode<SketchReport>(out.to_str()?)?
+    assert report.rank==9 && report.degrees==0 && report.rigid==0 && report.equations==10
+    assert report.redundant.len()==1 && report.redundant[0]==8
+    assert analyze_arc(data,0,mut out)== -35 && analyze_arc(data,200,mut out)== -35
+}
+
+test "arc relations reject unsupported inputs without changing the public point solver" {
+    let rows=std.json.decode<Vec<Feature>>(gallery_arc_relations().input)?
+    let h=History {}
+    rows[1].arc_tangent=4
+    assert replay(rows,mut h)==235
+    rows[1].arc_tangent=1
+    rows[2]=Feature {sketch:true,shape:4,sketch_op:6,reference:2,guide_edge:4,spline_start: -2.0,spline_end: -2.0}
+    assert replay(rows,mut h)==335
+    rows[2].guide_edge=3
+    let solved:Vec<Feature>=[]
+    assert resolve_profiles(rows,mut solved,mut h)==0
+    let mixed=CurveSeries {}
+    assert mixed_annotations(rows,solved,2,mut mixed)
+    assert mixed.curve_segments.len()==2 && (mixed.curve_segments[0].rise+12.0).abs()<TOL
+    let seed=rows[0].path.clone()
+    assert solve_path(mut seed,[SketchConstraint {kind:18,a:0,b:1,c:5}])==35
+}
+
+test "arc relations gallery is editable with sparse tangency and closed solid exports" {
+    let c=gallery_arc_relations()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && !run.stl.is_empty() && !run.step.is_empty()
+    let text=gallery_project(c)
+    assert text.contains("\"arc_tangent\":3") && !text.contains("\"arc_tangent\":0")
+}

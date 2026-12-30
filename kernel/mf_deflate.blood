@@ -1,0 +1,138 @@
+namespace bloodform
+
+// ZIP method 8 contains a raw DEFLATE stream. Bounds are checked before
+// every read and before expanding a match, never after allocating a file.
+priv fn mf_bits(src:[u8],mut pos:u64,n:u64) -> Option<u32> {
+    if pos+n>src.len()*8 { return .None }
+    let value=0u32
+    for k in 0..n {
+        value=value | (((src[pos/8].to_u32()>>(pos%8).to_u32()) & 1)<<k.to_u32())
+        pos+=1
+    }
+    .Some(value)
+}
+
+priv struct MfCodes {
+    counts:Vec<u32>=Vec.filled<u32>(16,0)
+    symbols:Vec<u32>=[]
+}
+
+// Canonical symbols are ordered by code length and then alphabet index.
+// Reject oversubscribed or incomplete code sets. A single one-bit symbol
+// is only permitted in the literal or distance alphabet.
+priv fn mf_codes(lengths:[u32],single:bool,mut tree:MfCodes) -> bool {
+    for n in lengths {
+        if n>15 { return false }
+        tree.counts[n]+=1
+    }
+    let remaining=1u32
+    for n in 1..16u32 {
+        remaining*=2
+        if tree.counts[n]>remaining { return false }
+        remaining-=tree.counts[n]
+        if tree.counts[n]==0 { continue }
+        for j in 0..lengths.len() { if lengths[j]==n { tree.symbols.push(j.to_u32()) } }
+    }
+    remaining==0 || (single && tree.counts[1]==1 && tree.symbols.len()==1)
+}
+
+// Prefix codes are sent most significant bit first, unlike extra bits.
+priv fn mf_symbol(src:[u8],mut pos:u64,tree:MfCodes) -> Option<u32> {
+    let index=0u32
+    let code=0u32
+    for k in 1..16u32 {
+        if pos>=src.len()*8 { return .None }
+        code=code*2+((src[pos/8].to_u32()>>(pos%8).to_u32()) & 1)
+        pos+=1
+        let count=tree.counts[k]
+        if code<count { return .Some(tree.symbols[index+code]) }
+        code-=count
+        index+=count
+    }
+    .None
+}
+
+priv fn mf_fixed(mut lit:MfCodes,mut dist:MfCodes) -> bool {
+    let a:Vec<u32>=[]
+    for k in 0..288u32 {
+        a.push(if k<144 { 8 } else if k<256 { 9 } else if k<280 { 7 } else { 8 })
+    }
+    mf_codes(a,false,mut lit) && mf_codes(Vec.filled<u32>(32,5),false,mut dist)
+}
+
+priv fn mf_dynamic(src:[u8],mut pos:u64,mut lit:MfCodes,mut dist:MfCodes) -> bool {
+    let nlit=(mf_bits(src,mut pos,5) ?? { return false }).to_u64()+257
+    let ndist=(mf_bits(src,mut pos,5) ?? { return false }).to_u64()+1
+    let ncode=(mf_bits(src,mut pos,4) ?? { return false }).to_u64()+4
+    if nlit>286 || ndist>32 { return false }
+    let order=[16u32,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15]
+    let lengths=Vec.filled<u32>(19,0)
+    for j in 0..ncode { lengths[order[j]]=mf_bits(src,mut pos,3) ?? { return false } }
+    let codes=MfCodes {}
+    if !mf_codes(lengths,false,mut codes) { return false }
+    let a:Vec<u32>=[]
+    while a.len()<nlit+ndist {
+        let sym=mf_symbol(src,mut pos,codes) ?? { return false }
+        if sym<16 { a.push(sym); continue }
+        if sym==16 && a.is_empty() { return false }
+        let n=if sym==16 { a[a.len()-1] } else { 0u32 }
+        let extra=if sym==16 { 2u64 } else if sym==17 { 3 } else { 7 }
+        let count=(mf_bits(src,mut pos,extra) ?? { return false }).to_u64()+if sym==18 { 11 } else { 3 }
+        if count>nlit+ndist-a.len() { return false }
+        for _ in 0..count { a.push(n) }
+    }
+    if a[256]==0 || !mf_codes(a[..nlit],true,mut lit) { return false }
+    // One unused distance entry is legal when a block has no matches.
+    (ndist==1 && a[nlit]==0) || mf_codes(a[nlit..],true,mut dist)
+}
+
+priv fn mf_matches(src:[u8],mut pos:u64,lit:MfCodes,dist:MfCodes,size:u64,mut out:Vec<u8>) -> bool {
+    let base=[3u64,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258]
+    let offsets=[1u64,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,
+        6145,8193,12289,16385,24577]
+    loop {
+        let symbol=mf_symbol(src,mut pos,lit) ?? { return false }
+        if symbol==256 { return true }
+        if out.len()>=size || symbol>285 { return false }
+        if symbol<256 { out.push(symbol.to_u8()); continue }
+        let k=symbol.to_u64()-257
+        let bits=if k<8 || k==28 { 0u64 } else { k/4-1 }
+        let length=base[k]+(mf_bits(src,mut pos,bits) ?? { return false }).to_u64()
+        if (k==27 && length==258) || length>size-out.len() || dist.symbols.is_empty() { return false }
+        let code=(mf_symbol(src,mut pos,dist) ?? { return false }).to_u64()
+        if code>=30 { return false }
+        let extra=if code<4 { 0u64 } else { code/2-1 }
+        let gap=offsets[code]+(mf_bits(src,mut pos,extra) ?? { return false }).to_u64()
+        if gap>out.len() { return false }
+        // Each newly written byte is available to an overlapping match.
+        for _ in 0..length {
+            let b=out[out.len()-gap]
+            out.push(b)
+        }
+    }
+}
+
+priv fn mf_inflate(src:[u8],size:u64,mut out:Vec<u8>) -> bool {
+    if size==0 || size>MF_EXPANDED || !out.is_empty() { return false }
+    let pos=0u64
+    for _ in 0..512u64 {
+        let last=mf_bits(src,mut pos,1) ?? { return false }
+        let kind=mf_bits(src,mut pos,2) ?? { return false }
+        if kind==0 {
+            let start=(pos+7)/8
+            if start+4>src.len() { return false }
+            let n=mf_short(src,start)
+            if n+mf_short(src,start+2)!=65535 || n>size-out.len() || start+4+n>src.len() { return false }
+            for b in src[start+4..start+4+n] { out.push(b) }
+            pos=(start+4+n)*8
+        } else {
+            let lit=MfCodes {}
+            let dist=MfCodes {}
+            if kind==3 || (kind==1 && !mf_fixed(mut lit,mut dist)) ||
+                (kind==2 && !mf_dynamic(src,mut pos,mut lit,mut dist)) { return false }
+            if !mf_matches(src,mut pos,lit,dist,size,mut out) { return false }
+        }
+        if last==1 { return (pos+7)/8==src.len() && out.len()==size }
+    }
+    false
+}

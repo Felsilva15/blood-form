@@ -1,0 +1,26 @@
+namespace workbench
+
+test "arc constraints appear only in command search while editing a supported arc" {
+    let f=Row {sketch:true,shape:4,name:"Chord",cut:false,through:false,intersect:false,hidden:false,polar:false,
+        nx:1,ny:1,reference:0,path:[Corner{x:0.0,y:0.0},Corner{x:8.0,y:0.0},Corner{x:4.0,y:5.0}]}
+    let s=State {region_name:"search",mode:"Edit",preview:true,rows:[f.clone(),f.clone()],selected:1}
+    s.rows[1].path=[]
+    s.rows[1].sketch_op=5
+    s.rows[1].reference=1
+    s.rows[1].guide_edge=1
+    assert search(s).contains("Arc radius") && search(s).contains("Tangent at start")
+    assert search(s).contains("Tangent at end") && search(s).contains("Degrees of freedom")
+    assert !ribbon(s).contains("Tangent at end")
+    s.tool_id=2
+    assert arc_switch(s)==r#"{"arc_tangent":2}"#
+    s.rows[1].arc_tangent=3
+    assert arc_switch(s)==r#"{"arc_tangent":1}"#
+    assert search(s).contains("Remove tangent at end")
+    s.bindings=[DimensionBinding {index:1,key:"radius",value:4.0}]
+    assert arc_radius_form(s).contains("Parameters") && !arc_radius_form(s).contains("Radius in mm")
+    s.rows[0].sketch_op=1
+    assert !search(s).contains("Arc radius")
+    s.rows[0].sketch_op=0
+    s.preview=false
+    assert !search(s).contains("Tangent at end")
+}

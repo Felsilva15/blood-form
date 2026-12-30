@@ -1,0 +1,52 @@
+namespace bloodform
+
+priv fn step_drum_axes(a:PrismEdge,b:PrismEdge,r:Frame,h:f64,mut pair:RoundPair) -> bool {
+    if a.angle<=0.0 || a.radius<0.005 || b.radius<0.005 || a.radius>5000.0 || b.radius>5000.0 { return false }
+    let delta=sub(b.center,a.center)
+    let dz=dot(delta,r.n)
+    let start=sub(a.center,times(r.n,h))
+    pair=RoundPair {frame:Frame {origin:start,n:r.n},a:a.radius,height:h}
+    if dz.abs()>TOL || !common_chord(mut pair,sub(delta,times(r.n,dz)),b.radius) { return false }
+
+    // Local X joins the centers. A positive arc from the lower chord
+    // endpoint follows the inside of the second disk. A cut must instead
+    // follow the exterior, returning along the clockwise tool arc.
+    let lens=dot(sub(a.a,a.center),pair.frame.v)<0.0
+    let cut=b.angle<0.0
+    if lens && cut { return false }
+    pair.op=if lens { 2 } else if cut { 1 } else { 0 }
+    true
+}
+
+// Both caps have been matched edge for edge to the same two cylindrical
+// walls. Recover the operation from the directed arcs on the upper cap.
+priv fn step_cylinder_pair(top:[StepTrim],r:Frame,h:f64,mut rows:Vec<Feature>) -> bool {
+    if top.len()!=2 { return false }
+    let first=if top[0].edge.angle>0.0 { 0u64 } else { 1u64 }
+    let a:view PrismEdge=top[first].edge
+    let b:view PrismEdge=top[1-first].edge
+    let pair=RoundPair {}
+    if !step_drum_axes(a,b,r,h,mut pair) { return false }
+    let lens=pair.op==2
+    let cut=pair.op==1
+    let y=if lens { -pair.half } else { pair.half }
+    if norm(sub(a.a,world(pair.frame,vec(pair.chord,y,h))))>TOL ||
+        norm(sub(a.b,world(pair.frame,vec(pair.chord,-y,h))))>TOL { return false }
+    let alpha=pair.half.atan2(pair.chord)
+    let beta=pair.half.atan2(pair.d-pair.chord)
+    let left=if lens { alpha } else { PI-alpha }
+    let right=if lens { beta } else if cut { -beta } else { PI-beta }
+    if (a.angle-2.0*left).abs()>TOL || (b.angle-2.0*right).abs()>TOL { return false }
+
+    rows.push(Feature {shape:1,width:2.0*a.radius,depth:h})
+    rows.push(Feature {shape:1,width:2.0*b.radius,depth:h,x:pair.d,cut,through:cut,intersect:lens})
+    step_axial_pose(pair.frame,mut rows)
+    let p=EvaluatedPart {}
+    if rebuild(rows,false,[],3,0.0,mut p)!=0 || !p.inactive.is_empty() || p.stats.len()!=26 { return false }
+    // The two straight chords cancel. Each arc contributes its signed
+    // circular segment to the cap and its absolute length to the wall.
+    let section=(a.radius*a.radius*(a.angle-a.angle.sin())+b.radius*b.radius*(b.angle-b.angle.sin()))*0.5
+    let area=2.0*section+h*(a.radius*a.angle+b.radius*b.angle.abs())
+    p.stats[17]==1.0 && p.stats[19]==2.0 && (p.stats[21]-section*h).abs()<=TOL*section*h &&
+        (p.stats[22]-area).abs()<=TOL*area
+}

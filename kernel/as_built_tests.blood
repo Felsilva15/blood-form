@@ -1,0 +1,90 @@
+namespace bloodform
+
+test "as-built joint rotates around a remote pivot and keeps an attached arm on that orbit" {
+    let raw=r#"[{"x":0,"y":0,"z":0,"angle":0,"fixed":true},
+        {"x":10,"y":0,"z":2,"angle":0,"parent":1,"mate":1,"joint_x":-10,"spin":90},
+        {"x":3,"y":0,"z":0,"angle":0,"parent":2,"mate":15}]"#
+    let rows=std.json.decode<Vec<MateInput>>(raw)?
+    let poses:Vec<Instance>=[]
+    assert mate_positions(rows,mut poses)==0
+    assert norm(sub(occurrence_frame(poses[1]).origin,vec(0.0,10.0,2.0)))<TOL
+    assert norm(sub(occurrence_frame(poses[2]).origin,vec(0.0,13.0,2.0)))<TOL
+}
+
+test "as-built joint slider can follow a connector axis independent of the part orientation" {
+    let raw=r#"[{"x":0,"y":0,"z":0,"angle":0,"fixed":true},
+        {"x":4,"y":2,"z":3,"angle":90,"parent":1,"mate":2,"joint_ry":90,"travel":8}]"#
+    let rows=std.json.decode<Vec<MateInput>>(raw)?
+    let poses:Vec<Instance>=[]
+    assert mate_positions(rows,mut poses)==0
+    assert norm(sub(occurrence_frame(poses[1]).origin,vec(4.0,10.0,3.0)))<TOL
+}
+
+test "as-built joint capture uses the chosen coordinate space once and moves no dependents" {
+    let rows:Vec<MateInput>=[
+        MateInput {x:10.0,y:20.0,z:0.0,angle:90.0,fixed:true},
+        MateInput {x:10.0,y:30.0,z:4.0,angle:90.0,component:2},
+        MateInput {x:2.0,y:0.0,z:0.0,angle:0.0,parent:2,mate:15}
+    ]
+    for space in 0..3u32 {
+        let q=AsBuiltRequest {items:rows.clone(),anchor:0,index:1,mate:1,space}
+        if space==0 { q.joint_x= -10.0 }
+        else if space==1 { q.joint_z=4.0 }
+        else { q.joint_x=10.0; q.joint_y=20.0; q.joint_z=4.0; q.joint_rz=90.0 }
+        assert as_built_set(mut q)==0
+        assert q.items[1].parent==1 && q.items[1].mate==1 && q.items[1].component==2
+        assert (q.items[1].joint_x+10.0).abs()<TOL && q.items[1].joint_y.abs()<TOL
+        q.items[1].spin=90.0
+        let poses:Vec<Instance>=[]
+        assert mate_positions(q.items,mut poses)==0
+        assert norm(sub(occurrence_frame(poses[2]).origin,vec(-2.0,20.0,4.0)))<TOL
+    }
+}
+
+test "as-built joint rejects existing motion, hidden members and a mirror that would shift" {
+    let q=AsBuiltRequest {anchor:0,index:1,mate:1,items:[
+        MateInput {x:5.0,y:0.0,z:0.0,angle:0.0},
+        MateInput {x:10.0,y:0.0,z:0.0,angle:0.0},
+        MateInput {x:0.0,y:0.0,z:0.0,angle:0.0,parent:2,mate:9,mirror_axis:1}
+    ]}
+    let initial=std.json.encode(q.items)
+    assert as_built_set(mut q)==111 && std.json.encode(q.items)==initial
+    q.items[1].fixed=true
+    assert as_built_set(mut q)==112
+    q.items[1].fixed=false
+    q.items[0].suppressed=true
+    assert as_built_set(mut q)==112
+    q.items[0].suppressed=false
+    q.items[1].parent=1
+    assert as_built_set(mut q)==112
+    q.items[1].joint_rx= -12.0
+    let poses:Vec<Instance>=[]
+    assert mate_positions(q.items,mut poses)==67
+    q.items[1].mate=1
+    q.items[1].joint_rx=10001.0
+    poses.clear()
+    assert mate_positions(q.items,mut poses)==67
+}
+
+test "as-built joint transport preserves component identity and never writes a partial result" {
+    let raw=r#"{"anchor":0,"index":1,"mate":3,"joint_ry":90,"items":[{"x":0,"y":0,"z":0,"angle":0},{"x":0,"y":3,"z":4,"angle":0,"component":1}]}"#
+    let data=std.bytes.of_str(raw)
+    let short=Vec.filled<u8>(8,71)
+    let n=as_built(data,mut short)
+    assert n>8 && short[0]==71
+    let out=Vec.filled<u8>(n.to_u64(),0)
+    assert as_built(data,mut out)==n
+    let row=std.json.decode<MateInput>(out.to_str()?)?
+    assert row.joint_ry==90.0 && row.mate==3 && row.parent==1 && row.component==1
+}
+
+test "as-built joint keeps unwrapped Z turns when an eccentric screw has no tilt" {
+    let items=[
+        MateInput {x:0.0,y:0.0,z:0.0,angle:12.0,fixed:true},
+        MateInput {x:6.0,y:0.0,z:0.0,angle:0.0,parent:1,mate:4,joint_x: -6.0,
+            spin:720.0,spin_max:800.0,lead:3.0}
+    ]
+    let poses:Vec<Instance>=[]
+    assert mate_positions(items,mut poses)==0
+    assert poses[1].angle==732.0 && (poses[1].z-6.0).abs()<TOL
+}

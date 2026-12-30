@@ -1,0 +1,33 @@
+namespace bloodform
+
+priv fn gallery_view_layout() -> GalleryCase {
+    GalleryCase {
+        title:"Bushing seat layout",group:"Inspection",analytic:true,
+        check:"Open Drawing sheets and export Seat inspection. The A3 sheet includes three scales, a cut through the seat and an enlarged plan detail. Edit the depth to update both the section and the front dimension.",
+        input:r#"[{"name":"Stock","width":56,"length":28,"depth":12},
+            {"name":"Seat","shell_kind":25,"reference":1,"face":1,"open_face":1,"cut":true,
+            "through":true,"width":6,"length":10,"thickness":3}]"#,
+        drawings:[
+            DrawingSpec {name:"Seat inspection",revision:"A",paper:"A3",scale:1.0,
+                section:.Some(DrawingSection {axis:0,percent:50.0}),
+                detail:.Some(DrawingDetail {view:"Top",u:50.0,v:50.0,diameter:12.0,magnification:3.0}),
+                views:[
+                    DrawingView {view:"Front",x:.Some(48.0),y:.Some(68.0),scale:.Some(1.5)},
+                    DrawingView {view:"Top",x:.Some(48.0),y:.Some(151.0),scale:.Some(2.0),note:.Some("Check bore before finishing")},
+                    DrawingView {view:"Right",x:.Some(205.0),y:.Some(72.0),scale:.Some(2.0)},
+                    DrawingView {view:"Section",x:.Some(224.0),y:.Some(169.0),scale:.Some(2.0)},
+                    DrawingView {view:"Detail",x:.Some(300.0),y:.Some(70.0),note:.Some("Inspect shoulder")}
+                ]}
+        ],
+        volume:.Some(56.0*28.0*12.0-PI*(9.0*12.0+16.0*3.0)),euler:.Some(0)
+    }
+}
+
+test "gallery view layout retains scales and exports a custom five-view sheet" {
+    let c=gallery_view_layout()
+    assert gallery_frame_check(c)
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable
+    let text=gallery_project(c)
+    assert text.contains("Seat inspection") && text.contains("Inspect shoulder") && text.contains("\"x\":300")
+}

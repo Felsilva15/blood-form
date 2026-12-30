@@ -1,0 +1,68 @@
+namespace bloodform
+
+// A notch belongs to the outer contour. Only interior windows get a
+// separate piercing contour. The shell must have one handle per window.
+priv fn relief_development(stock:Feature,faces:[Polygon],cuts:[FlatCut]) -> Option<DevelopedBlank> {
+    let windows=bend_windows(stock,cuts)?
+    let blank=DevelopedBlank {stock:stock.clone(),layout:tab_layout(stock,[]),windows:move windows}
+    for i in 0..cuts.len() {
+        if !open_end(blank.windows[i],stock.length) { blank.cuts.push(cuts[i].clone()) }
+    }
+    let stats=properties(tessellate(faces),false)
+    if stats.is_empty() || stats[17]!=1.0 || stats[18]!=0.0 || stats[19]!=2.0-2.0*blank.cuts.len().to_f64() { return .None }
+    .Some(move blank)
+}
+
+priv fn relief_outline(width:f64,length:f64,windows:[BendWindow]) -> Vec<XY> {
+    let ordered:Vec<BendWindow>=[]
+    for w in windows { ordered.push(w) }
+    ordered.sort_by_key { w => (w.left*1e10).round().to_i64() }
+    let path:Vec<XY>=[XY {x:0.0,y:0.0}]
+    for w in ordered {
+        if w.start!=0.0 { continue }
+        path.push(XY {x:w.left,y:0.0})
+        path.push(XY {x:w.left,y:w.end})
+        path.push(XY {x:w.right,y:w.end})
+        path.push(XY {x:w.right,y:0.0})
+    }
+    path.push(XY {x:width,y:0.0})
+    path.push(XY {x:width,y:length})
+    ordered.reverse()
+    for w in ordered {
+        if w.end!=length { continue }
+        path.push(XY {x:w.right,y:length})
+        path.push(XY {x:w.right,y:w.start})
+        path.push(XY {x:w.left,y:w.start})
+        path.push(XY {x:w.left,y:length})
+    }
+    path.push(XY {x:0.0,y:length})
+    path
+}
+
+priv fn relief_runs(x:f64,length:f64,windows:[BendWindow]) -> Vec<Span> {
+    let gaps:Vec<BendWindow>=[]
+    for w in windows { if x>w.left && x<w.right { gaps.push(w) } }
+    gaps.sort_by_key { w => (w.start*1e10).round().to_i64() }
+    let start=0.0
+    let spans:Vec<Span>=[]
+    for w in gaps {
+        if w.start>start { spans.push(Span {low:start,high:w.start}) }
+        start=w.end
+    }
+    if start<length { spans.push(Span {low:start,high:length}) }
+    spans
+}
+
+priv fn relief_blank(f:Feature,windows:[BendWindow]) -> str {
+    let net=measure_channel(f)
+    let outline=relief_outline(net.blank_width,f.length,windows)
+    let out=dxf_header()
+    out.push("0\nLWPOLYLINE\n100\nAcDbEntity\n8\nCUT\n100\nAcDbPolyline\n90\n${outline.len()}\n70\n1\n")
+    for p in outline { out.push("10\n${p.x}\n20\n${p.y}\n") }
+    for bend in net.bends {
+        for run in relief_runs(bend.flat_center,f.length,windows) {
+            bend_line(mut out,bend.flat_center,"${run.low}",run.high,bend.angle)
+        }
+    }
+    out
+}

@@ -1,0 +1,206 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct PlateOptions {
+    first:u64, others:Vec<u64>, fingers:bool=false
+    count:u64=0, spacing:f64=0.0, width:f64=0.0, end_gap:f64= -1.0
+    clearance:f64=0.0, side_gap:f64= -1.0, overhang:f64=0.0, chamfer:f64=0.0
+    inverted:bool=false, edge_offset:f64=0.0
+    jitter:f64=0.0, seed:u64=1000
+    relief:u32=0, bit:f64=0.0, short_side:bool=false, roots:bool=true
+}
+
+@derive(std.Json)
+priv struct PlateJob { doc:Assembly, settings:PlateOptions, linked:Vec<u64>=[] }
+
+@derive(std.Json)
+priv struct PlateTool {
+    name:str, support:u32, sketch:bool=false, profile:u64=0, shape:u32=0, path:Vec<XY>=[]
+    cut:bool, x:f64,y:f64,z:f64,angle:f64
+    width:f64,length:f64,depth:f64,nx:u64=1,ny:u64=1,dx:f64=20.0,dy:f64=20.0
+}
+
+@derive(std.Json)
+priv struct PlateChange { component:u64, tools:Vec<PlateTool>=[] }
+
+@derive(std.Json)
+priv struct PlatePlan { edits:Vec<PlateChange>=[], tabs:u64=0, error:str="" }
+
+
+
+// Keep sketch coordinates in the source part, even when both occurrences
+// sit on a tilted, spinning parent. A plate can be built flat on any of
+// the three principal planes. Positive stock depth follows that plane.
+priv struct StockPlate {
+    component:u64,pose:Frame, support:u32=0, plane:Frame=Frame {}
+    lo:f64=0.0,hi:f64=0.0,features:Vec<Feature>=[], before:u64=0
+    body:History=History {},tools:Vec<PlateTool>=[],delta:f64=0.0
+}
+
+priv fn plate_extent(p:StockPlate,d:Point) -> Span {
+    let axis=unrotate(p.pose,d)
+    let lo=1e30
+    let hi= -1e30
+    for patch in p.body.model.faces {
+        for v in patch.pts {
+            let s=dot(v,axis)
+            lo=std.num.min(lo,s)
+            hi=std.num.max(hi,s)
+        }
+    }
+    let shift=dot(p.pose.origin,d)
+    Span {low:lo+shift,high:hi+shift}
+}
+
+priv fn read_plate(job:PlateJob,i:u64,mut p:StockPlate) -> str {
+    let row:view MateInput=job.doc.instances[i]
+    if row.suppressed { return "Choose two active plates." }
+    for id in job.linked {
+        if id==p.component { return "Unlink each live component from its tab before machining it." }
+    }
+    for k in 0..job.doc.instances.len() {
+        if k!=i && job.doc.instances[k].component==p.component {
+            return "This source is used more than once. Replace the selected instance with an independent part first."
+        }
+    }
+    if p.component==0 { p.features=job.doc.features.clone() }
+    else {
+        let part:view ComponentPart=job.doc.components[p.component-1]
+        if !part.instances.is_empty() || !part.components.is_empty() { return "Open the subassembly to join its parts." }
+        p.features=part.features.clone()
+    }
+    p.before=p.features.len()
+    if replay(p.features,mut p.body)!=0 || p.body.model.faces.is_empty() { return "Repair the source part first." }
+    let stats=properties(tessellate(p.body.model.faces),false)
+    if stats.is_empty() || stats[17]-stats[18]!=1.0 { return "Each part must be a single solid plate." }
+    let size=vec(stats[5]-stats[2],stats[6]-stats[3],stats[7]-stats[4])
+    let thickness=std.num.min(size.x,std.num.min(size.y,size.z))
+    if thickness<0.01 || (size.x<=thickness+TOL && size.y<=thickness+TOL) ||
+        (size.z<=thickness+TOL && (size.x<=thickness+TOL || size.y<=thickness+TOL)) {
+        return "A plate needs a distinct thickness along a local principal axis."
+    }
+    if size.x==thickness { p.support=2 }
+    if size.y==thickness { p.support=1 }
+    p.plane=in_parent(p.pose,principal(p.support))
+    let range=plate_extent(p,p.plane.n)
+    p.lo=range.low
+    p.hi=range.high
+    ""
+}
+
+// Area of unbroken stock on the end where the tab roots will be joined.
+// Clip every coplanar fragment to the actual common length. Testing just
+// the vertices would miss voids and partial cuts inside that rectangle.
+priv fn plate_end(p:StockPlate,normal:Point,h:f64,t:Point,s:Span) -> bool {
+    let (n,u)=(unrotate(p.pose,normal),unrotate(p.pose,t))
+    let level=h-dot(normal,p.pose.origin)
+    let base=dot(t,p.pose.origin)
+    let area=0.0
+    for patch in p.body.model.faces {
+        if norm(sub(patch.plane.n,n))>TOL || (patch.plane.h-level).abs()>TOL { continue }
+        let cell=patch.clone()
+        let pts:Vec<Point>=[]
+        cell.pts=clip_face(patch,Plane {n:u,h:s.high-base},mut pts)
+        if cell.pts.len()<3 { continue }
+        let poly=clip_face(cell,Plane {n:times(u,-1.0),h:base-s.low},mut pts)
+        if poly.len()<3 { continue }
+        for j in 2..poly.len() { area+=0.5*dot(n,cross(sub(poly[j-1],poly[0]),sub(poly[j],poly[0]))) }
+    }
+    let goal=(s.high-s.low)*(p.hi-p.lo)
+    (area-goal).abs()<TOL*std.num.max(1.0,goal.sqrt())
+}
+
+priv fn plate_verify(mut p:StockPlate) -> bool {
+    for i in p.features.len()-p.before..p.tools.len() {
+        let f=std.json.decode<Feature>(std.json.encode(p.tools[i])) ?? { return false }
+        p.features.push(move f)
+    }
+    if p.features.len()>128 { return false }
+    let check=History {}
+    if replay(p.features,mut check)!=0 { return false }
+    let stats=properties(tessellate(check.model.faces),false)
+    if stats.is_empty() || stats[17]-stats[18]!=1.0 { return false }
+    let expected=volume_of(p.body.model.faces)+p.delta
+    if (stats[0]-expected).abs()>TOL*std.num.max(1.0,expected.sqrt()) { return false }
+    p.body=move check
+    p.delta=0.0
+    true
+}
+
+// The perpendicular axes, together with the seam, form an orthonormal
+// coordinate system. Distances along each are signed world projections.
+priv struct PlateSeam {
+    t:Point, extent:Span, outward:Point, root:f64, end:f64, overlap:bool
+    receiver:Span
+}
+
+priv fn plate_seam(a:StockPlate,b:StockPlate,fingers:bool) -> Option<PlateSeam> {
+    let (na,nb)=(a.plane.n,b.plane.n)
+    if dot(na,nb).abs()>1e-10 { return .None }
+    let t=unit(cross(na,nb))
+    let ba=plate_extent(b,na)
+    if ba.low>a.lo+TOL || ba.high<a.hi-TOL { return .None }
+    let ab=plate_extent(a,nb)
+    let end=ab.high
+    let s=1.0f64
+    if ab.low<b.lo-TOL {
+        if ab.high>b.hi+TOL { return .None }
+    } else if ab.high>b.hi+TOL { end=ab.low; s= -1.0 }
+    else { return .None }
+    let root=if s>0.0 { b.lo } else { -b.hi }
+    let far=root+(b.hi-b.lo)
+    let overlap=(s*end-far).abs()<TOL
+    if (!overlap && (s*end-root).abs()>TOL) || (overlap && !fingers) { return .None }
+    let (left,right)=(plate_extent(a,t),plate_extent(b,t))
+    let extent=Span {low:std.num.max(left.low,right.low),high:std.num.min(left.high,right.high)}
+    if extent.high-extent.low<0.01 { return .None }
+    let outward=times(nb,s)
+    if !plate_end(a,outward,s*end,t,extent) { return .None }
+    .Some(PlateSeam {t,extent,outward,root,end:far,overlap,receiver:ba})
+}
+
+priv fn plate_plan(job:PlateJob) -> PlatePlan {
+    let poses:Vec<Instance>=[]
+    let opt:view PlateOptions=job.settings
+    if !component_links(job.doc) || mate_positions(job.doc.instances,mut poses)!=0 ||
+        opt.first>=poses.len() || opt.others.is_empty() || opt.others.len()>=poses.len() {
+        return PlatePlan {error:"Select at least two plates in a valid assembly."}
+    }
+    for v in [opt.width,opt.spacing,opt.edge_offset,opt.clearance,opt.side_gap,opt.end_gap,opt.overhang,opt.chamfer,opt.jitter,opt.bit] {
+        if !v.is_finite() || v.abs()>10000.0 { return PlatePlan {error:"Check the joint dimensions."} }
+    }
+    let a=StockPlate {component:job.doc.instances[opt.first].component,pose:occurrence_frame(poses[opt.first])}
+    let issue=read_plate(job,opt.first,mut a)
+    if !issue.is_empty() { return PlatePlan {error:issue} }
+    let seen:Vec<u64>=[opt.first]
+    let result=PlatePlan {}
+    result.edits.push(PlateChange {component:a.component})
+    for i in opt.others {
+        if i>=poses.len() || seen.contains(i) { return PlatePlan {error:"Choose distinct plates."} }
+        seen.push(i)
+        let b=StockPlate {component:job.doc.instances[i].component,pose:occurrence_frame(poses[i])}
+        let message=read_plate(job,i,mut b)
+        if !message.is_empty() { return PlatePlan {error:message} }
+        let .Some(j)=plate_seam(a,b,opt.fingers) else {
+            return PlatePlan {error:"Plate ${i+1} must meet a full straight end at 90°. Start with flush contact or a full lap for fingers."}
+        }
+        let n=if opt.fingers { make_fingers(mut a,mut b,j,opt) } else { make_tabs(mut a,mut b,j,opt) }
+        if n==0 { return PlatePlan {error:"Check the joint count, spacing, end widths and clearances."} }
+        if !plate_verify(mut a) || !plate_verify(mut b) {
+            return PlatePlan {error:"The tools cross missing material, split a plate or exceed its history limits."}
+        }
+        result.tabs+=n
+        result.edits.push(PlateChange {component:b.component,tools:move b.tools})
+    }
+    result.edits[0].tools=move a.tools
+    result
+}
+
+@export("cad_plate_joints")
+pub fn plate_joints(data:[u8],mut out:[u8]) -> i32 {
+    let text=data.to_str() ?? { return -13 }
+    let job=std.json.decode<PlateJob>(text) ?? { return -13 }
+    let result=std.json.encode(plate_plan(job))
+    if result.len()>out.len() { return result.len().to_i32() }
+    std.slice.copy_from(mut out,std.bytes.of_str(result)).to_i32()
+}

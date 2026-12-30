@@ -1,0 +1,42 @@
+namespace bloodform
+
+// Center the array on the source, in the same support coordinates as a
+// normal feature pattern. Keep the link so a face, offset or tilted datum
+// and its in-plane rotation all survive edits of the source.
+priv fn repeat_sketch(mut f:Feature,source:Feature,index:u64) -> u32 {
+    if f.sketch_offset!=0.0 || f.guide_edge!=0 || f.pattern_guide!=0 || f.equal ||
+        f.nx==0 || f.ny==0 || f.nx>64 || f.ny>64 || f.nx*f.ny<2 || f.nx*f.ny>64 ||
+        (f.polar && f.ny!=1) { return 81 }
+    f.shape=source.shape
+    f.width=source.width
+    f.length=if source.equal { source.width } else { source.length }
+    f.radius=source.radius
+    f.sides=source.sides
+    f.path=source.path.clone()
+    f.x=source.x
+    f.y=source.y
+    f.angle=source.angle
+    f.hidden=f.hidden || source.hidden
+    f.sketch_op=0
+    issue(f,index)
+}
+
+// Copy the placement recipe onto each extrusion during replay only.
+// Other profile kinds require one loop. A second pattern must not
+// silently replace the first or turn a guide into a nested array.
+priv fn inherit_sketch_pattern(mut f:Feature,source:Feature) -> bool {
+    if f.nx!=1 || f.ny!=1 || f.polar || f.pattern_guide!=0 || f.form!=0 { return false }
+    f.nx=source.nx
+    f.ny=source.ny
+    f.dx=source.dx
+    f.dy=source.dy
+    f.polar=source.polar
+    true
+}
+
+// All copies have the same vertex count. The first scalar records the
+// number of loops, followed by consecutive XYZ triples for each loop.
+@export("cad_outlines")
+pub fn outlines(data:[u8],z:f64,mut out:[f64]) -> u32 {
+    outline_points(data,z,mut out,true)
+}

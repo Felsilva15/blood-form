@@ -1,5 +1,4 @@
-footer > button,
-footer #coords {
+footer > button {
   flex: none;
 }
 footer [data-act='add-studio'] {
@@ -22,7 +21,9 @@ footer button[data-act='add-studio'] svg {
   display: flex;
   align-items: center;
   flex: none;
-  max-width: min(248px, 100%);
+  /* Leave room for scrollIntoView to round fractional tab widths. */
+  max-width: min(248px, calc(100% - 2px));
+  scroll-margin-inline: 1px;
   border-right: 1px solid var(--line);
   color: var(--muted);
 }
@@ -70,19 +71,6 @@ footer button[data-act='add-studio'] svg {
     padding-inline: 6px;
     font-size: 12px;
     gap: 4px;
-  }
-  /* Share the existing coordinates row so the tab actions stay reachable. */
-  footer #coords {
-    text-align: left;
-    right: calc(24vw + 8px);
-    padding-left: 8px;
-    font-size: clamp(10px, 3vw, 11px);
-  }
-  footer #status {
-    position: absolute;
-    right: 8px;
-    bottom: 0;
-    height: 21px;
   }
 }
 

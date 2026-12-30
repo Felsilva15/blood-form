@@ -1,0 +1,58 @@
+namespace workbench
+
+@derive(Copy,std.Json)
+priv struct DimensionPattern { column:u32,row:u32,polar:bool }
+
+@derive(Copy,std.Json)
+priv struct DrawingAnnotation {
+    axis:u32,from:u32,to:u32,upper:f64,lower:f64
+    @std.Json(omit_empty) rim:Option<u32> = .None
+    @std.Json(omit_empty) pattern:Option<DimensionPattern> = .None
+}
+
+priv fn witness_options(s:State,key:str,label:str,edge:str,current:u32) -> str {
+    let options=option("0",edge,current==0)
+    let found=current==0
+    for i in 0..s.rows.len() {
+        let row:view Row=s.rows[i]
+        let selected=i+1==current.to_u64()
+        if reference_icon(row.datum)!="aim" || (row.hidden && !selected) { continue }
+        if selected { found=true }
+        let name=if row.hidden { "${row.name} (suppressed)" } else { row.name.clone() }
+        options.push(option("${i+1}",name,selected))
+    }
+    if !found { options.push(option("$current","Unavailable point",true)) }
+    select_field(key,SelectLabel {text:label.clone(),name:label.clone()},options)
+}
+
+priv fn annotation_fields(s:State,spec:DrawingSheet) -> str {
+    let a=spec.annotation ?? DrawingAnnotation {axis:0,from:0,to:0,upper:0.0,lower:0.0}
+    let details=""
+    if !spec.assembly {
+        let circular=a.axis>=3
+        details.push(witness_options(s,"from","Measure from","Minimum extent",if circular { 0 } else { a.from }))
+        details.push(witness_options(s,"to","Measure to","Maximum extent",a.to))
+        details.push(rim_options(s,a))
+    }
+    details.push(field("upper","Upper tolerance",Quantity {value:"${a.upper}",unit:"mm"}))
+    details.push(field("lower","Lower tolerance",Quantity {value:"${a.lower}",unit:"mm"}))
+    details.push("<p>Enter both tolerances as positive amounts. Two zeros omit the tolerance.</p>")
+    let hidden=if spec.annotation.is_some() { "" } else { " hidden" }
+    let title=if spec.assembly { "Tolerances" } else { "References and tolerances" }
+    "<div data-linear$hidden>${section("annotation",title,true,details)}</div>"
+}
+
+test "drawing annotation controls retain point identities and stay hidden for ordinary overall dimensions" {
+    let row=Row {name:"A & B",datum:3,shape:0,cut:false,intersect:false,through:false,hidden:false,
+        polar:false,nx:1,ny:1,reference:0}
+    let s=State {region_name:"drawing-form",rows:[row]}
+    assert drawing_form(s).contains("data-linear hidden")
+    let d=DrawingSheet {dimensions:true,annotation:.Some(DrawingAnnotation {axis:1,from:1,to:0,upper:0.05,lower:0.01})}
+    let fields=annotation_fields(s,d)
+    assert fields.contains("A &amp; B") && fields.contains("0.05") && !fields.contains("data-linear hidden")
+    d.assembly=true
+    assert !annotation_fields(s,d).contains("Measure from")
+    s.drawing_draft=.Some(d)
+    s.assembly=true
+    assert !sheet_change(s).error.is_empty()
+}

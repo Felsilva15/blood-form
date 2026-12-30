@@ -1,0 +1,28 @@
+namespace workbench
+
+priv fn dogbone_count(s:State,source:u32) -> u64 {
+    if source==0 || source.to_u64()>s.rows.len() { return 0 }
+    let f:view Row=s.rows[source.to_u64()-1]
+    if f.shape==0 && f.radius==0.0 { return 4 }
+    if f.shape!=4 { return 0 }
+    let n=sketch_edge_count(s,source)
+    if n>=3 && n<=92 { n } else { 0 }
+}
+
+priv fn dogbone_draft(s:State,count:u32) -> str {
+    let source=s.selected.to_u32()+1
+    if dogbone_count(s,source)==0 { return "{}" }
+    std.json.encode(SketchToolDraft { name:"Dogbone relief $count",reference:source,
+        sketch_op:14,guide_edge:0,radius:1.0 })
+}
+
+priv fn dogbone_fields(s:State,f:Row) -> str {
+    let corners=option("0","All eligible corners",f.guide_edge==0)
+    for i in 0..dogbone_count(s,f.reference) {
+        corners.push(option("${i+1}","Vertex ${i+1}",i+1==f.guide_edge.to_u64()))
+    }
+    let out=select_field("guide_edge",SelectLabel {text:"Corner",name:"Corner"},corners)
+    out.push(mm(s,"radius","Cutter radius"))
+    out.push("<p>Relieve convex pocket corners of 90° or more. Keep the cutter clear of other walls and leave at least 0.01 mm on each edge.</p>")
+    out
+}

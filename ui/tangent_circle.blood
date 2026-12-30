@@ -1,0 +1,159 @@
+namespace workbench
+
+// A guide has one fewer edge than vertices. Closed outlines keep their
+// original sketch numbering, including the last edge back to vertex 1.
+priv fn circle_segment_count(s:State,id:u32) -> u32 {
+    if id==0 || id.to_u64()>s.rows.len() { return 0 }
+    let j=id.to_u64()-1
+    let f:view Row=s.rows[j]
+    if f.hidden || (j<s.issues.len() && s.issues[j]!=0) { return 0 }
+    if f.datum==39 {
+        let n=f.rail.len()+f.profiles.len()
+        return if n>=2 { n.to_u32()-1 } else { 0u32 }
+    }
+    if f.datum>=59 && f.datum<=61 { return 1 }
+    if !f.sketch || patterned(f) || !f.corner_radii.is_empty() { return 0 }
+    let k=f.sketch_op
+    if k!=0 && k!=1 && k!=2 && k!=3 && k!=7 && k!=8 && k!=12 && k!=13 && k!=15 { return 0 }
+    if f.shape==0 && f.radius==0.0 { return 4 }
+    if f.shape==3 { return f.sides }
+    if f.shape==4 { return sketch_edge_count(s,id).to_u32() }
+    0
+}
+
+priv fn circle_segments(s:State) -> Vec<EdgeRef> {
+    if s.preview || s.assembly || !selected(s) || circle_segment_count(s,s.selected.to_u32()+1)==0 { return [] }
+    let sources:Vec<u32>=[]
+    for pick in s.picks {
+        if pick<0 { continue }
+        let id=pick.to_u32()+1
+        if circle_segment_count(s,id)>0 && !sources.contains(id) { sources.push(id) }
+    }
+    let current=s.selected.to_u32()+1
+    if !sources.contains(current) { sources.push(current) }
+    let result:Vec<EdgeRef>=[]
+    // Take one edge per explicit pick before taking more segments from
+    // the same outline. Fill remaining slots with earlier straight lines.
+    for id in sources {
+        result.push(EdgeRef {reference:id,edge:1})
+        if result.len()==3 { return result }
+    }
+    for id in sources {
+        for edge in 2..(circle_segment_count(s,id)+1) {
+            result.push(EdgeRef {reference:id,edge})
+            if result.len()==3 { return result }
+        }
+    }
+    for i in 0..s.rows.len() {
+        let id=i.to_u32()+1
+        if sources.contains(id) { continue }
+        for edge in 1..(circle_segment_count(s,id)+1) {
+            result.push(EdgeRef {reference:id,edge})
+            if result.len()==3 { return result }
+        }
+    }
+    result
+}
+
+priv fn contact_circle_commands(s:State) -> str {
+    let choices=circle_segments(s).len()
+    let out=""
+    if choices>=2 {
+        out.push(button("sketch-tool16","Two-tangent circle",Caption {icon:"sketch",help:"Set a radius and touch two straight segments"}))
+    }
+    if choices>=3 {
+        out.push(button("sketch-tool17","Three-tangent circle",Caption {icon:"sketch",help:"Fit a circle to three straight segments"}))
+    }
+    out
+}
+
+@derive(std.Json)
+priv struct ContactCircleDraft {
+    name:str,sketch:bool=true,shape:u32=1,sketch_op:u32
+    reference:u32,reference_b:u32,reference_c:u32=0
+    guide_edge:u32,link_edge:u32,sketch_link:u32=0,radius:f64=0.0
+    @std.Json(omit_empty) target_edge:Option<u32> = .None
+}
+
+priv fn contact_circle_draft(s:State) -> str {
+    let k=s.tool_id.to_u32()
+    let three=k==17
+    let picks=circle_segments(s)
+    if picks.len()<2 || (three && picks.len()<3) { return "{}" }
+    let count=1u32
+    for row in s.rows { if row.sketch_op==k { count+=1 } }
+    let draft=ContactCircleDraft {name:if three { "Three-tangent circle $count" } else { "Two-tangent circle $count" },
+        sketch_op:k,reference:picks[0].reference,reference_b:picks[1].reference,
+        guide_edge:picks[0].edge,link_edge:picks[1].edge}
+    if three {
+        draft.reference_c=picks[2].reference
+        draft.target_edge=.Some(picks[2].edge)
+    } else { draft.radius=2.0 }
+    std.json.encode(draft)
+}
+
+priv fn contact_picker(s:State,label:str,source:str,key:str,id:u32,chosen:u32) -> str {
+    let references=""
+    let found=false
+    for j in 0..s.selected.to_u64() {
+        let candidate=j.to_u32()+1
+        if circle_segment_count(s,candidate)==0 { continue }
+        if candidate==id { found=true }
+        references.push(option("$candidate",s.rows[j].name,candidate==id))
+    }
+    if !found { references.push(option("$id","Unavailable sketch",true)) }
+    let out=select_field(source,SelectLabel {text:"Sketch $label",name:"Sketch $label"},references)
+    let n=circle_segment_count(s,id)
+    let options=""
+    for edge in 1..(n+1) {
+        let next=if edge==n && s.rows[id-1].sketch { 1u32 } else { edge+1 }
+        options.push(option("$edge","$edge → $next",edge==chosen))
+    }
+    if chosen==0 || chosen>n { options.push(option("$chosen","Unavailable segment",true)) }
+    out.push(select_field(key,SelectLabel {text:"Edge $label",name:"Edge $label"},options))
+    out
+}
+
+priv fn contact_circle_editor(s:State,f:Row) -> str {
+    let three=f.sketch_op==17
+    let out=editor_title(f.name,true)
+    out.push("<div class=\"section\"><div class=\"fields\">")
+    out.push(contact_picker(s,"A","reference","guide_edge",f.reference,f.guide_edge))
+    out.push(contact_picker(s,"B","reference_b","link_edge",f.reference_b,f.link_edge))
+    if three { out.push(contact_picker(s,"C","reference_c","target_edge",f.reference_c,f.target_edge)) }
+    else { out.push(mm(s,"radius","Radius")) }
+    let labels=["Left","Right"]
+    let options=option("0","Automatic",f.sketch_link==0)
+    let count=if three { 8u32 } else { 4u32 }
+    for i in 0..count {
+        let name="${labels[i%2]} / ${labels[(i/2)%2]}"
+        if three { name.push(" / ${labels[i/4]}") }
+        options.push(option("${i+1}",name,f.sketch_link==i+1))
+    }
+    out.push(select_field("sketch_link",SelectLabel {text:"Center sides",name:"Center sides"},options))
+    out.push("<p>Use coplanar segments. Each contact must lie on its segment. If several circles fit, choose the center side for each directed edge in order.</p>")
+    out.push("</div></div>")
+    out
+}
+
+test "tangent circle commands offer numbered straight segments and respect selection order" {
+    let outline=Row {name:"Fixture",sketch:true,shape:4,reference:0,cut:false,through:false,
+        intersect:false,hidden:false,polar:false,nx:1,ny:1,
+        path:[Corner{x:0.0,y:0.0},Corner{x:12.0,y:0.0},Corner{x:0.0,y:9.0}]}
+    let s=State {region_name:"search",rows:[outline],selected:0,tool_id:17}
+    assert search(s).contains("Two-tangent circle") && search(s).contains("Three-tangent circle")
+    let f=std.json.decode<ContactCircleDraft>(sketch_tool_draft(s))?
+    assert f.reference==1 && f.reference_c==1 && f.link_edge==2 && f.target_edge is .Some(3)
+    s.rows[0].sketch_op=5
+    assert !search(s).contains("Three-tangent circle")
+    let guide=Row {name:"Rail",datum:39,shape:0,reference:0,cut:false,through:false,intersect:false,
+        hidden:false,polar:false,nx:1,ny:1,rail:[Station{},Station{x:5.0}]}
+    s.rows=[guide.clone(),guide.clone(),guide]
+    s.picks=[1,2,0]
+    let g=std.json.decode<ContactCircleDraft>(sketch_tool_draft(s))?
+    assert g.reference==2 && g.reference_b==3 && g.reference_c==1 && g.target_edge is .Some(1)
+    s.rows[1].hidden=true
+    assert !search(s).contains("Three-tangent circle") && search(s).contains("Two-tangent circle")
+    s.preview=true
+    assert sketch_tool_draft(s)=="{}" && !search(s).contains("Two-tangent circle")
+}

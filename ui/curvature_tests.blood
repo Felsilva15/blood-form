@@ -1,0 +1,18 @@
+namespace workbench
+
+test "curvature analysis follows selected open guides and surfaces in search only" {
+    let row=Row {name:"Tilted",datum:40,shape:0,cut:false,intersect:false,through:false,
+        hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let s=State {region_name:"search",selected:0,rows:[row]}
+    assert search(s).contains("Curvature analysis") && !ribbon(s).contains("Curvature analysis")
+    s.rows[0].datum=29
+    assert search(s).contains("Curvature analysis")
+    s.issues=[25]
+    assert !search(s).contains("Curvature analysis")
+    s.issues=[]
+    s.rows[0].hidden=true
+    assert !search(s).contains("Curvature analysis")
+    s.rows[0].hidden=false
+    s.rows[0].datum=0
+    assert !search(s).contains("Curvature analysis")
+}

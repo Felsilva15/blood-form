@@ -1,0 +1,42 @@
+namespace bloodform
+
+priv fn gallery_inertia() -> GalleryCase {
+    GalleryCase {
+        title:"Balance beam with sliding weights",group:"Inspection",kind:.Assembly,check_inertia:true,
+        check:"Run Principal moments of inertia. Moving a brass weight changes the axes and center of mass. The total stays 59.68 g.",
+        input:r#"{"features":[{"name":"Beam","width":100,"length":16,"depth":5}],
+            "components":[{"name":"Weight","material":"Brass","features":[{"name":"Shoe","width":14,"length":20,"depth":8}]}],
+            "instances":[{"x":0,"y":0,"z":0,"angle":30,"fixed":true},
+                {"component":1,"parent":1,"x":-36,"y":0,"z":5,"angle":0},
+                {"component":1,"parent":1,"x":24,"y":0,"z":5,"angle":0}]}"#,
+        volume:.Some(12480.0),shells:3,euler:.Some(6)
+    }
+}
+
+priv fn gallery_inertia_check(c:GalleryCase) -> bool {
+    let doc=std.json.decode<Assembly>(c.input) ?? { return false }
+    let report=InertiaReport {}
+    if inertia_eval(doc,mut report)!=0 || report.axes.len()!=3 { return false }
+    let weight=14.0*20.0*8.0*8.5/1000.0
+    let total=21.6+2.0*weight
+    let (s,cosine)=(PI/6.0).sin_cos()
+    let x=(24.0-36.0)*weight/total
+    let z=(2.5*21.6+18.0*weight)/total
+    let sum=report.axes[0].moment+report.axes[1].moment+report.axes[2].moment
+    let trace=report.tensor[0]+report.tensor[1]+report.tensor[2]
+    (report.grams-total).abs()<TOL && (report.center[0]-x*cosine).abs()<TOL &&
+        (report.center[1]-x*s).abs()<TOL && (report.center[2]-z).abs()<TOL && (sum-trace).abs()<TOL
+}
+
+test "weighted inertia ties the two brass shoes to the beam orientation" {
+    let c=gallery_inertia()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && run.row.solid
+    let doc=std.json.decode<Assembly>(gallery_project(c))?
+    let report=InertiaReport {}
+    assert inertia_eval(doc,mut report)==0 && report.axes[0].unique
+    doc.instances[2].x=36.0
+    let centered=InertiaReport {}
+    assert inertia_eval(doc,mut centered)==0 && centered.center[0].abs()<TOL && centered.center[1].abs()<TOL
+    assert (report.grams-centered.grams).abs()<TOL && centered.axes[2].moment>report.axes[2].moment
+}

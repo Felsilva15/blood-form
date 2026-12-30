@@ -1,0 +1,171 @@
+namespace bloodform
+
+@derive(Copy)
+priv struct IgesSeparators {
+    parameter:u8=44
+    record:u8=59
+}
+
+priv fn iges_int(s:str) -> Option<i64> {
+    if s.is_empty() || s.len()>20 { return .None }
+    let negative=s.byte(0)==45
+    let start=if negative || s.byte(0)==43 { 1u64 } else { 0u64 }
+    if start==s.len() { return .None }
+    let n=0i64
+    for i in start..s.len() {
+        if !digit(s.byte(i)) { return .None }
+        let d=(s.byte(i)-48).to_i64()
+        if n>(9223372036854775807i64-d)/10 { return .None }
+        n=n*10+d
+    }
+    .Some(if negative { -n } else { n })
+}
+
+priv fn iges_real(s:str) -> Option<f64> {
+    if s.len()>48 { return .None }
+    if s.contains("D") || s.contains("d") { return dxf_real(s.replace("D","E").replace("d","E")) }
+    dxf_real(s)
+}
+
+priv fn iges_delimiter(c:u8) -> bool {
+    c>32 && c<127 && !digit(c) && c!=43 && c!=45 && c!=46 && c!=68 && c!=69 && c!=72 &&
+        c!=100 && c!=101 && c!=104
+}
+
+// The first two Global fields are special: one of them declares the
+// delimiter terminating its own field. Only single-character strings or
+// an empty field (the standard default) can serve this purpose.
+priv fn iges_delimiters(text:str,mut sep:IgesSeparators) -> bool {
+    let i=0u64
+    for k in 0..2u64 {
+        while i<text.len() && text.byte(i)==32 { i+=1 }
+        if i>=text.len() { return false }
+        if text.byte(i)!=sep.parameter {
+            if i+4>text.len() || text[i..i+2]!="1H" || !iges_delimiter(text.byte(i+2)) { return false }
+            if k==0 { sep.parameter=text.byte(i+2) } else { sep.record=text.byte(i+2) }
+            i+=3
+        }
+        if text.byte(i)!=sep.parameter { return false }
+        i+=1
+    }
+    sep.parameter!=sep.record
+}
+
+// A string may span data columns on consecutive records. Its prefix is
+// preserved so a string containing digits never becomes a coordinate.
+// Numeric tokens and the entire Hollerith count must fit on one line.
+priv fn iges_fields(s:str,width:u64,sep:IgesSeparators,limit:u64,mut fields:Vec<str>) -> bool {
+    let i=0u64
+    while i<s.len() {
+        if fields.len()>=limit { return false }
+        while i<s.len() && s.byte(i)==32 { i+=1 }
+        if i==s.len() { return false }
+        let start=i
+        while i<s.len() && digit(s.byte(i)) { i+=1 }
+        if i>start && i<s.len() && s.byte(i)==72 {
+            if start/width!=i/width { return false }
+            let size=dxf_natural(s[start..i]) ?? { return false }
+            if size==0 || size>65536 || i+1+size>=s.len() { return false }
+            i+=1+size
+        } else {
+            while i<s.len() && s.byte(i)!=sep.parameter && s.byte(i)!=sep.record {
+                if i-start>=48 { return false }
+                i+=1
+            }
+            if start/width!=i/width { return false }
+            if i>start {
+                let token=s[start..i]
+                if token.contains(".") || token.contains("E") || token.contains("D") ||
+                    token.contains("e") || token.contains("d") {
+                    if !iges_real(token).is_some() { return false }
+                } else if !iges_int(token).is_some() { return false }
+            }
+        }
+        if i>=s.len() { return false }
+        fields.push(s[start..i].clone())
+        if s.byte(i)==sep.record {
+            // Reject another record hidden after a valid terminator.
+            if s.len()-i>width { return false }
+            for j in (i+1)..s.len() { if s.byte(j)!=32 { return false } }
+            return true
+        }
+        if s.byte(i)!=sep.parameter { return false }
+        i+=1
+    }
+    false
+}
+
+priv fn iges_unit(flag:i64,name:str) -> f64 {
+    // The numeric flag is authoritative except for explicitly named
+    // units. Unknown names cannot safely be interpreted as millimeters.
+    let n=if flag==3 {
+        match name.upper() {
+            "2HIN" | "4HINCH"=>1i64
+            "2HMM"=>2
+            "2HFT"=>4
+            "2HMI"=>5
+            "1HM"=>6
+            "2HKM"=>7
+            "3HMIL"=>8
+            "2HUM"=>9
+            "2HCM"=>10
+            "3HUIN"=>11
+            _=>0
+        }
+    } else { flag }
+    match n {
+        1=>25.4
+        2=>1.0
+        4=>304.8
+        5=>1609344.0
+        6=>1000.0
+        7=>1000000.0
+        8=>0.0254
+        9=>0.001
+        10=>10.0
+        11=>0.0000254
+        _=>0.0
+    }
+}
+
+// Legacy two-digit dates use the twentieth century. A timestamp is
+// mandatory at field 18 and optional at field 25.
+priv fn iges_timestamp(s:str) -> bool {
+    if !(s.len()==18 && s.starts_with("15H")) && !(s.len()==16 && s.starts_with("13H")) { return false }
+    let dot=s.len()-7
+    if s.byte(dot)!=46 { return false }
+    let year=dxf_natural(s[3..dot-4]) ?? { return false }
+    if s.len()==16 { year+=1900 }
+    let month=dxf_natural(s[dot-4..dot-2]) ?? { return false }
+    let day=dxf_natural(s[dot-2..dot]) ?? { return false }
+    let hour=dxf_natural(s[dot+1..dot+3]) ?? { return false }
+    let minute=dxf_natural(s[dot+3..dot+5]) ?? { return false }
+    let second=dxf_natural(s[dot+5..]) ?? { return false }
+    let limit=match month {
+        2=>if year%4==0 && (year%100!=0 || year%400==0) { 29u64 } else { 28 }
+        4 | 6 | 9 | 11=>30u64
+        _=>31u64
+    }
+    year>0 && month>=1 && month<=12 && day>=1 && day<=limit && hour<24 && minute<60 && second<60
+}
+
+priv fn iges_global(text:str,mut sep:IgesSeparators,mut file:IgesFile) -> bool {
+    if !iges_delimiters(text,mut sep) { return false }
+    let g:Vec<str>=[]
+    if !iges_fields(text,72,sep,26,mut g) || g.len()<19 { return false }
+    for i in [2u64,3,4,5] { if !g[i].contains("H") { return false } }
+    for i in [11u64,14,20,21,25] {
+        if i<g.len() && !g[i].is_empty() && !g[i].contains("H") { return false }
+    }
+    if !iges_timestamp(g[17]) || (g.len()>24 && !g[24].is_empty() && !iges_timestamp(g[24])) { return false }
+    for i in 6..11u64 { if (iges_int(g[i]) ?? 0)<=0 { return false } }
+    if !g[15].is_empty() && (iges_int(g[15]) ?? 0)<=0 { return false }
+    if (iges_real(g[16]) ?? -1.0)<0.0 || (iges_real(g[18]) ?? 0.0)<=0.0 { return false }
+    if g.len()>19 && !g[19].is_empty() && (iges_real(g[19]) ?? -1.0)<0.0 { return false }
+    for i in [22u64,23] { if i<g.len() && !g[i].is_empty() && (iges_int(g[i]) ?? -1)<0 { return false } }
+    let scale=if g[12].is_empty() { 1.0 } else { iges_real(g[12]) ?? 0.0 }
+    let flag=if g[13].is_empty() { 1i64 } else { iges_int(g[13]) ?? 0 }
+    if scale<=0.0 { return false }
+    file.mm=iges_unit(flag,g[14])/scale
+    file.mm.is_finite() && file.mm>0.0
+}

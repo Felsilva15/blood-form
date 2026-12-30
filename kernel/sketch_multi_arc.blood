@@ -1,0 +1,158 @@
+namespace bloodform
+
+// A chain keeps each original edge number and editable sagitta in an
+// ordinary arc feature. Only the resolved transport uses sampled indices.
+@derive(std.Json)
+priv struct ArcSeries { arc_segments:Vec<ArcContour>=[] }
+
+priv fn linked_arcs(input:[Feature],index:u64,mut series:ArcSeries) -> u64 {
+    let id=index+1
+    while id>0 && input[id-1].sketch_op==5 {
+        let f:view Feature=input[id-1]
+        if f.reference==0 || f.reference>=id || series.arc_segments.len()>=24 { return 0 }
+        series.arc_segments.push(ArcContour {arc_edge:f.guide_edge,arc_rise:f.arc_height})
+        id=f.reference
+    }
+    id
+}
+
+// Assign even spans so the true midpoint of every arc is a sampled
+// vertex. Reserve four spans per arc, then share the remaining budget in
+// proportion to angular sweep. Equal arcs keep identical subdivisions.
+priv fn plan_arcs(points:[XY],mut series:ArcSeries) -> bool {
+    let n=points.len()
+    let count=series.arc_segments.len()
+    if count<2 || n<3 || n>96 || n+3*count>96 { return false }
+    let heights=Vec.filled<f64>(n,0.0)
+    for mark in series.arc_segments {
+        if mark.arc_edge==0 || mark.arc_edge>n || !mark.arc_rise.is_finite() || mark.arc_rise==0.0 ||
+            heights[mark.arc_edge-1]!=0.0 { return false }
+        heights[mark.arc_edge-1]=mark.arc_rise
+    }
+    let ordered:Vec<ArcContour>=[]
+    let total=n
+    for i in 0..n {
+        if heights[i]==0.0 { continue }
+        let arc=sketch_chord(points[i],points[(i+1)%n],heights[i]) ?? { return false }
+        let spans=arc_subdivisions(chord_sweep(arc))
+        total+=spans-1
+        ordered.push(ArcContour {arc_edge:i+1,arc_spans:spans,arc_rise:heights[i]})
+    }
+    if total>96 {
+        let minimum=n+3*count
+        for mark in mut ordered {
+            mark.arc_spans=4+2*((mark.arc_spans-4)*(96-minimum)/(total-minimum)/2)
+        }
+    }
+    series.arc_segments=move ordered
+    true
+}
+
+priv fn arc_chain_profile(points:[XY],mut series:ArcSeries) -> Vec<XY> {
+    if !plan_arcs(points,mut series) { return [] }
+    let curved=Vec.filled<bool>(points.len(),false)
+    for mark in series.arc_segments { curved[mark.arc_edge-1]=true }
+    let arcs:Vec<ChordArc>=[]
+    let result:Vec<XY>=[]
+    for i in 0..points.len() {
+        result.push(points[i])
+        if !curved[i] { continue }
+        let mark=series.arc_segments[arcs.len()]
+        let arc=sketch_chord(points[i],points[(i+1)%points.len()],mark.arc_rise) ?? { return [] }
+        if !arc_clear(arc,points,i,curved) { return [] }
+        for j in 0..arcs.len() {
+            let edge=series.arc_segments[j].arc_edge
+            let shared=if edge==i { 1.0 } else if edge==1 && i+1==points.len() { -1.0 } else { 0.0 }
+            if !disjoint_arcs(arcs[j],arc,shared) { return [] }
+        }
+        arcs.push(arc)
+        append_chord(arc,mark.arc_spans,mut result)
+    }
+    result
+}
+
+priv fn arc_annotations(fs:[Feature],solved:[Feature],i:u64) -> Vec<ArcContour> {
+    if i>=fs.len() || i>=solved.len() { return [] }
+    let f:view Feature=fs[i]
+    if f.sketch_op==14 && f.reference>0 && f.reference<=i {
+        return dogbone_annotations(f,solved[f.reference-1],solved[i].path.len())
+    }
+    let fillet=f.sketch_op==9
+    if (!fillet && f.sketch_op!=5) || f.reference==0 || f.reference>i { return [] }
+    let joint=CurveSolution {}
+    if !fillet && constrain_curves(fs,solved,i,false,mut joint)!=0 { return [] }
+    if fillet || fs[f.reference-1].sketch_op!=5 {
+        let extra=if fillet { 0u64 } else { 1u64 }
+        let n=solved[i].path.len()+extra
+        let before=solved[f.reference-1].path.len()
+        if n<before+4 || f.guide_edge==0 || f.guide_edge>before { return [] }
+        let spans=n-before
+        let rise=if fillet { fillet_rise(solved[i].path,f.guide_edge,spans) }
+                 else if !joint.heights.is_empty() && joint.heights[f.guide_edge-1]!=0.0 { joint.heights[f.guide_edge-1] }
+                 else { f.arc_height }
+        return [ArcContour {arc_edge:f.guide_edge,arc_spans:spans,arc_rise:rise}]
+    }
+    let series=ArcSeries {}
+    let root=linked_arcs(fs,i,mut series)
+    if root==0 { return [] }
+    let source:view Feature=solved[root-1]
+    let points=unit_path(source.path)
+    for p in mut points { p.x*=source.width; p.y*=source.length }
+    if !joint.heights.is_empty() {
+        let other=CurveSeries {}
+        apply_curve_solution(joint,mut series,mut other)
+        points=move joint.corners
+    }
+    if !plan_arcs(points,mut series) { return [] }
+    let added=0u64
+    for mark in mut series.arc_segments {
+        mark.arc_edge+=added
+        added+=mark.arc_spans-1
+    }
+    if points.len()+added!=solved[i].path.len() { return [] }
+    series.arc_segments
+}
+
+// Validate every materialized sample before collapsing a run to one
+// exact circular edge. An invalid annotation cannot consume a corner.
+priv fn verified_arcs(f:Feature,segments:[ArcContour],mut seed:Vec<XY>,mut bulges:Vec<f64>) -> bool {
+    let n=f.path.len()
+    if !f.sketch || f.shape!=4 || f.polar || f.nx!=1 || f.ny!=1 || segments.is_empty() ||
+        segments.len()>24 || n<3 || n>96 || !f.width.is_finite() || !f.length.is_finite() { return false }
+    let points=unit_path(f.path)
+    if points.len()!=n { return false }
+    for p in mut points { p.x*=f.width; p.y*=f.length }
+    let series=ArcSeries {}
+    let i=0u64
+    let j=0u64
+    while i<n {
+        seed.push(points[i])
+        if j==segments.len() || segments[j].arc_edge>i+1 {
+            bulges.push(0.0)
+            i+=1
+            continue
+        }
+        let info=segments[j]
+        let spans=info.arc_spans
+        if info.arc_edge!=i+1 || spans<4 || spans>64 || spans%2!=0 || i+spans>n { return false }
+        let a=points[i]
+        let b=points[(i+spans)%n]
+        let length=line_length(a,b)
+        if length<TOL { return false }
+        let height=turn(a,b,points[i+spans/2])/length
+        if !info.arc_rise.is_finite() || (height-info.arc_rise).abs()>TOL { return false }
+        series.arc_segments.push(ArcContour {arc_edge:seed.len(),arc_rise:info.arc_rise,arc_spans:spans})
+        // Re-centering can shorten a diameter by one rounding unit.
+        // The validated minor arc must still export at most a semicircle.
+        bulges.push(std.num.max(-1.0,std.num.min(1.0,-2.0*info.arc_rise/length)))
+        i+=spans
+        j+=1
+    }
+    if j!=segments.len() || seed.len()<3 { return false }
+    let check=if j==1 {
+        arc_profile(seed,segments[0].arc_edge,segments[0].arc_rise,segments[0].arc_spans)
+    } else { arc_chain_profile(seed,mut series) }
+    if check.len()!=n { return false }
+    for k in 0..n { if line_length(check[k],points[k])>TOL { return false } }
+    true
+}

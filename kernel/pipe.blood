@@ -1,0 +1,103 @@
+namespace bloodform
+
+// A zero wall specifies a solid rod. The radius, bore and thickness are
+// measured in the plane normal to the path, never in a miter plane.
+priv fn pipe_issue(f:Feature,index:u64) -> u32 {
+    if f.reference==0 || f.reference>index || f.reference_b!=0 || f.reference_c!=0 ||
+        f.datum!=0 || f.sketch || f.shape!=0 || f.dress!=0 || f.profile!=0 ||
+        f.transform!=0 || f.form!=0 || f.face!=0 || f.edge!=0 || f.support!=0 ||
+        f.open_face!=0 || f.through || f.reverse || f.symmetric || (f.cut && f.intersect) ||
+        f.equal || f.polar || f.nx!=1 || f.ny!=1 || f.pattern_guide!=0 ||
+        f.x!=0.0 || f.y!=0.0 || f.z!=0.0 || f.angle!=0.0 || f.draft!=0.0 ||
+        f.axis_x!=0.0 || f.end_scale!=1.0 || f.turn_degrees!=360.0 ||
+        f.offset_x!=0.0 || f.offset_y!=0.0 || f.second!=0.0 || f.radius!=0.0 ||
+        f.bevel!=0.0 || f.pitch!=0.0 || f.turns!=0.0 || !f.rail.is_empty() ||
+        !f.profiles.is_empty() || !f.path.is_empty() || !f.constraints.is_empty() { return 88 }
+    if !f.width.is_finite() || f.width<0.01 || f.width>10000.0 || !f.thickness.is_finite() ||
+        (f.thickness!=0.0 && (f.thickness<0.01 || f.width-2.0*f.thickness<0.01-1e-12)) { return 88 }
+    0
+}
+
+// Transport the circle along the actual guide in model coordinates.
+// The centers at both sides of a miter share one oblique section, so
+// the outer wall and bore remain continuous across every change of leg.
+priv fn pipe_layout(h:History,fs:[Feature],f:Feature,mut run:WeldRun) -> u32 {
+    let parent=f.reference-1
+    if !curve_datum(fs[parent].datum) || fs[parent].datum==26 { return 88 }
+    if f.hidden || h.frames[parent].error!=0 { return 25 }
+    let index=for i in 0..h.curves.len() { if h.curves[i].index==parent { break i } } else { return 88 }
+    let guide:view SpatialCurve=h.curves[index]
+    let count=guide.points.len()
+    if guide.closed || count<2 || count>129 { return 88 }
+    let start=guide.points[0]
+    let path=Feature {}
+    for i in 1..count {
+        if norm(sub(guide.points[i],guide.points[i-1]))<0.01-TOL { return 88 }
+        let p=sub(guide.points[i],start)
+        path.rail.push(RailSection {x:p.x,y:p.y,z:p.z})
+    }
+    if path_frames(path,start,mut run.rows)!=0 { return 88 }
+    // Keep the section seam tied to the guide. In a planar run this
+    // keeps a pair of opposite vertices on the sketch normal, even when
+    // the first leg is oblique. Apply the same roll to all miter vectors.
+    let x=h.frames[parent].u
+    let a=dot(run.rows[0].u,x)
+    let b=dot(run.rows[0].v,x)
+    let scale=(a*a+b*b).sqrt()
+    if scale<TOL { return 88 }
+    let c=a/scale
+    let s=b/scale
+    for row in mut run.rows {
+        let u=row.u
+        row.u=add(times(u,c),times(row.v,s))
+        row.v=sub(times(row.v,c),times(u,s))
+    }
+    let sides=if count==2 { 128u64 } else { 64u64 }
+    let r=f.width*0.5
+    run.hollow=f.thickness>0.0
+    run.count=if run.hollow { 2*sides } else { sides }
+    let directions:Vec<Point>=[]
+    for k in 0..sides {
+        let (s,c)=(2.0*PI*k.to_f64()/sides.to_f64()).sin_cos()
+        directions.push(vec(c,s,0.0))
+        if !run.hollow && k>=2 {
+            run.caps.push(0)
+            run.caps.push(k.to_u32()-1)
+            run.caps.push(k.to_u32())
+        }
+    }
+    // Test a circumscribed polygon. Its supporting lines contain the
+    // requested radius even halfway between neighboring display vertices.
+    let outside=r/(PI/sides.to_f64()).cos()
+    let envelope:Vec<Point>=[]
+    for row in run.rows {
+        for unit in directions {
+            let p=world(row,times(unit,r))
+            if !query_point(p) { return 88 }
+            run.points.push(p)
+            envelope.push(world(row,times(unit,outside)))
+        }
+        if run.hollow {
+            for unit in directions { run.points.push(world(row,times(unit,r-f.thickness))) }
+        }
+    }
+    if !path_clear(envelope,run.rows,sides,false) { return 88 }
+    0
+}
+
+priv fn apply_pipe(mut h:History,f:Feature,id:u32,fs:[Feature]) -> u32 {
+    let run=WeldRun {}
+    let status=pipe_layout(h,fs,f,mut run)
+    if status!=0 && status!=25 { return status }
+    if status==0 && h.model.faces.is_empty() && (f.cut || f.intersect) { return 15 }
+    let straight=status==0 && run.rows.len()==2 && h.model.faces.is_empty()
+    let result=install_run(mut h,f,id,fs,run,status)
+    if result!=0 { return if result==44 { 88 } else { result } }
+    if straight {
+        let length=norm(sub(run.rows[1].origin,run.rows[0].origin))
+        let r=f.width*0.5
+        let inner=if run.hollow { r-f.thickness } else { 0.0 }
+        h.turned=Meridian {axis:run.rows[0].clone(),bands:[interval(0.0,length,inner,r)]}
+    }
+    0
+}

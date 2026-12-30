@@ -1,0 +1,97 @@
+namespace bloodform
+
+// Exercise the same Part 21 reader used by Open before checking the saved
+// history. The reference measurements below come from the analytic inputs.
+priv fn gallery_exchange_input(file:StepFile) -> str {
+    let records=StepInput {}
+    if !step_records(std.bytes.of_str(file.text),mut records) || records.open_shell==0 { return "" }
+    let doc=std.json.decode<PartDocument>(step_import_sheet(records)) ?? { return "" }
+    std.json.encode(doc.features)
+}
+
+priv fn gallery_exchange_barrel() -> GalleryCase {
+    let w=0.5f64.sqrt()
+    let barrel=Spline {
+        u:KnotAxis {degree:2,knots:[-1.0,-1.0,-1.0,2.0,2.0,2.0]},
+        v:KnotAxis {degree:1,knots:[2.0,2.0,4.0,4.0]},
+        points:[vec(24.0,0.0,0.0),vec(24.0,24.0,0.0),vec(0.0,24.0,0.0),
+            vec(24.0,0.0,36.0),vec(24.0,24.0,36.0),vec(0.0,24.0,36.0)],
+        weights:[1.0,w,1.0,1.0,w,1.0]
+    }
+    let file=StepFile {}
+    let c=GalleryCase {group:"Surfaces",kind:.LinkedSheet,title:"Quarter duct liner",sheet_operation:54,
+        check:"Open a rational STEP sheet with non-unit knots. The quarter circle keeps its 24 mm radius at both ends and halfway along the 36 mm duct.",
+        midpoint:vec(24.0*w,24.0*w,18.0)}
+    if patch_file(barrel,"2026-01-01T00:00:00.000Z",mut file) { c.input=gallery_exchange_input(file) }
+    c
+}
+
+priv fn gallery_exchange_port() -> GalleryCase {
+    let s=Spline {u:unit_segment(),v:unit_segment(),points:[vec(0.0,0.0,0.0),vec(44.0,0.0,0.0),
+        vec(0.0,32.0,0.0),vec(44.0,32.0,18.0)]}
+    let loops:Vec<Vec<TrimUV>>=[
+        [TrimUV {u:0.0,v:0.0},TrimUV {u:1.0,v:0.0},TrimUV {u:1.0,v:1.0},TrimUV {u:0.0,v:1.0}],
+        [TrimUV {u:0.15,v:0.50},TrimUV {u:0.50,v:0.85},TrimUV {u:0.85,v:0.50},TrimUV {u:0.50,v:0.15}]]
+    let file=StepFile {}
+    let c=GalleryCase {group:"Surfaces",kind:.LinkedSheet,title:"Twisted inspection hatch",sheet_operation:54,
+        check:"Recover four oblique window edges in a curved STEP panel. The opening occupies 24.5% of the parameter domain. Untrim surface restores the complete panel.",
+        midpoint:vec(22.0,16.0,4.5)}
+    let domains=make_region(TrimInput {surface:s.clone(),loops:move loops})
+    let domain=domains.pop() ?? { return c }
+    if trim_file(s,domain,"2026-01-01T00:00:00.000Z",mut file) { c.input=gallery_exchange_input(file) }
+    c
+}
+
+priv fn gallery_weighted_skin() -> GalleryCase {
+    let knots=KnotAxis {degree:2,knots:[0.0,0.0,0.0,1.0,1.0,1.0]}
+    let patch=Spline {u:knots.clone(),v:move knots,points:[]}
+    for j in 0..3u64 {
+        for i in 0..3u64 { patch.points.push(vec(i.to_f64()*24.0,j.to_f64()*16.0,0.0)) }
+    }
+    let c=GalleryCase {group:"Surfaces",kind:.LinkedSheet,title:"Weighted canopy crown",sheet_operation:55,
+        check:"Raise the middle pole 20 mm and double its weight. Its basis value is ¼ at the center, so the canopy rises 8 mm and keeps all four edges flat.",
+        midpoint:vec(24.0,16.0,8.0)}
+    let file=StepFile {}
+    if !patch_file(patch,"2026-01-01T00:00:00.000Z",mut file) { return c }
+    let rows=gallery_exchange_input(file)
+    if rows.is_empty() { return c }
+    c.input=rows[0..(rows.len()-1)].clone()
+    c.input.push(r#",{"name":"Crown pole","datum":55,"profiles":[1],"pole_u":2,"pole_v":2,"tension":2,"z":20}]"#)
+    c
+}
+
+priv fn gallery_exchange_plane() -> GalleryCase {
+    let f=[Feature {datum:5,dir_x:0.6,dir_z:0.8},
+        Feature {reference:1,sketch:true,width:42.0,length:26.0,radius:6.0,angle:15.0},
+        Feature {datum:21,reference:2,z:4.0}]
+    let h=History {}
+    let c=GalleryCase {group:"Surfaces",kind:.Planar,title:"Inclined access cover",sheet_operation:21,
+        check:"Recover an inclined sketch and planar STEP surface with four 6 mm corner radii. The original 42 × 26 mm outline loses 36 × (4 − π) mm²."}
+    if replay(f,mut h)!=0 || h.sheets.len()!=1 { return c }
+    let file=StepFile {}
+    sheet_step_file(h.sheets[0],"2026-01-01T00:00:00.000Z",mut file)
+    c.input=gallery_exchange_input(file)
+    c
+}
+
+priv fn gallery_sheet_import(c:GalleryCase,previous:[LinkedSurface],sheet:LinkedSurface,mut result:GallerySurface) -> bool {
+    if sheet.domain is .Some(d) {
+        if !previous.is_empty() || d.wires.len()!=2 || (d.area-0.755).abs()>TOL ||
+            inside_trim(d,TrimUV {u:0.5,v:0.5})!= -1 || inside_trim(d,TrimUV {u:0.9,v:0.9})!=1 { return false }
+        for ring in d.wires { result.loops.push(section_uv_ring(sheet.patch,ring)) }
+    } else if c.sheet_operation==55 {
+        if previous.len()!=1 || sheet.patch.weights.len()!=9 || sheet.patch.weights[4]!=2.0 { return false }
+        for i in 0..9u64 {
+            if previous[0].patch.points[i].z!=0.0 || sheet.patch.points[i].z!=if i==4 { 20.0 } else { 0.0 } { return false }
+        }
+    } else {
+        if !previous.is_empty() { return false }
+        for v in [0.0f64,0.5,1.0] {
+            for i in 0..17u64 {
+                let p=trim_point(sheet.patch,XY {x:i.to_f64()/16.0,y:v}).point
+                if (p.x*p.x+p.y*p.y-576.0).abs()>TOL || (p.z-36.0*v).abs()>TOL { return false }
+            }
+        }
+    }
+    true
+}

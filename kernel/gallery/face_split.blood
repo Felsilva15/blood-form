@@ -1,0 +1,37 @@
+namespace bloodform
+
+priv fn gallery_face_split() -> GalleryCase {
+    GalleryCase {
+        title:"Stepped clamping jaw",group:"History",
+        check:"Split both caps of the jaw at X = 8 mm. Raise only the positive region of the upper face, then drill through the new land.",
+        input:r#"[{"name":"Jaw","width":80,"length":36,"depth":14},
+            {"name":"Divide caps","shell_kind":44,"dir_x":1,"dir_z":0,"thickness":8,
+             "parameters":"let gap = 8\nthickness = gap","opening_faces":[{"reference":1,"face":1},{"reference":1,"face":2}]},
+            {"name":"Grip","shell_kind":39,"reference":2,"face":1,"thickness":6},
+            {"name":"Two sockets","cut":true,"through":true,"x":24,"width":8,"length":8,"ny":2,"dy":18}]"#,
+        volume:.Some(80.0*36.0*14.0+32.0*36.0*6.0-2.0*64.0*20.0),euler:.Some(-2)
+    }
+}
+
+priv fn gallery_imprint() -> GalleryCase {
+    GalleryCase {
+        title:"Recessed magnetic catch",group:"History",
+        check:"Project a closed diamond onto the top face, then lower the inner region around the through slot. Resize the sketch to move the recess walls.",
+        input:r#"[{"name":"Carrier","width":70,"length":42,"depth":12},
+            {"name":"Clearance","width":10,"length":5,"cut":true,"through":true},
+            {"name":"Diamond","sketch":true,"shape":4,"width":50,"length":30,
+             "path":[{"x":-1,"y":0},{"x":0,"y":-1},{"x":1,"y":0},{"x":0,"y":1}]},
+            {"name":"Project diamond","reference":3,"shell_kind":44,"opening_faces":[{"reference":1,"face":1}]},
+            {"name":"Lower insert","shell_kind":39,"reference":4,"face":1,"thickness":-4}]"#,
+        volume:.Some((70.0*42.0-50.0)*12.0-(750.0-50.0)*4.0),euler:.Some(0)
+    }
+}
+
+test "face split gallery verifies linked tooling, stepped volume and holes" {
+    for c in [gallery_face_split(),gallery_imprint()] {
+        let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+        if run.row.status!="pass" { assert run.row.note=="" }
+        assert run.row.status=="pass" && run.row.editable
+        assert gallery_project(c).contains("opening_faces")
+    }
+}

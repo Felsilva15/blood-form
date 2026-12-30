@@ -1,0 +1,119 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct RigidRequest {
+    items:Vec<MateInput>,anchor:u32,members:Vec<u32>,release:bool=false
+}
+
+// Group membership lives on the occurrence. Other ordinary fastened mates
+// on the same parent must remain distinct, even after a save or deletion.
+priv fn rigid_settings(row:MateInput) -> bool {
+    !row.fixed && row.driver==0 && row.link_source==0 && row.link_target==0 &&
+    row.spin==0.0 && row.travel==0.0 && row.cross_travel==0.0 &&
+    row.lead==1.0 && row.drive_zero==0.0 && row.ratio== -1.0 &&
+    row.spin_min== -180.0 && row.spin_max==180.0 &&
+    row.travel_min== -100.0 && row.travel_max==100.0 &&
+    row.cross_min== -100.0 && row.cross_max==100.0
+}
+
+// Snapshot the same world frames for every member. A pure Z anchor allows
+// signed turns to survive unchanged, including tilted child occurrences.
+priv fn capture_mate(mut row:MateInput,pose:Instance,anchor:Instance,parent:u64,kind:u32) {
+    let frame=occurrence_frame(pose)
+    let placement=pose.clone()
+    if parent!=0 {
+        frame=relative_frame(occurrence_frame(anchor),frame)
+        placement.angle-=anchor.angle
+    }
+    if (parent!=0 && (anchor.angle_x!=0.0 || anchor.angle_y!=0.0)) || placement.angle.abs()>10000.0 {
+        read_orientation(mut placement,frame)
+    }
+    row.x=frame.origin.x
+    row.y=frame.origin.y
+    row.z=frame.origin.z
+    row.angle=placement.angle
+    row.angle_x=placement.angle_x
+    row.angle_y=placement.angle_y
+    row.parent=parent
+    row.mate=if parent==0 { 0 } else { kind }
+}
+
+priv fn rigid_set(mut q:RigidRequest) -> u32 {
+    let n=q.items.len()
+    let anchor=q.anchor.to_u64()
+    if anchor>=n || q.members.is_empty() || q.members.len()>=n { return 108 }
+    let before:Vec<Instance>=[]
+    let status=mate_positions(q.items,mut before)
+    if status!=0 { return status }
+    if !q.release && q.items[anchor].suppressed { return 109 }
+    let chosen=Vec.filled<bool>(n,false)
+    for id in q.members {
+        let i=id.to_u64()
+        if i<=anchor || i>=n || chosen[i] { return 108 }
+        chosen[i]=true
+        let row:view MateInput=q.items[i]
+        if q.release {
+            if row.parent!=anchor+1 || row.mate!=15 { return 110 }
+        } else if row.suppressed || row.parent!=0 || row.mate!=0 || !rigid_settings(row) { return 109 }
+    }
+    let after=q.items.clone()
+    let parent=if q.release { 0u64 } else { anchor+1 }
+    for id in q.members {
+        capture_mate(mut after[id],before[id],before[anchor],parent,15)
+    }
+    let error=check_capture(before,after)
+    if error!=0 { return error }
+    q.items=move after
+    0
+}
+
+priv fn check_capture(before:[Instance],after:[MateInput]) -> u32 {
+    let replayed:Vec<Instance>=[]
+    let error=mate_positions(after,mut replayed)
+    if error!=0 { return error }
+    // A mirror, for example, defines its plane relative to its source's
+    // parent. Reject the entire operation if any dependent frame moves.
+    for i in 0..before.len() {
+        let a=occurrence_frame(before[i])
+        let b=occurrence_frame(replayed[i])
+        if norm(sub(a.origin,b.origin))>1e-7 || norm(sub(a.u,b.u))>TOL ||
+            norm(sub(a.v,b.v))>TOL || norm(sub(a.n,b.n))>TOL { return 111 }
+    }
+    0
+}
+
+@derive(std.Json)
+priv struct RigidPlacement {
+    x:f64,y:f64,z:f64,angle:f64
+    @std.Json(omit_empty) angle_x:Option<f64> = .None
+    @std.Json(omit_empty) angle_y:Option<f64> = .None
+    @std.Json(omit_empty) parent:Option<u64> = .None
+    @std.Json(omit_empty) mate:Option<u32> = .None
+    @std.Json(omit_empty) suppressed:Option<bool> = .None
+    @std.Json(omit_empty) component:Option<u64> = .None
+}
+
+// Send only the edited rows, in selection order. Do not expand the
+// defaults of unrelated joints or drop cached component identities.
+@export("cad_rigid_group")
+pub fn rigid_group(data:[u8],mut out:[u8]) -> i32 {
+    if data.len()>2097152 { return -12 }
+    let raw=data.to_str() ?? { return -13 }
+    let request=std.json.decode<RigidRequest>(raw) ?? { return -13 }
+    let status=rigid_set(mut request)
+    if status!=0 { return -status.to_i32() }
+    let rows:Vec<RigidPlacement>=[]
+    for id in request.members {
+        let p:view MateInput=request.items[id]
+        let row=RigidPlacement {x:p.x,y:p.y,z:p.z,angle:p.angle}
+        if p.angle_x!=0.0 { row.angle_x=.Some(p.angle_x) }
+        if p.angle_y!=0.0 { row.angle_y=.Some(p.angle_y) }
+        if p.component!=0 { row.component=.Some(p.component) }
+        if p.suppressed { row.suppressed=.Some(true) }
+        if p.parent!=0 { row.parent=.Some(p.parent); row.mate=.Some(p.mate) }
+        rows.push(move row)
+    }
+    let text=std.json.encode(rows)
+    if text.len()>out.len() { return text.len().to_i32() }
+    std.slice.copy_from(mut out,std.bytes.of_str(text)).to_i32()
+}

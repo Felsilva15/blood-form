@@ -1,0 +1,27 @@
+namespace bloodform
+
+test "a linked bore generates a diametric dimension and center mark in the scaled top view" {
+    let data=std.bytes.of_str(r#"{"features":[{"width":40,"length":24,"depth":12},
+        {"shape":1,"width":8,"cut":true,"through":true,"x":4,"y":-2}],
+        "scale":0.5,"dimensions":true,"annotation":{"axis":3,"from":2,"to":0,"upper":0.05,"lower":0.05}}"#)
+    let out:Vec<u8>=[23,24]
+    let n=drawing_dxf(data,mut out)
+    assert n>2 && out[0]==23 && out[1]==24
+    out=Vec.filled<u8>(n.to_u64(),0)
+    assert drawing_dxf(data,mut out)==n
+    let text=out.to_str()?
+    assert text.contains("AcDbDiametricDimension") && text.contains("1\n%%c8 %%p0.05\n")
+    assert text.contains("144\n2.0\n") && text.contains("5\n88\n330\n43")
+}
+
+test "a diameter cannot describe a partial arc, inactive row or interrupted rim" {
+    let out:Vec<u8>=[23,24]
+    for raw in [
+        r#"{"features":[{"shape":2,"width":20,"length":10}],"dimensions":true,"annotation":{"axis":3,"from":1,"to":0,"upper":0,"lower":0}}"#,
+        r#"{"features":[{},{"shape":1,"hidden":true}],"dimensions":true,"annotation":{"axis":4,"from":2,"to":0,"upper":0,"lower":0}}"#,
+        r#"{"features":[{"shape":1},{"x":10,"width":8,"length":40,"through":true,"cut":true}],"dimensions":true,"annotation":{"axis":3,"from":1,"to":0,"upper":0,"lower":0}}"#
+    ] {
+        assert drawing_dxf(std.bytes.of_str(raw),mut out)== -90005
+        assert out[0]==23 && out[1]==24
+    }
+}

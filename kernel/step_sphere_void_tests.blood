@@ -1,0 +1,36 @@
+namespace bloodform
+
+test "STEP spherical void reopens a concentric cut or a hollow sphere as an editable wall" {
+    for id in [74u32,92] {
+        let run=gallery_execute(gallery_case(id),"2026-01-01T00:00:00.000Z")
+        assert run.row.status=="pass" && run.row.shells==2 && run.row.voids==1
+        let rows:Vec<Feature>=[]
+        assert step_recover(run.step,mut rows)
+        let outer=if id==74 { 10.0 } else { 15.0 }
+        let inner=if id==74 { 3.0 } else { 12.0 }
+        assert rows.len()==4 && rows[1].shape==7 && rows[2].shell_kind==4
+        assert (rows[2].thickness-(outer-inner)).abs()<1e-8
+        let part=EvaluatedPart {}
+        assert rebuild(rows,false,[],3,0.0,mut part)==0 && part.stats.len()==26
+        for i in 21..26u64 { assert (part.stats[i]-run.part.stats[i]).abs()<1e-6 }
+        rows[2].thickness=2.0
+        let p=EvaluatedPart {}
+        assert rebuild(rows,false,[],3,0.0,mut p)==0 && p.stats.len()==26
+        assert p.stats[17]==2.0 && p.stats[18]==1.0 && p.stats[19]==4.0
+        let r=outer-2.0
+        assert (p.stats[21]-4.0*PI*(outer*outer*outer-r*r*r)/3.0).abs()<1e-6
+        assert (p.stats[22]-4.0*PI*(outer*outer+r*r)).abs()<1e-6
+    }
+}
+
+test "STEP spherical void refuses incomplete, reversed, mismatched and oversized cavity surfaces" {
+    let run=gallery_execute(gallery_case(92),"2026-01-01T00:00:00.000Z")
+    let text=run.step.to_str()?
+    let out:Vec<u8>=[37,46]
+    for bad in [text.replace("#63,#68","#63"),text.replace("*,#70,.F.","*,#70,.T."),
+        text.replace("#57,12.0","#57,13.0"),text.replace("#50,12.0","#50,11.0"),
+        text.replace("12.0","15.0"),text.replace("12.0","17.0")] {
+        assert text!=bad
+        assert import_step(std.bytes.of_str(bad),mut out)==0 && out[0]==37 && out[1]==46
+    }
+}

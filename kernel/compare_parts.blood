@@ -1,0 +1,55 @@
+namespace bloodform
+
+// Use one geometric representation for all three volumes. In particular
+// don't subtract a faceted intersection from a true cylinder volume.
+priv fn compare_volume(h:History,exact:bool) -> f64 {
+    if !exact { return volume_of(h.model.faces) }
+    let stats:Vec<f64>=[]
+    analytic_stats(h.turned,mut stats)
+    if stats.is_empty() { return 0.0 }
+    stats[0]
+}
+
+priv fn compare_solids(a:History,b:History,mut out:[f64]) -> u32 {
+    if out.len()!=7 { return 12 }
+    let common=0.0f64
+    let exact=false
+    if turned_overlap(a.turned,b.turned,Frame {}) is .Some(overlap) {
+        common=overlap
+        exact=true
+    } else {
+        let code=faceted_overlap(a,b,Frame {},mut common)
+        if code!=0 { return code }
+    }
+    let first=compare_volume(a,exact)
+    let second=compare_volume(b,exact)
+    let limit=std.num.min(first,second)
+    if !first.is_finite() || !second.is_finite() || !common.is_finite() || limit<=0.0 ||
+        common<0.0 || common-limit>1e-9*std.num.max(1.0,limit) { return 33 }
+    common=std.num.min(common,limit)
+    out[0]=first
+    out[1]=second
+    out[2]=common
+    out[3]=first-common
+    out[4]=second-common
+    out[5]=second-first
+    out[6]=if exact { 1.0 } else { 0.0 }
+    0
+}
+
+@export("cad_compare_parts")
+pub fn compare_parts(data:[u8],mut out:[f64]) -> u32 {
+    if out.len()!=7 { return 12 }
+    let input=CompoundInput {}
+    let code=load_compound(data,mut input)
+    if code!=0 { return code }
+    if input.op!=2 || input.finish is .Some(_) { return 47 }
+    compare_solids(input.first,input.second,mut out)
+}
+
+test "volume comparison rejects undersized or invalid requests before writing results" {
+    let out=Vec.filled<f64>(7,27.0)
+    let data=std.bytes.of_str(r#"{"first":[{}],"second":[{}],"operation":"cut"}"#)
+    assert compare_parts(data,mut out)==47 && out[1]==27.0
+    assert compare_parts(data,mut out[0..5])==12 && out[0]==27.0
+}

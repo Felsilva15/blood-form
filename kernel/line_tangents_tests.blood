@@ -1,0 +1,121 @@
+namespace bloodform
+
+test "common tangents have two finite, perpendicular radii in all four branches" {
+    let fs=[Feature {sketch:true,shape:1,width:12.0,x:3.0,y: -2.0},
+        Feature {sketch:true,shape:1,width:8.0,x:27.0,y:5.0},
+        Feature {datum:60,reference:1,reference_b:2}]
+    let a=vec(3.0,-2.0,0.0)
+    let b=vec(27.0,5.0,0.0)
+    for internal in [false,true] {
+        for flip in [false,true] {
+            fs[2].symmetric=internal
+            fs[2].reverse=flip
+            let h=History {}
+            assert replay(fs,mut h)==0
+            assert h.curves.len()==1 && h.curves[0].line
+            let p=h.curves[0].points[0]
+            let q=h.curves[0].points[1]
+            let u=sub(p,a)
+            let v=sub(q,b)
+            let d=sub(q,p)
+            assert (norm(u)-6.0).abs()<TOL && (norm(v)-4.0).abs()<TOL
+            assert dot(u,d).abs()<TOL && dot(v,d).abs()<TOL
+            assert (dot(u,v)<0.0)==internal && (cross(sub(b,a),u).z<0.0)==flip
+            assert (dot(d,d)-if internal { 525.0 } else { 621.0 }).abs()<TOL
+            assert norm(sub(h.frames[2].origin,p))<TOL && norm(sub(h.frames[2].n,unit(d)))<TOL
+            assert spatial_output(h.curves[0]).contains("0\nLINE\n")
+        }
+    }
+}
+
+test "tangent at point reads exact length station and derivative of a cubic guide" {
+    let fs=[Feature {datum:41,support:1,rail:[tangent_input(0.0,0.0),tangent_input(4.0,8.0),
+                tangent_input(12.0,8.0),tangent_input(16.0,0.0)]},
+            Feature {datum:61,reference:1,edge_fraction:0.5,length:9.0}]
+    let h=History {}
+    assert replay(fs,mut h)==0
+    assert h.curves[1].line
+    assert norm(sub(h.curves[1].points[0],vec(8.0,0.0,6.0)))<TOL
+    assert norm(sub(h.curves[1].points[1],vec(17.0,0.0,6.0)))<TOL
+    fs[1].edge_fraction=0.0
+    fs[1].reverse=true
+    let r=History {}
+    assert replay(fs,mut r)==0
+    assert norm(sub(r.frames[1].n,unit(vec(-1.0,0.0,-2.0))))<TOL
+}
+
+test "common tangent honors reversed trimmed arcs on a vertical plane and rejects extrapolation" {
+    let a=Feature {datum:40,support:1,rail:[tangent_input(5.0,0.0),tangent_input(0.0,5.0),tangent_input(-5.0,0.0)]}
+    let b=Feature {datum:40,support:1,reverse:true,rail:[tangent_input(25.0,0.0),tangent_input(20.0,5.0),tangent_input(15.0,0.0)]}
+    let f=Feature {datum:60,reference:1,reference_b:2}
+    let fs=[a,b,f]
+    let h=History {}
+    assert replay(fs,mut h)==0
+    assert norm(sub(h.curves[2].points[0],vec(0.0,0.0,5.0)))<TOL
+    assert norm(sub(h.curves[2].points[1],vec(20.0,0.0,5.0)))<TOL
+    fs[2].reverse=true
+    let bad=History {}
+    assert replay(fs,mut bad)==398
+    fs[2].reverse=false
+    fs[2].symmetric=true
+    bad=History {}
+    assert replay(fs,mut bad)==398
+    fs[1].hidden=true
+    let off=History {}
+    assert replay(fs,mut off)==0 && off.frames[2].error==25 && off.curves.len()==1
+}
+
+test "reject concentric, contained, touching, short and off-plane common tangent branches" {
+    let a=Feature {sketch:true,shape:1,width:12.0}
+    let b=Feature {sketch:true,shape:1,width:8.0}
+    let f=Feature {datum:60,reference:1,reference_b:2}
+    for x in [0.0f64,1.0,2.0,2.000001] {
+        b.x=x
+        let h=History {}
+        assert replay([a.clone(),b.clone(),f.clone()],mut h)==398
+    }
+    b.x=10.0
+    let ext=History {}
+    assert replay([a.clone(),b.clone(),f.clone()],mut ext)==0
+    f.symmetric=true
+    let touch=History {}
+    assert replay([a.clone(),b.clone(),f.clone()],mut touch)==398
+    b.x=13.0
+    b.z=0.02
+    let skew=History {}
+    assert replay([a.clone(),b.clone(),f.clone()],mut skew)==398
+    b.z=0.0
+    b.support=2
+    skew=History {}
+    assert replay([a,b,f],mut skew)==398
+}
+
+test "a point tangent follows a linked station and rejects a sharp polyline vertex" {
+    let path=Feature {datum:39,rail:[tangent_input(0.0,0.0),tangent_input(10.0,0.0),tangent_input(10.0,10.0)]}
+    let fs=[path,Feature {datum:35,reference:1,edge_fraction:0.75},
+        Feature {datum:61,reference:2,length:4.0},Feature {datum:52,reference:3,z:1.0}]
+    let h=History {}
+    assert replay(fs,mut h)==0
+    assert norm(sub(h.frames[2].origin,vec(10.0,5.0,0.0)))<TOL
+    assert norm(sub(h.curves[2].points[1],vec(9.0,9.0,0.0)))<TOL
+    fs[1].edge_fraction=0.5
+    let bad=History {}
+    assert replay(fs,mut bad)==398
+    fs[1].hidden=true
+    let off=History {}
+    assert replay(fs,mut off)==0 && off.curves.len()==1 && off.frames[3].error==25
+}
+
+test "tangent guide link types and extraneous input are checked even when hidden" {
+    let circle=Feature {sketch:true,shape:1,width:12.0}
+    let line=Feature {datum:39,rail:[tangent_input(0.0,0.0),tangent_input(10.0,0.0)]}
+    for f in [Feature {datum:60,reference:1,reference_b:2},Feature {datum:60,reference:1,reference_b:1},
+        Feature {datum:60,reference:1},Feature {datum:61,reference:2,reference_b:1},
+        Feature {datum:61,reference:1,rail:[tangent_input(2.0,2.0)]},
+        Feature {datum:61,reference:1,length:0.0},Feature {datum:61,reference:1,symmetric:true}] {
+        let bad=f.clone()
+        bad.hidden=true
+        let h=History {}
+        assert replay([circle.clone(),line.clone(),bad],mut h)==398
+    }
+}

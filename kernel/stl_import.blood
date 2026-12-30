@@ -1,0 +1,220 @@
+namespace bloodform
+
+// 84-byte header and count, then 50 bytes per binary triangle.
+priv const STL_TRIANGLES:u64=(1000000-84)/50
+priv const STL_BINARY_LIMIT:u64=2250000
+priv const STL_BINARY_TRIANGLES:u64=(STL_BINARY_LIMIT-84)/50
+
+// STL has no units. Read the stored coordinates in millimeters. A zero
+// normal asks the reader to infer it. A supplied direction must agree
+// with the right-hand rule, allowing rounding in the stored components.
+priv fn stl_triangle(n:Point,a:Point,b:Point,c:Point,mut req:SewInput) -> bool {
+    if !query_point(n) || !query_point(a) || !query_point(b) || !query_point(c) { return false }
+    let area=cross(sub(b,a),sub(c,a))
+    if norm(area)<=TOL*TOL { return false }
+    if n.x!=0.0 || n.y!=0.0 || n.z!=0.0 {
+        if dot(unit(n),unit(area))<0.99995 { return false }
+    }
+    req.faces.push(SewFace {points:[a,b,c]})
+    true
+}
+
+priv fn stl_vector(data:[u8],i:u64) -> Point {
+    vec(std.f32.from_bits(std.bytes.load_u32_le(data,i)).to_f64(),
+        std.f32.from_bits(std.bytes.load_u32_le(data,i+4)).to_f64(),
+        std.f32.from_bits(std.bytes.load_u32_le(data,i+8)).to_f64())
+}
+
+priv fn stl_skip(data:[u8],mut i:u64) {
+    while i<data.len() && (data[i]==32 || data[i]==9 || data[i]==10 || data[i]==13) { i+=1 }
+}
+
+priv fn stl_token(data:[u8],mut i:u64) -> str {
+    stl_skip(data,mut i)
+    let start=i
+    while i<data.len() && data[i]>32 { i+=1 }
+    if i-start>48 { return "" }
+    data[start..i].to_str() ?? ""
+}
+
+priv fn stl_point(data:[u8],mut i:u64) -> Option<Point> {
+    let x=dxf_real(stl_token(data,mut i)) ?? { return .None }
+    let y=dxf_real(stl_token(data,mut i)) ?? { return .None }
+    let z=dxf_real(stl_token(data,mut i)) ?? { return .None }
+    .Some(vec(x,y,z))
+}
+
+priv fn stl_ascii(data:[u8],mut req:SewInput) -> bool {
+    let i=0u64
+    if data.len()>=3 && data[0]==239 && data[1]==187 && data[2]==191 { i=3 }
+    if !std.bytes.is_ascii(data[i..]) || !std.text.eq_ignore_ascii_case(stl_token(data,mut i),"solid") { return false }
+    let name=dxf_read_line(data,mut i) ?? { return false }
+    while i<data.len() {
+        let tag=stl_token(data,mut i)
+        if std.text.eq_ignore_ascii_case(tag,"endsolid") {
+            if i<data.len() {
+                let end=dxf_read_line(data,mut i) ?? { return false }
+                if !end.is_empty() && end!=name { return false }
+            }
+            stl_skip(data,mut i)
+            return i==data.len()
+        }
+        if req.faces.len()>=STL_TRIANGLES || !std.text.eq_ignore_ascii_case(tag,"facet") ||
+            !std.text.eq_ignore_ascii_case(stl_token(data,mut i),"normal") { return false }
+        let n=stl_point(data,mut i) ?? { return false }
+        for key in ["outer","loop","vertex"] {
+            if !std.text.eq_ignore_ascii_case(stl_token(data,mut i),key) { return false }
+        }
+        let a=stl_point(data,mut i) ?? { return false }
+        if !std.text.eq_ignore_ascii_case(stl_token(data,mut i),"vertex") { return false }
+        let b=stl_point(data,mut i) ?? { return false }
+        if !std.text.eq_ignore_ascii_case(stl_token(data,mut i),"vertex") { return false }
+        let c=stl_point(data,mut i) ?? { return false }
+        if !std.text.eq_ignore_ascii_case(stl_token(data,mut i),"endloop") ||
+            !std.text.eq_ignore_ascii_case(stl_token(data,mut i),"endfacet") ||
+            !stl_triangle(n,a,b,c,mut req) { return false }
+    }
+    false
+}
+
+@derive(Copy, Eq, Hash)
+priv struct StlVertex { x:u64, y:u64, z:u64 }
+priv fn stl_bits(x:f64) -> u64 { if x==0.0 { 0 } else { x.to_bits() } }
+
+priv fn stl_read(data:[u8],mut out:Output) -> bool {
+    if data.len()<84 || data.len()>STL_BINARY_LIMIT { return false }
+    let req=SewInput {faces:[]}
+    // Binary headers are opaque and can start with "solid". Establish
+    // the exact binary length before interpreting any facet fields.
+    let count=std.bytes.load_u32_le(data,80).to_u64()
+    if data.len()==84+count*50 {
+        if count<4 || count>STL_BINARY_TRIANGLES { return false }
+        for k in 0..count {
+            let at=84+50*k
+            if !stl_triangle(stl_vector(data,at),stl_vector(data,at+12),stl_vector(data,at+24),
+                stl_vector(data,at+36),mut req) { return false }
+        }
+    } else if data.len()>1000000 || !stl_ascii(data,mut req) { return false }
+    mesh_read(req,mut out)
+}
+
+priv fn mesh_read(req:SewInput,mut out:Output) -> bool {
+    if req.faces.len()<4 || req.faces.len()>STL_BINARY_TRIANGLES { return false }
+    // Exact matching only. A nearby vertex, T junction or missing seam
+    // cannot be healed silently. Never replace an original coordinate.
+    let index:Map<StlVertex,u32>=Map.new()
+    for i in 0..req.faces.len() {
+        if req.faces[i].points.len()!=3 { return false }
+        let ids:Vec<u32>=[]
+        for p in req.faces[i].points {
+            if !query_point(p) { return false }
+            let key=StlVertex {x:stl_bits(p.x),y:stl_bits(p.y),z:stl_bits(p.z)}
+            if index.lookup(key) is .Some(id) { ids.push(id) }
+            else {
+                let id=(out.mesh.vertices.len()/3).to_u32()
+                index.insert(key,id)
+                append_vertex(mut out,p)
+                ids.push(id)
+            }
+        }
+        triangulate(mut out,ids,i.to_u32(),0)
+        if out.owners.len()!=i+1 { return false }
+    }
+    let groups=SewGroups {}
+    if !orient_groups(mut out.mesh,mut groups,true) || !sewn_clear_groups(out,groups) { return false }
+    // A common coordinate on two touching shells (for example, the
+    // centers of two triangulated faces) needs one index per shell.
+    // Never split a pinched vertex within a single edge-connected shell.
+    if groups.boxes.len()>1 {
+        let indices:Map<u64,u32>=Map.new()
+        let used:Set<u32>=Set.new()
+        for k in 0..out.mesh.indices.len() {
+            let id=out.mesh.indices[k]
+            let key=edge_id(groups.group[k/3].to_u32(),id)
+            if indices.lookup(key) is .Some(other) { out.mesh.indices[k]=other }
+            else {
+                if !used.insert(id) {
+                    let p=at3(out.mesh.vertices,id)
+                    out.mesh.indices[k]=(out.mesh.vertices.len()/3).to_u32()
+                    append_vertex(mut out,p)
+                }
+                indices.insert(key,out.mesh.indices[k])
+            }
+        }
+    }
+    !properties(out,false).is_empty()
+}
+
+// Preserve each connected solid with its own enclosed voids. Separate
+// components share no indices, including an island inside another cavity.
+priv fn stl_component(m:Mesh,shells:[Shell],owner:u64,mut body:Output) {
+    let keys:Map<u32,u32>=Map.new()
+    for i in 0..shells.len() {
+        if i!=owner && shells[i].parent!=owner+1 { continue }
+        for patch in shells[i].patches {
+            for t in patch {
+                for j in 0..3u64 {
+                    let index=m.indices[t*3+j]
+                    if !keys.contains(index) {
+                        keys.insert(index,(body.mesh.vertices.len()/3).to_u32())
+                        append_vertex(mut body,at3(m.vertices,index))
+                    }
+                    body.mesh.indices.push(keys.lookup(index) ?? 0)
+                }
+            }
+        }
+    }
+}
+
+priv fn stl_document(data:[u8]) -> str {
+    let body=Output {box:empty_box()}
+    if !stl_read(data,mut body) { return "" }
+    mesh_project(body,body.mesh.indices.len()/3>STL_TRIANGLES)
+}
+
+// Text and transformed scene coordinates can require binary64. Keep
+// space in the native project for placement data on detailed meshes.
+priv fn mesh_document(req:SewInput) -> str {
+    let body=Output {box:empty_box()}
+    if !mesh_read(req,mut body) { return "" }
+    let text=mesh_project(body,req.faces.len()>12000)
+    if text.len()>1000000 { return "" }
+    text
+}
+
+priv fn mesh_project(body:Output,compact:bool) -> str {
+    let mesh=Incidence {}
+    let shells:Vec<Shell>=[]
+    if !boundary_shells(body.mesh.vertices,body.mesh.indices,[],mut mesh,mut shells) { return "" }
+    let count=0u64
+    for shell in shells { if shell.parent==0 { count+=1 } }
+    if count==0 || count>32 { return "" }
+    if count==1 {
+        let doc=PartDocument {name:"Imported mesh"}
+        let rows:Vec<Feature>=[]
+        if !imported_stock(body,compact,mut rows) || !step_features(rows,mut doc.features) { return "" }
+        return std.json.encode(doc)
+    }
+    let doc=ImportedAssembly {name:"Imported mesh"}
+    let id=0u64
+    for i in 0..shells.len() {
+        if shells[i].parent!=0 { continue }
+        let part=Output {box:empty_box()}
+        stl_component(body.mesh,shells,i,mut part)
+        let rows:Vec<Feature>=[]
+        id+=1
+        if !imported_stock(part,compact,mut rows) || !step_place_body(mut rows,id,mut doc) { return "" }
+    }
+    let text=std.json.encode(doc)
+    let rebuilt=EvaluatedPart {}
+    if text.len()>1000000 || evaluate_assembly(std.bytes.of_str(text),mut rebuilt)!=0 { return "" }
+    text
+}
+
+@export("cad_import_stl")
+pub fn import_stl(data:[u8],mut out:[u8]) -> u32 {
+    let text=stl_document(data)
+    if text.len()>1000000 { return 0 }
+    if out.len()>=text.len() { for i in 0..text.len() { out[i]=text.byte(i) } }
+    text.len().to_u32()
+}

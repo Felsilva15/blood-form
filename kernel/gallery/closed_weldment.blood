@@ -1,0 +1,23 @@
+namespace bloodform
+
+priv fn gallery_closed_weldment() -> GalleryCase {
+    GalleryCase {
+        title:"Wraparound pump cradle",group:"Body",euler:.Some(0),shells:2,volume:.Some(13320.0),
+        check:"A six-piece tube loop turns through three planes. Edit span, reach or rise in Parameters to move both ends of each crosspiece. The weldment cut list includes the closing leg.",
+        input:r#"[{"name":"Base datum","datum":3},
+            {"name":"Base span","datum":3,"parameters":"let span = 80\nx = span"},
+            {"name":"Right foot","datum":3,"parameters":"let reach = 60\nx = span\ny = reach"},
+            {"name":"Right shoulder","datum":3,"parameters":"let rise = 45\nx = span\ny = reach\nz = rise"},
+            {"name":"Left shoulder","datum":3,"parameters":"y = reach\nz = rise"},
+            {"name":"Left foot","datum":3,"parameters":"y = reach"},
+            {"name":"Cradle tube","shell_kind":37,"profiles":[1,2,3,4,5,6],"width":12,"length":8,"thickness":1,"angle":15}]"#
+    }
+}
+
+test "closed weldment gallery exports the return post and a sealed cavity" {
+    let c=gallery_closed_weldment()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && !run.step.is_empty() && !run.stl.is_empty()
+    let doc=gallery_project(c)
+    assert doc.contains("profiles") && doc.contains("let span") && doc.contains("shell_kind")
+}

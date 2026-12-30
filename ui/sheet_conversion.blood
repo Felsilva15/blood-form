@@ -1,0 +1,148 @@
+namespace workbench
+
+@derive(Copy)
+priv struct SheetSides {
+    root:u64=0,guide:u64=0,existing:bool=false,path:bool=false,left:bool=false,right:bool=false,flat:bool=false,later:bool=false,refold:bool=false
+}
+
+priv fn sheet_sides(s:State) -> SheetSides {
+    let sides=SheetSides {}
+    for i in 0..s.rows.len() {
+        let f:view Row=s.rows[i]
+        if f.hidden { continue }
+        if f.shell_kind==33 { sides=SheetSides {root:i+1,existing:f.open_face==2}; continue }
+        if sides.root==0 { continue }
+        if !sides.existing && !sides.later && !sides.flat && !sides.left && !sides.right && sides.guide==0 && f.datum==39 {
+            sides.guide=i+1
+            continue
+        }
+        if f.shell_kind==41 {
+            sides.path=true
+            sides.guide=0
+            sides.left=f.open_face!=0
+            sides.right=f.open_face!=1
+        } else if f.shell_kind==34 || f.shell_kind==35 {
+            sides.left=sides.left || f.open_face!=0
+            sides.right=sides.right || f.open_face!=1
+        } else if f.shell_kind==31 { sides.flat=true }
+        else if f.shell_kind==32 { sides.refold=true; sides.later=false }
+        else { sides.later=true }
+    }
+    sides
+}
+
+priv fn conversion_commands(s:State,sides:SheetSides,mut out:Vec<ToolOption>) {
+    if !s.has_part || s.preview || s.assembly { return }
+    if sides.root==0 {
+        let channel=for row in s.rows {
+            if row.shell_kind!=22 { continue }
+            if row.hidden { return }
+            break true
+        } else { false }
+        out.push(ToolOption {key:"recognize-sheet",title:"Recognize sheet metal",icon:"cad-measure",help:"Measure a plate or folded channel without editing the part"})
+        if !channel { out.push(sheet_edit(41,"Use a plate or folded channel as sheet stock")) }
+        return
+    }
+    if sides.flat && (sides.later || sides.refold) {
+        refold_command(s,mut out)
+    } else if !sides.later {
+        if !sides.existing && !sides.flat && !sides.right && !sides.left {
+            out.push(sheet_edit(49,"Bend a converted sheet along a polyline or a series of corners"))
+            if sides.guide!=0 { return }
+        }
+        if !sides.existing && !sides.flat && !sides.path && (!sides.right || !sides.left) {
+            out.push(sheet_edit(42,"Add a bend and flange beyond a free edge"))
+            out.push(sheet_edit(43,"Bend part of the existing blank into a flange"))
+        }
+        let last:view Row=s.rows[s.rows.len()-1]
+        if last.shell_kind==31 && selected(s) && s.selected.to_u64()+1==s.rows.len() {
+            if last.hidden { out.push(sheet_toggle(38,"Restore the flat development")) }
+            else { out.push(sheet_toggle(39,"Restore the bent shape")) }
+        } else if !sides.flat && (sides.existing || sides.left || sides.right) {
+            out.push(sheet_edit(38,"Develop the converted sheet and openings"))
+        }
+    }
+    if selected(s) {
+        let row:view Row=s.rows[s.selected.to_u64()]
+        if !row.hidden && s.selected.to_u64()+1>=sides.root &&
+            (row.shell_kind==31 || row.shell_kind==32 || row.shell_kind==41 || (row.shell_kind>=33 && row.shell_kind<=35)) {
+            out.push(ToolOption {key:"sheet-stock",title:"Sheet metal properties",icon:"cad-measure",help:"Measure stock through this feature"})
+            if sides.existing || (row.shell_kind!=33 && (sides.left || sides.right)) {
+                out.push(ToolOption {key:"bend-csv",title:"Export bend table CSV",icon:"download",help:"Download bend positions and allowances"})
+            }
+            if !sides.later {
+                out.push(ToolOption {key:"developed-dxf",title:"Export developed DXF",icon:"download",help:"Include openings and all active bends"})
+            }
+        }
+    }
+}
+
+priv fn conversion_draft(s:State) -> str {
+    if s.assembly || s.preview || !s.has_part || s.rows.is_empty() { return "{}" }
+    let sides=sheet_sides(s)
+    let index=s.rows.len()
+    if s.tool_id==41 && sides.root==0 {
+        return "{\"name\":\"Converted sheet\",\"shell_kind\":33,\"reference\":$index,\"radius\":3,\"edge_fraction\":0.4}"
+    }
+    if sides.root==0 || sides.existing || sides.later || sides.flat || (sides.left && sides.right) { return "{}" }
+    let side=if sides.right { 1u32 } else { 0 }
+    let kind=s.tool_id-8
+    let root=sides.root
+    let name=body_label(s.tool_id.to_u32())
+    "{\"name\":\"$name $index\",\"shell_kind\":$kind,\"reference\":$root,\"open_face\":$side,\"depth\":12,\"angle\":90}"
+}
+
+priv fn conversion_editor(s:State,f:Row) -> str {
+    let convert=f.shell_kind==33
+    let title=if convert { "Bend edges" } else { "Bend side" }
+    let options=option("0",if convert { "Left / right" } else { "Right" },f.open_face==0)
+    options.push(option("1",if convert { "Quarter turn" } else { "Left" },f.open_face==1))
+    options.push(option("2",if convert { "Existing bends" } else { "Both" },f.open_face==2))
+    let fields=select_field("open_face",SelectLabel {text:title.clone(),name:title},options)
+    let help=""
+    if convert {
+        if f.open_face!=2 { fields.push(mm(s,"radius","Inside radius")) }
+        fields.push(field("edge_fraction","K-factor",Quantity {value:value(s,"edge_fraction"),unit:"",linked:driven(s,"edge_fraction")}))
+        if f.open_face==2 {
+            help.push("Measure the gauge and inside radius from an uncut channel with one or two bends. Set the K-factor from 0 to 0.5 for development.")
+        } else {
+            help.push("Choose a quarter turn for the other pair of plate edges or Existing bends for a folded channel. Set the K-factor from 0 to 0.5.")
+        }
+    } else if f.shell_kind==41 {
+        help=path_editor(f,mut fields)
+    } else {
+        fields.push(mm(s,"depth","Flange length"))
+        fields.push(field("angle","Bend angle",Quantity {value:value(s,"angle"),unit:"°",linked:driven(s,"angle")}))
+        if f.shell_kind==34 { help.push("Add stock beyond the selected edge for the bend and straight flange.") }
+        else { help.push("Take the bend allowance and straight flange from the current blank. Keep openings clear of the bend.") }
+        help.push(" Measure from the tangent. Use a negative angle to bend down.")
+    }
+    "<div class=\"section\"><div class=\"fields\">$fields</div><p>$help</p></div>"
+}
+
+test "converted sheet commands track occupied bend sides" {
+    let base=Row {name:"Base",shape:0,cut:false,through:false,intersect:false,hidden:false,nx:1,ny:1,polar:false,reference:0}
+    let s=State {region_name:"body-draft",has_part:true,rows:[base.clone()],selected:0,tool_id:41}
+    assert search(s).contains("Recognize sheet metal") && search(s).contains("Convert to sheet metal")
+    assert !ribbon(s).contains("Convert to sheet metal")
+    assert panel(s).contains(r#""shell_kind":33"#)
+    base.shell_kind=33
+    base.reference=1
+    s.rows.push(base.clone())
+    s.selected=1
+    assert inspector(s).contains("Bend edges")
+    assert search(s).contains("Edge flange") && search(s).contains("Sheet bend")
+    s.tool_id=42
+    assert panel(s).contains(r#""reference":2"#)
+    base.shell_kind=34
+    base.reference=2
+    s.rows.push(base)
+    s.tool_id=43
+    s.selected=2
+    assert panel(s).contains(r#""open_face":1"#)
+    assert inspector(s).contains("Flange length") && search(s).contains("Unfold sheet")
+    s.tool_id=38
+    assert panel(s).contains(r#""reference":2"#)
+    s.rows[2].open_face=2
+    assert !search(s).contains("Sheet bend")
+}

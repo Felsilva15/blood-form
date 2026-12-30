@@ -1,0 +1,173 @@
+namespace bloodform
+
+// A cylinder or tube has at most four finished edges. Recover the
+// setbacks from the end planes and straight walls before classifying
+// each pair of conical or toroidal patches.
+priv struct StepRim {
+    wall:HalfWall,upper:bool,size:f64,major:f64,z:f64,
+    halves:u32=0,fillet:bool=false
+}
+
+priv fn step_rim_torus(file:StepInput,face:StepRecord,surface:StepRecord,axis:Frame,
+    mut turn:StepTurn,mut rims:Vec<StepRim>) -> bool {
+    if face.form!="ADVANCED_FACE('',(#),#,.T.)" { return false }
+    let major=surface.values[0]*file.scale
+    let size=surface.values[1]*file.scale
+    if size<=0.0 || major<=size { return false }
+    let z=dot(sub(axis.origin,turn.axis.origin),turn.axis.n)
+    let i=for j in 0..rims.len() {
+        let rim:view StepRim=rims[j]
+        if (rim.z-z).abs()<=TOL && (rim.size-size).abs()<=TOL && (rim.major-major).abs()<=TOL { break j }
+    } else { return false }
+    let rim:view StepRim=rims[i]
+    if rim.halves>=2 || (rim.halves==1 && !rim.fillet) { return false }
+    let body=PeriodicBody {axis:axis.clone(),major,radius:size}
+    if !step_periodic_wire(file,face.ids[0],mut body) || (body.coverage-PI*PI*0.5).abs()>TOL { return false }
+    let bound:view StepRecord=file.rows[step_get(file,face.ids[0])]
+    let cycle:view StepRecord=file.rows[step_get(file,bound.ids[0])]
+    let wall=false
+    let cap=false
+    for id in cycle.ids {
+        let use:view StepRecord=file.rows[step_get(file,id)]
+        let key=use.ids[0]
+        let forward=use.form.ends_with(".T.)")!=bound.form.ends_with(".F.)")
+        if forward { if !turn.plus.insert(key) { return false } }
+        else if !turn.minus.insert(key) { return false }
+        turn.edge_ids.push(key)
+        let edge:view StepRecord=file.rows[step_get(file,key)]
+        let circle:view StepRecord=file.rows[step_get(file,edge.ids[2])]
+        let c=Frame {}
+        if !step_read_axis(file,circle.ids[0],mut c) { return false }
+        if norm(cross(c.n,turn.axis.n))>TOL { continue }
+        let h=dot(sub(c.origin,axis.origin),turn.axis.n)
+        let r=circle.values[0]*file.scale
+        if h.abs()<=TOL && (r-rim.wall.r).abs()<=TOL { wall=true }
+        else if (h-if rim.upper { size } else { -size }).abs()<=TOL && (r-major).abs()<=TOL { cap=true }
+        else { return false }
+    }
+    if !cap || !wall { return false }
+    turn.area+=PI*size*(major*PI*0.5+if rim.wall.inside { -size } else { size })
+    rims[i].halves+=1
+    rims[i].fillet=true
+    true
+}
+
+priv fn step_rim_bridge(file:StepInput,face:StepRecord,mut turn:StepTurn,mut rims:Vec<StepRim>) -> bool {
+    let surface:view StepRecord=file.rows[step_get(file,face.ids[1])]
+    let r=Frame {}
+    if surface.ids.len()!=1 || !step_product_frame(file,surface.ids[0],mut r) ||
+        norm(cross(r.n,turn.axis.n))>TOL || norm(cross(sub(r.origin,turn.axis.origin),turn.axis.n))>TOL { return false }
+    if surface.form=="TOROIDAL_SURFACE('',#,?,?)" {
+        return step_rim_torus(file,face,surface,r,mut turn,mut rims)
+    }
+    turn.seats.clear()
+    turn.exteriors.clear()
+    if surface.form!="CONICAL_SURFACE('',#,?,?)" || !step_read_seat(file,face,surface,r,mut turn) { return false }
+    let inside=!turn.seats.is_empty()
+    let seat=if inside { turn.seats[0] } else { turn.exteriors[0] }
+    for rim in mut rims {
+        if rim.wall.inside!=inside || rim.halves>=2 || rim.fillet { continue }
+        let end=rim.z+if rim.upper { rim.size } else { -rim.size }
+        if (seat.mouth-if inside { end } else { rim.z }).abs()>TOL ||
+            (seat.throat-if inside { rim.z } else { end }).abs()>TOL ||
+            (seat.large-if inside { rim.major } else { rim.wall.r }).abs()>TOL ||
+            (seat.small-if inside { rim.wall.r } else { rim.major }).abs()>TOL { continue }
+        rim.halves+=1
+        return true
+    }
+    false
+}
+
+// A channel open at one end has a full-height inner and outer wall
+// plus a second, shorter pair separated by the width of the groove.
+priv fn step_channel(axis:Frame,outside:[HalfWall],inside:[HalfWall],mut rows:Vec<Feature>) -> bool {
+    if outside.len()!=2 || inside.len()!=2 { return false }
+    let a=if outside[0].r>outside[1].r { 0u64 } else { 1u64 }
+    let b=if inside[0].r<inside[1].r { 0u64 } else { 1u64 }
+    let outer=outside[a]
+    let bore=inside[b]
+    let lip=outside[1-a]
+    let recess=inside[1-b]
+    let d=outer.r-recess.r
+    let top=(lip.hi-outer.hi).abs()<TOL
+    if d<0.01 || recess.r<=lip.r+TOL || (lip.r-bore.r-d).abs()>TOL ||
+        (outer.lo-bore.lo).abs()>TOL || (outer.hi-bore.hi).abs()>TOL ||
+        (lip.lo-recess.lo).abs()>TOL || (lip.hi-recess.hi).abs()>TOL ||
+        (lip.lo-outer.lo-if top { d } else { 0.0 }).abs()>TOL ||
+        (outer.hi-lip.hi-if top { 0.0 } else { d }).abs()>TOL { return false }
+    rows.push(Feature {shape:8,width:2.0*outer.r,length:2.0*bore.r,depth:outer.hi-outer.lo})
+    rows.push(Feature {shell_kind:2,thickness:d,open_face:if top { 1 } else { 2 }})
+    step_stock_pose(shifted(axis,outer.lo),mut rows)
+    true
+}
+
+priv fn step_rim_body(file:StepInput,shell:StepRecord,mut rows:Vec<Feature>) -> bool {
+    if shell.ids.len()<6 || shell.ids.len()>14 || !step_list(shell,"CLOSED_SHELL") { return false }
+    let axis=for key in shell.ids {
+        let face:view StepRecord=file.rows[step_get(file,key)]
+        if face.ids.len()!=2 { continue }
+        let s:view StepRecord=file.rows[step_get(file,face.ids[1])]
+        if s.form=="CYLINDRICAL_SURFACE('',#,?)" { break s.ids[0] }
+    } else { return false }
+    let turn=StepTurn {}
+    if !step_product_frame(file,axis,mut turn.axis) { return false }
+    let caps:Vec<f64>=[]
+    let bridges:Vec<u64>=[]
+    for key in shell.ids {
+        let face:view StepRecord=file.rows[step_get(file,key)]
+        if !step_turn_vertices(file,face) { return false }
+        let s:view StepRecord=file.rows[step_get(file,face.ids[face.ids.len()-1])]
+        if s.form=="PLANE('',#)" {
+            let r=Frame {}
+            if !step_read_axis(file,s.ids[0],mut r) { return false }
+            caps.push(dot(sub(r.origin,turn.axis.origin),turn.axis.n))
+        } else if s.form!="CYLINDRICAL_SURFACE('',#,?)" {
+            if face.ids.len()!=2 { return false }
+            bridges.push(key)
+            continue
+        }
+        if !step_turn_face(file,key,mut turn) { return false }
+    }
+    let outside:Vec<HalfWall>=[]
+    let inside:Vec<HalfWall>=[]
+    if !step_half_pairs(turn,mut outside,mut inside) { return false }
+    if bridges.is_empty() {
+        if caps.len()!=4 || !step_channel(turn.axis,outside,inside,mut rows) { return false }
+    } else {
+        if caps.len()!=2 || outside.len()!=1 || inside.len()>1 { return false }
+        let lo=std.num.min(caps[0],caps[1])
+        let hi=std.num.max(caps[0],caps[1])
+        let bore=if inside.is_empty() { 0.0 } else { inside[0].r }
+        let rims:Vec<StepRim>=[]
+        for wall in [outside[0],if inside.is_empty() { outside[0] } else { inside[0] }] {
+            for top in [true,false] {
+                let z=if top { wall.hi } else { wall.lo }
+                let size=if top { hi-z } else { z-lo }
+                if size< -TOL { return false }
+                if size<=TOL { continue }
+                let major=if wall.inside { wall.r+size } else { wall.r-size }
+                rims.push(StepRim {wall,upper:top,size,major,z})
+            }
+            if inside.is_empty() { break }
+        }
+        if rims.len()*2!=bridges.len() { return false }
+        for key in bridges {
+            if !step_rim_bridge(file,file.rows[step_get(file,key)],mut turn,mut rims) { return false }
+        }
+        let stock=Feature {shape:1,width:2.0*outside[0].r,depth:hi-lo}
+        if bore>0.0 { stock.shape=8; stock.length=2.0*bore }
+        rows.push(move stock)
+        for rim in rims {
+            if rim.halves!=2 { return false }
+            let edge=if rim.wall.inside { if rim.upper { 303u64 } else { 304u64 } }
+                else if rim.upper { 301u64 } else { 302u64 }
+            if rim.fillet { rows.push(Feature {dress:1,reference:1,edge,radius:rim.size}) }
+            else { rows.push(Feature {dress:2,reference:1,edge,bevel:rim.size}) }
+        }
+        step_stock_pose(shifted(turn.axis,lo),mut rows)
+    }
+    if !paired_uses(turn) { return false }
+    let p=EvaluatedPart {}
+    rebuild(rows,false,[],3,0.0,mut p)==0 && p.stats.len()==26 && p.inactive.is_empty() &&
+        (p.stats[22]-turn.area).abs()<=TOL*turn.area
+}

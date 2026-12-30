@@ -31,25 +31,32 @@ priv fn common_chord(mut pair:RoundPair,delta:Point,b:f64) -> bool {
     true
 }
 
-priv fn round_pair(fs:[Feature],planes:[f64]) -> RoundPair {
+priv fn move_round_pair(mut pair:RoundPair,t:BodyMap) {
+    pair.frame.origin=map_point(t,pair.frame.origin)
+    pair.frame.n=direction(t.basis,pair.frame.n)
+    pair.frame.u=direction(t.basis,pair.frame.u)
+    pair.frame.v=cross(pair.frame.n,pair.frame.u)
+    pair.a*=t.scale
+    pair.b*=t.scale
+    pair.chord*=t.scale
+    pair.half*=t.scale
+    pair.height*=t.scale
+    pair.d*=t.scale
+}
+
+priv fn round_pair(fs:[Feature],planes:[f64],frames:[Frame]) -> RoundPair {
     let pair=RoundPair {}
-    for f in fs {
-        if f.hidden { continue }
+    for i in 0..fs.len() {
+        let f:view Feature=fs[i]
+        if recognition_skip(f,i,frames) { continue }
+        if unequal_factors(f) { return RoundPair {} }
+        // Path station placement requires the evaluated geometry.
+        if f.pattern_guide!=0 { return RoundPair {} }
         if f.transform!=0 && pair.d>0.0 && !f.keep {
-            let t=body_map(f)
-            pair.frame.origin=map_point(t,pair.frame.origin)
-            pair.frame.n=direction(t.basis,pair.frame.n)
-            pair.frame.u=direction(t.basis,pair.frame.u)
-            pair.frame.v=cross(pair.frame.n,pair.frame.u)
-            pair.a*=t.scale
-            pair.b*=t.scale
-            pair.chord*=t.scale
-            pair.half*=t.scale
-            pair.height*=t.scale
-            pair.d*=t.scale
+            move_round_pair(mut pair,resolved_map(f,frames))
             continue
         }
-        if pair.d>0.0 || f.form!=0 || f.profile!=0 || f.sketch || f.dress!=0 || f.datum!=0 ||
+        if pair.d>0.0 || f.form!=0 || f.profile!=0 || f.dress!=0 ||
             f.shell_kind!=0 || f.transform!=0 || f.bevel!=0.0 || f.draft!=0.0 ||
             f.nx*f.ny!=1 || (f.shape!=7 && !circular_profile(f)) { return RoundPair {} }
         let p=placement(f,0)
@@ -188,4 +195,23 @@ priv fn pair_faces(mut file:StepFile,p:RoundPair,item:Instance) -> str {
     trimmed_patch(mut file,mut faces,bottom,first)
     trimmed_patch(mut file,mut faces,top,last)
     faces
+}
+
+test "saved round intersection retains exact distance after chained transforms" {
+    let request=std.bytes.of_str(r#"{"features":[
+        {"shape":1,"width":20,"depth":8},
+        {"shell_kind":24,"intersect":true,"x":10,
+            "operand":{"name":"Cutter","material":"Steel","features":[{"shape":1,"width":20,"depth":8}]}},
+        {"transform":1,"angle":90,"x":1,"y":2,"z":3},
+        {"transform":2,"dir_y":1,"dir_z":0},
+        {"transform":3,"factor":2}
+    ],"points":[{"x":20,"y":-14,"z":14}]}"#)
+    let out=Vec.filled<f64>(6,0.0)
+    assert solid_points(request,mut out)==6
+    assert out[1]==1.0 && out[5]==1.0
+    // At Y=-14 the nearest point is the common chord endpoint of the
+    // two R20 circles centered at (2,-4) and (2,-24).
+    let x=2.0+300.0f64.sqrt()
+    assert (out[0]-(20.0-x)).abs()<TOL
+    assert norm(sub(vec(out[2],out[3],out[4]),vec(x,-14.0,14.0)))<TOL
 }

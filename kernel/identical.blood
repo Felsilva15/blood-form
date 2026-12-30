@@ -1,0 +1,225 @@
+namespace bloodform
+
+// Shared source IDs are authoritative. Independently authored shapes must
+// agree on every oriented planar boundary after one proper rigid transform.
+@derive(std.Json)
+priv struct CopySource {slot:u32,name:str,material:str,owners:Vec<u32>=[]}
+@derive(std.Json)
+priv struct CopyGroup {count:u32=0,sources:Vec<CopySource>=[],selection:Vec<u32>=[]}
+@derive(std.Json)
+priv struct CopyReport {active:u32=0,incomplete:bool=false,groups:Vec<CopyGroup>=[]}
+
+@derive(Copy)
+priv struct CopySide {a:u32,b:u32,normal:Point}
+priv struct CopyGraph {
+    corners:Indexed=Indexed {}
+    sides:Vec<CopySide>=[]
+    directed:Map<u64,Point>=Map.new()
+    anchor:u64=0
+    longest:f64=0.0
+    shells:u64=0
+    faces:u64=0
+    ready:bool=false
+}
+
+// Flatten only collinear runs. Verify every skipped point against the full
+// replacement segment so many tiny turns cannot silently erase a curve.
+priv fn copy_cycle(v:[f64],ids:[u32],normal:Point,mut remap:Map<u32,u32>,mut g:CopyGraph) -> bool {
+    let ends:Vec<u64>=[]
+    let n=ids.len()
+    for k in 0..n {
+        let a=at3(v,ids[(k+n-1)%n])
+        let b=at3(v,ids[k])
+        let c=at3(v,ids[(k+1)%n])
+        if dot(sub(c,b),sub(b,a))<=0.0 || norm(cross(sub(b,a),unit(sub(c,a))))>TOL { ends.push(k) }
+    }
+    if ends.len()<3 { return false }
+    let nodes:Vec<u32>=[]
+    for k in ends {
+        let id=ids[k]
+        if remap.lookup(id) is .Some(p) { nodes.push(p); continue }
+        // Reuse the kernel weld index at 10*TOL (0.0000001 mm).
+        let before=g.corners.points.len()
+        let p=vertex(mut g.corners,times(at3(v,id),0.1))
+        if p.to_u64()!=before { return false }
+        remap.insert(id,p)
+        nodes.push(p)
+    }
+    for i in 0..ends.len() {
+        let j=(i+1)%ends.len()
+        let p=at3(v,ids[ends[i]])
+        let d=sub(at3(v,ids[ends[j]]),p)
+        let length=norm(d)
+        let axis=unit(d)
+        let k=(ends[i]+1)%n
+        let previous=0.0f64
+        while k!=ends[j] {
+            let offset=sub(at3(v,ids[k]),p)
+            let along=dot(offset,axis)
+            if along<=previous || along>=length || norm(cross(offset,axis))>TOL { return false }
+            previous=along
+            k=(k+1)%n
+        }
+        if length>g.longest { g.longest=length; g.anchor=g.sides.len() }
+        let key=edge_id(nodes[i],nodes[j])
+        if g.directed.lookup(key) is .Some(_) { return false }
+        g.directed.insert(key,normal)
+        g.sides.push(CopySide {a:nodes[i],b:nodes[j],normal})
+    }
+    true
+}
+
+priv fn copy_graph(mesh:Mesh,mut g:CopyGraph) -> bool {
+    let body=PlanarBody {}
+    if !planar_body(mesh.vertices,mesh.indices,[],mut body) { return false }
+    let remap:Map<u32,u32>=Map.new()
+    g.shells=body.shells.len()
+    for shell in body.shells {
+        g.faces+=shell.faces.len()
+        for face in shell.faces {
+            for cycle in face.loops {
+                if !copy_cycle(mesh.vertices,cycle,face.normal,mut remap,mut g) { return false }
+            }
+        }
+    }
+    !g.sides.is_empty()
+}
+
+priv fn copy_frame(g:CopyGraph,side:CopySide) -> Frame {
+    let p=g.corners.points[side.a]
+    let axis=unit(sub(g.corners.points[side.b],p))
+    let tangent=unit(cross(side.normal,axis))
+    Frame {origin:p,u:axis,v:tangent,n:cross(axis,tangent)}
+}
+
+priv fn copy_node(points:Indexed,p:Point) -> u32 {
+    let k=Key3 {x:(p.x/TOL).round().to_i64(),y:(p.y/TOL).round().to_i64(),z:(p.z/TOL).round().to_i64()}
+    let direct=bucket_vertex(points,k,p)
+    if direct!=0 { return direct }
+    for x in (k.x-1)..(k.x+2) {
+        for y in (k.y-1)..(k.y+2) {
+            for z in (k.z-1)..(k.z+2) {
+                let id=bucket_vertex(points,Key3 {x,y,z},p)
+                if id!=0 { return id }
+            }
+        }
+    }
+    0
+}
+
+// No reflection. A directed side plus its outward normal fixes a unique
+// right-handed frame. A bijection of vertices and oriented sides, including
+// all inner cycles, proves congruence of the reconstructed planar domains.
+priv fn copies_align(a:CopyGraph,b:CopyGraph,frame:Frame,target:Frame) -> bool {
+    let used:Set<u32>=Set.new()
+    let ids:Vec<u32>=[]
+    for p in a.corners.points {
+        let q=world(target,unrotate(frame,sub(p,frame.origin)))
+        let id=copy_node(b.corners,q)
+        if id==0 || !used.insert(id) { return false }
+        ids.push(id-1)
+    }
+    for side in a.sides {
+        let other=b.directed.lookup(edge_id(ids[side.a],ids[side.b])) ?? { return false }
+        if norm(sub(direction(target,unrotate(frame,side.normal)),other))>10.0*TOL { return false }
+    }
+    true
+}
+
+priv fn copies_equal(a:CopyGraph,b:CopyGraph,mut budget:u64) -> bool {
+    if !a.ready || !b.ready || a.faces!=b.faces || a.shells!=b.shells || a.sides.len()!=b.sides.len() ||
+        a.corners.points.len()!=b.corners.points.len() || (a.longest-b.longest).abs()>20.0*TOL { return false }
+    let frame=copy_frame(a,a.sides[a.anchor])
+    let cost=a.sides.len()+a.corners.points.len()
+    for side in b.sides {
+        let length=10.0*norm(sub(b.corners.points[side.a],b.corners.points[side.b]))
+        if (length-a.longest).abs()>20.0*TOL { continue }
+        if budget<=cost { budget=0; return false }
+        budget-=cost
+        if copies_align(a,b,frame,copy_frame(b,side)) { return true }
+    }
+    false
+}
+
+// The slot order follows nested_plan's depth-first component library. Keep
+// repeated leaf occurrences of one subassembly separate for quantity, but
+// return each outer selectable row just once.
+priv fn copy_labels(parts:[ComponentPart],mut rows:Vec<CopySource>) {
+    for part in parts {
+        if !part.features.is_empty() {
+            rows.push(CopySource {slot:rows.len().to_u32(),name:part.name.clone(),material:part.material.clone()})
+        }
+        copy_labels(part.components,mut rows)
+    }
+}
+
+priv fn find_copies(doc:Assembly,mut report:CopyReport) -> u32 {
+    if !component_links(doc) || component_density(doc.material)==0.0 { return 13 }
+    let roots:Vec<Instance>=[]
+    let state=mate_positions(doc.instances,mut roots)
+    if state!=0 { return state }
+    let plan=NestedPlan {}
+    let status=nested_plan(doc,mut plan)
+    if status!=0 { return status }
+    let poses=nested_poses(plan,roots)
+    let parts:Vec<EvaluatedPart>=[]
+    let count=0u64
+    let code=occurrence_sources(plan.flat,poses,mut parts,mut count)
+    if code!=0 { return code }
+    let rows:Vec<CopySource>=[CopySource {slot:0,name:"Part 1",material:doc.material.clone()}]
+    copy_labels(doc.components,mut rows)
+    for i in 0..poses.len() {
+        if poses[i].suppressed { continue }
+        rows[plan.flat.instances[i].component].owners.push(plan.owners[i])
+        report.active+=1
+    }
+    let slots:Vec<u64>=[]
+    for i in 0..rows.len() { if !rows[i].owners.is_empty() { slots.push(i) } }
+    let graphs:Vec<CopyGraph>=[]
+    let indices=900000u64
+    let budget=6000000u64
+    for i in slots {
+        let g=CopyGraph {}
+        if slots.len()>1 {
+            let mesh:view Mesh=parts[i].body.mesh
+            if mesh.indices.len()<=300000 && mesh.indices.len()<=indices {
+                indices-=mesh.indices.len()
+                g.ready=copy_graph(mesh,mut g)
+            }
+            if !g.ready { report.incomplete=true }
+        }
+        graphs.push(move g)
+    }
+    let grouped:Set<u64>=Set.new()
+    for i in 0..slots.len() {
+        if grouped.contains(i) { continue }
+        let group=CopyGroup {}
+        for j in i..slots.len() {
+            if grouped.contains(j) { continue }
+            if i!=j && !copies_equal(graphs[i],graphs[j],mut budget) { continue }
+            let _=grouped.insert(j)
+            let row:view CopySource=rows[slots[j]]
+            for owner in row.owners {
+                if !group.selection.contains(owner) { group.selection.push(owner) }
+                group.count+=1
+            }
+            group.sources.push(rows[slots[j]].clone())
+        }
+        if group.count>1 { report.groups.push(move group) }
+    }
+    if budget==0 { report.incomplete=true }
+    0
+}
+
+@export("cad_identical_copies")
+pub fn identical_copies(data:[u8],mut out:[u8]) -> i32 {
+    if data.len()>2097152 { return -12 }
+    let text=data.to_str() ?? { return -13 }
+    let doc=std.json.decode<Assembly>(text) ?? { return -13 }
+    let report=CopyReport {}
+    let code=find_copies(doc,mut report)
+    if code!=0 { return -code.to_i32() }
+    let result=std.json.encode(report)
+    if result.len()>out.len() { return result.len().to_i32() }
+    std.slice.copy_from(mut out,std.bytes.of_str(result)).to_i32()
+}

@@ -1,0 +1,62 @@
+namespace bloodform
+
+priv fn gallery_copy_fixtures() -> GalleryCase {
+    GalleryCase {
+        title:"Keyed tooling nests",kind:.Assembly,group:"Assembly",
+        check:"Find identical copies groups the two shared nests with the steel nest built from two blocks. The opposite-hand keyway on the fourth nest keeps it separate.",
+        input:r#"{"features":[
+          {"name":"Nest","width":48,"length":32,"depth":8},
+          {"name":"Socket","width":26,"length":18,"depth":4,"z":8,"cut":true},
+          {"name":"Keyway","width":6,"length":4,"depth":3,"z":8,"x":16,"y":5,"cut":true}],
+          "components":[{"name":"Split stock","material":"Steel","features":[
+            {"name":"First billet","width":20,"length":32,"depth":8,"x":-14},
+            {"name":"Second billet","width":28,"length":32,"depth":8,"x":10},
+            {"name":"Keyway","width":6,"length":4,"depth":3,"z":8,"x":16,"y":5,"cut":true},
+            {"name":"Socket","width":26,"length":18,"depth":4,"z":8,"cut":true}]},
+            {"name":"Reverse nest","material":"Brass","features":[
+            {"name":"Nest","width":48,"length":32,"depth":8},
+            {"name":"Socket","width":26,"length":18,"depth":4,"z":8,"cut":true},
+            {"name":"Opposite keyway","width":6,"length":4,"depth":3,"z":8,"x":-16,"y":5,"cut":true}]}],
+          "instances":[{"x":-28,"y":-21,"z":0,"angle":0,"fixed":true},
+            {"x":28,"y":-21,"z":0,"angle":180},
+            {"component":1,"x":-28,"y":21,"z":0,"angle":0},
+            {"component":2,"x":28,"y":21,"z":0,"angle":0}]}"#,
+        shells:4,euler:.Some(8),volume:.Some(4.0*(48.0*32.0*8.0-26.0*18.0*4.0-6.0*4.0*3.0))
+    }
+}
+
+priv fn gallery_copy_bushings() -> GalleryCase {
+    GalleryCase {
+        title:"Bushing rails and spare",kind:.Assembly,group:"Assembly",
+        check:"Find identical copies counts four bushings inside the two rails and a fifth loose spare made with a different history. Select the matching parent instances.",
+        input:r#"{"features":[
+          {"name":"Spare sleeve","shape":1,"width":14,"depth":12},
+          {"name":"Bore","shape":1,"width":8,"through":true,"cut":true}],
+          "components":[{"name":"Guide rail","material":"Steel","features":[
+            {"name":"Rail","width":70,"length":26,"depth":8},
+            {"name":"Seats","shape":1,"width":14.4,"cut":true,"through":true,"nx":2,"dx":40}],
+            "components":[{"name":"Press bushing","material":"Brass","features":[
+              {"name":"Sleeve","shape":8,"width":14,"length":8,"depth":12}]}],
+            "instances":[{"x":0,"y":0,"z":0,"angle":0,"fixed":true},
+              {"x":-20,"y":0,"z":0,"angle":0,"parent":1,"component":1},
+              {"x":20,"y":0,"z":0,"angle":0,"parent":1,"component":1}]}],
+          "instances":[{"x":0,"y":-18,"z":0,"angle":0,"component":1},
+            {"x":0,"y":18,"z":0,"angle":0,"component":1},
+            {"x":48,"y":0,"z":0,"angle":0}]}"#,
+        shells:7,euler:.Some(-4),volume:.Some(2.0*(70.0*26.0*8.0-2.0*PI*7.2*7.2*8.0)+5.0*PI*33.0*12.0)
+    }
+}
+
+test "identical copies gallery files replay after download and retain nested identities" {
+    for c in [gallery_copy_fixtures(),gallery_copy_bushings()] {
+        let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+        assert run.row.status=="pass"
+        assert run.row.editable && !run.stl.is_empty() && !run.step.is_empty()
+        let doc=std.json.decode<Assembly>(gallery_project(c))?
+        let result=CopyReport {}
+        assert find_copies(doc,mut result)==0
+        assert !result.incomplete
+        assert result.groups.len()==if c.shells==4 { 1 } else { 2 }
+        assert result.groups[0].count==if c.shells==4 { 3 } else { 5 }
+    }
+}

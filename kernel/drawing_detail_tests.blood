@@ -1,0 +1,41 @@
+namespace bloodform
+
+test "detail callout and enlarged view follow the parent scale without writing a short buffer" {
+    let data=std.bytes.of_str(r#"{"features":[{"width":40,"length":20,"depth":12}],
+        "scale":0.5,"detail":{"view":"Top","u":50,"v":0,"diameter":12,"magnification":3}}"#)
+    let out:Vec<u8>=[11,12]
+    let n=drawing_dxf(data,mut out)
+    assert n>2 && out[0]==11 && out[1]==12
+    out=Vec.filled<u8>(n.to_u64(),0)
+    assert drawing_dxf(data,mut out)==n
+    let text=out.to_str()?
+    assert text.contains("DETAIL B") && text.contains("SCALE 1.5x")
+    assert text.split("0\nCIRCLE\n").len()==3
+    assert text.contains("8\nDETAIL_VISIBLE\n")
+}
+
+test "detail blank space and tangential touches do not produce empty sheets" {
+    let out:Vec<u8>=[23,24]
+    for raw in [
+        r#"{"features":[{"width":40,"length":20}],"detail":{"view":"Top","u":50,"v":50,"diameter":18,"magnification":2}}"#,
+        r#"{"features":[{"width":40,"length":20}],"detail":{"view":"Top","u":50,"v":50,"diameter":20,"magnification":2}}"#
+    ] {
+        assert drawing_dxf(std.bytes.of_str(raw),mut out)== -90007
+        assert out[0]==23 && out[1]==24
+    }
+}
+
+test "detail crop handles a short endpoint interval, a tangent and a reversed diagonal" {
+    let center=vec(9.0,-4.0,8.0)
+    let line=DrawingStroke {a:vec(19.0,6.0,0.0),b:vec(-1.0,-14.0,0.0),hidden:true}
+    let .Some(clipped)=detail_clip(line,center,2.0f64.sqrt()) else { assert false; return }
+    assert clipped.hidden && norm(sub(clipped.a,vec(1.0,1.0,0.0)))<TOL
+    assert norm(sub(clipped.b,vec(-1.0,-1.0,0.0)))<TOL
+    line.a=vec(10.0,-4.0,0.0)
+    line.b=vec(10.0,0.0,0.0)
+    assert !detail_clip(line,center,1.0).is_some()
+    line.a.x=9.0
+    line.b.x=9.0
+    let .Some(half)=detail_clip(line,center,0.125) else { assert false; return }
+    assert norm(half.a)<TOL && (norm(half.b)-0.125).abs()<TOL
+}

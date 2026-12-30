@@ -1,0 +1,49 @@
+namespace bloodform
+
+test "STEP assembly import recovers each prism and turned solid as an independent source" {
+    for bridge in [true,false] {
+        let c=gallery_components(bridge)
+        let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+        assert run.row.status=="pass"
+        let out:Vec<u8>=[17,19]
+        let size=import_step(run.step,mut out)
+        assert size>100 && out[0]==17 && out[1]==19
+        out=Vec.filled<u8>(size.to_u64(),0)
+        assert import_step(run.step,mut out)==size
+        let text=out.to_str()?
+        assert text.contains(r#""start_in_assembly":true"#)
+        let doc=std.json.decode<Assembly>(text)?
+        assert doc.features.is_empty() && doc.components.len()==4 && doc.instances.len()==4
+        for i in 0..4u64 { assert doc.instances[i].component==i+1 && doc.components[i].features.len()>=2 }
+        let p=EvaluatedPart {}
+        assert evaluate_assembly(out,mut p)==0 && p.stats[17]==4.0
+        assert (p.stats[21]-run.part.stats[21]).abs()<1e-6
+    }
+}
+
+test "STEP assembly tilted jig round trip preserves three closed boundaries and rejects incomplete sets atomically" {
+    let c=gallery_case(308)
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable
+    let out:Vec<u8>=[]
+    let size=import_step(run.step,mut out)
+    assert size>0
+    out=Vec.filled<u8>(size.to_u64(),0)
+    assert import_step(run.step,mut out)==size
+    let doc=std.json.decode<Assembly>(out.to_str()?)?
+    assert doc.components.len()==3 && doc.instances.len()==3
+    assert doc.components[0].features[0].datum==5 && doc.components[0].features[4].cut
+    assert doc.components[1].features[0].datum==5 && doc.components[1].features[1].shape==1
+    let p=EvaluatedPart {}
+    assert evaluate_assembly(out,mut p)==0 && p.stats[17]==3.0 && p.stats[19]==0.0
+    for i in 21..26u64 { assert (p.stats[i]-run.part.stats[i]).abs()<1e-6 }
+    let text=run.step.to_str()?
+    for altered in [text.replace("CYLINDRICAL_SURFACE(","TOROIDAL_SURFACE("),
+        text.replace("ADVANCED_BREP_SHAPE_REPRESENTATION","UNKNOWN"),
+        text.replace("#9,#10,#11","#10,#10,#11"),
+        text.replace("DATA;","DATA;#99999=OPEN_SHELL('',(#1));")] {
+        assert altered!=text
+        out[0]=17
+        assert import_step(std.bytes.of_str(altered),mut out)==0 && out[0]==17
+    }
+}

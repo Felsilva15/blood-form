@@ -1,0 +1,263 @@
+namespace bloodform
+
+// Recover coaxial machined sections from exact half circles and generators.
+// Every edge must have two opposite uses. A pair of half walls must cover a
+// full turn, and every shoulder must close a real change in section.
+priv struct TurnEdge { a:Point,b:Point,r:f64=0.0,z:f64=0.0,positive:bool=false }
+@derive(Copy)
+priv struct HalfWall { lo:f64,hi:f64,r:f64,inside:bool,start:Point }
+priv struct StepTurn {
+    axis:Frame=Frame {}
+    walls:Vec<HalfWall>=[]
+    seats:Vec<StepSeat>=[]
+    exteriors:Vec<StepSeat>=[]
+    sloping:bool=false
+    plus:Set<u64>=Set.new()
+    minus:Set<u64>=Set.new()
+    edge_ids:Vec<u64>=[]
+    area:f64=0.0
+}
+
+priv fn step_read_axis(file:StepInput,id:u64,mut axis:Frame) -> bool {
+    let a:view StepRecord=file.rows[step_get(file,id)]
+    if a.form!="AXIS2_PLACEMENT_3D('',#,#,#)" ||
+        !step_read_xyz(file,a.ids[0],false,mut axis.origin) ||
+        !step_read_xyz(file,a.ids[1],true,mut axis.n) ||
+        !step_read_xyz(file,a.ids[2],true,mut axis.u) { return false }
+    norm(cross(axis.n,axis.u))>TOL
+}
+
+priv fn step_turn_edge(file:StepInput,id:u64,mut turn:StepTurn) -> Option<TurnEdge> {
+    let use:view StepRecord=file.rows[step_get(file,id)]
+    if use.form!="ORIENTED_EDGE('',*,*,#,.T.)" && use.form!="ORIENTED_EDGE('',*,*,#,.F.)" { return .None }
+    let key=use.ids[0]
+    let forward=use.form.ends_with(".T.)")
+    if forward { if !turn.plus.insert(key) { return .None } }
+    else if !turn.minus.insert(key) { return .None }
+    turn.edge_ids.push(key)
+    let edge:view StepRecord=file.rows[step_get(file,key)]
+    if edge.form!="EDGE_CURVE('',#,#,#,.T.)" && edge.form!="EDGE_CURVE('',#,#,#,.F.)" { return .None }
+    let curve:view StepRecord=file.rows[step_get(file,edge.ids[2])]
+    let a=vec(0.0,0.0,0.0)
+    let b=a
+    if curve.form=="LINE('',#,#)" {
+        if !step_read_edge(file,id,mut a,mut b) || (!turn.sloping && norm(cross(sub(a,b),turn.axis.n))>TOL) { return .None }
+        return .Some(TurnEdge {a,b})
+    }
+    if curve.form!="CIRCLE('',#,?)" || !step_read_vertex(file,edge.ids[0],mut a) ||
+        !step_read_vertex(file,edge.ids[1],mut b) { return .None }
+    let ring=Frame {}
+    let r=curve.values[0]*file.scale
+    if r<0.005 || !step_read_axis(file,curve.ids[0],mut ring) || norm(cross(turn.axis.n,ring.n))>TOL ||
+        norm(cross(sub(ring.origin,turn.axis.origin),turn.axis.n))>TOL ||
+        norm(sub(times(add(a,b),0.5),ring.origin))>TOL || (norm(sub(a,ring.origin))-r).abs()>TOL ||
+        dot(sub(a,ring.origin),ring.n).abs()>TOL { return .None }
+    if !forward { let t=a; a=b; b=t }
+    let same=forward==edge.form.ends_with(".T.)")
+    let positive=same==(dot(turn.axis.n,ring.n)>0.0)
+    let z=dot(sub(ring.origin,turn.axis.origin),turn.axis.n)
+    .Some(TurnEdge {a,b,r,z,positive})
+}
+
+priv fn step_turn_loop(file:StepInput,id:u64,inner:bool,mut turn:StepTurn,mut edges:Vec<TurnEdge>) -> bool {
+    let bound:view StepRecord=file.rows[step_get(file,id)]
+    if inner && bound.form!="FACE_BOUND('',#,.T.)" { return false }
+    if !inner && bound.form!="FACE_OUTER_BOUND('',#,.T.)" { return false }
+    let cycle:view StepRecord=file.rows[step_get(file,bound.ids[0])]
+    if !step_list(cycle,"EDGE_LOOP") || (cycle.ids.len()!=2 && cycle.ids.len()!=4) { return false }
+    for ref in cycle.ids {
+        let .Some(edge)=step_turn_edge(file,ref,mut turn) else { return false }
+        edges.push(edge)
+    }
+    for i in 0..edges.len() {
+        if norm(sub(edges[i].b,edges[(i+1)%edges.len()].a))>TOL { return false }
+    }
+    true
+}
+
+// FACE.bounds is a SET. Require one explicit exterior and put it first
+// for area subtraction and annular shoulder checks, in any file order.
+priv fn step_face_bounds(file:StepInput,face:StepRecord) -> Option<Vec<u64>> {
+    let bounds:Vec<u64>=[0]
+    for i in 0..(face.ids.len()-1) {
+        let id=face.ids[i]
+        let bound:view StepRecord=file.rows[step_get(file,id)]
+        if bound.form=="FACE_OUTER_BOUND('',#,.T.)" {
+            if bounds[0]!=0 { return .None }
+            bounds[0]=id
+        } else if bound.form=="FACE_BOUND('',#,.T.)" { bounds.push(id) }
+        else { return .None }
+    }
+    if bounds[0]==0 { return .None }
+    .Some(move bounds)
+}
+
+priv fn step_turn_face(file:StepInput,id:u64,mut turn:StepTurn) -> bool {
+    let face:view StepRecord=file.rows[step_get(file,id)]
+    if face.form!="ADVANCED_FACE('',(#),#,.T.)" && face.form!="ADVANCED_FACE('',(#),#,.F.)" &&
+        face.form!="ADVANCED_FACE('',(#,#),#,.T.)" && face.form!="ADVANCED_FACE('',(#,#),#,.F.)" { return false }
+    let surface:view StepRecord=file.rows[step_get(file,face.ids[face.ids.len()-1])]
+    let plane=surface.form=="PLANE('',#)"
+    if !plane && surface.form!="CYLINDRICAL_SURFACE('',#,?)" { return false }
+    let axis=Frame {}
+    if !step_read_axis(file,surface.ids[0],mut axis) || norm(cross(axis.n,turn.axis.n))>TOL { return false }
+    let bounds=step_face_bounds(file,face) ?? { return false }
+    let outer:Vec<TurnEdge>=[]
+    if !step_turn_loop(file,bounds[0],false,mut turn,mut outer) { return false }
+    let sense=face.form.ends_with(".T.)")
+    if !plane {
+        if outer.len()!=4 || face.ids.len()!=2 ||
+            norm(cross(sub(axis.origin,turn.axis.origin),turn.axis.n))>TOL { return false }
+        let first=if outer[0].r==0.0 { 1u64 } else { 0u64 }
+        let a=outer[first].clone()
+        let b=outer[first+2].clone()
+        let r=surface.values[0]*file.scale
+        if r<0.005 || (a.r-r).abs()>TOL || (b.r-r).abs()>TOL ||
+            outer[1-first].r!=0.0 || outer[3-first].r!=0.0 || (a.z-b.z).abs()<TOL ||
+            a.positive==b.positive || (a.positive==(a.z<b.z))!=sense { return false }
+        let lo=std.num.min(a.z,b.z)
+        let hi=std.num.max(a.z,b.z)
+        turn.walls.push(HalfWall {lo,hi,r,inside:!sense,start:if a.z<b.z { a.a } else { b.a }})
+        turn.area+=PI*r*(hi-lo)
+        return true
+    }
+    let h=dot(sub(axis.origin,turn.axis.origin),turn.axis.n)
+    let up=sense==(dot(axis.n,turn.axis.n)>0.0)
+    let inner:Vec<TurnEdge>=[]
+    if bounds.len()==2 && !step_turn_loop(file,bounds[1],true,mut turn,mut inner) { return false }
+    if outer.len()!=2 || (!inner.is_empty() && inner.len()!=2) { return false }
+    let big=outer[0].r
+    let small=if inner.is_empty() { 0.0 } else { inner[0].r }
+    if big-small<TOL { return false }
+    for edge in outer {
+        if edge.positive!=up || edge.r<=0.0 || (edge.z-h).abs()>TOL || (edge.r-big).abs()>TOL { return false }
+    }
+    for edge in inner {
+        if edge.positive==up || edge.r<=0.0 || (edge.z-h).abs()>TOL || (edge.r-small).abs()>TOL { return false }
+    }
+    turn.area+=disk_area(big,small)
+    true
+}
+
+priv fn step_half_pairs(turn:StepTurn,mut outside:Vec<HalfWall>,mut bores:Vec<HalfWall>) -> bool {
+    let used:Set<u64>=Set.new()
+    for i in 0..turn.walls.len() {
+        if used.contains(i) { continue }
+        let a=turn.walls[i]
+        let middle=shifted(turn.axis,a.lo).origin
+        let j=for k in (i+1)..turn.walls.len() {
+            let b=turn.walls[k]
+            if !used.contains(k) && a.inside==b.inside && (a.r-b.r).abs()<=TOL &&
+                (a.lo-b.lo).abs()<=TOL && (a.hi-b.hi).abs()<=TOL &&
+                norm(sub(times(add(a.start,b.start),0.5),middle))<=TOL { break k }
+        } else { return false }
+        used.insert(j)
+        if a.inside { bores.push(a) } else { outside.push(a) }
+    }
+    true
+}
+
+// Opposed bores split a continuous outer wall at each floor, and vice
+// versa at a shoulder. Merge these seams only for the new two-sided case
+// to preserve historical row references for existing imports.
+priv fn step_turn_pass(spans:[HalfWall],backwards:bool,merge:bool,mut rows:Vec<Feature>) -> bool {
+    let previous=0.0
+    let i=0u64
+    while i<spans.len() {
+        let w=spans[if backwards { spans.len()-1-i } else { i }]
+        let next=if backwards { w.hi } else { w.lo }
+        if i>0 && (next-previous).abs()>TOL { return false }
+        let at=if i>0 { previous } else { next }
+        let n=rows.len()
+        let end=if backwards { w.lo } else { w.hi }
+        i+=1
+        while merge && i<spans.len() {
+            let v=spans[if backwards { spans.len()-1-i } else { i }]
+            if v.r!=w.r { break }
+            let joint=if backwards { v.hi } else { v.lo }
+            if (joint-end).abs()>TOL { return false }
+            end=if backwards { v.lo } else { v.hi }
+            i+=1
+        }
+        if (end-at).abs()<0.01 || n>=127 { return false }
+        // All profiles share the same world frame. Offset in local Z to
+        // avoid projecting independently rounded 3D origins back onto it.
+        rows.push(Feature {reference:1,sketch:true,shape:1,width:w.r*2.0})
+        rows.push(Feature {profile:n+1,cut:w.inside,reverse:w.inside!=backwards,z:at,depth:(end-at).abs()})
+        previous=end
+    }
+    true
+}
+
+// A single connected bore may open at either end or pass through. One
+// axial gap is a solid web only when both chains open onto a stock end.
+// A floating chain would instead represent a sealed void.
+priv fn step_bore_passes(outer:[HalfWall],inner:[HalfWall],mut rows:Vec<Feature>) -> bool {
+    if inner.is_empty() { return step_turn_pass(outer,false,false,mut rows) }
+    let bottom=outer[0].lo
+    let top=outer[outer.len()-1].hi
+    let low=inner[0].lo
+    let high=inner[inner.len()-1].hi
+    if low<bottom-TOL || high>top+TOL { return false }
+    let lower=(low-bottom).abs()<=TOL
+    let upper=(high-top).abs()<=TOL
+    if !lower && !upper { return false }
+    let split=inner.len()
+    for i in 1..inner.len() {
+        let gap=inner[i].lo-inner[i-1].hi
+        if gap< -TOL { return false }
+        if gap>TOL {
+            if !lower || !upper || split!=inner.len() { return false }
+            split=i
+        }
+    }
+    let opposed=split!=inner.len()
+    step_turn_pass(outer,false,opposed,mut rows) && step_turn_pass(inner[..split],!lower,opposed,mut rows) &&
+        step_turn_pass(inner[split..],true,opposed,mut rows)
+}
+
+priv fn step_cylindrical_turn(file:StepInput,id:u64,mut turn:StepTurn) -> bool {
+    let shell:view StepRecord=file.rows[step_get(file,id)]
+    if shell.ids.len()<4 || shell.ids.len()>128 || !step_list(shell,"CLOSED_SHELL") { return false }
+    let axis=for key in shell.ids {
+        let face:view StepRecord=file.rows[step_get(file,key)]
+        if face.ids.len()!=2 { continue }
+        let surface:view StepRecord=file.rows[step_get(file,face.ids[1])]
+        if surface.form=="CYLINDRICAL_SURFACE('',#,?)" { break surface.ids[0] }
+    } else { return false }
+    if !step_read_axis(file,axis,mut turn.axis) { return false }
+    for key in shell.ids { if !step_turn_face(file,key,mut turn) { return false } }
+    paired_uses(turn)
+}
+
+priv fn step_round_body(file:StepInput,mut rows:Vec<Feature>) -> bool {
+    let turn=StepTurn {}
+    if !step_cylindrical_turn(file,file.shell,mut turn) { return false }
+    let outer:Vec<HalfWall>=[]
+    let inner:Vec<HalfWall>=[]
+    if !step_half_pairs(turn,mut outer,mut inner) || outer.is_empty() { return false }
+    outer.sort_by_key { w => (w.lo/TOL).round().to_i64() }
+    inner.sort_by_key { w => (w.lo/TOL).round().to_i64() }
+    // The first STEP surface can sit anywhere along the stock. Measure
+    // all offsets from one end so an oblique axis does not leave a tiny
+    // sliver between an end cut and its recomputed extrusion height.
+    let z0=outer[0].lo
+    let volume=0.0
+    for wall in mut outer {
+        wall.lo-=z0
+        wall.hi-=z0
+        volume+=PI*wall.r*wall.r*(wall.hi-wall.lo)
+    }
+    for wall in mut inner {
+        wall.lo-=z0
+        wall.hi-=z0
+        volume-=PI*wall.r*wall.r*(wall.hi-wall.lo)
+    }
+    let p=shifted(turn.axis,z0).origin
+    let n=turn.axis.n
+    rows.push(Feature {datum:5,x:p.x,y:p.y,z:p.z,dir_x:n.x,dir_y:n.y,dir_z:n.z})
+    if !step_bore_passes(outer,inner,mut rows) { return false }
+    let part=EvaluatedPart {}
+    if rebuild(rows,false,[],3,0.0,mut part)!=0 || part.stats.len()!=26 || !part.inactive.is_empty() { return false }
+    (part.stats[21]-volume).abs()<=TOL*volume && (part.stats[22]-turn.area).abs()<=TOL*turn.area
+}

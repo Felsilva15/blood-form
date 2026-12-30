@@ -1,0 +1,141 @@
+namespace bloodform
+
+priv struct SpatialCurve {
+    index:u64
+    points:Vec<Point>=[]
+    controls:Vec<Point>=[]
+    closed:bool=false
+    line:bool=false
+    arc:Option<OpenArc> = .None
+}
+
+priv fn curve_datum(kind:u32) -> bool { (kind>=22 && kind<=26) || kind==62 || open_sketch(kind) }
+
+// The derivative of a cubic is a quadratic in Bernstein form. A stationary
+// point must be a root of every nonconstant coordinate derivative.
+priv fn regular_cubic(p:[Point]) -> bool {
+    let a=sub(p[1],p[0])
+    let b=sub(p[2],p[1])
+    let c=sub(p[3],p[2])
+    if norm(a)<TOL || norm(c)<TOL || norm(sub(p[3],p[0]))<0.01 { return false }
+    for axis in [vec(1.0,0.0,0.0),vec(0.0,1.0,0.0),vec(0.0,0.0,1.0)] {
+        for t in polynomial_roots([dot(axis,a),dot(axis,b),dot(axis,c)]) {
+            let w=1.0-t
+            if norm(add(add(times(a,w*w),times(b,2.0*t*w)),times(c,t*t)))<TOL { return false }
+        }
+    }
+    true
+}
+
+priv fn sample_spatial_cubic(mut path:SpatialCurve) -> bool {
+    let p=path.controls.clone()
+    if !regular_cubic(p) { return false }
+    for j in 0..49u64 {
+        let t=j.to_f64()/48.0
+        let w=1.0-t
+        let left=add(times(p[0],w*w*w),times(p[1],3.0*w*w*t))
+        let right=add(times(p[2],3.0*w*t*t),times(p[3],t*t*t))
+        path.points.push(add(left,right))
+    }
+    true
+}
+
+priv fn curve_issue(f:Feature,index:u64) -> u32 {
+    if f.reference>index || f.reference_b>index || f.reference_c!=0 || f.face!=0 || f.edge!=0 ||
+        f.support>2 || f.support_b!=0 || f.support_c!=0 || f.sketch || f.profile!=0 ||
+        f.transform!=0 || f.dress!=0 || f.shell_kind!=0 || f.form!=0 || f.cut || f.intersect ||
+        (f.symmetric && f.datum!=60) || f.through || f.second!=0.0 || f.bevel!=0.0 || f.draft!=0.0 ||
+        f.polar || f.nx!=1 || f.ny!=1 || f.pattern_guide!=0 || f.x!=0.0 || f.y!=0.0 ||
+        (f.z!=0.0 && f.datum!=52) || (f.datum!=26 && (f.angle!=0.0 || f.offset_y!=0.0)) ||
+        !f.angle.is_finite() || f.angle.abs()>360.0 || !f.offset_y.is_finite() || f.offset_y.abs()>10000.0 || f.radius!=0.0 || f.keep || f.equal ||
+        !f.path.is_empty() || !f.constraints.is_empty() || (!open_sketch(f.datum) && !f.profiles.is_empty()) { return 98 }
+    for n in [f.width,f.length] {
+        if !n.is_finite() || n<0.01 || n>10000.0 { return 98 }
+    }
+    if f.datum==62 { return equation_issue(f) }
+    if open_sketch(f.datum) { return open_sketch_issue(f,index) }
+    if (f.datum>=24)!=(f.reference_b!=0) || (f.datum>=24 && (f.reference==0 || f.reference==f.reference_b)) { return 98 }
+    if f.datum==22 {
+        if !f.pitch.is_finite() || !f.turns.is_finite() || f.pitch.abs()<0.01 || f.pitch.abs()>10000.0 ||
+            f.turns<0.01 || f.turns>2.0 || (f.turns*f.pitch).abs()>10000.0 { return 98 }
+    } else if f.pitch!=0.0 || f.turns!=0.0 { return 98 }
+    if f.datum==23 {
+        if f.rail.len()!=3 || f.reverse { return 98 }
+        for s in f.rail {
+            if s.scale!=1.0 || s.angle!=0.0 { return 98 }
+            for n in [s.x,s.y,s.z] { if !n.is_finite() || n.abs()>10000.0 { return 98 } }
+        }
+    } else if !f.rail.is_empty() { return 98 }
+    0
+}
+
+priv fn curve_source(k:u32) -> bool { point_datum(k) || plane_datum(k) || axis_datum(k) }
+
+priv fn make_curve(mut history:History,f:Feature,id:u32,fs:[Feature],base:Frame) -> Frame {
+    if f.datum==62 { return equation_curve(mut history,f,id,fs,base) }
+    if f.datum==60 { return common_tangent(mut history,fs,f,id,base) }
+    if f.datum==61 { return point_tangent(mut history,fs,f,id,base) }
+    if f.datum==58 || f.datum==59 { return tangent_guide(mut history,f,id,fs,base) }
+    if f.datum==52 { return offset_guide(mut history,f,id,fs,base) }
+    if open_sketch(f.datum) { return planar_guide(mut history,f,id,fs,base) }
+    if f.datum>=25 { return derived_path(mut history,f,id,fs) }
+    let bad=Frame {error:98}
+    if (f.reference!=0 && !curve_source(fs[f.reference-1].datum)) ||
+        (f.reference_b!=0 && !curve_source(fs[f.reference_b-1].datum)) { return bad }
+    if f.hidden || base.error!=0 { return Frame {error:25} }
+    let path=SpatialCurve {index:id.to_u64()}
+    let normal=base.n
+    if f.datum==22 {
+        let r=f.width/2.0
+        let phase=if f.reverse { -2.0*PI } else { 2.0*PI }
+        let steps=(32.0*f.turns).ceil().to_u64()
+        for j in 0..(steps+1) {
+            let t=f.turns*j.to_f64()/steps.to_f64()
+            let (s,c)=(phase*t).sin_cos()
+            path.points.push(world(base,vec(r*c,r*s,f.pitch*t)))
+        }
+        normal=unit(direction(base,vec(0.0,phase*r,f.pitch)))
+    } else {
+        path.controls.push(base.origin)
+        if f.datum==23 {
+            for s in f.rail { path.controls.push(world(base,vec(s.x,s.y,s.z))) }
+        } else {
+            let end:view Frame=history.frames[f.reference_b-1]
+            if end.error!=0 { return Frame {error:25} }
+            let sign=if f.reverse { -1.0 } else { 1.0 }
+            path.controls.push(add(base.origin,times(base.n,f.width*sign)))
+            path.controls.push(sub(end.origin,times(end.n,f.length*sign)))
+            path.controls.push(end.origin)
+        }
+        if !sample_spatial_cubic(mut path) { return bad }
+        normal=unit(sub(path.controls[1],path.controls[0]))
+    }
+    for j in 1..path.points.len() {
+        if norm(sub(path.points[j],path.points[j-1]))<0.01 { return bad }
+    }
+    // A dependent sketch lies on the start plane normal to the exact tangent.
+    let x=if dot(normal,base.n)< -0.999999 { transport(base.u,times(base.n,-1.0),normal) }
+        else { transport(base.u,base.n,normal) }
+    let origin=path.points[0]
+    history.curves.push(move path)
+    Frame {origin,u:x,v:cross(normal,x),n:normal}
+}
+
+// Translate the guide's start onto the profile center. Keep its world
+// orientation, transforming displacements back to the sketch's coordinates.
+priv fn link_sweep(mut f:Feature,history:History,fs:[Feature]) -> u32 {
+    if f.form!=4 || f.profile==0 || f.reference_c>history.frames.len() ||
+        !curve_datum(fs[f.reference_c-1].datum) || fs[f.reference_c-1].datum==26 || !f.rail.is_empty() || f.reverse { return 98 }
+    let basis:view Frame=history.frames[f.profile-1]
+    if history.frames[f.reference_c-1].error!=0 { return 0 }
+    for path in history.curves {
+        if path.index!=f.reference_c-1 { continue }
+        if path.closed { return 98 }
+        for i in 1..path.points.len() {
+            let p=unrotate(basis,sub(path.points[i],path.points[0]))
+            f.rail.push(RailSection {x:p.x,y:p.y,z:p.z})
+        }
+        return 0
+    }
+    98
+}

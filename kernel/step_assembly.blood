@@ -1,0 +1,160 @@
+namespace bloodform
+
+// Each 3D context must assign exactly one of the verified SI length units.
+priv fn step_context_units(file:StepInput,context:StepRecord,mut ids:Vec<u64>) -> bool {
+    if !context.form.contains("GEOMETRIC_REPRESENTATION_CONTEXT(3)") { return false }
+    let units=context.form.split("GLOBAL_UNIT_ASSIGNED_CONTEXT((")
+    if units.len()!=2 { return false }
+    let tail=units[1].split("))")
+    let start=units[0].split("#").len()-1
+    let list=tail[0].split(",")
+    if tail.len()<2 || start+list.len()>context.ids.len() { return false }
+    let seen=false
+    for i in 0..list.len() {
+        let id=context.ids[start+i]
+        if list[i]!="#" || !file.table.contains(id) { return false }
+        ids.push(id)
+        if file.length_units.contains(id) {
+            if seen { return false }
+            seen=true
+        }
+    }
+    seen
+}
+
+priv fn step_assembly_context(file:StepInput,context:StepRecord) -> bool {
+    let ids:Vec<u64>=[]
+    step_context_units(file,context,mut ids)
+}
+
+priv fn step_assembly_roots(file:StepInput,mut shells:Vec<u64>) -> bool {
+    let roots=0u64
+    let count=0u64
+    for i in 1..file.rows.len() {
+        let row:view StepRecord=file.rows[i]
+        for key in row.ids { if !file.table.contains(key) { return false } }
+        if step_direct_set(row) {
+            if roots!=0 { return false }
+            roots=i
+        } else if row.form.contains("SHAPE_REPRESENTATION(") ||
+            row.form.contains("REPRESENTATION_RELATIONSHIP(") ||
+            row.form.starts_with("REPRESENTATION_MAP(") ||
+            row.form.starts_with("ITEM_DEFINED_TRANSFORMATION(") { return false }
+        if row.form.starts_with("FACE(") || row.form.starts_with("FACE_SURFACE(") ||
+            row.form.starts_with("ADVANCED_FACE(") { count+=1 }
+    }
+    let set:view StepRecord=file.rows[roots]
+    if set.ids.len()!=file.solids+1 { return false }
+    let form="('',(#"
+    for i in 1..file.solids { form.push(",#") }
+    form.push("),#)")
+    if !set.form.ends_with(form) || !step_assembly_context(file,file.rows[step_get(file,set.ids[file.solids])]) {
+        return false
+    }
+    let seen:Set<u64>=Set.new()
+    let faces:Set<u64>=Set.new()
+    for i in 0..file.solids {
+        let solid:view StepRecord=file.rows[step_get(file,set.ids[i])]
+        if !step_solid_member(set,solid) { return false }
+        let shell=solid.ids[0]
+        if !seen.insert(shell) { return false }
+        shells.push(shell)
+        if !step_claim_faces(file,shell,mut faces) { return false }
+    }
+    faces.len()==count
+}
+
+@derive(std.Json)
+priv struct ImportedComponent {
+    name:str
+    material:str="Aluminum"
+    features:Vec<std.json.Value>=[]
+}
+@derive(Copy, std.Json)
+priv struct ImportedPose {
+    component:u64
+    x:f64
+    y:f64
+    z:f64
+    angle:f64=0.0
+}
+@derive(std.Json)
+priv struct ImportedAssembly {
+    version:u32=1
+    name:str="Imported assembly"
+    start_in_assembly:bool=true
+    material:str="Aluminum"
+    features:Vec<std.json.Value>=[]
+    components:Vec<ImportedComponent>=[]
+    instances:Vec<ImportedPose>=[]
+}
+
+// The STEP entity positions are world coordinates. A component rotates about
+// its own volume centroid. Keep its orientation in the recovered sketch or
+// datum and move only absolute coordinates into that local frame.
+priv fn step_place_body(mut rows:Vec<Feature>,id:u64,mut doc:ImportedAssembly) -> bool {
+    let p=EvaluatedPart {}
+    if rebuild(rows,false,[],3,0.0,mut p)!=0 || p.stats.is_empty() { return false }
+    let j=if p.stats.len()==26 { 23u64 } else { 8u64 }
+    let x=p.stats[j]
+    let y=p.stats[j+1]
+    let z=p.stats[j+2]
+    if x.abs()>10000.0 || y.abs()>10000.0 || z.abs()>10000.0 { return false }
+    let last=rows.len()-1
+    if rows[last].transform==1 {
+        rows[last].x-=x
+        rows[last].y-=y
+        rows[last].z-=z
+    } else if rows[0].shell_kind==50 {
+        rows[0].x-=x
+        rows[0].y-=y
+        rows[0].z-=z
+    } else if rows[0].datum==5 || rows[0].datum==54 {
+        for row in mut rows {
+            if (row.datum!=5 && row.datum!=54) || row.reference!=0 { continue }
+            row.x-=x
+            row.y-=y
+            row.z-=z
+        }
+    } else {
+        for i in 0..rows.len() {
+            if !rows[i].sketch { continue }
+            rows[i].x-=x
+            rows[i].y-=y
+            if rows[i].reference==0 { rows[i].z-=z }
+            for k in 0..rows[i].path.len() {
+                rows[i].path[k].x-=x
+                rows[i].path[k].y-=y
+            }
+        }
+    }
+    let local=EvaluatedPart {}
+    if rebuild(rows,false,[],3,0.0,mut local)!=0 || local.stats.len()!=p.stats.len() || !local.inactive.is_empty() {
+        return false
+    }
+    let shift=[x,y,z]
+    for i in 0..11u64 {
+        let delta=if i<2 { 0.0 } else { shift[(i-2)%3] }
+        if (local.stats[i]+delta-p.stats[i]).abs()>1e-7*std.num.max(1.0,p.stats[i].abs()) { return false }
+    }
+    let part=ImportedComponent {name:"Component $id"}
+    if !step_features(rows,mut part.features) { return false }
+    doc.components.push(move part)
+    doc.instances.push(ImportedPose {component:id,x,y,z})
+    true
+}
+
+priv fn step_assembly(mut file:StepInput) -> str {
+    let shells:Vec<u64>=[]
+    if !step_assembly_roots(file,mut shells) { return "" }
+    let doc=ImportedAssembly {}
+    for i in 0..shells.len() {
+        file.shell=shells[i]
+        let rows:Vec<Feature>=[]
+        if !step_recover_shell(file,mut rows) || !step_place_body(mut rows,i+1,mut doc) { return "" }
+    }
+    let text=std.json.encode(doc)
+    let rebuilt=EvaluatedPart {}
+    if text.len()>1000000 || evaluate_assembly(std.bytes.of_str(text),mut rebuilt)!=0 { return "" }
+    text
+}

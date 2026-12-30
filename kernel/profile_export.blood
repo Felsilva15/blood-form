@@ -1,0 +1,100 @@
+namespace bloodform
+
+@derive(Copy,Eq)
+priv enum ProfileFormat { Dxf, Svg }
+
+priv fn profile_text(f:Feature,arcs:[ArcContour],spline:SplineContour,stations:[Pose],format:ProfileFormat) -> str {
+    if f.shape==6 || f.shape==7 || f.shape>8 { return "" }
+    let cubic=spline.spline_edge!=0 || spline.spline_spans!=0 || spline.spline_a!=0.0 || spline.spline_b!=0.0
+    if cubic && (spline.spline_edge==0 || !arcs.is_empty()) { return "" }
+    if format==.Svg { return svg_profile(f,arcs,spline,stations) }
+    if !arcs.is_empty() { return arcs_dxf_at(f,arcs,stations) }
+    if cubic { return spline_dxf_at(f,spline,stations) }
+    sketch_at(f,stations)
+}
+
+priv fn profile_write(text:str,mut out:[u8]) -> u32 {
+    if text.is_empty() || text.len()>out.len() || text.len()>1048576 { return 0 }
+    std.slice.copy_from(mut out,std.bytes.of_str(text)).to_u32()
+}
+
+// Single profiles arrive as solved features. Curve annotations describe
+// the same samples for both formats and must pass the same validation.
+priv fn profile_file(data:[u8],format:ProfileFormat,mut out:[u8]) -> u32 {
+    if data.len()>1048576 { return 0 }
+    let raw=data.to_str() ?? { return 0 }
+    let f=std.json.decode<Feature>(raw) ?? { return 0 }
+    if format==.Dxf && f.shell_kind==22 { return sheet_blank(f,mut out) }
+    if f.pattern_guide!=0 || f.datum!=0 || f.dress!=0 || f.profile!=0 || f.form!=0 ||
+        f.shell_kind!=0 || f.transform!=0 || !f.profiles.is_empty() || solve_profile(mut f)!=0 { return 0 }
+    if f.equal { f.length=f.width }
+    if issue(f,128)!=0 { return 0 }
+    let arc=std.json.decode<ArcContour>(raw) ?? { return 0 }
+    let series=std.json.decode<ArcSeries>(raw) ?? { return 0 }
+    let spline=std.json.decode<SplineContour>(raw) ?? { return 0 }
+    if series.arc_segments.len()==1 { return 0 }
+    if arc.arc_edge!=0 || arc.arc_spans!=0 || arc.arc_rise!=0.0 {
+        if !series.arc_segments.is_empty() { return 0 }
+        series.arc_segments.push(arc)
+    }
+    let curves=std.json.decode<CurveSeries>(raw) ?? { return 0 }
+    if !curves.curve_segments.is_empty() {
+        if !series.arc_segments.is_empty() || spline.spline_edge!=0 || spline.spline_spans!=0 ||
+            spline.spline_a!=0.0 || spline.spline_b!=0.0 { return 0 }
+        return profile_write(mixed_text(f,curves.curve_segments,[],format),mut out)
+    }
+    profile_write(profile_text(f,series.arc_segments,spline,[],format),mut out)
+}
+
+// Patterned features need history to recover guide stations, source
+// dimensions and precise curve spans for each copy.
+priv fn pattern_file(data:[u8],format:ProfileFormat,mut out:[u8]) -> u32 {
+    if data.len()>1048576 { return 0 }
+    let raw=data.to_str() ?? { return 0 }
+    let rows=std.json.decode<Vec<Feature>>(raw) ?? { return 0 }
+    let fs:Vec<Feature>=[]
+    let links:Vec<BoundDimension>=[]
+    if resolve_dimensions(rows,mut fs,mut links)!=0 { return 0 }
+    let solved:Vec<Feature>=[]
+    let history=History {}
+    if resolve_profiles(fs,mut solved,mut history)!=0 || replay_solved(solved,mut history)!=0 { return 0 }
+    if solved.is_empty() { return 0 }
+    let end=solved.len()-1
+    let tool:view Feature=solved[end]
+    if tool.hidden || tool.dress!=0 || tool.form!=0 || history.frames[end].error!=0 { return 0 }
+    let spline=SplineContour {}
+    let stations:Vec<Pose>=[]
+    if tool.pattern_guide!=0 {
+        let .Some(pattern)=history.pattern else { return 0 }
+        stations=move pattern.stations
+        if tool.profile==0 { return profile_write(profile_text(pattern.tool,[],spline,stations,format),mut out) }
+    } else if tool.profile==0 || (!tool.polar && tool.nx*tool.ny==1) { return 0 }
+    let i=tool.profile-1
+    let source:view Feature=fs[i]
+    let f=solved[i].clone()
+    if f.hidden { return 0 }
+    if f.equal { f.length=f.width }
+    if stations.is_empty() {
+        // A linked extrusion may own the pattern, while the verified
+        // source sketch still has one unpatterned contour.
+        let layout=f.clone()
+        layout.nx=tool.nx
+        layout.ny=tool.ny
+        layout.dx=tool.dx
+        layout.dy=tool.dy
+        layout.polar=tool.polar
+        for j in 0..(layout.nx*layout.ny) { stations.push(placement(layout,j)) }
+    }
+    let curves=CurveSeries {}
+    if !mixed_annotations(fs,solved,i,mut curves) { return 0 }
+    if !curves.curve_segments.is_empty() {
+        return profile_write(mixed_text(f,curves.curve_segments,stations,format),mut out)
+    }
+    let arcs=arc_annotations(fs,solved,i)
+    if (source.sketch_op==5 || source.sketch_op==9 || source.sketch_op==14) && arcs.is_empty() { return 0 }
+    if source.sketch_op==6 {
+        spline=spline_annotation(fs,solved,i)
+        if spline.spline_edge==0 { return 0 }
+    }
+    profile_write(profile_text(f,arcs,spline,stations,format),mut out)
+}

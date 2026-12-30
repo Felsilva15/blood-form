@@ -1,5 +1,18 @@
 # Fillets and chamfers on round solids
 
+## Edit a seam in a project
+
+Open the two solids in separate tabs. In the target tab, press **/**, choose [Combine parts](combine-parts.md) and position the tool so the two surfaces cross. Select **Join**, **Cut** or **Intersect**, then choose **Fillet** or **Chamfer** under **Seam**. Double-click the Combine row to change it later. **Sharp** removes the finish.
+
+- Try **Blended twin cam** in the History gallery. The two 20 mm drums are 10 mm apart. Changing `spacing` in Parameters changes the distance and both fillet radii together. For different radii choose **Independent fillets**. A zero on one side leaves that seam sharp.
+- In **Chamfered optical blank**, a 2 mm setback on a spherical lens produces a cylindrical belt. A sphere pair has one seam, so the independent options are invalid.
+
+The project stores `seam_kind` (1 for a fillet or 2 for a chamfer), `seam_size` and an optional `seam_opposite` on the Combine row. Both sizes are in mm and can use parameter expressions. Remove an expression before removing its field. Sharp seams omit all three fields. Existing projects open with their original sharp edges.
+
+[Saved finishes](../kernel/saved_seam.blood) retain the contact geometry for STEP export, point measurements, volume, surface area and centroid. Whole-body moves, mirrors and uniform scale retain those supports. Later material edits and retained copies use the resulting faceted boundary. The [point query](../kernel/wire_query.blood) measures to the limited arcs and straight edges of the cross section, then includes the ends of an extrusion or revolves the meridian for a sphere pair.
+
+## Standalone operation
+
 Use `engine.combine(first, second, operation, finish)` to join, cut or intersect two compatible round solids and finish the newly created seam. Each operand is an independent feature history. The result is a standalone part with exact STEP supports and source-based measurements. This API is also used by the **Fillets** group in the gallery.
 
 ```ts
@@ -33,4 +46,4 @@ Read volume, area and centroid from `part.analytic`. The preview, STL and inerti
 
 Only two supported cylindrical or spherical stock histories with a transverse intersection qualify. Touching, disjoint or nested operands have no eligible seam. The operation rejects vanished arcs, a fillet that would form a spindle torus, a bridge crossing the retained wall, and samples that fail the boundary checks. It does not blend arbitrary surface networks or vary the radius along one generator.
 
-Run `pnpm kernel` and `node --experimental-strip-types --test tests/seam-finish.test.ts tests/ball-join*.test.ts`.
+Run `pnpm kernel` and `node --experimental-strip-types --test tests/saved-seams.test.ts tests/seam-finish.test.ts tests/ball-join*.test.ts`.

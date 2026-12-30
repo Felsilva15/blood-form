@@ -1,0 +1,81 @@
+namespace bloodform
+
+priv struct MfExport {
+    objects:str=""
+    count:u64=0
+}
+
+priv fn mf_named_object(mut scene:MfExport,label:str) -> u64 {
+    if scene.count>=32 || !std.bytes.is_ascii(std.bytes.of_str(label)) || label.len()>64 { return 0 }
+    scene.count+=1
+    let name=if label.trim().is_empty() { "Component ${scene.count}" } else { plot_xml(label) ?? { return 0 } }
+    scene.objects.push("<object id=\"${scene.count}\" type=\"model\" name=\"$name\">")
+    scene.count
+}
+
+priv fn mf_source(mut scene:MfExport,fs:[Feature],label:str) -> u64 {
+    let part=EvaluatedPart {}
+    if rebuild(fs,false,[],3,0.0,mut part)!=0 || part.stats.is_empty() { return 0 }
+    let id=mf_named_object(mut scene,label)
+    if id==0 { return 0 }
+    mf_write_mesh(mut scene.objects,part.body.mesh.vertices,part.body.mesh.indices)
+    scene.objects.push("</object>\n")
+    id
+}
+
+priv fn mf_tuple(p:Point) -> str { "${p.x} ${p.y} ${p.z}" }
+
+// Emit definitions before their users. Each active source slot has one
+// object per library, regardless of how many solved poses reference it.
+priv fn mf_group(mut scene:MfExport,fs:[Feature],items:[MateInput],library:[ComponentPart],label:str,depth:u32) -> u64 {
+    if depth>4 || library.len()>32 { return 0 }
+    let poses:Vec<Instance>=[]
+    if mate_positions(items,mut poses)!=0 { return 0 }
+    let slots=Vec.filled<u64>(library.len()+1,0)
+    let links=""
+    for i in 0..poses.len() {
+        if poses[i].suppressed { continue }
+        let k=items[i].component
+        if k>=slots.len() { return 0 }
+        if slots[k]==0 {
+            if k==0 { slots[k]=mf_source(mut scene,fs,"Part 1") }
+            else {
+                let child:view ComponentPart=library[k-1]
+                slots[k]=if child.instances.is_empty() { mf_source(mut scene,child.features,child.name) }
+                    else { mf_group(mut scene,child.features,child.instances,child.components,child.name,depth+1) }
+            }
+            if slots[k]==0 { return 0 }
+        }
+        let r=occurrence_frame(poses[i])
+        let matrix="${mf_tuple(r.u)} ${mf_tuple(r.v)} ${mf_tuple(r.n)} ${mf_tuple(r.origin)}"
+        links.push("<component objectid=\"${slots[k]}\" transform=\"$matrix\"/>\n")
+    }
+    if links.is_empty() { return 0 }
+    let id=mf_named_object(mut scene,label)
+    if id==0 { return 0 }
+    scene.objects.push("<components>\n$links</components></object>\n")
+    id
+}
+
+@export("cad_assembly_3mf")
+pub fn assembly_3mf(data:[u8],mut out:[u8]) -> u32 {
+    if data.len()>2097152 { return 0 }
+    let raw=data.to_str() ?? { return 0 }
+    let doc=std.json.decode<Assembly>(raw) ?? { return 0 }
+    let check=EvaluatedPart {}
+    if doc.instances.is_empty() || evaluate_assembly(data,mut check)!=0 || check.stats.is_empty() { return 0 }
+    let mesh:view Mesh=check.body.mesh
+    if mesh.indices.len()>MF_TRIANGLES*3 || mesh.vertices.len()>MF_TRIANGLES*3 ||
+        !mf_closed(mesh.vertices,mesh.indices) { return 0 }
+    let scene=MfExport {}
+    let root=mf_group(mut scene,doc.features,doc.instances,doc.components,doc.name,0)
+    if root==0 { return 0 }
+    let pkg=mf_archive(scene.objects,root)
+    if pkg.model.len()+pkg.types.len()+pkg.rels.len()>MF_EXPANDED { return 0 }
+    let all=Mesh {}
+    if !mf_model(pkg.model,mut all) { return 0 }
+    let bytes=mf_zip(pkg)
+    if bytes.len()>MF_INPUT_BYTES { return 0 }
+    if bytes.len()<=out.len() { std.slice.copy_from(mut out[..bytes.len()],bytes) }
+    bytes.len().to_u32()
+}

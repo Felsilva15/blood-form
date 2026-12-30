@@ -1,0 +1,33 @@
+namespace workbench
+
+test "offset sheet dispatches by selected surface and offers linked reversal" {
+    let s=State {region_name:"reference-draft",tool_id:31,selected:0}
+    let row=Row {name:"Arch",datum:27,shape:0,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    s.rows.push(row.clone())
+    assert panel(s).contains("\"datum\":37")
+    assert panel(s).contains("\"profiles\":[1]")
+    assert search(s).contains("Reverse normals")
+    s.region_name="surface-draft"
+    s.tool_id=38
+    assert panel(s).contains("\"datum\":38")
+    row.datum=37
+    row.profiles=[1]
+    s.rows.push(row.clone())
+    s.selected=1
+    assert reference_editor(s,row).contains("Offset")
+    assert config_datum(row)=="z"
+    s.rows[1].hidden=true
+    assert !panel(s).contains("\"datum\":38")
+}
+
+test "offset sheet carrying a trim never redirects a second trim to an earlier sheet" {
+    let row=Row {name:"Arch",datum:27,shape:0,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let s=State {region_name:"surface-draft",tool_id:34,rows:[row.clone()],picks:[2]}
+    row.datum=34
+    row.profiles=[1]
+    s.rows.push(row.clone())
+    row.datum=37
+    row.profiles=[2]
+    s.rows.push(row)
+    assert panel(s).contains("already trimmed")
+}

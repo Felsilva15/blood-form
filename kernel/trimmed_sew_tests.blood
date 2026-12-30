@@ -1,0 +1,108 @@
+namespace bloodform
+
+test "trimmed sew integrates an oblique parabolic cap independently of display facets" {
+    let fs=std.json.decode<Vec<Feature>>(wedge_net())?
+    let part=EvaluatedPart {}
+    // 48 * integral from 0 to 1 of (1-u) * (4+6u-6u^2) du = 120.
+    assert rebuild(fs,false,[],3,0.0,mut part)==0
+    assert part.stats.len()==26 && part.stats[17]==1.0 && (part.stats[21]-120.0).abs()<1e-7
+}
+
+test "trimmed sew measures the actual oblique seam and its gap" {
+    let fs=std.json.decode<Vec<Feature>>(wedge_net())?
+    let _=fs.pop()?
+    let output=Vec.filled<u8>(1024,0)
+    let data=std.json.encode(fs)
+    let n=sheet_continuity(std.bytes.of_str(data),2,5,4,1,0,mut output)
+    assert n>0
+    let report=std.json.decode<EdgeComparison>(output[..n.to_u64()].to_str()?)?
+    assert report.samples>=17 && report.gap<1e-8 && report.angle>90.0
+    fs[1].z=0.025
+    data=std.json.encode(fs)
+    n=sheet_continuity(std.bytes.of_str(data),2,5,4,1,0,mut output)
+    assert n>0
+    let changed=std.json.decode<EdgeComparison>(output[..n.to_u64()].to_str()?)?
+    assert (changed.gap-0.025).abs()<1e-8
+}
+
+test "trimmed sew STEP recovers all five editable surfaces and their paired wires" {
+    let data=wedge_net()
+    let stamp=b"2026-01-01T00:00:00.000Z"
+    let bytes=Vec.filled<u8>(65536,0)
+    let n=encode_analytic_step(std.bytes.of_str(data),stamp,mut bytes)
+    assert n>0 && n<65536
+    let rows:Vec<Feature>=[]
+    assert step_recover(bytes[..n.to_u64()],mut rows)
+    assert rows.len()==6 && rows[5].shell_kind==16
+    let part=EvaluatedPart {}
+    assert rebuild(rows,false,[],3,0.0,mut part)==0
+    assert (part.stats[21]-120.0).abs()<1e-7
+}
+
+test "trimmed sew gallery carries the authoring wire and STEP and STL exports" {
+    let c=parabolic_wedge()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass"
+    assert run.row.editable && !run.step.is_empty() && !run.stl.is_empty()
+    assert gallery_project(c).contains("trim_wires")
+}
+
+test "trimmed sew integrates mass properties after unequal knot insertions" {
+    let rows=std.json.decode<Vec<Feature>>(wedge_net())?
+    let .Some(roof)=rows[1].control_net.clone() else { assert false; return }
+    rows[1].control_net=.Some(insert_once(roof,0.37))
+    let part=EvaluatedPart {}
+    assert rebuild(rows,false,[],3,0.0,mut part)==0
+    let area=136.0+12.0*(2.0f64.sqrt()+0.881373587019543)
+    assert (part.stats[22]-area).abs()<1e-7
+    assert (part.stats[23]-2.08).abs()<1e-7 && (part.stats[24]-196.0/75.0).abs()<1e-7 && (part.stats[25]-2.52).abs()<1e-7
+}
+
+test "trimmed sew refuses crossings singular poles and bowed seams with coincident ends" {
+    let fs=std.json.decode<Vec<Feature>>(wedge_net())?
+    let part=EvaluatedPart {}
+    let bow=fs.clone()
+    let .Some(roof)=bow[1].control_net.clone() else { assert false; return }
+    roof.points[1].z+=0.01
+    bow[1].control_net=.Some(move roof)
+    assert rebuild(bow,false,[],3,0.0,mut part)==756
+    let crossed=fs.clone()
+    crossed[2].trim_wires[0].insert(1,TrimUV {u:1.0,v:1.0})?
+    assert rebuild(crossed,false,[],3,0.0,mut part)==355
+    let .Some(singular)=fs[1].control_net.clone() else { assert false; return }
+    singular.points[1]=singular.points[0]
+    fs[1].control_net=.Some(move singular)
+    assert rebuild(fs,false,[],3,0.0,mut part)==255
+}
+
+test "trimmed join removes two common seams and leaves a 16 square mm projected port" {
+    let c=sight_port_canopy()
+    let fs=std.json.decode<Vec<Feature>>(c.input)?
+    let h=History {}
+    assert replay(fs,mut h)==0
+    assert h.patches.len()==4 && h.model.faces.is_empty()
+    let .Some(r)=h.patches[3].domain else { assert false; return }
+    assert r.wires.len()==2 && r.wires[0].len()==4 && r.wires[1].len()==4
+    assert (160.0*r.area-144.0).abs()<1e-8 && inside_trim(r,TrimUV {u:0.5,v:0.5})== -1
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && !run.step.is_empty()
+}
+
+test "trimmed join followed by sew preserves the integrated roof volume" {
+    let rows=std.json.decode<Vec<Feature>>(wedge_net())?
+    let sew=rows.pop()?
+    let second=rows[2].clone()
+    rows[2].trim_wires[0][1].u=0.5
+    second.trim_wires[0][0].u=0.5
+    rows.push(move second)
+    rows.push(Feature {datum:64,profiles:[3,7]})
+    sew.profiles[1]=8
+    rows.push(move sew)
+    let part=EvaluatedPart {}
+    assert rebuild(rows,false,[],3,0.0,mut part)==0
+    assert part.stats[17]==1.0 && (part.stats[21]-120.0).abs()<1e-7
+    for u in [0.49f64,0.51f64] {
+        rows[6].trim_wires[0][0].u=u
+        assert rebuild(rows,false,[],3,0.0,mut part)==855
+    }
+}

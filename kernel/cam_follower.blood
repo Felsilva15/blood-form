@@ -1,0 +1,65 @@
+namespace bloodform
+
+priv fn has_cam_fields(p:MateInput) -> bool {
+    p.cam_base!=0.0 || p.cam_nose!=0.0 || p.cam_lift!=0.0 || p.roller_radius!=0.0
+}
+
+// In guide coordinates the shaft is at the origin, the nose is d*(c,s)
+// and the roller center moves on y=offset. The roller center follows the
+// convex hull of both disks enlarged by its radius. Intersect the two disks
+// and their common tangent segments, taking the outermost point on +X.
+priv fn cam_contact(p:MateInput,spin:f64) -> f64 {
+    let a=p.cam_base+p.roller_radius
+    let b=p.cam_nose+p.roller_radius
+    let diff=p.cam_base-p.cam_nose
+    let d=diff+p.cam_lift
+    let y=p.slide_offset
+    // A guide through the base envelope has one non-grazing forward
+    // intersection for every rotation. Nested disks have no two flanks.
+    if y.abs()>=a-1e-9*a || d<=diff.abs()+1e-9*d { return -1.0 }
+    let (s,c)=((spin-p.slide_angle)*PI/180.0).sin_cos()
+    let out=((a-y)*(a+y)).sqrt()
+    let dy=y-d*s
+    if dy.abs()<=b { out=std.num.max(out,d*c+((b-dy)*(b+dy)).sqrt()) }
+    // The outward normals of both tangents have dot product diff/d
+    // with the shaft-to-nose direction. At either endpoint the disk
+    // test already covers contact. Only interpolate strictly between.
+    let k=diff/d
+    let h=((d-diff)*(d+diff)).sqrt()/d
+    for step in [h,-h] {
+        let nx=k*c-step*s
+        let ny=k*s+step*c
+        let y0=a*ny
+        let y1=d*s+b*ny
+        if (y0<y && y<y1) || (y1<y && y<y0) {
+            let u=(y-y0)/(y1-y0)
+            out=std.num.max(out,a*nx+u*(d*c-diff*nx))
+        }
+    }
+    out
+}
+
+priv fn cam_placement(p:MateInput,items:[MateInput],poses:[Instance],mut out:Instance) -> u32 {
+    if p.parent==0 || p.parent>poses.len() || !passive_link(p) || has_pin_dimensions(p) { return 67 }
+    let source:view MateInput=items[p.parent-1]
+    if (source.mate!=1 && source.mate!=7) || source.parent==0 || !items[source.parent-1].fixed { return 67 }
+    for v in [p.cam_base,p.cam_nose,p.cam_lift,p.roller_radius,p.slide_angle,p.slide_offset,p.travel_min,p.travel_max] {
+        if !v.is_finite() || v.abs()>10000.0 { return 2 }
+    }
+    if p.cam_base<0.01 || p.cam_nose<0.01 || p.cam_lift<0.01 || p.roller_radius<0.0 { return 67 }
+    let driver=poses[p.parent-1]
+    let travel=cam_contact(p,driver.spin)
+    if travel<=0.0 { return 67 }
+    let epsilon=1e-13*(p.cam_base+p.cam_lift+p.roller_radius)
+    if (travel-p.travel_min).abs()<=epsilon { travel=p.travel_min }
+    if (travel-p.travel_max).abs()<=epsilon { travel=p.travel_max }
+    if !within_stops(travel,p.travel_min,p.travel_max) { return 67 }
+    let guide=spun_connector(joint_frame(source,occurrence_frame(driver)),p.slide_angle-driver.spin)
+    let position=world(guide,vec(travel,p.slide_offset,p.z))
+    out.x=position.x
+    out.y=position.y
+    out.z=position.z
+    out.travel=travel
+    read_orientation(mut out,guide)
+    0
+}

@@ -1,0 +1,160 @@
+namespace bloodform
+
+// Compile the three components once. Each occurrence of t owns a literal
+// slot in the same bounded postfix program used by dimension expressions.
+priv fn equation_issue(f:Feature) -> u32 {
+    if f.reference_b!=0 || !f.rail.is_empty() || f.turns!=0.0 || f.pitch!=0.0 ||
+        f.equation_x.trim().is_empty() || f.equation_y.trim().is_empty() ||
+        f.equation_x.len()>192 || f.equation_y.len()>192 || f.equation_z.len()>192 ||
+        !f.t_start.is_finite() || !f.t_end.is_finite() || f.t_start.abs()>10000.0 ||
+        f.t_end.abs()>10000.0 || f.t_end-f.t_start<1e-8 { return 98 }
+    0
+}
+
+priv fn equation_program(fs:[Feature],id:u32,mut axes:Vec<Formula>) -> bool {
+    let names:Map<str,FormulaNumber>=Map.new()
+    for i in 0..(id.to_u64()+1) {
+        if fs[i].parameters.is_empty() { continue }
+        let copy=fs[i].clone()
+        let links:Vec<BoundDimension>=[]
+        if feature_dimensions(mut copy,i,mut names,mut links)!=0 { return false }
+    }
+    names.insert("mm",FormulaNumber {amount:1.0})
+    names.insert("cm",FormulaNumber {amount:10.0})
+    names.insert("inch",FormulaNumber {amount:25.4})
+    names.insert("rad",FormulaNumber {amount:180.0/PI})
+    let f:view Feature=fs[id]
+    let z=if f.equation_z.is_empty() { "0" } else { f.equation_z.clone() }
+    for text in [f.equation_x.clone(),f.equation_y.clone(),z] {
+        let p=Formula {text:std.bytes.of_str(text),curve:true}
+        if !formula_expression(mut p,names,0) { return false }
+        skip_space(mut p)
+        if p.at!=p.text.len() || p.code.len()>256 || !accepts_unit(f,"x",p.unit) { return false }
+        axes.push(move p)
+    }
+    true
+}
+
+priv fn equation_point(mut axes:Vec<Formula>,t:f64) -> Option<Point> {
+    let coords=[0.0f64,0.0,0.0]
+    let result=[0.0f64]
+    for i in 0..3u64 {
+        for k in axes[i].slots { axes[i].code[k]=t }
+        if evaluate_postfix(axes[i].code,mut result)==0 || result[0].abs()>10000.0 { return .None }
+        coords[i]=result[0]
+    }
+    .Some(vec(coords[0],coords[1],coords[2]))
+}
+
+// Test interior excursions, including off-grid probes to avoid simple
+// aliasing. The bound is sampled, not a proof for arbitrary functions.
+// Require forward progress along the chord or subdivide again.
+priv fn equation_interval(mut axes:Vec<Formula>,lo:f64,hi:f64,a:Point,b:Point,
+    depth:u32,mut points:Vec<Point>) -> bool {
+    if points.len()>64 || depth>12 { return false }
+    let chord=sub(b,a)
+    let length=norm(chord)
+    if length<0.01 { return false }
+    let direction=times(chord,1.0/length)
+    let previous=0.0
+    let middle=a
+    let split=false
+    for t in [0.125f64,0.2113248654051871,0.375,0.5,0.625,0.7886751345948129,0.875] {
+        let p=equation_point(mut axes,lo+t*(hi-lo)) ?? { return false }
+        let delta=sub(p,a)
+        let d=dot(delta,direction)
+        if t==0.5 { middle=p }
+        if d<=previous || d>=length || norm(sub(delta,times(direction,d)))>0.05 { split=true }
+        previous=d
+    }
+    if split {
+        let mid=lo+0.5*(hi-lo)
+        return equation_interval(mut axes,lo,mid,a,middle,depth+1,mut points) &&
+            equation_interval(mut axes,mid,hi,middle,b,depth+1,mut points)
+    }
+    points.push(b)
+    true
+}
+
+priv fn equation_simple(points:[Point],closed:bool) -> bool {
+    let end=points.len()-1
+    if closed && (end<4 || dot(sub(points[1],points[0]),sub(points[end],points[end-1]))<=0.0) { return false }
+    for i in 1..points.len() {
+        let a=points[i-1]
+        let b=points[i]
+        if i>=2 && dot(sub(a,points[i-2]),sub(b,a))<=0.0 { return false }
+        for j in (i+2)..points.len() {
+            if closed && i==1 && j==end { continue }
+            let c=points[j-1]
+            let d=points[j]
+            let hit=NearestBoundary {}
+            test_segment(mut hit,a,c,d)
+            test_segment(mut hit,b,c,d)
+            test_segment(mut hit,c,a,b)
+            test_segment(mut hit,d,a,b)
+            if hit.squared<=TOL*TOL { return false }
+            let gap=Gap {}
+            gap_edges(mut gap,a,b,c,d)
+            if gap.squared<=TOL*TOL { return false }
+        }
+    }
+    true
+}
+
+priv fn equation_curve(mut h:History,f:Feature,id:u32,fs:[Feature],base:Frame) -> Frame {
+    let bad=Frame {error:98}
+    if f.reference!=0 && !plane_datum(fs[f.reference-1].datum) { return bad }
+    let axes:Vec<Formula>=[]
+    if !equation_program(fs,id,mut axes) { return bad }
+    if f.hidden || base.error!=0 { return Frame {error:25} }
+    let points:Vec<Point>=[]
+    let a=equation_point(mut axes,f.t_start) ?? { return bad }
+    let b=equation_point(mut axes,f.t_end) ?? { return bad }
+    points.push(a)
+    let closed=norm(sub(a,b))<=TOL
+    if closed {
+        // The full chord has zero length. Start with four distinct spans
+        // and share a single seam vertex with the first and final spans.
+        let lo=f.t_start
+        for i in 1..5u64 {
+            let hi=if i==4 { f.t_end } else { f.t_start+0.25*i.to_f64()*(f.t_end-f.t_start) }
+            let q=if i==4 { a } else { equation_point(mut axes,hi) ?? { return bad } }
+            let start=points[points.len()-1]
+            if !equation_interval(mut axes,lo,hi,start,q,0,mut points) { return bad }
+            lo=hi
+        }
+    } else if !equation_interval(mut axes,f.t_start,f.t_end,a,b,0,mut points) { return bad }
+    if !equation_simple(points,closed) { return bad }
+    if f.reverse { points.reverse() }
+    for p in mut points {
+        p=world(base,p)
+        if !query_point(p) { return bad }
+    }
+    let n=unit(sub(points[1],points[0]))
+    let u=if f.equation_z.is_empty() { base.n }
+        else if dot(n,base.n)< -0.999999 { transport(base.u,times(base.n,-1.0),n) }
+        else { transport(base.u,base.n,n) }
+    let origin=points[0]
+    h.curves.push(SpatialCurve {index:id.to_u64(),closed,points:move points})
+    Frame {origin,u,v:cross(n,u),n}
+}
+
+// Point and normal-plane datums measure the same chord length as the sweep.
+// Parallel transport preserves the section orientation along a spatial guide.
+priv fn equation_station(p:[Point],fraction:f64,mut r:Frame) {
+    let total=0.0f64
+    for i in 1..p.len() { total+=norm(sub(p[i],p[i-1])) }
+    let remaining=total*fraction
+    for i in 1..p.len() {
+        let d=sub(p[i],p[i-1])
+        let length=norm(d)
+        let tangent=unit(d)
+        r.u=unit(transport(r.u,r.n,tangent))
+        r.n=tangent
+        if remaining<length || i+1==p.len() {
+            r.origin=add(p[i-1],times(tangent,std.num.min(length,remaining)))
+            return
+        }
+        remaining-=length
+    }
+}

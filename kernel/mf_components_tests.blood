@@ -1,0 +1,112 @@
+namespace bloodform
+
+priv fn mf_fixture(resources:str,build:str) -> MfPackage {
+    let m=mf_test_box()
+    let pkg=mf_package(m.vertices,m.indices)
+    pkg.model=pkg.model.replace("</resources>","$resources</resources>").replace("<item objectid=\"1\"/>",build)
+    pkg
+}
+
+test "3MF nested components compose child, parent and build transforms before applying units" {
+    // Each pair has one stretched and reflected member and one unmodified
+    // member. The build reflection restores the first member's winding.
+    let pair="<object id='2'><components><component objectid='1' transform='-2 0 0 0 1 0 0 0 1 20 0 0'/>"
+    pair.push("<component objectid='1' transform='1 0 0 0 1 0 0 0 1 -20 0 0'/></components></object>")
+    let both="<object id='3'><components><component objectid='2' transform='1 0 0 0 1 0 0 0 1 0 10 0'/>"
+    both.push("<component objectid='2' transform='1 0 0 0 1 0 0 0 1 0 -10 0'/></components></object>")
+    let pkg=mf_fixture("$pair$both","<item objectid='3' transform='0 1 0 -1 0 0 0 0 -1 0 30 8'/>")
+    pkg.model=pkg.model.replace("millimeter","centimeter")
+    let all=Mesh {}
+    assert mf_model(pkg.model,mut all)
+    let base=mf_test_box()
+    assert all.vertices.len()==4*base.vertices.len() && all.indices.len()==4*base.indices.len()
+    for k in 0..4u64 {
+        let y=if k<2 { 10.0 } else { -10.0 }
+        for i in 0..(base.vertices.len()/3) {
+            let p=at3(base.vertices,i.to_u32())
+            let x=if k%2==0 { 20.0-2.0*p.x } else { p.x-20.0 }
+            let expected=times(vec(-p.y-y,x+30.0,8.0-p.z),10.0)
+            let actual=at3(all.vertices,(k*base.vertices.len()/3+i).to_u32())
+            assert norm(sub(actual,expected))<1e-9
+        }
+    }
+    let text=mf_document(mf_zip(pkg))
+    let body=EvaluatedPart {}
+    assert evaluate_assembly(std.bytes.of_str(text),mut body)==0
+    assert (signed_volume(body.body.mesh.vertices,body.body.mesh.indices)-1200000.0).abs()<1e-6
+}
+
+test "3MF components reject incomplete, cyclic and unreachable object graphs" {
+    let build="<item objectid='2'/>"
+    let good="<object id='2'><components><component objectid='1'/></components></object>"
+    let orphan="<object id='3'><components><component objectid='1'/></components></object>"
+    let back=good.replace("objectid='1'","objectid='3'")
+    let cycle="<object id='3'><components><component objectid='2'/></components></object>"
+    assert !mf_document(mf_zip(mf_fixture(good,build))).is_empty()
+    for resources in [good.replace("objectid='1'","objectid='2'"),good.replace("objectid='1'","objectid='99'"),
+        "$back$cycle","$good$orphan","$good$good",
+        good.replace("<component objectid='1'/>",""),good.replace("<components>","<mesh/><components>"),
+        good.replace("<component ","<component transform='0 0 0 0 1 0 0 0 1 0 0 0' "),
+        good.replace("<component ","<component transform='1 0 0 0 1 0 0 0 1 0 0' "),
+        good.replace("<component ","<component path='/other.model' "),good.replace("objectid=","id=")] {
+        let pkg=mf_fixture(resources,build)
+        assert mf_document(mf_zip(pkg)).is_empty()
+    }
+    let missing=mf_fixture(good,"<item objectid='1'/>")
+    assert mf_document(mf_zip(missing)).is_empty()
+}
+
+test "3MF repeated references are bounded by expanded placements, including all build items" {
+    let resources=""
+    let shift=20u64
+    for k in 1..6u64 {
+        let id=k+1
+        resources.push("<object id='$id'><components><component objectid='$k'/>")
+        resources.push("<component objectid='$k' transform='1 0 0 0 1 0 0 0 1 $shift 0 0'/></components></object>")
+        shift*=2
+    }
+    let build="<item objectid='6'/>"
+    let m=Mesh {}
+    assert mf_model(mf_fixture(resources,build).model,mut m)
+    assert m.indices.len()==32*mf_test_box().indices.len()
+    let extra="<item objectid='1' transform='1 0 0 0 1 0 0 0 1 1000 0 0'/>"
+    let large=Mesh {}
+    assert !mf_model(mf_fixture(resources,"$build$extra").model,mut large)
+    let last="<object id='7'><components><component objectid='6'/><component objectid='6'/></components></object>"
+    let repeated=Mesh {}
+    assert !mf_model(mf_fixture("$resources$last","<item objectid='7'/>").model,mut repeated)
+}
+
+test "3MF aggregate triangle limits apply before materializing reused leaf meshes" {
+    let run=gallery_execute(gallery_case(92),"2026-01-01T00:00:00.000Z")
+    let out=Output {box:empty_box()}
+    assert stl_read(run.stl,mut out)
+    let pkg=mf_package(out.mesh.vertices,out.mesh.indices)
+    let count=MF_TRIANGLES/(out.mesh.indices.len()/3)+1
+    assert count>1 && count<=32
+    let resource="<object id='2'><components>"
+    for k in 0..count {
+        let shift=k*200
+        resource.push("<component objectid='1' transform='1 0 0 0 1 0 0 0 1 $shift 0 0'/>")
+    }
+    resource.push("</components></object>")
+    let s=pkg.model.replace("</resources>","$resource</resources>").replace("<item objectid=\"1\"/>","<item objectid='2'/>")
+    let all=Mesh {}
+    assert !mf_model(s,mut all)
+    assert all.vertices.is_empty() && all.indices.is_empty()
+}
+
+test "3MF accepts a chain of 32 objects and rejects a thirty-third resource" {
+    let resources=""
+    for i in 1..33u64 {
+        let id=i+1
+        resources.push("<object id='$id'><components><component objectid='$i' transform='1 0 0 0 1 0 0 0 1 3 0 0'/></components></object>")
+        if id<32 { continue }
+        let all=Mesh {}
+        let ok=mf_model(mf_fixture(resources,"<item objectid='$id'/>").model,mut all)
+        assert ok==(id==32)
+        if ok {
+            assert (all.vertices[0]-mf_test_box().vertices[0]-93.0).abs()<1e-10
+        }
+    }
+}

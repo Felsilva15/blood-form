@@ -20,7 +20,7 @@ test('gallery projects preserve corrected geometry and rim picks after invalid p
   const gallery = await context.newPage()
   gallery.on('pageerror', (error) => errors.push(error.message))
   await gallery.goto(offline('KernelGallery'))
-  await expect(gallery.locator('.tile')).toHaveCount(217, { timeout: 20000 })
+  await expect(gallery.locator('.tile')).toHaveCount(466, { timeout: 20000 })
   await page.goto(offline('BloodForm'))
   await expect(page.locator('#loading')).toBeHidden()
   for (const [title, field, bad, value] of [
@@ -99,4 +99,103 @@ test('gallery projects preserve corrected geometry and rim picks after invalid p
     })
   }
   expect(errors).toEqual([])
+})
+
+test('download an offset transition, update its single input and reopen the regenerated shell', async ({
+  page,
+  context,
+}) => {
+  await context.setOffline(true)
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  await page.goto(offline('KernelGallery'))
+  const tile = page.locator('.tile').filter({ hasText: 'Offset transition collar' })
+  await expect(tile).toBeVisible({ timeout: 20000 })
+  await tile.click()
+  const [download] = await Promise.all([page.waitForEvent('download'), button('Save project').click()])
+  const design = await readFile(await download.path())
+  await page.goto(offline('BloodForm'))
+  await expect(page.locator('#loading')).toBeHidden()
+  await page
+    .locator('#open')
+    .setInputFiles({ name: 'Collar.bloodform', mimeType: 'application/octet-stream', buffer: design })
+  await expect(page.locator('#details')).toContainText('5.84 cm³')
+  await button('Inlet').click()
+  await page.locator('#find').click()
+  await page.getByLabel('Search tools').fill('Parameters')
+  await button('Parameters').click()
+  await page.getByLabel('Expressions').fill('let rise = 30')
+  await button('Apply').click()
+  await expect(page.getByRole('dialog')).not.toBeVisible()
+  const live = await page.locator('#details').textContent()
+  expect(live).not.toContain('5.84 cm³')
+  const [saved] = await Promise.all([page.waitForEvent('download'), page.keyboard.press('Control+s')])
+  const doc = readProject(await readFile(await saved.path(), 'utf8'))
+  expect(doc.features[1]).toMatchObject({ depth: 30, offset_x: 10, end_scale: 0.5 })
+  expect(doc.features[2].thickness).toBe(2.5)
+  await page.reload()
+  await expect(page.locator('#details')).toHaveText(live!)
+  await button('Taper').dblclick()
+  await expect(page.getByRole('spinbutton', { name: 'End scale', exact: true })).toHaveAttribute(
+    'readonly',
+    '',
+  )
+  await page.keyboard.press('Escape')
+  await button('Open ends').dblclick()
+  await expect(page.getByRole('spinbutton', { name: 'Thickness', exact: true })).toHaveAttribute(
+    'readonly',
+    '',
+  )
+})
+
+test('gallery drawing sheets use distinct layouts and save a section copy without changing the original', async ({
+  page,
+  context,
+}) => {
+  await context.setOffline(true)
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  await page.goto(offline('KernelGallery'))
+  await page.locator('.tile').filter({ hasText: 'Slide rail drawing set' }).click({ timeout: 20000 })
+  const [download] = await Promise.all([page.waitForEvent('download'), button('Save project').click()])
+  const design = await readFile(await download.path())
+  await page.goto(offline('BloodForm'))
+  await expect(page.locator('#loading')).toBeHidden()
+  await page
+    .locator('#open')
+    .setInputFiles({ name: 'Rail.bloodform', mimeType: 'application/octet-stream', buffer: design })
+  const manage = async () => {
+    await page.locator('#find').click()
+    await page.getByLabel('Search tools').fill('Drawing sheets')
+    await button('Drawing sheets').click()
+  }
+  const dxf = async (name: string) => {
+    const [file] = await Promise.all([page.waitForEvent('download'), button('Export ' + name).click()])
+    return readFile(await file.path(), 'utf8')
+  }
+  await manage()
+  const shop = await dxf('Shop')
+  expect(shop).toContain('\n1\nA3\n')
+  expect(shop).toContain('\nDIMENSION\n')
+  await manage()
+  const outline = await dxf('Outline')
+  expect(outline).toContain('\n1\nLetter\n')
+  expect(outline).not.toContain('\nDIMENSION\n')
+  await manage()
+  await button('Edit Shop').click()
+  await page.getByLabel('Sheet name').fill('Web')
+  await page.getByLabel('Section view', { exact: true }).selectOption('2')
+  await page.getByLabel('Section position', { exact: true }).fill('30')
+  await page.getByLabel('Scale', { exact: true }).fill('0.5')
+  await button('Save sheet').click()
+  await expect(page.getByRole('dialog')).toBeHidden()
+  await page.reload()
+  await manage()
+  await button('Edit Web').click()
+  await expect(page.getByLabel('Section view', { exact: true })).toHaveValue('2')
+  await expect(page.getByLabel('Section position', { exact: true })).toHaveValue('30.0')
+  const section = await dxf('Web')
+  expect(section).toContain('Z = 6 mm')
+  expect(section).toContain('SECTION_HATCH')
+  expect(section.match(/\nLWPOLYLINE\n/g)).toHaveLength(5)
+  await manage()
+  expect(await dxf('Shop')).toBe(shop)
 })

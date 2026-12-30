@@ -1,0 +1,129 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct WebDraft {
+    name:str,shell_kind:u32=47,profiles:Vec<u32>=[],thickness:f64=2.0,depth:f64=10.0
+}
+
+priv fn web_input(s:State,index:u64) -> bool {
+    if index>=s.rows.len() { return false }
+    let j=index
+    while s.rows[j].datum==52 {
+        let ref=s.rows[j].reference.to_u64()
+        if ref==0 || ref>j { return false }
+        j=ref-1
+    }
+    let k=s.rows[j].datum
+    (k==39 || (k>=59 && k<=61)) && !s.rows[index].hidden && (index>=s.issues.len() || s.issues[index]==0)
+}
+
+priv fn web_draft(s:State) -> str {
+    if s.assembly || s.preview || !s.has_part { return "{}" }
+    let count=1u32
+    for row in s.rows { if row.shell_kind==47 { count+=1 } }
+    let draft=WebDraft {name:"Web $count"}
+    let error=r#"{"error":"Choose 1 to 16 open sketch lines or polylines in the same plane."}"#
+    for pick in s.picks {
+        if pick<0 || !web_input(s,pick.to_u64()) {
+            if s.picks.len()>1 { return error }
+            continue
+        }
+        draft.profiles.push(pick.to_u32()+1)
+    }
+    if draft.profiles.is_empty() {
+        for j in 0..s.rows.len() {
+            let i=s.rows.len()-1-j
+            if web_input(s,i) { draft.profiles.push(i.to_u32()+1); break }
+        }
+    }
+    if draft.profiles.is_empty() || draft.profiles.len()>16 { return error }
+    std.json.encode(draft)
+}
+
+priv fn unused_guide(s:State,f:Row) -> u32 {
+    if f.profiles.len()<16 {
+        for i in 0..s.selected.to_u64() {
+            if !f.profiles.contains(i.to_u32()+1) && web_input(s,i) { return i.to_u32()+1 }
+        }
+    }
+    0
+}
+
+priv fn web_links(s:State) -> str {
+    if !selected(s) { return "[]" }
+    let f:view Row=s.rows[s.selected.to_u64()]
+    let refs=f.profiles.clone()
+    if f.shell_kind==47 {
+        if s.name=="drop-web" && refs.len()>1 {
+            let _=refs.remove(s.tool_id.to_u64()) ?? { return std.json.encode(refs) }
+        } else if s.name=="add-web" {
+            let ref=unused_guide(s,f)
+            if ref!=0 { refs.push(ref) }
+        }
+    }
+    std.json.encode(refs)
+}
+
+priv fn web_editor(s:State,f:Row) -> str {
+    let out="<div class=\"section\"><div class=\"fields\">"
+    for j in 0..f.profiles.len() {
+        let choices=""
+        for i in 0..s.selected.to_u64() {
+            let current=f.profiles[j].to_u64()==i+1
+            if current || (web_input(s,i) && !f.profiles.contains(i.to_u32()+1)) {
+                choices.push(option("${i+1}",s.rows[i].name,current))
+            }
+        }
+        let label="Guide ${j+1}"
+        out.push(select_field("surface.$j",SelectLabel {text:label.clone(),name:label.clone()},choices))
+        if f.profiles.len()>1 {
+            out.push(control("data-act=\"drop-web$j\" aria-label=\"Remove guide ${j+1}\"","",Control {lead:glyph("close")}))
+        }
+    }
+    if unused_guide(s,f)!=0 { out.push(button("add-web","Add guide",Caption {icon:"plus",help:"Include another open line"})) }
+    let sides=option("0","Centered",f.open_face==0)
+    sides.push(option("1","Left",f.open_face==1))
+    sides.push(option("2","Right",f.open_face==2))
+    out.push(select_field("open_face",SelectLabel {text:"Side",name:"Wall side"},sides))
+    out.push(mm(s,"thickness","Thickness"))
+    if !driven(s,"depth") {
+        let limits=option("0","Signed depth",f.reference_b==0)
+        for i in 0..s.selected.to_u64() {
+            let row:view Row=s.rows[i]
+            let active=f.reference_b.to_u64()==i+1
+            if active || (extent_target(row) && !row.hidden) { limits.push(option("${i+1}",row.name,active)) }
+        }
+        out.push(select_field("extent",SelectLabel {text:"End",name:"End reference"},limits))
+    }
+    if f.reference_b==0 { out.push(mm(s,"depth","Signed depth")) }
+    out.push(mm(s,"offset_x","Start setback"))
+    out.push(mm(s,"offset_y","End setback"))
+    out.push(field("draft","Draft",Quantity {value:value(s,"draft"),unit:"°",linked:driven(s,"draft")}))
+    out.push("</div><p>Grow normal to the sketch. Use a negative depth to reverse or choose a parallel plane or point. Positive setbacks shorten each guide. Positive draft narrows the tip.</p></div>")
+    out
+}
+
+test "web search follows selected guides and edits links without duplicates" {
+    let line=Row {name:"Line",datum:39,shape:0,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let s=State {region_name:"body-draft",has_part:true,tool_id:55,rows:[line.clone(),line.clone()],picks:[1,0]}
+    assert body_commands(true,true).contains("modify55") && !body_commands(false,true).contains("modify55")
+    let draft=std.json.decode<WebDraft>(panel(s))?
+    assert draft.profiles.len()==2 && draft.profiles[0]==2 && draft.profiles[1]==1
+    s.rows[1].hidden=true
+    assert panel(s).contains("error")
+    s.rows[1].hidden=false
+    let row=line.clone()
+    row.datum=0
+    row.shell_kind=47
+    row.profiles=[2]
+    s.rows.push(row)
+    s.region_name="web-guides"
+    s.selected=2
+    s.name="add-web"
+    assert panel(s)=="[2,1]"
+    s.rows[2].profiles=[2,1]
+    assert panel(s)=="[2,1]"
+    s.name="drop-web"
+    s.tool_id=0
+    assert panel(s)=="[1]"
+}

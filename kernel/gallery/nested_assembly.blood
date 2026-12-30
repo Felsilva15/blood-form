@@ -1,0 +1,34 @@
+namespace bloodform
+
+priv fn gallery_nested_assembly() -> GalleryCase {
+    GalleryCase {
+        title:"Twin roller carriage",kind:.Assembly,group:"Motion",
+        check:"Seven solids. Each of the two trucks has a steel block and two brass rollers. Open a truck and update the assembly to change both trucks.",
+        input:r#"{"features":[{"name":"Deck","width":90,"length":26,"depth":4}],
+          "components":[{"name":"Truck","material":"Steel","features":[{"name":"Bolster","width":14,"length":26,"depth":10}],
+            "components":[{"name":"Roller","material":"Brass","features":[{"name":"Tread","shape":1,"width":18,"depth":5}]}],
+            "instances":[
+              {"x":0,"y":0,"z":0,"angle":0,"fixed":true},
+              {"component":1,"x":0,"y":14,"z":5,"angle":0,"angle_x":-90,"parent":1,"mate":1,"spin":35},
+              {"component":1,"x":0,"y":-14,"z":5,"angle":0,"angle_x":90,"parent":1,"mate":1,"spin":-35}
+            ]}],
+          "instances":[
+            {"x":0,"y":0,"z":15,"angle":0,"fixed":true},
+            {"component":1,"x":-29,"y":0,"z":-10,"angle":0,"parent":1},
+            {"component":1,"x":29,"y":0,"z":-10,"angle":180,"parent":1}
+          ]}"#,
+        shells:7,euler:.Some(14),analytic:true,volume:.Some(90.0*26.0*4.0+2.0*14.0*26.0*10.0+4.0*PI*81.0*5.0),
+        last_pose:[29.0,0.0,5.0,180.0]
+    }
+}
+
+test "nested assembly gallery reopens as a complete editable hierarchy" {
+    let c=gallery_nested_assembly()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable
+    let text=gallery_project(c)
+    let doc=std.json.decode<Assembly>(text)?
+    assert doc.components[0].instances.len()==3 && doc.components[0].components.len()==1
+    let part=EvaluatedPart {}
+    assert evaluate_assembly(std.bytes.of_str(text),mut part)==0 && part.stats[17]==7.0
+}

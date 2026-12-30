@@ -1,0 +1,84 @@
+namespace bloodform
+
+// x,y on this grid map to (x,y,5-3x/4). Keep the split edge at x=4.
+priv fn iges_trim_fixture() -> IgesFile {
+    let file=IgesFile {mm:2.0}
+    for line in [
+        "144,3,1,1,5,19",
+        "108,3,0,4,20,0,0,0,5,0",
+        "142,0,3,0,7,2",
+        "102,5,9,11,13,15,17",
+        "110,0,0,5,4,0,2",
+        "110,4,0,2,12,0,-4",
+        "110,12,0,-4,12,10,-4",
+        "110,12,10,-4,0,10,5",
+        "110,0,10,5,0,0,5",
+        "142,0,3,0,21,2",
+        "102,3,23,25,27",
+        "110,4,2,2,4,6,2",
+        "110,4,6,2,8,2,-1",
+        "110,8,2,-1,4,2,2"
+    ] {
+        let fields=line.split(",")
+        file.rows.push(IgesRow {kind:iges_uint(fields[0]),form:0,matrix:0,fields:move fields})
+    }
+    file
+}
+
+test "IGES trimmed plane reads inclined composite trims and retains hole winding and split edges" {
+    let file=iges_trim_fixture()
+    let used:Set<u64>=Set.new()
+    let patches:Vec<StepPatch>=[]
+    assert iges_trimmed(file,mut used,mut patches)
+    assert used.len()==13 && !used.contains(1)
+    for k in 1..14 { assert used.contains(2*k+1) }
+    assert patches.len()==1 && patches[0].rings.len()==2
+    let outer:view Vec<Point>=patches[0].rings[0]
+    let inner:view Vec<Point>=patches[0].rings[1]
+    assert outer.len()==5 && inner.len()==3
+    assert norm(sub(outer[1],vec(8.0,0.0,4.0)))<TOL
+    assert norm(sub(outer[3],vec(24.0,20.0,-8.0)))<TOL
+    assert norm(sub(inner[1],vec(8.0,12.0,4.0)))<TOL
+}
+
+test "IGES trimmed plane rejects incomplete loops, invalid references and altered surface data" {
+    for edit in [
+        "144,3,0,1,5,19","144,3,1,0,5,19","144,3,1,1,5,5","144,3,1,1,5,18",
+        "108,0,0,0,0,0,0,0,5,0","108,3,0,4,21,0,0,0,5,0","108,3,0,4,20,7,0,0,5,0",
+        "142,0,7,0,7,2","142,0,3,5,7,2","142,0,3,0,7,1","142,0,3,0,0,0",
+        "102,4,9,11,13,15,17","102,5,11,9,13,15,17","102,5,9,11,13,15,7",
+        "110,0,0,5,4,1,2","110,0,1,5,4,0,2","110,0,0,5,4,0,3"
+    ] {
+        let file=iges_trim_fixture()
+        let fields=edit.split(",")
+        let kind=iges_uint(fields[0])
+        for i in 0..file.rows.len() {
+            if file.rows[i].kind==kind {
+                file.rows[i].fields=move fields
+                break
+            }
+        }
+        let used:Set<u64>=Set.new()
+        let patches:Vec<StepPatch>=[]
+        assert !iges_trimmed(file,mut used,mut patches)
+    }
+}
+
+test "IGES trimmed plane reads 2D and 3D linear paths with an explicit return to the start" {
+    for form in [11u64,12u64] {
+        let file=IgesFile {}
+        let path=if form==11 { "106,1,4,3,0,0,4,0,0,2,0,0" } else { "106,2,4,0,0,3,4,0,3,0,2,3,0,0,3" }
+        for line in ["144,3,1,0,5","108,0,0,1,3,0,0,0,3,0","142,0,3,0,7,0",path] {
+            let fields=line.split(",")
+            let kind=iges_uint(fields[0])
+            file.rows.push(IgesRow {kind,form:if kind==106 { form } else { 0 },matrix:0,fields:move fields})
+        }
+        let used:Set<u64>=Set.new()
+        let patches:Vec<StepPatch>=[]
+        assert iges_trimmed(file,mut used,mut patches) && used.len()==3
+        assert patches.len()==1 && patches[0].rings[0].len()==3
+        assert norm(sub(patches[0].rings[0][2],vec(0.0,2.0,3.0)))<TOL
+        file.rows[3].fields[2]="3"
+        assert !iges_trimmed(file,mut used,mut patches)
+    }
+}

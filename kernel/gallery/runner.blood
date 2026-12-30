@@ -17,6 +17,7 @@ priv fn gallery_solid(c:GalleryCase,stamp:[u8],mut run:GalleryRun) -> str {
         run.row.status="refused"
         return c.reason.clone()
     }
+    if c.show_wrap && !gallery_show_wrap(c,mut run.row) { return "Expected a closed curve on the cylindrical wall." }
     let mismatch=gallery_measure(c,run.part,mut run.row)
     if !mismatch.is_empty() { return mismatch }
     let size=gallery_write_step(c,run.part,stamp,mut run.step)
@@ -24,7 +25,20 @@ priv fn gallery_solid(c:GalleryCase,stamp:[u8],mut run:GalleryRun) -> str {
     run.step=Vec.filled<u8>(size.to_u64(),0)
     if gallery_write_step(c,run.part,stamp,mut run.step)!=size { return "Incomplete STEP file." }
     let text=run.step.to_str() ?? { return "Invalid STEP text." }
-    if !gallery_step_complete(text,run.row.shells) { return "STEP shell count differs from the evaluated boundary." }
+    if c.structured_step {
+        if !step_tree_check(run.step,text,run.part) { return "STEP product structure does not match the installation." }
+    } else if c.occurrence_step {
+        if !window_exchange_check(run.step,text,run.part) { return "STEP occurrence replay does not match the installed parts." }
+    } else if !gallery_step_complete(text,run.row.shells) { return "STEP shell count differs from the evaluated boundary." }
+    if (c.check_drills!=0 || c.check_rounds!=0 || c.check_posts!=0) && !step_machining_check(run.step,run.part,c) {
+        return "Machining features were lost on STEP import."
+    }
+    if c.import_rows!=0 {
+        let rows:Vec<Feature>=[]
+        if !step_recover(run.step,mut rows) || rows.len()!=c.import_rows || !rows[1].sketch || rows[2].profile!=2 {
+            return "Failed to recover editable features from STEP."
+        }
+    }
     let bytes=84+50*run.row.triangles
     run.stl=Vec.filled<u8>(bytes,0)
     let mesh:view Mesh=run.part.body.mesh
@@ -56,7 +70,8 @@ priv fn gallery_execute(c:GalleryCase,stamp:str) -> GalleryRun {
         reference_volume:c.volume,reference_euler:c.euler,azimuth:c.azimuth,elevation:c.elevation
     } }
     let note=match c.kind {
-        .Patch | .Shape | .Intersect=>gallery_surface(c,stamp,mut run)
+        .Planar=>gallery_planar(c,stamp,mut run)
+        .Patch | .Shape | .Intersect | .LinkedSheet=>gallery_surface(c,stamp,mut run)
         _=>gallery_solid(c,std.bytes.of_str(stamp),mut run)
     }
     run.row.secondary=!run.second.indices.is_empty()

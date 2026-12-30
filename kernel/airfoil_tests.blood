@@ -1,0 +1,37 @@
+namespace bloodform
+
+priv fn foil_sample() -> str { "Demo 104\n1 0\n0.5 0.12\n0 0\n0.5 -0.08\n1 0" }
+
+test "airfoil Selig and Lednicer agree at a rotated quarter chord" {
+    let blocks="Data\r\n3.0   3.\r\n0 0\r\n.5\t1.2e-1\r\n1 0\r\n\r\n0 0\r\n0.5 -0.08\r\n1 0\r\n"
+    for text in [foil_sample(),blocks] {
+        let req=FoilInput {text:text.clone(),chord:80.0,pivot:0.25,angle:90.0,x:10.0,y:20.0}
+        let row=foil_profile(req) ?? { assert false; return }
+        assert row.shape==4 && row.sketch && row.path.len()==4
+        assert row.width==80.0 && (row.length-16.0).abs()<1e-9
+        assert (row.x-8.4).abs()<1e-9 && (row.y-40.0).abs()<1e-9
+        req.flip=true
+        let reflected=foil_profile(req) ?? { assert false; return }
+        assert (reflected.x-11.6).abs()<1e-9
+    }
+}
+
+test "airfoil trailing edge closes within tolerance and keeps finite thickness otherwise" {
+    let q=FoilInput {text:"1 0.001\n0.5 0.1\n0 0\n0.5 -0.1\n1 -0.001",chord:50.0}
+    let f=foil_profile(q) ?? { assert false; return }
+    assert f.path.len()==5
+    q.tolerance=0.11
+    let g=foil_profile(q) ?? { assert false; return }
+    assert g.path.len()==4
+}
+
+test "airfoil refuses short, crossed, malformed and mismatched contours" {
+    for bad in ["","0 0\n1 0","1 0\n.5 .1\n0 0\nNaN -.1\n1 0",
+        "Wing\n3 4\n0 0\n.5 .1\n1 0\n0 0\n.5 -.1\n1 0",
+        "1 0\n0 0\n.5 .1\n.5 -.1\n1 0",
+        "3 3\n0 0\n.5 .1\n1 0\n0 0.1\n.5 -.1\n1 0"] {
+        assert foil_profile(FoilInput {text:bad.clone(),chord:100.0}) is .None
+    }
+    assert foil_profile(FoilInput {text:foil_sample(),chord:0.0}) is .None
+    assert foil_profile(FoilInput {text:foil_sample(),chord:80.0,pivot:1.01}) is .None
+}

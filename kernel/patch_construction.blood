@@ -179,6 +179,7 @@ priv fn build_patch(q:PatchBuild) -> Vec<Spline> {
     for c in q.sections { if !spline_valid(c,false) { return [] } }
     if q.op=="skin" { return skin_patch(q.sections,q.stations,q.degree) }
     if q.op=="ruled" { return ruled_patch(q.sections) }
+    if q.op=="network" { return network_patch(q.sections) }
     if q.op=="coons" { return coons_patch(q.sections) }
     if q.op=="translate" && q.sections.len()==2 {
         return translation_patch(q.sections[0],q.sections[1])

@@ -411,6 +411,24 @@ test('wheel zoom keeps the point under the cursor fixed beside the inspector', a
   expect(after.y).toBeCloseTo(before.y, 0)
 })
 
+test('left drag on the extrusion arrow itself changes the depth', async ({ page }) => {
+  await load(page)
+  await button(page, 'Extrude 1').dblclick()
+  const depth = page.getByRole('spinbutton', { name: 'Depth' })
+  await expect(depth).toHaveValue('2.00')
+  const arrow = (await page.locator('.handle path').first().boundingBox())!
+  const x = arrow.x + arrow.width / 2
+  const y = arrow.y + arrow.height / 2
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(x, y - 40, { steps: 4 })
+  await page.mouse.up()
+  expect(Number(await depth.inputValue())).toBeGreaterThan(2)
+  await page.keyboard.press('Escape')
+  await button(page, 'Extrude 1').dblclick()
+  await expect(depth).toHaveValue('2.00')
+})
+
 test('middle drag on the extrusion handle pans without changing depth', async ({ page }) => {
   await load(page)
   await button(page, 'Extrude 1').dblclick()

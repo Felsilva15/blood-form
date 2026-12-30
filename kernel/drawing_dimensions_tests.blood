@@ -1,0 +1,62 @@
+namespace bloodform
+
+test "drawing dimensions are opt-in and use unscaled measurements on translated views" {
+    let data=std.bytes.of_str(r#"{"features":[{"x":110.5,"y":-31,"z":13.25,"width":42.5,"length":19,"depth":7.125}],"scale":0.5,"dimensions":true}"#)
+    let out:Vec<u8>=[11,13]
+    let size=drawing_dxf(data,mut out)
+    assert size>0 && out[0]==11 && out[1]==13
+    out=Vec.filled<u8>(size.to_u64(),0)
+    assert drawing_dxf(data,mut out)==size
+    let sheet=out.to_str()?
+    let entities=sheet.split("2\nENTITIES\n")[1]
+    assert entities.split("0\nDIMENSION\n").len()==4
+    assert entities.split("0\nLINE\n").len()==13
+    assert sheet.contains("144\n2.0\n")
+    assert sheet.split("0\nSOLID\n").len()==7 && sheet.split("0\nTEXT\n").len()==4
+    for label in ["42.5","19","7.125"] { assert sheet.contains("1\n$label\n") }
+    assert entities.contains("13\n0.0\n23\n33.0625\n33\n0\n14\n21.25\n24\n33.0625\n")
+    assert entities.contains("13\n41.25\n23\n0.0\n33\n0\n14\n50.75\n24\n0.0\n")
+    assert entities.contains("13\n0.0\n23\n0.0\n33\n0\n14\n0.0\n24\n3.5625\n")
+    assert entities.split("50\n0\n100\nAcDbRotatedDimension\n").len()==3
+    assert entities.split("50\n90\n100\nAcDbRotatedDimension\n").len()==2
+    let old=drawing_dxf(b"{\"features\":[{}]}",mut out)
+    assert old>0
+    let text=out[0..old.to_u64()].to_str()?
+    assert !text.contains("DIMENSION") && !text.contains("BLOCKS")
+    assert drawing_dxf(b"{\"features\":[{}],\"dimensions\":false}",mut out)==old
+    assert text==out[0..old.to_u64()].to_str()?
+}
+
+test "drawing dimensions keep paper offsets, decimal labels and true spans at both scale limits" {
+    assert dimension_label(12.0)=="12" && dimension_label(0.01025)=="0.01025"
+    assert dimension_label(0.999999999)=="1" && dimension_label(12.34567891)=="12.34567891"
+    let size=vec(40.0,18.0,8.0)
+    for scale in [0.001f64,0.5,1.0,2.0,100.0] {
+        let plan=overall_dimensions(size,scale)
+        assert plan.len()==3
+        assert dimension_text(plan[0]).y==20.0+size.z*scale+size.y*scale+14.0
+        assert dimension_text(plan[1]).y== -14.0 && dimension_text(plan[2]).x== -14.0
+        for d in plan {
+            let delta=sub(d.last,d.first)
+            assert norm(delta)>0.0 && (norm(delta)/scale-d.value).abs()<1e-7
+            assert dot(delta,d.outward)==0.0
+        }
+    }
+}
+
+test "drawing dimensions keep malformed requests and impossible scales out of the write buffer" {
+    let out:Vec<u8>=[17,20]
+    for text in [r#"{"features":[{}],"dimensions":"true"}"#,
+                 r#"{"features":[{}],"dimensions":true,"scale":0.0009}"#,
+                 r#"{"features":[{}],"dimensions":true,"scale":100.01}"#] {
+        assert drawing_dxf(std.bytes.of_str(text),mut out)== -13
+        assert out[0]==17 && out[1]==20
+    }
+}
+
+test "drawing dimensions gallery tests half scale with a translated stepped solid" {
+    let c=gallery_dimensioned_drawing()
+    let run=gallery_execute(c,"2026-12-30T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && !gallery_project(c).is_empty()
+    assert gallery_dimensioned_drawing_check(c)
+}

@@ -1,0 +1,30 @@
+namespace bloodform
+
+test "hem returns have exact neutral allowances and constant stock thickness" {
+    let raw=r#"[{"shell_kind":22,"width":60,"length":100,"depth":25,"second":18,"angle":90,"draft":90,"radius":3,"thickness":2,"edge_fraction":0.4,"right_hem":10,"left_hem":8}]"#
+    let out=Vec.filled<u8>(4096,0)
+    let n=sheet_stock(std.bytes.of_str(raw),0,mut out)
+    assert n>0
+    let stock=std.json.decode<SheetStock>(out[0..n.to_u64()].to_str()?)?
+    assert stock.bends.len()==4
+    assert (stock.allowance-3.8*3.0*PI).abs()<TOL
+    assert (stock.folded_length-121.0-12.0*PI).abs()<TOL
+    let fs=std.json.decode<Vec<Feature>>(raw)?
+    let h=History {}
+    assert replay(fs,mut h)==0
+    let box=shell_box(h.model.faces)
+    assert norm(sub(box.hi,vec(35.0,50.0,35.0)))<TOL
+    let chord=384.0*(PI/128.0).sin()
+    assert (volume_of(h.model.faces)-200.0*(121.0+4.0*chord)).abs()<1e-6
+}
+
+test "hem returns reject open stock and contact before writing" {
+    let out:Vec<u8>=[15,16]
+    for input in [
+        r#"[{"shell_kind":22,"angle":90,"radius":3,"thickness":2,"depth":25,"left_hem":3}]"#,
+        r#"[{"shell_kind":22,"angle":90,"radius":3,"thickness":2,"depth":25,"right_hem":28}]"#,
+        r#"[{"shell_kind":22,"angle":90,"radius":3,"thickness":2,"depth":25,"right_hem":3,"right_hem_angle":181}]"#
+    ] {
+        assert sheet_stock(std.bytes.of_str(input),0,mut out)==0 && out[0]==15 && out[1]==16
+    }
+}

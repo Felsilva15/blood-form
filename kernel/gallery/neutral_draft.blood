@@ -1,0 +1,36 @@
+namespace bloodform
+
+priv fn gallery_neutral_draft() -> GalleryCase {
+    let delta=2.0*18.0*(2.0-3.0f64.sqrt())
+    GalleryCase {
+        title:"Tapered mold core",group:"History",
+        check:"Draft the four walls inward by 15° from the stock base, then machine two through slots from the narrower end. Changing the release angle preserves the bottom dimensions.",
+        input:r#"[{"name":"Core","width":76,"length":48,"depth":18},
+            {"name":"Draft walls","shell_kind":46,"angle":15,"parameters":"let taper = 15\nangle = taper",
+            "opening_faces":[{"reference":1,"face":11},{"reference":1,"face":12},{"reference":1,"face":13},{"reference":1,"face":14}]},
+            {"name":"Vent slots","cut":true,"through":true,"nx":2,"dx":34,"length":22,"width":6}]"#,
+        volume:.Some(18.0*(76.0*48.0-62.0*delta+delta*delta/3.0-264.0)),euler:.Some(-2)
+    }
+}
+
+priv fn gallery_midplane_draft() -> GalleryCase {
+    GalleryCase {
+        title:"Sliding die shoe",group:"History",
+        check:"Keep the rail 50 mm wide at mid-height. A positive 10° release angle narrows the top and widens the bottom by the same amount.",
+        input:r#"[{"name":"Shoe","width":50,"length":86,"depth":20},
+            {"name":"Parting line","datum":1,"z":10},
+            {"name":"Release pair","reference":2,"shell_kind":46,"angle":10,
+             "opening_faces":[{"reference":1,"face":12},{"reference":1,"face":14}]},
+            {"name":"Keyway","width":12,"length":90,"cut":true,"depth":6,"z":20}]"#,
+        volume:.Some(86.0*(50.0*20.0-12.0*6.0)),euler:.Some(2)
+    }
+}
+
+test "neutral draft gallery checks mass and wall links" {
+    for c in [gallery_neutral_draft(),gallery_midplane_draft()] {
+        let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+        if run.row.status!="pass" { assert run.row.note=="" }
+        assert run.row.status=="pass" && run.row.editable
+        assert gallery_project(c).contains("opening_faces")
+    }
+}

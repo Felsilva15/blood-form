@@ -1,6 +1,6 @@
 namespace bloodform
 
-// Each disjoint circular pocket is a stack of coaxial cylinders. Construct
+// Each circular pocket is a stack of coaxial cylinders and frusta. Construct
 // the union at each center from the actual tool spans, without fitting
 // circles to sampled display edges.
 priv struct HoleColumn {
@@ -14,6 +14,7 @@ priv struct Drilled {
     a:f64=0.0,b:f64=0.0,height:f64=0.0
     round:bool=false
     holes:Vec<HoleColumn>=[]
+    posts:Vec<AnnularPost>=[]
 }
 
 priv fn add_pocket(mut d:Drilled,x:f64,y:f64,cut:Band) -> bool {
@@ -23,6 +24,7 @@ priv fn add_pocket(mut d:Drilled,x:f64,y:f64,cut:Band) -> bool {
     if d.round {
         if norm(vec(x,y,0.0))+r+TOL>=d.a*(PI/128.0).cos() { return false }
     } else if x.abs()+r+TOL>=d.a || y.abs()+r+TOL>=d.b { return false }
+    if !clear_of_posts(d,x,y,r) { return false }
     let index=d.holes.len()
     for i in 0..d.holes.len() {
         let h:view HoleColumn=d.holes[i]
@@ -48,6 +50,14 @@ priv fn move_plate(mut d:Drilled,t:BodyMap) {
     d.height*=t.scale
     d.a*=t.scale
     d.b*=t.scale
+    for post in mut d.posts {
+        post.x*=t.scale
+        post.y*=if t.reflect { -t.scale } else { t.scale }
+        post.inner*=t.scale
+        post.outer*=t.scale
+        post.height*=t.scale
+        post.inset*=t.scale
+    }
     for hole in mut d.holes {
         hole.x*=t.scale
         hole.y*=if t.reflect { -t.scale } else { t.scale }
@@ -56,23 +66,62 @@ priv fn move_plate(mut d:Drilled,t:BodyMap) {
             row.low*=t.scale
             row.high*=t.scale
             row.outer*=t.scale
-            row.end=row.outer
+            row.end*=t.scale
         }
     }
 }
 
-priv fn drilled_section(fs:[Feature],planes:[f64]) -> Drilled {
+// The sketch owns the in-plane pose. Resolve the axial interval in the
+// sketch's frame, including symmetric and reverse extrusions. A later
+// face operation uses its own resolved frame, never the global XY axes.
+priv fn extruded_blank(mut d:Drilled,fs:[Feature],f:Feature,basis:Frame) -> bool {
+    let sketch:view Feature=fs[f.profile-1]
+    if f.form!=0 || f.cut || f.intersect || f.transform!=0 || f.dress!=0 || f.shell_kind!=0 ||
+        f.draft!=0.0 || f.bevel!=0.0 || f.nx*f.ny!=1 || f.reference_b!=0 || f.reference_c!=0 ||
+        !f.corner_radii.is_empty() || sketch.sketch_op!=0 || sketch.shape>1 || sketch.radius!=0.0 ||
+        sketch.hidden || basis.error!=0 { return false }
+    let p=placement(sketch,0)
+    let h=heights(f,0.0,0.0,0.0)
+    let (s,c)=p.angle.sin_cos()
+    d.frame=Frame {origin:world(basis,vec(p.x,p.y,h.low)),u:direction(basis,vec(c,s,0.0)),
+        v:direction(basis,vec(-s,c,0.0)),n:basis.n}
+    d.height=h.high-h.low
+    d.a=sketch.width*0.5
+    d.b=if sketch.equal { d.a } else { sketch.length*0.5 }
+    d.round=sketch.shape==1
+    true
+}
+
+priv fn drilled_section(fs:[Feature],planes:[f64],frames:[Frame]) -> Drilled {
     let result=Drilled {}
     let moved=false
     for i in 0..fs.len() {
         let f:view Feature=fs[i]
-        if f.hidden { continue }
+        if recognition_skip(f,i,frames) { continue }
+        if unequal_factors(f) { return Drilled {} }
+        // Path station placement requires the evaluated geometry.
+        if f.pattern_guide!=0 { return Drilled {} }
         if f.transform!=0 && !f.keep && result.height>0.0 {
-            move_plate(mut result,body_map(f))
+            move_plate(mut result,resolved_map(f,frames))
             moved=true
             continue
         }
-        if moved || f.form!=0 || f.profile!=0 || f.sketch || f.dress!=0 || f.datum!=0 ||
+        if f.profile!=0 && result.height==0.0 {
+            if !extruded_blank(mut result,fs,f,frames[f.profile-1]) { return Drilled {} }
+            moved=true
+            continue
+        }
+        if f.shell_kind==27 && f.open_face==0 {
+            if !record_post(mut result,frames[i],post_spec(f,fs)) { return Drilled {} }
+            moved=true
+            continue
+        }
+        if f.shell_kind==25 {
+            if !record_drill(mut result,f,frames[i]) { return Drilled {} }
+            moved=true
+            continue
+        }
+        if moved || f.form!=0 || f.profile!=0 || f.dress!=0 ||
             f.shell_kind!=0 || f.transform!=0 || f.intersect || f.bevel!=0.0 || f.draft!=0.0 { return Drilled {} }
         if result.height==0.0 {
             if f.cut || f.reference!=0 || f.nx*f.ny!=1 || f.shape>1 || f.radius!=0.0 { return Drilled {} }
@@ -110,22 +159,31 @@ priv fn drilled_stats(d:Drilled,items:[Instance],assembly:bool,mut dst:Vec<f64>)
         for row in q.cuts {
             let h=row.high-row.low
             let disk=PI*row.outer*row.outer
+            let a=row.outer
+            let b=row.end
             let removed=disk*h
+            let z=(row.low+row.high)*0.5
+            if a!=b {
+                let sum=a*a+a*b+b*b
+                removed=PI*h*sum/3.0
+                z=row.low+h*(a*a+2.0*a*b+3.0*b*b)/(4.0*sum)
+                area+=PI*(a+b)*(h*h+(a-b)*(a-b)).sqrt()
+            } else { area+=2.0*PI*a*h }
             volume-=removed
-            moment=sub(moment,times(vec(q.x,q.y,(row.low+row.high)*0.5),removed))
-            area+=2.0*PI*row.outer*h
+            moment=sub(moment,times(vec(q.x,q.y,z),removed))
             if row.low==0.0 { area-=disk }
             else { area+=(disk-prior).abs() }
-            if row.high==d.height { area-=disk }
-            prior=disk
+            prior=PI*b*b
+            if row.high==d.height { area-=prior }
         }
         if q.cuts[q.cuts.len()-1].high<d.height { area+=prior }
     }
+    for post in d.posts { post_measures(post,d.height,mut volume,mut area,mut moment) }
     let center=world(d.frame,times(moment,1.0/volume))
     placed_measures(volume,area,center,items,assembly,mut dst)
 }
 
-// Project onto cylindrical walls and planar shoulders. The two end faces
+// Project onto cylindrical or conical walls and shoulders. The end faces
 // have independent inner wires when a pocket terminates inside the stock.
 priv fn drilled_query(point:Point,d:Drilled) -> NearestBoundary {
     let hit=NearestBoundary {}
@@ -156,24 +214,29 @@ priv fn drilled_query(point:Point,d:Drilled) -> NearestBoundary {
         let prior=0.0
         for row in q.cuts {
             let a=row.outer
-            if r<a {
-                if row.low==0.0 { bottom=false }
-                if row.high==d.height { top=false }
-                if p.z>=row.low && p.z<=row.high { within=false }
-            }
-            let axis=vec(q.x,q.y,std.num.clamp(p.z,row.low,row.high))
-            offer_boundary(mut hit,p,add(axis,times(dir,a)))
+            let b=row.end
+            if row.low==0.0 && r<a { bottom=false }
+            if row.high==d.height && r<b { top=false }
+            let u=(p.z-row.low)/(row.high-row.low)
+            if u>=0.0 && u<=1.0 && r<a+(b-a)*u { within=false }
+            let first=add(vec(q.x,q.y,row.low),times(dir,a))
+            let last=add(vec(q.x,q.y,row.high),times(dir,b))
+            test_segment(mut hit,p,first,last)
             if row.low>0.0 && r>=std.num.min(a,prior) && r<=std.num.max(a,prior) {
                 offer_boundary(mut hit,p,vec(p.x,p.y,row.low))
             }
-            prior=a
+            prior=b
         }
         let end=q.cuts[q.cuts.len()-1].high
         if end<d.height && r<=prior { offer_boundary(mut hit,p,vec(p.x,p.y,end)) }
     }
+    let raised=false
+    for post in d.posts {
+        if post_query(post,d.height,p,mut hit,mut bottom,mut top) { raised=true }
+    }
     if bottom { offer_boundary(mut hit,p,vec(p.x,p.y,0.0)) }
     if top { offer_boundary(mut hit,p,vec(p.x,p.y,d.height)) }
-    hit.inside=within && p.z>=0.0 && p.z<=d.height
+    hit.inside=raised || (within && p.z>=0.0 && p.z<=d.height)
     hit.closest=world(d.frame,hit.closest)
     hit
 }
@@ -230,17 +293,19 @@ priv fn drilled_faces(mut file:StepFile,d:Drilled,item:Instance) -> str {
         axis.origin=world(r,vec(q.x,q.y,0.0))
         let prior=SectionRing {}
         for row in q.cuts {
-            let a=section_ring(mut file,axis,row.low,row.outer)
-            let b=section_ring(mut file,axis,row.high,row.outer)
+            let shared=row.low!=0.0 && prior.r==row.outer
+            let a=if shared { prior } else { section_ring(mut file,axis,row.low,row.outer) }
+            let b=section_ring(mut file,axis,row.high,row.end)
             round_wall(mut file,mut faces,axis,a,b,true)
             if row.low==0.0 { step_ref(mut lower,trim_loop(mut file,[a.first,a.second],2,false,true)) }
             else if a.r>prior.r { annulus(mut file,mut faces,axis,a,prior,true) }
-            else { annulus(mut file,mut faces,axis,prior,a,false) }
+            else if !shared { annulus(mut file,mut faces,axis,prior,a,false) }
             prior=b
         }
         if prior.z==d.height { step_ref(mut upper,trim_loop(mut file,[prior.first,prior.second],2,true,true)) }
         else { annulus(mut file,mut faces,axis,prior,SectionRing {},false) }
     }
+    for post in d.posts { post_faces(mut file,mut faces,r,post,d.height,mut lower,mut upper) }
     let base=step_axis(mut file,r,0.0,true)
     let cap=step_axis(mut file,r,d.height,false)
     let first=step_entity(mut file,"PLANE('',#$base)")

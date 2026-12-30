@@ -148,16 +148,20 @@ priv fn permit(s:State) -> str {
     if s.busy { return "Stop the agent request before editing." }
     if key=="apply" || key=="discard" || key=="close-studio" || key=="close-assembly" { return "ok" }
     if !s.preview { return "ok" }
+    if s.mode=="Plane" && s.tool_id==60 && (key=="one-side" || key=="symmetric") { return "ok" }
+    if key=="clear-corners" && (s.mode=="Corner radii" || s.mode=="Edit" || s.mode=="Extrude") { return "ok" }
+    if s.mode=="Edit" && (key=="curve-curvature" || key=="curve-tangent" || key=="spline-slope" || key=="spline-tangent" || key=="arc-radius" || key=="arc-tangent" || key=="sketch-diagnostics") { return "ok" }
     let allowed = match s.mode {
-        "Rollback"=>key=="step-next" || key=="step-back" || key=="feature" || key=="history"
-        "Plane" => key=="plane-offset" || key=="plane-angle" || key=="flip-plane"
-        "Sketch" => key=="constraint" || key=="remove-constraint" || key=="sketch" || key=="equal" || key=="sketch-stage" || key=="sketch-final"
-        "Section" => key=="slice" || key=="half" || key=="section-step" || key=="section-stl"
+        "Rollback"=>key=="compute-all" || key=="play-history" || key=="step-next" || key=="step-back" || key=="feature" || key=="history"
+        "Plane" => key=="plane-offset" || key=="plane-angle" || key=="flip-plane" || key=="add-station" || key=="drop-station"
+        "Sketch" => key=="auto-constrain" || key=="auto-finish" || key=="sketch-diagnostics" || key=="constraint" || key=="constraint-value" || key=="remove-constraint" || key=="sketch" || key=="equal" || key=="sketch-stage" || key=="sketch-final"
+        "Section" => key=="slice" || key=="half" || key=="section-step" || key=="section-stl" || key=="section-dxf" || key=="section-properties"
         "Fillet" | "Chamfer" => key=="repick" || key=="remove-edge"
-        "Insert" => key=="pick-part"
+        "Insert" => key=="pick-part" || key=="pick-tab"
+        "PickProfile" => key=="feature" || key=="pick-profile" || key=="sketch"
         "Edit" | "Extrude" => match key {
-            "replace-body" | "keep-body" | "add-station" | "drop-station" | "join" | "cut" | "intersect" | "blind" | "through" | "single" |
-            "one-side" | "symmetric" | "two-sides" | "polar" | "grid-pattern" | "reverse" | "forward" | "array" => true
+            "fill-mode" | "add-web" | "drop-web" | "replace-body" | "keep-body" | "add-station" | "drop-station" | "join" | "cut" | "intersect" | "blind" | "through" | "single" |
+            "one-side" | "symmetric" | "two-sides" | "polar" | "grid-pattern" | "follow-path" | "fixed-direction" | "reverse" | "forward" | "array" => true
             _ => false
         }
         _ => false

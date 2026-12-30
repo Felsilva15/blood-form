@@ -1,0 +1,67 @@
+namespace bloodform
+
+// A page uses millimeters, with the positive Y direction up. Reflect its
+// points individually so the letter shapes stay upright in SVG.
+priv fn plot_xml(label:str) -> Option<str> {
+    if label.len()>1024 { return .None }
+    let escape=false
+    for i in 0..label.len() {
+        let b=label.byte(i)
+        if b<32 || b==127 { return .None }
+        if b==239 && i+2<label.len() && label.byte(i+1)==191 && label.byte(i+2)>=190 { return .None }
+        if b==38 || b==60 || b==62 || b==34 { escape=true }
+    }
+    if !escape { return .Some(label.clone()) }
+    .Some(label.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"","&quot;"))
+}
+
+priv fn plot_svg_mark(m:PlotMark,h:f64,mut out:str) -> bool {
+    if !m.a.x.is_finite() || !m.a.y.is_finite() || !(h-m.a.y).is_finite() { return false }
+    let layer=plot_xml(m.layer) ?? { return false }
+    let x=m.a.x
+    let y=h-m.a.y
+    if m.kind==3 {
+        if m.align>2 || m.text.is_empty() || !m.size.is_finite() || m.size<=0.0 || !m.factor.is_finite() || m.factor<=0.0 { return false }
+        let content=plot_xml(m.text) ?? { return false }
+        let anchor=if m.align==1 { "middle" } else if m.align==2 { "end" } else { "start" }
+        let dy=if m.middle { m.size*0.5 } else { 0.0 }
+        let rotation=if m.vertical { " rotate(-90)" } else { "" }
+        let font=m.size/0.718
+        if !font.is_finite() { return false }
+        out.push("<text data-layer=\"$layer\" transform=\"translate($x $y)$rotation scale(${m.factor} 1)\"")
+        out.push(" y=\"$dy\" text-anchor=\"$anchor\" font-size=\"$font\" xml:space=\"preserve\">$content</text>\n")
+        return true
+    }
+    if m.kind==0 || m.kind==1 {
+        if !m.b.x.is_finite() || !(h-m.b.y).is_finite() { return false }
+        if m.kind==1 {
+            if !m.c.x.is_finite() || !(h-m.c.y).is_finite() { return false }
+            out.push("<polygon data-layer=\"$layer\" points=\"$x,$y ${m.b.x},${h-m.b.y} ${m.c.x},${h-m.c.y}\"/>\n")
+            return true
+        }
+        out.push("<line data-layer=\"$layer\" x1=\"$x\" y1=\"$y\" x2=\"${m.b.x}\" y2=\"${h-m.b.y}\"")
+    } else if m.kind==2 {
+        if !m.radius.is_finite() || m.radius<=0.0 { return false }
+        out.push("<circle data-layer=\"$layer\" cx=\"$x\" cy=\"$y\" r=\"${m.radius}\"")
+    } else { return false }
+    if !m.width.is_finite() || m.width<=0.0 { return false }
+    out.push(" fill=\"none\" stroke=\"black\" stroke-width=\"${m.width}\"")
+    if m.hidden { out.push(" stroke-dasharray=\"3 1.5\"") }
+    out.push("/>\n")
+    true
+}
+
+priv fn plot_svg(page:PlotPage) -> str {
+    let w=page.width
+    let h=page.height
+    if !w.is_finite() || !h.is_finite() || w<=0.0 || h<=0.0 || page.marks.is_empty() { return "" }
+    let title=plot_xml(page.title) ?? { return "" }
+    let file="<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"${w}mm\" height=\"${h}mm\" viewBox=\"0 0 $w $h\">\n"
+    file.push("<title>$title</title>\n<rect width=\"$w\" height=\"$h\" fill=\"white\"/>\n")
+    file.push("<g font-family=\"Arial, Helvetica, sans-serif\" fill=\"black\" stroke-linecap=\"round\">\n")
+    for mark in page.marks {
+        if !plot_svg_mark(mark,h,mut file) || file.len()>16777216-11 { return "" }
+    }
+    file.push("</g></svg>\n")
+    file
+}

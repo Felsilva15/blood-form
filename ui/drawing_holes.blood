@@ -1,0 +1,41 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct DrawingHoleTable {
+    view:str="None",datum:str="Lower left",sort:str="Rows",units:str="mm"
+    @std.Json(omit_empty) x:Option<f64> = .None
+    @std.Json(omit_empty) y:Option<f64> = .None
+}
+
+priv fn hole_choice(key:str,title:str,chosen:str,values:[str]) -> str {
+    let choices=""
+    for item in values { choices.push(option(item,item,chosen==item)) }
+    select_field("hole_$key",SelectLabel {text:title.clone(),name:title.clone()},choices)
+}
+
+priv fn hole_fields(sheet:DrawingSheet) -> str {
+    if sheet.assembly { return "" }
+    let t=sheet.hole_table.clone() ?? DrawingHoleTable {}
+    let out=hole_choice("view","Hole view",t.view,["None","Top","Front","Right"])
+    let hidden=if t.view=="None" { " hidden" } else { "" }
+    out.push("<div class=\"fields\" data-hole-fields$hidden>")
+    out.push("<p>List complete circular holes opening toward this view. X increases right and Y increases up. Coordinates use the original part size.</p>")
+    out.push(hole_choice("datum","Table zero",t.datum,["Lower left","Upper left","Center","Model origin"]))
+    out.push(hole_choice("sort","Hole order",t.sort,["Rows","Columns","Diameter"]))
+    out.push(hole_choice("units","Table units",t.units,["mm","in"]))
+    out.push(field("hole_x","Table X",Quantity {value:match t.x { .Some(n)=>"$n",.None=>"" },unit:"mm"}))
+    out.push(field("hole_y","Table Y",Quantity {value:match t.y { .Some(n)=>"$n",.None=>"" },unit:"mm"}))
+    out.push("<p>Leave both coordinates blank to place the table automatically. Enter both to position its lower-left corner in sheet millimeters.</p></div>")
+    section("drawing-holes","Hole table",false,out)
+}
+
+test "hole tables are optional on parts and preserve their saved datum settings" {
+    let s=DrawingSheet {name:"Plate"}
+    assert hole_fields(s).contains("data-hole-fields hidden")
+    s.hole_table=.Some(DrawingHoleTable {view:"Top",datum:"Center",sort:"Diameter",units:"in",x:.Some(210.0),y:.Some(35.0)})
+    let form=hole_fields(s)
+    assert !form.contains("data-hole-fields hidden") && form.contains("210") && form.contains("Hole order")
+    assert sheet_change(State {region_name:"drawing-sheets",drawing_draft:.Some(s.clone())}).error.is_empty()
+    assert !sheet_change(State {region_name:"drawing-sheets",drawing_draft:.Some(s.clone()),assembly:true}).error.is_empty()
+    assert hole_fields(DrawingSheet {assembly:true})==""
+}

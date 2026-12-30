@@ -1,0 +1,170 @@
+namespace bloodform
+
+// SVG is input data only. Parse an allowlisted XML subset directly, never
+// resolving entities or handing an untrusted document to a browser.
+priv struct SvgTag {
+    name:str
+    close:bool=false
+    empty:bool=false
+    fields:Map<str,str>=Map.new()
+}
+
+priv fn svg_allowed(name:str,key:str,value:str) -> bool {
+    if name=="xml" {
+        return (key=="version" && value=="1.0") || (key=="encoding" && value.upper()=="UTF-8") ||
+            (key=="standalone" && (value=="yes" || value=="no"))
+    }
+    if key=="id" || key=="transform" || key=="stroke-width" || key=="stroke-linejoin" ||
+        key=="stroke-linecap" || key=="fill-rule" { return true }
+    if key=="stroke" || key=="fill" { return !value.contains("(") && !value.contains("\\") }
+    match name {
+        "svg"=>key=="viewBox" || key=="width" || key=="height" ||
+            (key=="version" && (value=="1.0" || value=="1.1" || value=="2.0")) ||
+            (key=="xmlns" && value=="http://www.w3.org/2000/svg") ||
+            (key=="preserveAspectRatio" && (value=="none" || value=="xMidYMid" || value=="xMidYMid meet")) ||
+            (key=="overflow" && (value=="visible" || value=="hidden"))
+        "path"=>key=="d"
+        "polyline" | "polygon"=>key=="points"
+        "line"=>key=="x1" || key=="y1" || key=="x2" || key=="y2"
+        "circle"=>key=="cx" || key=="cy" || key=="r"
+        "ellipse"=>key=="cx" || key=="cy" || key=="rx" || key=="ry"
+        "rect"=>key=="x" || key=="y" || key=="width" || key=="height" || key=="rx" || key=="ry"
+        _=>false
+    }
+}
+
+priv fn svg_name(s:str,mut i:u64) -> Option<str> {
+    let start=i
+    while i<s.len() && (svg_alpha(s.byte(i)) || digit(s.byte(i)) || s.byte(i)==45) { i+=1 }
+    if i==start || i-start>32 { return .None }
+    .Some(s[start..i].clone())
+}
+
+priv fn svg_tag(s:str,mut i:u64) -> Option<SvgTag> {
+    let decl=i==0 && s.starts_with("<?xml")
+    if i>=s.len() || s.byte(i)!=60 { return .None }
+    i+=1
+    let close=i<s.len() && s.byte(i)==47
+    if close || decl { i+=1 }
+    let name=svg_name(s,mut i) ?? { return .None }
+    if (name=="xml")!=decl { return .None }
+    let tag=SvgTag{name:name.clone(),close}
+    loop {
+        let prev=i
+        svg_skip(s,mut i)
+        if i>=s.len() { return .None }
+        if s.byte(i)==62 && !decl { i+=1; return .Some(move tag) }
+        if !close && i+1<s.len() && s.byte(i+1)==62 &&
+            ((s.byte(i)==47 && !decl) || (s.byte(i)==63 && decl)) {
+            if decl && !tag.fields.contains("version") { return .None }
+            i+=2
+            tag.empty=true
+            return .Some(move tag)
+        }
+        if close || prev==i || tag.fields.len()>=24 { return .None }
+        let key=svg_name(s,mut i) ?? { return .None }
+        if tag.fields.contains(key) { return .None }
+        svg_skip(s,mut i)
+        if i>=s.len() || s.byte(i)!=61 { return .None }
+        i+=1
+        svg_skip(s,mut i)
+        if i>=s.len() || (s.byte(i)!=34 && s.byte(i)!=39) { return .None }
+        let quote=s.byte(i)
+        i+=1
+        let start=i
+        while i<s.len() && s.byte(i)!=quote {
+            if s.byte(i)==60 || s.byte(i)==38 || i-start>=65536 { return .None }
+            i+=1
+        }
+        if i>=s.len() { return .None }
+        let text=s[start..i].trim()
+        i+=1
+        if text.is_empty() || !svg_allowed(name,key,text) { return .None }
+        tag.fields.insert(key,text)
+    }
+}
+
+priv fn svg_dim(t:SvgTag,key:str,fallback:f64) -> Option<f64> {
+    if t.fields.lookup(key) is .Some(s) { svg_length(s) } else { .Some(fallback) }
+}
+
+priv fn svg_root(t:SvgTag) -> Option<SvgMap> {
+    let w=svg_dim(t,"width",1.0) ?? { return .None }
+    let h=svg_dim(t,"height",1.0) ?? { return .None }
+    if w<=0.0 || h<=0.0 { return .None }
+    let sx=SVG_PIXEL
+    let sy=SVG_PIXEL
+    if t.fields.lookup("viewBox") is .Some(box) {
+        let v=svg_list(box,4)
+        if v.len()!=4 || v[2]<=0.0 || v[3]<=0.0 { return .None }
+        // Preserve the drawing origin. viewBox min-x/min-y locate the
+        // viewport window and do not translate the drawing coordinate axes.
+        if t.fields.contains("width")!=t.fields.contains("height") { return .None }
+        if t.fields.contains("width") {
+            sx=w*SVG_PIXEL/v[2]
+            sy=h*SVG_PIXEL/v[3]
+            if (t.fields.lookup("preserveAspectRatio") ?? "")!="none" {
+                sx=std.num.min(sx,sy)
+                sy=sx
+            }
+        }
+    }
+    if sx<1e-10 || sy<1e-10 || sx>1e10 || sy>1e10 { return .None }
+    .Some(SvgMap {a:sx,d: -sy})
+}
+
+priv fn svg_markup(data:[u8],mut rows:Vec<Feature>) -> bool {
+    if data.is_empty() || data.len()>1000000 { return false }
+    let bom=if data.len()>=3 && data[0]==239 && data[1]==187 && data[2]==191 { 3u64 } else { 0u64 }
+    let s=data[bom..data.len()].to_str() ?? { return false }
+    for c in data[bom..data.len()] { if c>126 || (c<32 && !svg_space(c)) { return false } }
+    let i=0u64
+    let count=0u32
+    let names:Vec<str>=[]
+    let transforms:Vec<SvgMap>=[]
+    let root=false
+    let drawn=false
+    while i<s.len() {
+        svg_skip(s,mut i)
+        if i==s.len() { break }
+        count+=1
+        if count>256 { return false }
+        if i+4<=s.len() && s[i..i+4]=="<!--" {
+            i+=4
+            while i+2<s.len() && (s.byte(i)!=45 || s.byte(i+1)!=45) { i+=1 }
+            if i+2>=s.len() || s.byte(i+2)!=62 { return false }
+            i+=3
+            continue
+        }
+        let tag=svg_tag(s,mut i) ?? { return false }
+        let name=tag.name.clone()
+        if name=="xml" { continue }
+        if tag.close {
+            let last=names.pop() ?? { return false }
+            if last!=name { return false }
+            let _=transforms.pop() ?? { return false }
+            continue
+        }
+        if names.len()>=16 { return false }
+        let map=SvgMap {}
+        if names.is_empty() {
+            if name!="svg" || root { return false }
+            root=true
+            map=svg_root(tag) ?? { return false }
+        } else {
+            let p=names.len()-1
+            if name=="svg" || (names[p]!="svg" && names[p]!="g") { return false }
+            map=transforms[p]
+        }
+        if tag.fields.lookup("transform") is .Some(t) { map=svg_transform(map,t) ?? { return false } }
+        if name!="svg" && name!="g" {
+            if drawn || !svg_geometry(tag,map,mut rows) { return false }
+            drawn=true
+        }
+        if !tag.empty {
+            names.push(move name)
+            transforms.push(map)
+        }
+    }
+    root && drawn && names.is_empty()
+}

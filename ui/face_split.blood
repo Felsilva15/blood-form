@@ -1,0 +1,116 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct SelectedPlanesDraft {
+    name:str,shell_kind:u32=44,angle:f64=0.0,opening_faces:Vec<OpeningFace>=[],dir_x:f64=1.0,dir_y:f64=0.0,dir_z:f64=0.0
+}
+
+priv fn selected_planes_draft(s:State) -> str {
+    if !s.has_part || s.assembly || s.preview { return r#"{"error":"Select a solid in Model first."}"# }
+    let taper=s.tool_id==54
+    let kind=if taper { 46u32 } else { 44u32 }
+    let count=1u32
+    for row in s.rows { if row.shell_kind==kind { count+=1 } }
+    let draft=SelectedPlanesDraft {name:"${body_label(kind+8)} $count",shell_kind:kind}
+    if s.picks.is_empty() || s.picks.len()!=s.opening_picks.len() {
+        if taper { return r#"{"error":"Select one or more planar walls to draft."}"# }
+        return r#"{"error":"Select one or more planar faces to divide."}"#
+    }
+    for pick in s.opening_picks {
+        if pick.reference==0 || pick.face==0 { return r#"{"error":"Choose planar faces on the solid."}"# }
+        let duplicate=for target in draft.opening_faces {
+            if target.reference==pick.reference && target.face==pick.face { break true }
+        } else { false }
+        if !duplicate { draft.opening_faces.push(pick) }
+    }
+    if draft.opening_faces.len()>64 { return r#"{"error":"Choose at most 64 faces."}"# }
+    if taper {
+        draft.angle=3.0
+        if s.face_normal.len()!=3 || s.face_normal[2].abs()<0.9 { draft.dir_x=0.0; draft.dir_z=1.0 }
+    } else if s.face_normal.len()==3 && s.face_normal[0].abs()>0.9 { draft.dir_x=0.0; draft.dir_y=1.0 }
+    std.json.encode(draft)
+}
+
+priv fn selected_planes_editor(s:State,f:Row) -> str {
+    let out="<div class=\"section\"><div class=\"fields\">"
+    let taper=f.shell_kind==46
+    out.push(opening_fields(s,f,true))
+    let options=option("0.0","Plane by normal",f.reference==0)
+    let path=false
+    let sweep=false
+    let found=f.reference==0
+    for i in 0..s.selected.to_u64() {
+        let row:view Row=s.rows[i]
+        let selected=f.reference.to_u64()==i+1 && f.face==0
+        if !selected && (row.hidden || (!direct_plane(row) && (taper || (!row.sketch && !spatial(row.datum))))) { continue }
+        options.push(option("${i+1}.0",row.name,selected))
+        if selected {
+            found=true
+            path=row.sketch || spatial(row.datum)
+            sweep=spatial(row.datum) && !open_sketch(row.datum)
+        }
+    }
+    for p in s.opening_options {
+        let selected=f.reference==p.reference && f.face==p.face
+        options.push(option("${p.reference}.${p.face}",opening_name(s,p),selected))
+        found=found || selected
+    }
+    if !found { options.push(option("${f.reference}.${f.face}","Missing tool",true)) }
+    let title=if taper { "Neutral plane" } else { "Split with" }
+    out.push(select_field("split_tool",SelectLabel {text:title.clone(),name:title},options))
+    if f.reference==0 || sweep {
+        for axis in ["X","Y","Z"] {
+            let key="dir_${axis.lower()}"
+            let label=if sweep { "Sweep $axis" } else { "Normal $axis" }
+            out.push(field(key,label,Quantity {value:value(s,key),unit:""}))
+        }
+    }
+    if !path || (std.num.parse_f64(value(s,"thickness")) ?? 0.0)!=0.0 || driven(s,"thickness") {
+        out.push(mm(s,"thickness","Plane offset"))
+    }
+    if taper {
+        out.push(field("angle","Draft angle",Quantity {value:value(s,"angle"),unit:"°",linked:driven(s,"angle")}))
+        for axis in ["X","Y","Z"] {
+            let key="pivot_${axis.lower()}"
+            out.push(field(key,"Pull $axis",Quantity {value:value(s,key),unit:""}))
+        }
+    }
+    out.push("</div>")
+    if taper {
+        out.push("<p>Positive angles narrow the part along the pull. Leave all pull components at zero to follow the neutral plane normal.</p>")
+    } else if path {
+        out.push("<p>Use zero offset. Closed profiles isolate the inside. Open guides extend at each end along their tangents.</p>")
+    } else {
+        out.push("<p>Offset along the plane normal. Each selected face must be divided into two connected regions.</p>")
+    }
+    out.push("</div>")
+    out
+}
+
+test "face split uses the existing face picks and remains off the ribbon" {
+    let a=OpeningFace {reference:1,face:1}
+    let b=OpeningFace {reference:1,face:2}
+    let s=State {region_name:"body-draft",tool_id:52,has_part:true}
+    assert body_draft(s).contains("one or more planar faces")
+    s.opening_picks=[a,b,a]
+    s.picks=[0,1,2]
+    let draft=std.json.decode<SelectedPlanesDraft>(body_draft(s))?
+    assert draft.shell_kind==44 && draft.opening_faces.len()==2 && draft.name=="Split face 1"
+    assert body_commands(true,true).contains("Split face") && !ribbon(s).contains("Split face")
+}
+
+test "neutral draft offers plane and pull controls using the selected wall slots" {
+    let a=OpeningFace {reference:1,face:14}
+    let s=State {region_name:"body-draft",tool_id:54,has_part:true,opening_picks:[a],picks:[0],face_normal:[1.0,0.0,0.0]}
+    let f=std.json.decode<SelectedPlanesDraft>(body_draft(s))?
+    assert f.shell_kind==46 && f.angle==3.0 && f.name=="Draft faces 1" && f.dir_z==1.0
+    let wall=Row {name:"Box",reference:0,shape:0,hidden:false,through:false,intersect:false,cut:false,nx:1,ny:1,polar:false}
+    s.rows.push(wall.clone())
+    wall.shell_kind=46
+    wall.opening_faces=[a]
+    s.rows.push(wall.clone())
+    s.selected=1
+    let html=shell_editor(s,wall)
+    assert html.contains("Neutral plane") && html.contains("Pull X") && html.contains("Draft angle")
+    assert !ribbon(s).contains("Draft faces") && body_commands(true,true).contains("Draft faces")
+}

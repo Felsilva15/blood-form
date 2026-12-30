@@ -1,0 +1,237 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct AccessRequest {
+    features:Vec<Feature>
+    axis:Option<u32> = .None
+    reference:Option<u64> = .None
+    direction:Option<Point> = .None
+    reverse:bool=false
+}
+
+@derive(Copy,std.Json)
+priv struct AccessHit { owner:u32,blocker:u32,point:Point,gap:f64 }
+
+@derive(std.Json)
+priv struct AccessReport {
+    direction:Point=vec(0.0,0.0,1.0)
+    footprint:f64=0.0,total:f64=0.0,clear:f64=0.0,blocked:f64=0.0,side:f64=0.0,side_blocked:f64=0.0,back:f64=0.0
+    shadow:Option<AccessHit> = .None
+    wall:Option<AccessHit> = .None
+}
+
+priv const ACCESS_LIMIT:u32=90103
+priv const ACCESS_GRAZING:f64=1e-10
+
+// A ray from a boundary point toward the tool enters material through a
+// back-facing triangle. Its shadow is the intersection of four half-spaces,
+// bounded at the triangle and extending away from the tool to infinity.
+priv struct AccessShadow { planes:Vec<Plane>,owner:u32 }
+@derive(Copy)
+priv struct AccessSample { area:f64=0.0,owner:u32=0,p:Point=vec(0.0,0.0,0.0),normal:Point=vec(0.0,0.0,0.0) }
+
+priv fn access_shadow(pts:[Point],n:Point,pull:Point,owner:u32) -> AccessShadow {
+    let planes:Vec<Plane>=[Plane {n,h:dot(n,pts[0])}]
+    for i in 0..3u64 {
+        let v=unit(cross(sub(pts[(i+1)%3],pts[i]),pull))
+        planes.push(Plane {n:v,h:dot(v,pts[i])})
+    }
+    AccessShadow {planes:move planes,owner}
+}
+
+priv fn access_area(f:Polygon) -> f64 {
+    let area=0.0
+    for i in 2..f.pts.len() {
+        area+=dot(f.plane.n,cross(sub(f.pts[i-1],f.pts[0]),sub(f.pts[i],f.pts[0])))
+    }
+    area*0.5
+}
+
+// A parallel wall is tested on its free side. At an exact silhouette,
+// this distinguishes an aligned continuation from an overhanging lip.
+priv fn access_outside(f:Polygon,shadow:AccessShadow) -> bool {
+    for i in 0..shadow.planes.len() {
+        let plane=shadow.planes[i]
+        let beyond=false
+        let inside=for p in f.pts {
+            let d=dot(p,plane.n)-plane.h
+            if d>TOL { break true }
+            if d< -TOL { beyond=true }
+        } else { false }
+        if !inside && (beyond || i==0 || dot(f.plane.n,plane.n)<0.0) { return true }
+    }
+    false
+}
+
+// Clip one remaining convex fragment. Removing the covered portion before
+// the next obstacle prevents double counting when shadows overlap.
+priv fn access_clip(move f:Polygon,shadow:AccessShadow,mut keep:Vec<Polygon>,mut sample:AccessSample) -> f64 {
+    if access_outside(f,shadow) { keep.push(move f); return 0.0 }
+    let current=f.clone()
+    let outside:Vec<Polygon>=[]
+    for divider in shadow.planes {
+        let pos=false
+        let neg=false
+        for p in current.pts {
+            let d=dot(p,divider.n)-divider.h
+            if d>TOL { pos=true }
+            if d< -TOL { neg=true }
+        }
+        if !neg { continue }
+        if !pos { keep.push(move f); return 0.0 }
+        let sides=Sides {}
+        bisect(current,divider,mut sides)
+        current=sides.front.pop() ?? { keep.push(move f); return 0.0 }
+        outside.append_move(move sides.back)
+    }
+    let area=access_area(current)
+    if area<=TOL*TOL { keep.push(move f); return 0.0 }
+    if area>sample.area {
+        let center=vec(0.0,0.0,0.0)
+        for p in current.pts { center=add(center,p) }
+        sample=AccessSample {area,owner:f.owner,p:times(center,1.0/current.pts.len().to_f64()),normal:f.plane.n}
+    }
+    keep.append_move(move outside)
+    area
+}
+
+// Locate the first entry into material along the sample ray, even when
+// the subtraction visited a farther blocker earlier.
+priv fn access_witness(s:AccessSample,shadows:[AccessShadow],pull:Point) -> Option<AccessHit> {
+    if s.area<=0.0 { return .None }
+    let hit:Option<AccessHit> = .None
+    let nearest=1e30f64
+    for shadow in shadows {
+        let cap=shadow.planes[0]
+        let gap=(cap.h-dot(s.p,cap.n))/dot(pull,cap.n)
+        if gap<=0.0 || gap>=nearest { continue }
+        let contains=for i in 1..4u64 {
+            let plane=shadow.planes[i]
+            let d=dot(plane.n,s.p)-plane.h
+            if d< -TOL || (d.abs()<=TOL && dot(s.normal,plane.n)<0.0) { break false }
+        } else { true }
+        if !contains { continue }
+        nearest=gap
+        hit=.Some(AccessHit {owner:s.owner,blocker:shadow.owner,point:s.p,gap})
+    }
+    hit
+}
+
+priv fn access_faces(body:Output,mesh:Incidence,mut report:AccessReport) -> u32 {
+    let pull=report.direction
+    let r=new_support(Plane {n:pull,h:0.0}).frame
+    let ids=body.mesh.indices[..]
+    let v=body.mesh.vertices[..]
+    let shadows:Vec<AccessShadow>=[]
+    let boxes:Vec<Bounds>=[]
+    let order:Vec<u64>=[]
+    for i in 0..mesh.normals.len() {
+        let normal=mesh.normals[i]
+        if dot(normal,pull)>= -ACCESS_GRAZING { continue }
+        let a=at3(v,ids[3*i])
+        let b=at3(v,ids[3*i+1])
+        let c=at3(v,ids[3*i+2])
+        let box=empty_box()
+        for p in [a,b,c] { grow(mut box,unrotate(r,p)) }
+        order.push(shadows.len())
+        boxes.push(box)
+        shadows.push(access_shadow([a,b,c],normal,pull,body.owners[i]+1))
+        report.back+=0.5*norm(cross(sub(b,a),sub(c,a)))
+    }
+    // Use the kernel's bounding-box tree in approach coordinates. Extend
+    // only the query box along the rays so the indexed boxes remain tight.
+    let tree=stl_tree(boxes,mut order)
+    let jobs:Vec<u64>=[]
+    let roof=AccessSample {}
+    let wall=AccessSample {}
+    let tests=0u64
+    let splits=0u64
+    for i in 0..mesh.normals.len() {
+        let n=mesh.normals[i]
+        let cosine=dot(n,pull)
+        if cosine< -ACCESS_GRAZING { continue }
+        let side=cosine<=ACCESS_GRAZING
+        let a=at3(v,ids[3*i])
+        let b=at3(v,ids[3*i+1])
+        let c=at3(v,ids[3*i+2])
+        let box=empty_box()
+        for p in [a,b,c] { grow(mut box,unrotate(r,p)) }
+        box.hi.z=1e30
+        let open:Vec<Polygon>=[Polygon {pts:[a,b,c],owner:body.owners[i]+1,plane:Plane {n,h:dot(n,a)}}]
+        let blocked=0.0
+        jobs.push(0)
+        while jobs.try_pop() is .Some(j) {
+            if open.is_empty() { jobs.clear(); break }
+            let node:view GapNode=tree[j]
+            tests+=1
+            if tests>30000000 { return ACCESS_LIMIT }
+            if disjoint(box,node.bounds) || box.lo.z>=node.bounds.hi.z-TOL { continue }
+            if node.left!=0 { jobs.push(node.left); jobs.push(node.left+1); continue }
+            tests+=node.limit-node.first
+            for k in node.first..node.limit {
+                let id=order[k]
+                if disjoint(box,boxes[id]) || box.lo.z>=boxes[id].hi.z-TOL { continue }
+                splits+=open.len()
+                if splits>600000 || open.len()>2048 { return ACCESS_LIMIT }
+                let keep:Vec<Polygon>=[]
+                for f in move open {
+                    if side { blocked+=access_clip(move f,shadows[id],mut keep,mut wall) }
+                    else { blocked+=access_clip(move f,shadows[id],mut keep,mut roof) }
+                }
+                open=move keep
+            }
+        }
+        let light=0.0
+        for f in open { light+=access_area(f) }
+        let area=0.5*norm(cross(sub(b,a),sub(c,a)))
+        if (area-blocked-light).abs()>TOL*std.num.max(1.0,area) || light< -TOL { return 33 }
+        if side {
+            report.side+=light
+            report.side_blocked+=blocked
+        } else {
+            report.clear+=light
+            report.blocked+=blocked
+            report.footprint+=light*cosine
+        }
+    }
+    report.total=report.clear+report.blocked+report.side+report.side_blocked+report.back
+    if !report.total.is_finite() || (report.total-body.area).abs()>TOL*std.num.max(1.0,body.area) { return 33 }
+    report.shadow=access_witness(roof,shadows,pull)
+    report.wall=access_witness(wall,shadows,pull)
+    0
+}
+
+priv fn analyze_access(move q:AccessRequest,mut report:AccessReport) -> u32 {
+    let h=History {}
+    let code=replay(q.features,mut h)
+    if code!=0 { return code }
+    if h.model.faces.is_empty() { return 15 }
+    let pull=if q.direction is .Some(d) {
+        let length=norm(d)
+        if q.axis.is_some() || q.reference.is_some() || !length.is_finite() || length<TOL { return BAD_PULL }
+        times(d,if q.reverse { -1.0/length } else { 1.0/length })
+    } else {
+        let selection=DraftRequest {axis:q.axis,reference:q.reference,reverse:q.reverse,features:move q.features}
+        draft_pull(selection,h) ?? { return BAD_PULL }
+    }
+    let body=tessellate(h.model.faces)
+    let mesh=Incidence {}
+    let shells:Vec<Shell>=[]
+    if !boundary_shells(body.mesh.vertices,body.mesh.indices,[],mut mesh,mut shells) { return 33 }
+    report=AccessReport {direction:pull}
+    access_faces(body,mesh,mut report)
+}
+
+
+@export("cad_accessibility")
+pub fn accessibility(data:[u8],mut out:[u8]) -> i32 {
+    if data.len()>1048576 { return -12 }
+    let raw=data.to_str() ?? { return -13 }
+    let q=std.json.decode<AccessRequest>(raw) ?? { return -13 }
+    let report=AccessReport {}
+    let code=analyze_access(move q,mut report)
+    if code!=0 { return -code.to_i32() }
+    let text=std.json.encode(report)
+    if text.len()>out.len() { return text.len().to_i32() }
+    std.slice.copy_from(mut out,std.bytes.of_str(text)).to_i32()
+}

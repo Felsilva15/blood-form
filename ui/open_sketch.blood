@@ -1,0 +1,87 @@
+namespace workbench
+
+priv fn open_sketch(k:u32) -> bool { (k>=39 && k<=41) || k==52 || (k>=58 && k<=61) }
+
+// A line and an open polyline share the same editable list of vertices.
+priv fn open_sketch_commands() -> str {
+    let out=button("construct139","Open line",Caption {icon:"sketch",help:"Draw a planar segment from two points"})
+    for k in 39..42u32 {
+        out.push(button("construct$k",reference_name(k),Caption {icon:"sketch",help:"Create a planar guide from XY coordinates or selected points"}))
+    }
+    out
+}
+
+@derive(std.Json)
+priv struct OpenSketchDraft {
+    name:str,datum:u32,support:u32=0,reference:u32=0
+    rail:Vec<Station>=[]
+    @std.Json(omit_empty) profiles:Vec<u32>=[]
+}
+
+priv fn open_sketch_draft(s:State) -> str {
+    let line=s.tool_id==139
+    let k=if line { 39u32 } else { s.tool_id.to_u32() }
+    let title=if line { "Open line" } else { reference_name(k) }
+    let n=1u32
+    for row in s.rows { if row.datum==k { n+=1 } }
+    let draft=OpenSketchDraft {name:"$title $n",datum:k}
+    if s.plane && s.sketch_ref>= -3 && s.sketch_ref<0 { draft.support=(-1-s.sketch_ref).to_u32() }
+    let points=sketch_points(s)
+    for pick in s.picks {
+        if pick<0 || pick.to_u64()>=s.rows.len() { continue }
+        let row:view Row=s.rows[pick.to_u64()]
+        if row.hidden { continue }
+        let id=pick.to_u32()+1
+        if points.contains(id) { draft.profiles.push(id) }
+        if trim_plane(row) { draft.support=0; draft.reference=id }
+    }
+    let count=draft.profiles.len()
+    if count!=0 {
+        if (line && count!=2) || (k==39 && (count<2 || count>64)) || (k==40 && count!=3) || (k==41 && count!=4) {
+            return r#"{"error":"Select two points for a line, 2–64 for a polyline, three for an arc or four for a spline. Clear the selection to enter XY values."}"#
+        }
+    } else {
+        draft.rail=if line { [Station {},Station {x:30.0}] }
+            else if k==39 { [Station {},Station {x:30.0},Station {x:30.0,y:20.0}] }
+            else if k==40 { [Station {},Station {x:15.0,y:15.0},Station {x:30.0}] }
+            else { [Station {},Station {x:10.0,y:20.0},Station {x:20.0,y:20.0},Station {x:30.0}] }
+    }
+    std.json.encode(draft)
+}
+
+priv fn open_label(k:u32,i:u64,n:u64) -> str {
+    if i==0 { return "Start" }
+    if i==n-1 { return "End" }
+    if k==40 { return "Through" }
+    if k==41 { return "Control $i" }
+    "Point ${i+1}"
+}
+
+priv fn open_editor(s:State,f:Row) -> str {
+    let out=editor_title(f.name,true)
+    out.push("<div class=\"section\"><div class=\"fields\">")
+    out.push(link_field(s,f,1,"plane","Sketch plane"))
+    for i in 0..f.profiles.len() {
+        let label=open_label(f.datum,i,f.profiles.len())
+        out.push(point_list(s,"surface.$i",label,f.profiles[i],false))
+    }
+    for i in 0..f.rail.len() {
+        let p=f.rail[i]
+        let label=open_label(f.datum,i,f.rail.len())
+        out.push("<div class=\"edge-heading\">$label")
+        if f.datum==39 && f.rail.len()>2 {
+            out.push(control("data-act=\"drop-station$i\" aria-label=\"Remove $label\"","",Control {lead:glyph("close")}))
+        }
+        out.push("</div>")
+        out.push(field("rail.$i.x","$label X",Quantity {value:"${p.x}",unit:"mm"}))
+        out.push(field("rail.$i.y","$label Y",Quantity {value:"${p.y}",unit:"mm"}))
+    }
+    if f.datum==39 && !f.rail.is_empty() && f.rail.len()<64 {
+        out.push(button("add-station","Add point",Caption {icon:"plus",help:"Continue from the last point"}))
+    }
+    out.push("<div class=\"segments\">${segment("flip-plane","Reverse",f.reverse)}</div></div>")
+    let note=if !f.profiles.is_empty() { "All selected points must lie on the sketch plane." }
+        else { "Enter XY coordinates on the sketch plane. To link points, select them before starting the command." }
+    out.push("<p>$note Use this open sketch as a sweep guide or surface input.</p></div>")
+    out
+}

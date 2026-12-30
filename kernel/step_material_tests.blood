@@ -1,0 +1,71 @@
+namespace bloodform
+
+priv fn carriage_products() -> str {
+    let c=gallery_nested_assembly()
+    let bytes=Vec.filled<u8>(65536,0)
+    let n=encode_assembly_step(std.bytes.of_str(gallery_project(c)),b"2026-12-30T00:00:00.000Z",mut bytes)
+    if n==0 || n>=65536 { return "" }
+    bytes[..n.to_u64()].to_str() ?? ""
+}
+
+test "STEP material assignment preserves the carriage mass and asymmetric vertical balance" {
+    let raw=carriage_products()
+    // Deck centroid z=17, two bolsters and four rollers at z=10.
+    let deck=90.0*26.0*4.0*2.7/1000.0
+    let bolsters=2.0*14.0*26.0*10.0*7.85/1000.0
+    let rollers=4.0*PI*9.0*9.0*5.0*8.5/1000.0
+    let mass=deck+bolsters+rollers
+    let z=10.0+deck*7.0/mass
+    for tree in [true,false] {
+        let file=StepInput {structured:tree}
+        assert step_records(std.bytes.of_str(raw),mut file)
+        let text=step_products(mut file)
+        let part=EvaluatedPart {}
+        assert evaluate_assembly(std.bytes.of_str(text),mut part)==0
+        assert part.stats[17]==7.0 && part.stats[19]==14.0 && !part.weighed.is_empty()
+        assert (part.weighed[0]-mass).abs()<1e-7
+        assert (part.weighed[3]-z).abs()<1e-7
+        let doc=std.json.decode<Assembly>(text)?
+        assert doc.name=="Twin roller carriage" && doc.material=="Aluminum"
+        if tree {
+            assert doc.components[1].material=="Steel" && doc.components[1].components[1].material=="Brass"
+        } else {
+            assert doc.components[1].material=="Steel" && doc.components[2].material=="Brass"
+        }
+    }
+}
+
+test "STEP material assignment refuses conflicting or misplaced product metadata" {
+    let raw=carriage_products()
+    for record in ["MATERIAL_DESIGNATION('Steel',#7)","MATERIAL_DESIGNATION('Brass',#5)",
+        "MATERIAL_DESIGNATION('',#7)","MATERIAL_DESIGNATION('Steel',#7,#4)"] {
+        let bad=raw.replace("ENDSEC;\nEND-ISO","#91000=$record;\nENDSEC;\nEND-ISO")
+        assert bad!=raw
+        for mode in [true,false] {
+            let file=StepInput {structured:mode}
+            assert !step_records(std.bytes.of_str(bad),mut file) || step_products(mut file).is_empty()
+        }
+    }
+}
+
+test "STEP material assignment preserves selected and complete body exports with their local body numbers" {
+    let fs=gallery_body_target().input
+    let stamp=b"2026-12-30T00:00:00.000Z"
+    for mode in ["\"all_bodies\":true","\"body\":70"] {
+        let bytes=Vec.filled<u8>(131072,0)
+        let raw="{\"material\":\"Graphite\",\"name\":\"Inspection stack\",\"features\":$fs,$mode}"
+        let n=body_export(std.bytes.of_str(raw),stamp,mut bytes)
+        assert n>0 && n<131072
+        let project=Vec.filled<u8>(100000,0)
+        let size=import_step(bytes[..n.to_u64()],mut project)
+        assert size>0 && size<100000
+        let doc=std.json.decode<PartDocument>(project[..size.to_u64()].to_str()?)?
+        assert doc.name=="Inspection stack" && doc.material=="Graphite"
+        let h=History {capture_bodies:true}
+        let rows=std.json.decode<Vec<Feature>>(std.json.encode(doc.features))?
+        assert replay(rows,mut h)==0
+        let m=h.measures.pop()?
+        assert m.id==70 && (m.volume-4608.0).abs()<TOL
+        assert h.measures.len()==if mode.contains("all_bodies") { 1u64 } else { 0u64 }
+    }
+}

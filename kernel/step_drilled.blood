@@ -1,0 +1,272 @@
+namespace bloodform
+
+// Recover complete bores from shared trim edges. Each circular wall belongs
+// to one column, measured along the common stock normal. All cylinder halves,
+// including each floor and shoulder, must close with the original edge uses.
+priv struct DrillingInput {
+    basis:Frame=Frame {}
+    columns:Vec<StepTurn>=[]
+    straight:StepTurn=StepTurn {}
+    panels:SewInput=SewInput {faces:[]}
+    area:f64=0.0
+}
+
+priv fn paired_uses(turn:StepTurn) -> bool {
+    for edge in turn.edge_ids {
+        if !turn.plus.contains(edge) || !turn.minus.contains(edge) { return false }
+    }
+    true
+}
+
+priv fn step_columns(file:StepInput,faces:[u64],mut stock:DrillingInput) -> bool {
+    for id in faces {
+        let face:view StepRecord=file.rows[step_get(file,id)]
+        if face.ids.len()<2 { return false }
+        let surf:view StepRecord=file.rows[step_get(file,face.ids[face.ids.len()-1])]
+        if surf.form=="PLANE('',#)" { continue }
+        let axis=Frame {}
+        let cone=surf.form=="CONICAL_SURFACE('',#,?,?)"
+        if (!cone && surf.form!="CYLINDRICAL_SURFACE('',#,?)") || !step_product_frame(file,surf.ids[0],mut axis) { return false }
+        if stock.columns.is_empty() { stock.basis=axis.clone() }
+        if norm(cross(stock.basis.n,axis.n))>TOL { return false }
+        let index=for k in 0..stock.columns.len() {
+            if norm(cross(sub(axis.origin,stock.columns[k].axis.origin),stock.basis.n))<=TOL { break k }
+        } else { stock.columns.len() }
+        if index==stock.columns.len() {
+            let line=stock.basis.clone()
+            line.origin=sub(axis.origin,times(line.n,dot(line.n,sub(axis.origin,line.origin))))
+            stock.columns.push(StepTurn {axis:move line})
+        }
+        if cone {
+            if !step_read_seat(file,face,surf,axis,mut stock.columns[index]) { return false }
+        } else if !step_turn_face(file,id,mut stock.columns[index]) { return false }
+    }
+    !stock.columns.is_empty()
+}
+
+priv fn plate_ring(file:StepInput,bound:u64,cycle:StepRecord,plane:Frame,internal:bool,mut stock:DrillingInput,mut center:Point) -> f64 {
+    let use:view StepRecord=file.rows[step_get(file,cycle.ids[0])]
+    if use.ids.len()!=1 { return 0.0 }
+    let edge:view StepRecord=file.rows[step_get(file,use.ids[0])]
+    if edge.ids.len()!=3 { return 0.0 }
+    let curve:view StepRecord=file.rows[step_get(file,edge.ids[2])]
+    let ring=Frame {}
+    if curve.form!="CIRCLE('',#,?)" || !step_read_axis(file,curve.ids[0],mut ring) ||
+        norm(cross(plane.n,stock.basis.n))>TOL || dot(plane.n,sub(ring.origin,plane.origin)).abs()>TOL { return 0.0 }
+    center=ring.origin
+    let positive=(dot(plane.n,stock.basis.n)>0.0)!=internal
+    for column in mut stock.columns {
+        if norm(cross(sub(ring.origin,column.axis.origin),column.axis.n))>TOL { continue }
+        let edges:Vec<TurnEdge>=[]
+        if !step_turn_loop(file,bound,internal,mut column,mut edges) || edges.len()!=2 { return 0.0 }
+        let a=edges[0].clone()
+        let b=edges[1].clone()
+        if a.positive!=positive || b.positive!=positive || (a.r-b.r).abs()>TOL || (a.z-b.z).abs()>TOL { return 0.0 }
+        return PI*a.r*a.r
+    }
+    0.0
+}
+
+priv fn plate_panel(file:StepInput,bound:u64,cycle:StepRecord,surface:u64,forward:bool,mut stock:DrillingInput) -> f64 {
+    let points:Vec<Point>=[]
+    if !step_read_ring(file,bound,mut points) || !step_plane_check(file,surface,points,forward) { return 0.0 }
+    for id in cycle.ids {
+        let use:view StepRecord=file.rows[step_get(file,id)]
+        let key=use.ids[0]
+        if use.form.ends_with(".T.)") {
+            if !stock.straight.plus.insert(key) { return 0.0 }
+        } else if !stock.straight.minus.insert(key) { return 0.0 }
+        stock.straight.edge_ids.push(key)
+    }
+    let u=sub(points[1],points[0])
+    let v=sub(points[3],points[0])
+    if dot(unit(u),unit(v)).abs()>TOL || norm(sub(sub(points[2],points[3]),u))>TOL { return 0.0 }
+    stock.panels.faces.push(SewFace {points:move points})
+    norm(cross(u,v))
+}
+
+priv fn plate_planes(file:StepInput,faces:[u64],mut stock:DrillingInput) -> bool {
+    for id in faces {
+        let face:view StepRecord=file.rows[step_get(file,id)]
+        let count=face.ids.len()-1
+        let surface=face.ids[count]
+        let surf:view StepRecord=file.rows[step_get(file,surface)]
+        if surf.form!="PLANE('',#)" { continue }
+        let refs="#"
+        for _ in 1..count { refs.push(",#") }
+        let forward=face.form.ends_with(".T.)")
+        let plane=Frame {}
+        if face.form!="ADVANCED_FACE('',($refs),#,${step_flag(forward)})" ||
+            !step_read_axis(file,surf.ids[0],mut plane) { return false }
+        if !forward { plane.n=times(plane.n,-1.0) }
+        let area=0.0
+        let outer=vec(0.0,0.0,0.0)
+        let radius=0.0
+        let bounds=step_face_bounds(file,face) ?? { return false }
+        for k in 0..bounds.len() {
+            let id=bounds[k]
+            let bound:view StepRecord=file.rows[step_get(file,id)]
+            let cycle:view StepRecord=file.rows[step_get(file,bound.ids[0])]
+            if !step_list(cycle,"EDGE_LOOP") { return false }
+            let center=vec(0.0,0.0,0.0)
+            let patch=if cycle.ids.len()==2 { plate_ring(file,id,cycle,plane,k>0,mut stock,mut center) }
+                else if k==0 && cycle.ids.len()==4 { plate_panel(file,id,cycle,surface,forward,mut stock) }
+                else { return false }
+            if patch<=0.0 { return false }
+            // Edge pairing and signed area alone cannot distinguish two
+            // identical shoulders whose inner bounds have been exchanged.
+            if k==0 && cycle.ids.len()==2 {
+                outer=center
+                radius=(patch/PI).sqrt()
+            } else if k>0 && radius>0.0 && norm(sub(center,outer))+(patch/PI).sqrt()+TOL>=radius {
+                return false
+            }
+            area+=if k==0 { patch } else { -patch }
+        }
+        if area<=0.0 { return false }
+        stock.area+=area
+    }
+    paired_uses(stock.straight)
+}
+
+// Retain the common axial zero while identifying the stock, so every
+// inner column can use the same through/blind tests after normalization.
+priv fn plate_blank(stock:DrillingInput,mut slab:Drilled) -> bool {
+    let body:view SewInput=stock.panels
+    let n=stock.basis.n
+    if body.faces.is_empty() {
+        for column in stock.columns {
+            for wall in column.walls {
+                if wall.inside || wall.r<=slab.a { continue }
+                slab.frame=shifted(column.axis,wall.lo)
+                slab.height=wall.hi-wall.lo
+                slab.a=wall.r
+                slab.round=true
+            }
+        }
+        return slab.round
+    }
+    if body.faces.len()!=6 { return false }
+    let bottom=6u64
+    let top=6u64
+    for i in 0..6u64 {
+        let q:view Vec<Point>=body.faces[i].points
+        let normal=unit(cross(sub(q[1],q[0]),sub(q[3],q[0])))
+        if norm(sub(n,normal))<TOL { top=i }
+        if norm(add(n,normal))<TOL { bottom=i }
+    }
+    if top==6 || bottom==6 { return false }
+    let base:view Vec<Point>=body.faces[bottom].points
+    let cap:view Vec<Point>=body.faces[top].points
+    let height=dot(sub(cap[0],base[0]),n)
+    if height<0.01 || !step_prism_walls(body,bottom,top,times(n,height)) { return false }
+    let edge=sub(cap[1],cap[0])
+    let u=unit(edge)
+    let origin=times(add(base[0],base[2]),0.5)
+    slab.frame=Frame {origin,u,v:cross(n,u),n}
+    slab.a=norm(edge)/2.0
+    slab.b=norm(sub(cap[2],cap[1]))/2.0
+    slab.height=height
+    true
+}
+
+// For a stepped bore, a tool can enter from either end only if every
+// intervening section is at least as wide. A neck on both sides of a
+// wider band requires an undercut and cannot be reconstructed by drilling.
+priv fn plate_passes(mut walls:Vec<HalfWall>,p:Point,height:f64,mut rows:Vec<Feature>,mut volume:f64) -> bool {
+    if walls.is_empty() { return true }
+    for i in 0..walls.len() {
+        for j in (i+1)..walls.len() {
+            if walls[j].lo<walls[i].lo {
+                let tmp=walls[i]
+                walls[i]=walls[j]
+                walls[j]=tmp
+            }
+        }
+        if i>0 && (walls[i].lo-walls[i-1].hi).abs()>TOL { return false }
+        if walls[i].hi-walls[i].lo<0.01 { return false }
+    }
+    let end=walls.len()-1
+    let first=walls[0].lo+p.z
+    let last=walls[end].hi+p.z
+    if first< -TOL || last>height+TOL || (first>TOL && last<height-TOL) { return false }
+    // Cut the smallest diameter first so no later pass is redundant.
+    let cuts:Vec<Feature>=[]
+    for i in 0..walls.len() {
+        let w=walls[i]
+        let lower=first.abs()<=TOL
+        let upper=(last-height).abs()<=TOL
+        for j in 0..walls.len() {
+            if j==i { continue }
+            if walls[j].r<=w.r+TOL {
+                if j<i { lower=false } else { upper=false }
+            }
+        }
+        if !lower && !upper { return false }
+        let depth=if lower && upper { height } else if lower { w.hi+p.z } else { height-w.lo-p.z }
+        let tool=Feature {shape:1,width:2.0*w.r,x:p.x,y:p.y,depth,cut:true,through:lower && upper,
+            reference:if lower { 0 } else { 1 },reverse:lower && !upper}
+        cuts.push(move tool)
+        volume-=PI*w.r*w.r*(w.hi-w.lo)
+    }
+    while !cuts.is_empty() {
+        let next=0u64
+        for j in 1..cuts.len() { if cuts[j].width<cuts[next].width { next=j } }
+        rows.push(cuts.remove(next) ?? { return false })
+    }
+    true
+}
+
+priv fn step_drilled_body(file:StepInput,mut rows:Vec<Feature>) -> bool {
+    let shell:view StepRecord=file.rows[step_get(file,file.shell)]
+    if !step_list(shell,"CLOSED_SHELL") || shell.ids.len()<6 || shell.ids.len()>192 { return false }
+    let stock=DrillingInput {}
+    if !step_columns(file,shell.ids,mut stock) || !plate_planes(file,shell.ids,mut stock) { return false }
+    let d=Drilled {}
+    if !plate_blank(stock,mut d) { return false }
+    let base=if d.round { PI*d.a*d.a } else { 4.0*d.a*d.b }
+    let volume=base*d.height
+    rows.push(Feature {shape:if d.round { 1 } else { 0 },width:2.0*d.a,length:if d.round { 2.0*d.a } else { 2.0*d.b },depth:d.height})
+    let perimeter=0u64
+    let area=stock.area
+    let sinks:Vec<Feature>=[]
+    for column in stock.columns {
+        let outside:Vec<HalfWall>=[]
+        let bores:Vec<HalfWall>=[]
+        if !paired_uses(column) || !step_half_pairs(column,mut outside,mut bores) { return false }
+        let p=unrotate(d.frame,sub(column.axis.origin,d.frame.origin))
+        if d.round && norm(vec(p.x,p.y,0.0))<=TOL {
+            for i in 0..outside.len() {
+                let w=outside[i]
+                if (w.r-d.a).abs()<=TOL && (w.lo+p.z).abs()<=TOL && (w.hi+p.z-d.height).abs()<=TOL {
+                    let _=outside.remove(i) ?? { return false }
+                    perimeter+=1
+                    break
+                }
+            }
+        }
+        if !outside.is_empty() || !column.exteriors.is_empty() {
+            if !step_post_feature(column,outside,bores,p,d.height,mut sinks,mut volume) { return false }
+        } else if !column.seats.is_empty() {
+            if !seat_feature(column,bores,p,d.height,mut sinks,mut volume) { return false }
+        } else if !plate_passes(mut bores,p,d.height,mut rows,mut volume) { return false }
+        area+=column.area
+    }
+    for tool in sinks { rows.push(tool.clone()) }
+    if (d.round && perimeter!=1) || (!d.round && perimeter!=0) || rows.len()<2 || rows.len()>125 || volume<=0.0 { return false }
+    step_stock_pose(d.frame,mut rows)
+    let part=EvaluatedPart {}
+    if rebuild(rows,false,[],3,0.0,mut part)!=0 || part.stats.len()!=26 || !part.inactive.is_empty() { return false }
+    (part.stats[21]-volume).abs()<=TOL*volume && (part.stats[22]-area).abs()<=TOL*area
+}
+
+// Build in a local XY frame before posing the recovered stock. A final
+// placement also lets assembly import center a component without changing
+// the local machining dimensions.
+priv fn step_stock_pose(r:Frame,mut rows:Vec<Feature>) {
+    let t=Instance {x:r.origin.x,y:r.origin.y,z:r.origin.z,angle:0.0}
+    read_orientation(mut t,r)
+    if t.angle_x!=0.0 { rows.push(Feature {transform:1,dir_x:1.0,dir_z:0.0,angle:t.angle_x}) }
+    if t.angle_y!=0.0 { rows.push(Feature {transform:1,dir_y:1.0,dir_z:0.0,angle:t.angle_y}) }
+    rows.push(Feature {transform:1,x:t.x,y:t.y,z:t.z,angle:t.angle,dir_z:1.0})
+}

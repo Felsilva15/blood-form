@@ -1,0 +1,37 @@
+namespace bloodform
+
+test "a welded rectangular tube has an open bore, closed wall and two independently mitered saw blanks" {
+    let f=Feature {shell_kind:36,width:12.0,length:8.0,thickness:1.0,
+        rail:[RailSection {x:0.0,y:0.0,z:0.0},RailSection {x:0.0,y:0.0,z:40.0},RailSection {x:30.0,y:0.0,z:40.0}]}
+    let h=History {}
+    assert replay([f],mut h)==0
+    // (12*8 - 10*6) * (40+30), with cancelling miter wedges.
+    assert (volume_of(h.model.faces)-2520.0).abs()<1e-7
+}
+
+test "weldment channel miter leaves its offset centroid volume on both separate blanks" {
+    let f=Feature {shell_kind:36,open_face:1,width:12.0,length:8.0,thickness:1.0,
+        rail:[RailSection {x:0.0,y:0.0,z:0.0},RailSection {x:0.0,y:0.0,z:40.0},RailSection {x:30.0,y:0.0,z:40.0}]}
+    let run=WeldRun {}
+    assert weld_layout(History {},[],f,mut run)==0
+    let list=weld_list(f,run,0,"Steel")
+    // 24 mm² of flanges have zero first moment. Web area 6, centroid x=-5.5.
+    assert list.rows.len()==2
+    assert (list.rows[0].volume-1233.0).abs()<1e-7
+    assert (list.rows[1].volume-933.0).abs()<1e-7
+    assert (list.mass-2166.0*7.85/1000.0).abs()<1e-7
+    assert (list.stock-82.0).abs()<1e-7
+    assert (list.rows[0].end_angle-45.0).abs()<1e-7
+}
+
+test "weldment rejects invalid sections and miters that consume a leg" {
+    let f=Feature {shell_kind:36,width:12.0,length:8.0,thickness:4.0,
+        rail:[RailSection {x:0.0,y:0.0,z:0.0},RailSection {x:0.0,y:0.0,z:3.0},RailSection {x:30.0,y:0.0,z:3.0}]}
+    let h=History {}
+    assert replay([f.clone()],mut h)==144
+    f.thickness=1.0
+    assert replay([f.clone()],mut h)==144
+    f.rail[2].x=0.0
+    f.rail[2].z= -40.0
+    assert replay([f],mut h)==144
+}

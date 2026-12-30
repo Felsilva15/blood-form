@@ -12,6 +12,7 @@ priv struct EvaluatedPart {
     frames:Vec<f64>=[]
     face_frames:Vec<f64>=[]
     assembly:bool=false
+    weighed:Vec<f64>=[]
 }
 
 // Standalone results have no feature frames for selecting new supports.
@@ -24,6 +25,9 @@ priv fn standalone_part(move body:Output,move stats:Vec<f64>) -> EvaluatedPart {
 // The host observes the same arrays as native callers. Only the final
 // delivery to the workbench needs a Display service.
 priv fn display_part(part:EvaluatedPart) needs { Display } {
+    // Only multi-source assemblies add the six density-weighted fields.
+    let info=part.stats.clone()
+    for v in part.weighed { info.push(v) }
     Display.receive(part.body.mesh.vertices,part.body.mesh.indices,part.body.owners,
-        part.stats,part.planes,part.inactive,part.edges,part.frames,part.body.supports,part.face_frames)
+        info,part.planes,part.inactive,part.edges,part.frames,part.body.supports,part.face_frames)
 }

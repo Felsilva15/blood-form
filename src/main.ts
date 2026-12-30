@@ -4,31 +4,55 @@ import './ribbon.css'
 import './project-tabs.css'
 import {
   session,
+  archiveSource,
+  withArchived,
   serializeProjects,
   restoreProjects,
   type Snapshot,
+  type TabLink,
   type ProjectSession,
 } from './project-session'
+import { captureTab, changeLink, checkSavedLinks, planLinks, refreshTabs, sourceTab } from './component-links'
 import './browser.css'
 import './home.css'
 import { forgetDocument, keepPrevious, recent, recovery, remember } from './home-files'
 import { samplePreviews, sampleProject } from './home-previews'
 import * as agent from './agent'
+import { actionReplay } from './replay'
 import kernelURL from './bloodform.wasm?url'
-import { errors, startEngine, type Engine, type ModelEdge, type FaceRef } from './engine'
+import {
+  errors,
+  startEngine,
+  stepAssemblyLimit,
+  stepInputLimit,
+  type Engine,
+  type ModelEdge,
+  type FaceRef,
+} from './engine'
 import {
   empty,
+  componentPart,
+  type ComponentPart,
   readProject,
+  stlInputLimit,
+  objInputLimit,
+  igesInputLimit,
+  mfInputLimit,
   feature,
   shapes,
   finishes,
   removeFeature,
+  removeInstance,
   finishRefs,
   swapFeatures,
   type EdgeRef,
+  type OpeningFace,
   type Project,
   type Feature,
 } from './project'
+import { drawingPlotDialog } from './drawing-plot'
+import { drawingDimensions, drawingSheetEditor } from './drawing-sheets'
+import { configurationEditor } from './configurations'
 import { Viewport } from './viewport'
 import { additive, updatePicks, type Pick } from './selection'
 import { initIcons } from './icons'
@@ -53,10 +77,16 @@ let main: HTMLElement
 let dialog: HTMLDialogElement
 let file: HTMLInputElement
 let v: Viewport, engine: Engine
+let featureClipboard: { tab: WeakRef<ProjectSession>; features: Feature[]; ids: number[] } | undefined
 let projects: ProjectSession[] = []
 let activeProject = 0
 const active = () => projects[activeProject]
-const snapshot = () => ({ doc: v.project, index: v.selected, assembly: v.assembly })
+const snapshot = (): Snapshot => ({
+  doc: v.project,
+  index: v.selected,
+  assembly: v.assembly,
+  links: active()?.links,
+})
 const current = () => (v.assembly ? undefined : v.project.features[v.selected])
 const media = matchMedia('(prefers-color-scheme: dark)')
 let timer = 0
@@ -75,9 +105,17 @@ function appearance(pref: string) {
     pref === 'Dark' || (pref === 'System' && media.matches) ? 'dark' : 'light'
   v?.request()
 }
-function persist() {
+function persist(refreshLinks = false) {
   try {
     Object.assign(active(), snapshot())
+    if (refreshLinks) {
+      try {
+        const issue = refreshTabs(render, engine, projects, activeProject)
+        if (issue) toast(issue, true)
+      } catch (error) {
+        toast(error, true)
+      }
+    }
     if (localStorage.getItem(key) !== lastSave) {
       savedHere = false
       el('saved').hidden = true
@@ -117,17 +155,21 @@ let insight: 'dependencies' | 'bom' | undefined
 let folds: ProjectSession['folds']
 let cameras: ProjectSession['cameras']
 const searchTree = () => el('filter-tree') as HTMLInputElement
+type ProfileOperation = { cut: boolean; form: number }
 type Mode =
   | 'Rollback'
   | 'Plane'
   | 'Sketch'
+  | 'PickProfile'
   | 'Extrude'
+  | 'Corner radii'
   | 'Edit'
   | 'Insert'
   | 'Mate'
   | 'Transform'
   | 'Agent'
   | 'Section'
+  | 'Exploded view'
   | 'Fillet'
   | 'Chamfer'
 let pending:
@@ -135,10 +177,21 @@ let pending:
       base: Snapshot
       mode: Mode
       name: string
+      exploded?: {
+        pose: ReturnType<Viewport['pose']>
+        previousPose: Viewport['previousPose']
+        picks: Pick[]
+        part: Viewport['part']
+        values?: Record<string, string>
+      }
+      playback?: 'play' | 'pause' | 'advance'
+      playbackTimer?: number
       edgeSize?: number
       edgeIndex?: number
+      openingSlot?: number
+      openingOptions?: OpeningFace[]
       face?: FaceRef
-      pocket?: boolean
+      operation?: ProfileOperation
       ruleEdge?: number
       ruleOther?: number
     }
@@ -149,36 +202,103 @@ const sectionNormal = { normalX: 1, normalY: 1, normalZ: 0 }
 let sectionSide = 0
 let sectionAxis = 0,
   sectionAt = 50
+// Only transport the source tree and local row IDs. The workbench owns
+// eligibility, quantity rollups, material reporting and all labels.
+const sourceRows = (rows?: Project['instances']) =>
+  rows?.map(({ component, suppressed }) => ({ component, suppressed }))
+function componentLabel({ name, material, components, instances }: ComponentPart): object {
+  return { name, material, components: components?.map(componentLabel), instances: sourceRows(instances) }
+}
+const occurrenceRows = (doc: Project) =>
+  doc.instances.map((row, i) => ({
+    ...feature({
+      name: (doc.components?.[(row.component ?? 0) - 1]?.name ?? 'Part 1') + ' <' + (i + 1) + '>',
+      shape: 9,
+      hidden: !!row.suppressed,
+    }),
+    component: row.component ?? 0,
+    appearance: row.appearance,
+    fixed: !!row.fixed,
+    parent: row.parent ?? 0,
+    mate: row.mate ?? 0,
+    driver: row.driver ?? 0,
+    link_source: row.link_source ?? 0,
+    link_target: row.link_target ?? 0,
+    branch: row.branch ?? 0,
+    mirror_axis: row.mirror_axis ?? 0,
+    mirror_heading: row.mirror_heading ?? 0,
+  }))
 const rows = () =>
   v.assembly
-    ? v.project.instances.map((row, i) => ({
-        ...feature({ name: 'Part 1 <' + (i + 1) + '>', shape: 9, hidden: !!row.suppressed }),
-        fixed: !!row.fixed,
-        parent: row.parent ?? 0,
-      }))
+    ? occurrenceRows(v.project)
     : pending?.mode === 'Rollback'
       ? pending.base.doc.features
       : v.project.features
 function faceReference(key = v.faceKey()) {
   return key == null ? undefined : v.frames.get(key)?.face
 }
+function linkState(link?: TabLink) {
+  return {
+    linked_tab: sourceTab(projects, link),
+    saved_link: !!link?.persistent,
+    missing_link: !!link?.persistent && !link.persistent.tab,
+    stale_link: !!link?.paused,
+  }
+}
+function showLinkIssues() {
+  const links = active().links
+  if (!links?.some((link) => link.persistent)) return
+  const issue = render('saved-link-status', {
+    components: links.map((link) => ({
+      name: link.saved.name,
+      material: link.saved.material,
+      ...linkState(link),
+    })),
+  })
+  if (issue !== 'ok') toast(issue, true)
+}
 function context() {
-  const face = pending?.face ?? faceReference()
+  const key = v.faceKey()
+  const frame = key == null ? undefined : v.frames.get(key)
+  const face = pending?.face ?? frame?.face
   return {
     ...state,
+    clipboard_count: featureClipboard?.ids.length,
+    playback: pending?.playback,
     document_name: v.project.name,
+    patch_grids: v.patchGrids,
+    components: v.project.components?.map((component, index) => ({
+      ...componentLabel(component),
+      ...linkState(active().links?.find((link) => link.slot === index + 1)),
+    })),
+    open_parts: projects.flatMap(({ doc }, tab) =>
+      tab === activeProject
+        ? []
+        : [
+            {
+              tab,
+              name: doc.name,
+              material: doc.material,
+              empty: !doc.features.length,
+              nested: !!(doc.instances.length || doc.components?.length),
+              instances: sourceRows(doc.instances),
+            },
+          ],
+    ),
     assembly: v.assembly,
     plane: v.plane,
     sketch_ref: v.sketchRef,
     face_owner: face?.owner ?? -1,
     face_code: face?.code ?? 0,
-    pocket_sketch: !!pending?.pocket,
+    face_normal: frame?.normal,
+    pocket_sketch: !!pending?.operation?.cut,
     rule_edge: pending?.ruleEdge,
     rule_other: pending?.ruleOther,
     show_planes: v.showPlanes,
     query: (el('filter-tree') as HTMLInputElement).value.trim(),
     issues: v.assembly ? [] : v.project.features.map((_, index) => v.frames.get(index)?.error ?? 0),
     rows: rows(),
+    region_keys: v.regionKeys(current()?.profile),
     limit: pending?.mode === 'Rollback' ? v.project.features.length : -1,
     center: v.center,
     part_hidden: v.partHidden,
@@ -188,12 +308,14 @@ function context() {
     picks: v.picks.map((p) => p.id),
     face_selected: v.picks.at(-1)?.face != null,
     edge_selected: !!v.chosenEdge,
+    edge_source: v.chosenEdge && v.chosenEdge.owner + 1,
+    edge_code: v.chosenEdge?.code,
     edge_count: v.picks.filter((p) => p.edge).length,
     preview: !!pending,
     warnings: v.assembly ? [] : Array.from(v.part?.inactive ?? []),
     name: pending?.name ?? v.project.name,
     mode: pending?.mode ?? v.mode,
-    tool_id: v.mode === 'Sketch' ? v.shape : -1,
+    tool_id: pending?.mode === 'PickProfile' ? pending.operation!.form : v.mode === 'Sketch' ? v.shape : -1,
     has_part: v.assembly
       ? v.project.features.some(
           (f) =>
@@ -216,6 +338,7 @@ function inspector() {
   }
   const item = v.assembly ? v.project.instances[v.selected] : current()
   const values: Record<string, string> = {
+    ...pending?.exploded?.values,
     axis: String(sectionAxis),
     percent: String(sectionAt),
     side: String(sectionSide),
@@ -238,15 +361,32 @@ function inspector() {
   const top = panel.scrollTop
   panel.innerHTML = render('properties', {
     ...context(),
+    opening_options: pending?.openingOptions,
+    opening_slot: pending?.openingSlot,
     values,
     ready: !!pending && v.selected >= pending.base.doc.features.length,
+    bindings: current()?.parameters ? engine.parameterValues(v.project.features) : [],
   })
   panel.scrollTop = top
   initIcons()
   validation(invalid)
 }
 function validation(msg = '') {
-  if (!msg && (pending?.mode === 'Plane' || pending?.mode === 'Sketch') && v.selected >= 0) {
+  if (
+    !msg &&
+    (pending?.mode === 'Plane' ||
+      pending?.mode === 'Sketch' ||
+      (pending?.mode === 'Edit' &&
+        (current()?.transform ||
+          current()?.sketch_op ||
+          current()?.shell_kind === 26 ||
+          current()?.shell_kind === 38 ||
+          current()?.shell_kind === 25 ||
+          current()?.shell_kind === 15 ||
+          current()?.shell_kind === 16)) ||
+      ((pending?.mode === 'Edit' || pending?.mode === 'Extrude') && current()?.pattern_guide)) &&
+    v.selected >= 0
+  ) {
     msg = errors[v.frames.get(v.selected)?.error ?? 0] ?? ''
   }
   if (!msg && pending?.mode === 'Extrude' && current()?.cut && v.part?.inactive.has(v.selected))
@@ -262,21 +402,24 @@ function validation(msg = '') {
   }
 }
 function stats() {
-  const measures = v.part?.analytic ?? v.part
+  const measured = pending?.exploded?.part ?? v.part
+  const measures = measured?.analytic ?? measured
   const metric = (n: number) => n.toLocaleString('en-US', { maximumFractionDigits: 2 })
   const expanded = el('details').querySelector<HTMLDetailsElement>('details.center')?.open
   const density = { Aluminum: 2.7, Steel: 7.85, Brass: 8.5, Graphite: 1.8 }[v.project.material]
   el('details').innerHTML = render('stats', {
+    ...(v.assembly && v.project.components?.length ? context() : {}),
     info: state.info,
     name: v.project.material,
     assembly: v.assembly,
     values: {
-      density: String(density),
-      analytic: String(!!v.part?.analytic),
-      shells: String(v.part?.topology.shells ?? 0),
-      voids: String(v.part?.topology.voids ?? 0),
-      mass: metric(engine.mass(measures?.volume ?? 0, density)),
-      center: measures?.centroid.map(metric).join(' / ') ?? '—',
+      density: measured?.weighed ? metric(measured.weighed.density) : String(density),
+      mixed: String(!!measured?.weighed?.mixed),
+      analytic: String(!!measured?.analytic),
+      shells: String(measured?.topology.shells ?? 0),
+      voids: String(measured?.topology.voids ?? 0),
+      mass: metric(measured?.weighed?.mass ?? engine.mass(measures?.volume ?? 0, density)),
+      center: (measured?.weighed?.center ?? measures?.centroid)?.map(metric).join(' / ') ?? '—',
       volume: metric((measures?.volume ?? 0) / 1000),
       area: metric((measures?.area ?? 0) / 100),
     },
@@ -285,6 +428,7 @@ function stats() {
 }
 let homePage = 'editor'
 let previews: ReturnType<typeof samplePreviews>
+let replay: ReturnType<typeof actionReplay>
 const homeButton = () => document.querySelector<HTMLButtonElement>('header [data-act=home-screen]')!
 
 // Resizing only changes the disclosure. Keep previews, focus and scroll positions intact.
@@ -362,13 +506,13 @@ function updateWorkspaceVisibility() {
   drawRibbon()
   el('find').hidden = closed || homePage !== 'editor'
   el('status').hidden = closed
-  el('coords').hidden = closed
   document.querySelector<HTMLButtonElement>('footer .agent-toggle')!.disabled = closed
 }
 function closeTab(assembly: boolean) {
   if (assembly === v.assembly && pending) {
     if (
       (pending.edgeIndex !== undefined && v.selected < 0) ||
+      pending.exploded ||
       pending.mode === 'Section' ||
       pending.mode === 'Rollback'
     )
@@ -387,7 +531,7 @@ function closeTab(assembly: boolean) {
   }
   if (assembly) tabs.assembly_open = false
   else tabs.studio_open = false
-  if (assembly === v.assembly && (tabs.studio_open || tabs.assembly_open)) return workspace(!assembly)
+  if (assembly === v.assembly && (tabs.studio_open || tabs.assembly_open)) return workspace(!assembly, false)
   updateWorkspaceVisibility()
 }
 function rememberDisclosure(section: HTMLDetailsElement) {
@@ -469,17 +613,23 @@ function refresh() {
     insight = undefined
   el('inspect').hidden = !insight
   el('inspect').innerHTML = insight ? render(insight, { ...context(), name: v.project.material }) : ''
-  v.waitingEdge = pending?.edgeIndex !== undefined || (pending?.mode === 'Plane' && current()?.datum === 2)
-  v.pickingAxis = pending?.mode === 'Plane' && current()?.datum === 2
+  const axisPick = pending?.mode === 'Plane' && [2, 15, 16].includes(current()?.datum ?? 0)
+  v.waitingEdge = pending?.edgeIndex !== undefined || axisPick
+  v.pickingProfile = pending?.mode === 'PickProfile'
+  v.pickingAxis = axisPick
   const refs = v.finishEdges ? finishRefs(current()) : []
   v.referenceEdges = v.finishEdges?.filter((edge) => refs.some((ref) => matchesEdge(ref, edge))) ?? []
   v.setSketchMode(pending?.mode === 'Sketch', pending?.face)
   document.querySelector('footer [data-act=grid]')!.classList.toggle('on', v.showGrid)
   document.querySelector('footer [data-menu=snap]')!.classList.toggle('on', v.snap)
   el('snap-label').textContent = v.snap ? 'Snap ' + v.pitch + ' mm' : 'Snap off'
-  v.inspecting = !!insight || pending?.mode === 'Rollback'
+  v.inspecting = !!insight || pending?.mode === 'Rollback' || !!pending?.exploded
   v.editing =
-    !!pending && pending.mode !== 'Section' && pending.mode !== 'Rollback' && pending.mode !== 'Agent'
+    !!pending &&
+    !pending.exploded &&
+    pending.mode !== 'Section' &&
+    pending.mode !== 'Rollback' &&
+    pending.mode !== 'Agent'
   stats()
   inspector()
   agent.chat(v.project, v.selected, pending?.mode === 'Agent', v.assembly)
@@ -487,9 +637,54 @@ function refresh() {
   drawHome()
   v.request()
 }
+function buildProject(doc: Project, assembly = false, kernel = engine) {
+  const part = kernel.build(
+    doc.features,
+    assembly ? doc.instances : undefined,
+    doc.components,
+    doc.material,
+    doc.name,
+  )
+  if (!assembly && !part && doc.components?.length) {
+    const issue = render('component-guard', { rows: occurrenceRows(doc) })
+    if (issue !== 'ok') throw new Error(issue)
+  }
+  const features = kernel.resolveParameters(doc.features)
+  if (
+    doc.components?.length ||
+    doc.configurations?.length ||
+    doc.assembly_configurations?.length ||
+    doc.drawing_sheets?.length ||
+    features.some((f) => f.operand || f.opening_faces || f.corner_radii)
+  )
+    checkFileSize(JSON.stringify({ ...doc, features, start_in_assembly: true }))
+  doc.features = features
+  return part
+}
+function proposalPart(doc: Project, assembly: boolean, kernel: Engine) {
+  // A combined edit may hide the root part in every placement. Assembly
+  // rebuilds skip unused sources, so validate that history independently.
+  if (assembly && doc.features.length && !doc.instances.some((row) => !row.component && !row.suppressed))
+    proposalPart(doc, false, kernel)
+  const part = buildProject(doc, assembly, kernel)
+  if (assembly && !part && !doc.instances.every((row) => row.suppressed))
+    throw new Error('A solid is required before inserting Part 1 into Assembly 1.')
+  for (const [i, frame] of kernel.frames) {
+    if (
+      i >= 0 &&
+      frame.error &&
+      !doc.features[i].hidden &&
+      !doc.features[doc.features[i].profile - 1]?.hidden
+    )
+      throw new Error(doc.features[i].name + ' — ' + errors[frame.error])
+  }
+  if (part?.inactive.size)
+    throw new Error('Feature ' + ([...part.inactive][0] + 1) + ' does not change the model.')
+  return part
+}
 function show(s: Snapshot, fit = false) {
   // Always validate the entire result, even when displaying an earlier sketch.
-  const result = engine.build(s.doc.features, s.assembly ? s.doc.instances : undefined)
+  const result = buildProject(s.doc, s.assembly)
   const part =
     atSketch && pending?.mode === 'Sketch' && s.index >= 0
       ? engine.build(s.doc.features.slice(0, s.index + 1))
@@ -509,12 +704,24 @@ function tool(mode: Viewport['mode'], hint = '', shape = 0) {
   refresh()
   if (mode === 'Sketch' || v.waitingEdge) v.render()
 }
+function createReference(id: number, region = 'reference-draft') {
+  const draft = JSON.parse(render(region, { ...context(), tool_id: id }))
+  if (!draft.name) return toast(draft.error || 'Choose a construction tool in Part Studio.')
+  const doc = structuredClone(v.project)
+  doc.features.push(feature(draft))
+  begin('Plane', draft.name)
+  try {
+    stage(doc, doc.features.length - 1)
+  } catch (error) {
+    correctDraft(doc, error)
+  }
+}
 function createPlane() {
   const doc = structuredClone(v.project)
   const f = current()
   const edge = v.chosenEdge
   const ref = f && !f.cut && !f.dress && !f.hidden ? v.selected + 1 : 0
-  const name = 'Plane ' + (doc.features.filter((row) => row.datum).length + 1)
+  const name = 'Plane ' + (doc.features.filter((row) => row.datum === 1 || row.datum === 2).length + 1)
   doc.features.push(
     feature({
       name,
@@ -594,6 +801,13 @@ function toggleFinishEdge(edge: ModelEdge) {
   previewEdges(refs)
 }
 function select(i: number, edge?: ModelEdge, add = false, face?: number) {
+  if (pending?.mode === 'PickProfile') {
+    const source = v.project.features[i]
+    if (!source?.sketch || source.hidden || v.frames.get(i)?.error) return
+    v.selected = i
+    const { cut, form } = pending.operation!
+    return extrude(cut, form)
+  }
   if (pending?.mode === 'Sketch' && v.selected < 0 && face != null) {
     const key = v.faceKey(face)
     if (key == null) return toast('Choose a flat face for this sketch.')
@@ -632,8 +846,7 @@ function selectPicks(picks: Pick[]) {
       Number(engine.units(length, false).toFixed(6)) +
       ' in'
   } else if (current()?.datum && !current()?.hidden)
-    hint =
-      errors[v.frames.get(v.selected)?.error ?? 0] || 'Plane selected · Sketch or press N for normal view'
+    hint = errors[v.frames.get(v.selected)?.error ?? 0] || render('reference-hint', context())
   tool('Select', hint)
 }
 function record(previous: Snapshot) {
@@ -641,16 +854,19 @@ function record(previous: Snapshot) {
   undo.push(previous)
   if (undo.length > 80) undo.shift()
   redo.length = 0
-  persist()
+  persist(true)
 }
-function commit(doc: Project, index: number, fit = false, assembly = v.assembly) {
+function commit(doc: Project, index: number, fit = false, assembly = v.assembly, links = active().links) {
   const previous = snapshot()
+  if (links?.length && links !== previous.links)
+    planLinks(render, projects, activeProject, { doc, index, assembly, links })
   if (
     doc.features.length !== v.project.features.length ||
     doc.instances.length !== v.project.instances.length
   )
     v.resetVisibility()
   show({ doc, index, assembly }, fit)
+  active().links = links
   record(previous)
   tool('Select')
 }
@@ -658,14 +874,16 @@ function travel(from: Snapshot[], to: Snapshot[]) {
   const target = from.at(-1)
   if (!target) return
   const prev = snapshot()
+  if (target.links?.length) planLinks(render, projects, activeProject, target)
   v.resetVisibility()
   show(target, true)
+  active().links = target.links
   from.pop()
   to.push(prev)
   tool('Select')
-  persist()
+  persist(true)
 }
-function begin(mode: Mode, name = '', index = -1) {
+function begin(mode: Mode, name = '', index = -1, operation?: ProfileOperation) {
   el('toast').hidden = true
   // The live mesh loses sharp edges as soon as they are rounded. Pick and
   // highlight against their original Blood references throughout the edit.
@@ -675,9 +893,18 @@ function begin(mode: Mode, name = '', index = -1) {
     v.finishEdges = sources?.edges.filter((e) => index < 0 || e.owner < index) ?? []
   }
   pending = {
-    base: snapshot(),
+    base: pending?.mode === 'PickProfile' ? pending.base : snapshot(),
     mode,
     name,
+    operation,
+    openingOptions:
+      (mode === 'Edit' || mode === 'Plane') && v.project.features[index]?.opening_faces
+        ? openingOptions(engine.build(v.project.features.slice(0, index)))
+        : undefined,
+    exploded:
+      mode === 'Exploded view'
+        ? { pose: v.pose(), previousPose: v.previousPose, picks: v.picks, part: v.part }
+        : undefined,
     edgeIndex: editingEdges ? (index < 0 ? v.project.features.length : index) : undefined,
   }
   v.chosenEdge = undefined
@@ -698,12 +925,16 @@ function stage(doc: Project, index: number, fit = false) {
 }
 function finish(accept: boolean) {
   if (!pending || agent.busy()) return
-  if (accept && (pending.mode === 'Section' || pending.mode === 'Rollback')) accept = false
+  if (pending.exploded || pending.mode === 'Section' || pending.mode === 'Rollback') accept = false
   if (accept && (invalid || (v.selected < 0 && pending.mode !== 'Agent'))) return
-  const { base, mode, pocket } = pending
-  const faceSketch = mode === 'Sketch' && !!current()?.face
-  const consumed =
-    mode === 'Sketch' && v.project.features.some((row) => row.profile === v.selected + 1 && !row.hidden)
+  clearTimeout(pending.playbackTimer)
+  const { base, mode, operation } = pending
+  const sketchReady =
+    accept &&
+    mode === 'Sketch' &&
+    !v.project.features.some(
+      (row) => !row.hidden && (row.profile === v.selected + 1 || row.profiles?.includes(v.selected + 1)),
+    )
   if (atSketch) {
     atSketch = false
     if (accept) show(snapshot(), true)
@@ -711,23 +942,24 @@ function finish(accept: boolean) {
   if (mode === 'Agent') agent.decide(accept)
 
   if (accept) {
-    if ((mode === 'Sketch' && (!faceSketch || consumed)) || mode === 'Extrude') v.selected = -1
-    if (mode === 'Insert') v.selected = -1
+    // Keep a fresh profile selected even when Sketch was started from another ribbon tab.
+    if (sketchReady) ribbonTab = ''
+    else if (mode === 'Sketch') v.selected = -1
     if (JSON.stringify(v.project) !== JSON.stringify(base.doc)) record(base)
+  } else if (pending.exploded) {
+    const { part, pose, previousPose, picks } = pending.exploded
+    v.show(base.doc, part, base.index, false)
+    v.restore(pose)
+    v.previousPose = previousPose
+    v.setPicks(picks)
   } else show(base, true)
   v.chosenEdge = undefined
   pending = undefined
   v.finishEdges = undefined
   invalid = ''
   if (accept && (mode === 'Extrude' || mode === 'Insert')) v.fit()
-  tool('Select')
-  if (accept && pocket && faceSketch && !consumed) return extrude(true)
-  if (accept && mode === 'Sketch' && !consumed)
-    report(
-      faceSketch
-        ? 'Region selected · Choose Pocket or Extrude.'
-        : 'Sketch accepted. Select the shaded region, then Extrude.',
-    )
+  tool('Select', sketchReady ? render('selection', context()) : '')
+  if (sketchReady && operation) return extrude(operation.cut, operation.form)
 }
 function clearLocal() {
   const original = lastSave
@@ -804,7 +1036,10 @@ function changeProject(action: string, index: number, confirmed = false, incomin
   )
   if (change.select < 0) return
   if (change.close && !confirmed) {
-    dialog.innerHTML = render('close-project', { name: v.project.name })
+    const linked = withArchived(projects).some((tab) =>
+      tab.links?.some((link) => link.persistent?.tab === active()),
+    )
+    dialog.innerHTML = render('close-project', { name: v.project.name, values: { linked: String(linked) } })
     el('cancel').onclick = () => dialog.close()
     el('close-project').onclick = () => {
       dialog.close()
@@ -822,11 +1057,14 @@ function changeProject(action: string, index: number, confirmed = false, incomin
         })
       : projects[change.select])
   // Validate the destination before changing the active project or its history.
-  const part = engine.build(next.doc.features, next.assembly ? next.doc.instances : undefined)
+  if (change.select === projects.length && projects.some((tab) => tab.links?.some((link) => link.persistent)))
+    planLinks(render, [...projects, next], activeProject)
+  const part = buildProject(next.doc, next.assembly)
   if (homePage !== 'editor') navigateHome('home-back')
   const previous = active()
   Object.assign(previous, snapshot(), {
     pose: v.pose(),
+    previousPose: v.previousPose,
     hidden: v.hidden,
     revealed: v.revealed,
     partHidden: v.partHidden,
@@ -840,7 +1078,10 @@ function changeProject(action: string, index: number, confirmed = false, incomin
     keepPrevious(previous.doc, previous.assembly)
     projects[change.select] = next
   }
-  if (change.close) projects.splice(activeProject, 1)
+  if (change.close) {
+    archiveSource(previous)
+    projects.splice(activeProject, 1)
+  }
   activeProject = projects.indexOf(next)
   agent.activateChat(next)
   folds = next.folds
@@ -859,8 +1100,11 @@ function changeProject(action: string, index: number, confirmed = false, incomin
   v.show(next.doc, part, next.index, true)
   if (next.pose) v.restore(next.pose)
   else v.orient('Isometric', true)
+  // Restoring a tab should not add the outgoing camera to its view history.
+  v.previousPose = next.previousPose
   tool('Select')
   persist()
+  showLinkIssues()
   v.render()
 }
 
@@ -878,16 +1122,39 @@ function openDocument(doc: Project, assembly = doc.start_in_assembly ?? false) {
     }
     if (same >= 0) return changeProject('project-tab', same)
   }
+  openCopy(doc, assembly)
+}
+
+// A detached component or tool owns its edits, even if the source tab
+// still contains a byte-for-byte identical document.
+function openCopy(doc: Project, assembly = doc.start_in_assembly ?? false) {
   changeProject('open-project', 0, false, session(doc, assembly))
 }
+
 function change(data: Partial<Feature>, live = false) {
   if (!pending || v.selected < 0) return
   const doc = structuredClone(v.project)
   const item = v.assembly ? doc.instances[v.selected] : doc.features[v.selected]
+  const radii: number[] = []
   // Re-evaluate every field whose displayed draft differs from its last valid value.
   for (const field of el('properties').querySelectorAll<HTMLInputElement>('input[data-key]')) {
     const k = field.dataset.key!
-    if (Object.hasOwn(data, k) || (!k.startsWith('rail.') && field.value === field.defaultValue)) continue
+    if (k.startsWith('corner_radii.')) {
+      if (Object.hasOwn(data, 'corner_radii')) continue
+      if (!Number.isFinite(field.valueAsNumber)) return validation('Enter a valid radius.')
+      radii.push(field.valueAsNumber)
+      continue
+    }
+    if (
+      field.readOnly ||
+      Object.hasOwn(data, k) ||
+      (!k.startsWith('rail.') && field.value === field.defaultValue)
+    )
+      continue
+    if (k === 'lettering' || k.startsWith('equation_')) {
+      Object.assign(item, { [k]: field.value })
+      continue
+    }
     if (k.startsWith('rail.')) {
       if (!Number.isFinite(field.valueAsNumber)) return validation('Enter a valid station value.')
       const [, index, key] = k.split('.')
@@ -904,6 +1171,7 @@ function change(data: Partial<Feature>, live = false) {
           : field.valueAsNumber,
     })
   }
+  if (radii.length) doc.features[v.selected].corner_radii = radii
   Object.assign(item, data)
   try {
     if (live) {
@@ -916,6 +1184,27 @@ function change(data: Partial<Feature>, live = false) {
       initIcons()
     } else stage(doc, v.selected)
   } catch (error) {
+    // A pair of selectors may need to change together to form a valid reference.
+    if (
+      !live &&
+      !v.assembly &&
+      ((pending.mode === 'Plane' && doc.features[v.selected]?.datum >= 3) ||
+        doc.features[v.selected]?.shell_kind === 15 ||
+        doc.features[v.selected]?.shell_kind === 16 ||
+        [30, 33, 34, 35, 36, 37, 38, 45, 47, 49].includes(doc.features[v.selected]?.shell_kind) ||
+        doc.features[v.selected]?.opening_faces ||
+        doc.features[v.selected]?.shell_kind === 24 ||
+        doc.features[v.selected]?.shell_kind === 42 ||
+        doc.features[v.selected]?.shell_kind === 27 ||
+        doc.features[v.selected]?.shell_kind === 29 ||
+        doc.features[v.selected]?.shell_kind === 26 ||
+        doc.features[v.selected]?.shell_kind === 25 ||
+        doc.features[v.selected]?.sketch_op ||
+        doc.features[v.selected]?.pattern_guide)
+    ) {
+      v.project = doc
+      inspector()
+    }
     validation((error as Error).message)
   }
 }
@@ -964,26 +1253,24 @@ function create(params: Partial<Feature>) {
     }
   }
 }
-function sketch(shape?: number, pocket = false) {
-  if (!pending) {
-    const key = v.faceKey()
+function sketch(shape?: number, operation?: ProfileOperation) {
+  if (!pending || pending.mode === 'PickProfile') {
+    const picking = pending?.mode === 'PickProfile'
+    operation ??= pending?.operation
+    const key = picking ? v.sketchRef : v.faceKey()
     if (v.picks.at(-1)?.face != null && !key)
       return toast('Choose a flat face or a reference plane for this sketch.', true)
     const face = faceReference(key)
     v.sketchRef = key ?? (current()?.datum ? v.selected : v.plane ? v.sketchRef : -1)
     if (v.frames.get(v.sketchRef)?.error)
       return toast('Repair or restore the selected plane before sketching.', true)
-    begin('Sketch', 'Sketch ' + (v.project.features.filter((f) => f.sketch).length + 1))
+    begin('Sketch', 'Sketch ' + (v.project.features.filter((f) => f.sketch).length + 1), -1, operation)
     pending!.face = face
-    pending!.pocket = pocket
   }
   if (shape === undefined) {
     v.plane = !pending?.face
     v.normal(v.sketchRef)
-    tool(
-      'Select',
-      pocket ? 'Pocket · Draw and accept a sketch on this face' : 'Sketch · Choose a drawing tool',
-    )
+    tool('Select', operation?.cut ? 'Pocket · Draw and accept a sketch' : 'Sketch · Choose a drawing tool')
   } else {
     v.plane = false
     v.normal(v.sketchRef)
@@ -1001,19 +1288,24 @@ function sketch(shape?: number, pocket = false) {
     )
   }
 }
-function extrude(cut: boolean, form = 0) {
+function extrude(cut: boolean, form = 0, extent?: string) {
   const f = current()
-  if (cut && v.picks.at(-1)?.face != null) return sketch(undefined, true)
-  if (!f?.sketch || f.hidden || v.frames.get(v.selected)?.error)
-    return toast(
-      cut
-        ? 'Select a planar face or a sketch region for the pocket.'
-        : 'Select a visible sketch region or its feature first.',
-    )
+  if (cut && v.picks.at(-1)?.face != null) return sketch(undefined, { cut, form })
+  if (!f?.sketch || f.hidden || v.frames.get(v.selected)?.error) {
+    // Keep the drawing support while the inspector waits for a profile.
+    v.sketchRef = v.faceKey() ?? (f?.datum ? v.selected : v.plane ? v.sketchRef : -1)
+    return begin('PickProfile', '', -1, { cut, form })
+  }
   const doc = structuredClone(v.project)
-  if (form) {
+  if (extent) {
+    const region = extent === 'curve-sweep' ? 'guide-draft' : 'extent-draft'
+    const draft = JSON.parse(render(region, { ...context(), name: extent }))
+    if (draft.error) return toast(draft.error)
+    doc.features.push(feature(draft))
+  } else if (form) {
     const draft = feature(JSON.parse(render('form-draft', { ...context(), tool_id: form })))
-    if (draft.form === 1 || draft.form === 6) draft.axis_x = engine.turnAxis(f)
+    if (draft.form === 1 || draft.form === 6)
+      draft.axis_x = engine.turnAxis(engine.resolveSketches(doc.features)[v.selected])
     doc.features.push(draft)
   } else {
     const count = doc.features.filter((row) => row.profile && !row.form && row.cut === cut).length
@@ -1034,9 +1326,7 @@ function extrude(cut: boolean, form = 0) {
     stage(doc, doc.features.length - 1, true)
     v.orient('Isometric', true)
   } catch (e) {
-    if (form >= 4) return correctDraft(doc, e)
-    finish(false)
-    toast(e, true)
+    correctDraft(doc, e)
   }
 }
 // Keep the initial feature editable if its defaults do not fit the source.
@@ -1047,10 +1337,51 @@ function correctDraft(doc: Project, error: unknown) {
   refresh()
   validation((error as Error).message)
 }
+// The core removes selected faces during preview. Keep the planar supports
+// from the unmodified stock available throughout this inspector session.
+function openingOptions(part: Viewport['part']): OpeningFace[] {
+  if (!part) return []
+  return [...part.frames.values()].flatMap(({ face }) =>
+    face ? [{ reference: face.owner + 1, face: face.code }] : [],
+  )
+}
+function comparePartsDialog() {
+  dialog.innerHTML = render('compare-parts', context())
+  el('cancel').onclick = () => dialog.close()
+  const form = dialog.querySelector('form')
+  if (form) {
+    const output = el('compare-report')
+    const select = form.querySelector('select')!
+    form.oninput = () => output.replaceChildren()
+    form.onsubmit = (event) => {
+      event.preventDefault()
+      try {
+        const [kind, key] = select.value.split(':')
+        const current = v.project.features
+        const reference = kind === 'tab' ? projects[Number(key)].doc.features : current.slice(0, Number(key))
+        const comparison = engine.compareParts(reference, current)
+        output.innerHTML = render('compare-report', { comparison })
+      } catch (error) {
+        output.innerHTML = render('alert', { name: (error as Error).message })
+      }
+    }
+  }
+  dialog.showModal()
+  dialog.scrollTop = 0
+}
 function modifyBody(id: number) {
-  if (v.assembly || !v.part) return toast('Create a solid in Part Studio first.')
-  const draft = JSON.parse(render('body-draft', { ...context(), tool_id: id }))
-  if (!draft.name) return toast('Select the block to round first.')
+  const opening_picks =
+    id === 25 || id === 52 || id === 54 || id === 59
+      ? v.picks.flatMap((pick) => {
+          if (pick.face == null) return []
+          const key = v.faceKey(pick.face)
+          const target = key == null ? undefined : faceReference(key)
+          return [{ reference: target ? target.owner + 1 : 0, face: target?.code ?? 0 }]
+        })
+      : undefined
+  const draft = JSON.parse(render('body-draft', { ...context(), tool_id: id, opening_picks }))
+  if (draft.edge_tool) return openEdgeTool(draft.edge_tool)
+  if (!draft.name) return toast(draft.error || 'Select the block to round first.')
   if (draft.dress) {
     begin('Fillet', draft.name)
     pending!.edgeSize = draft.radius
@@ -1058,8 +1389,11 @@ function modifyBody(id: number) {
     return
   }
   const doc = structuredClone(v.project)
-  doc.features.push(feature(draft))
-  begin('Edit', draft.name)
+  const { tool_tab, ...params } = draft
+  if (tool_tab !== undefined) params.operand = componentPart(projects[tool_tab].doc)
+  doc.features.push(feature(params))
+  begin(draft.datum ? 'Plane' : 'Edit', draft.name)
+  if (draft.opening_faces) pending!.openingOptions = openingOptions(v.part)
   try {
     stage(doc, doc.features.length - 1, true)
   } catch (error) {
@@ -1078,6 +1412,8 @@ function edit(i = v.selected) {
   }
   if (f.hidden) return toast('Restore the feature before editing.')
   if (f.datum) return begin('Plane', f.name, i)
+  if (f.sketch && f.profiles?.length) return sketchRegions(i)
+  if (f.sketch_op) return begin('Edit', f.name, i)
   if (f.sketch) v.sketchRef = f.face ? i : f.reference ? f.reference - 1 : -1 - f.support
   if (f.dress) return begin(f.dress === 1 ? 'Fillet' : 'Chamfer', f.name, i)
   begin(f.sketch ? 'Sketch' : f.profile ? 'Extrude' : 'Edit', f.name, i)
@@ -1085,23 +1421,276 @@ function edit(i = v.selected) {
   if (f.sketch) v.normal(v.sketchRef)
   if (f.profile && v.view === 'Top') v.orient('Isometric', true)
 }
+function sketchRegions(index = -1) {
+  const project = v.project
+  dialog.innerHTML = render('sketch-regions', { ...context(), tool_id: index })
+  const form = dialog.querySelector('form')!
+  const error = form.querySelector<HTMLElement>('[role=alert]')!
+  el('cancel').onclick = () => dialog.close()
+  form.onsubmit = (event) => {
+    event.preventDefault()
+    try {
+      if (v.project !== project) throw new Error('The active project changed. Choose the sketches again.')
+      const profiles = Array.from(form.querySelectorAll('select'), (s) => Number(s.value)).filter(Boolean)
+      if (profiles.length < 2 || profiles.length > 16) throw new Error('Include 2 to 16 sketches.')
+      const name = (el('region-name') as HTMLInputElement).value.trim()
+      if (!name) throw new Error('Give this sketch a name.')
+      const doc = structuredClone(project)
+      const at = index < 0 ? doc.features.length : index
+      doc.features[at] = feature({ ...doc.features[at], name, sketch: true, profiles })
+      commit(readProject(JSON.stringify(doc)), at)
+      dialog.close()
+    } catch (reason) {
+      error.textContent = (reason as Error).message
+    }
+  }
+  dialog.showModal()
+  dialog.scrollTop = 0
+}
+function insertAirfoil() {
+  const project = v.project
+  dialog.innerHTML = render('airfoil', context())
+  initIcons()
+  const form = dialog.querySelector('form')!
+  const file = el('foil-file') as HTMLInputElement
+  const text = el('foil-text') as HTMLTextAreaElement
+  const name = el('foil-name') as HTMLInputElement
+  const error = form.querySelector<HTMLElement>('[role=alert]')!
+  const submit = form.querySelector<HTMLButtonElement>('.primary')!
+  el('cancel').onclick = () => dialog.close()
+  file.onchange = async () => {
+    const selected = file.files?.[0]
+    if (!selected) return
+    text.value = ''
+    error.replaceChildren()
+    submit.disabled = true
+    try {
+      if (selected.size > 262144) throw new Error('Choose a coordinate file up to 256 KiB.')
+      const contents = await selected.text()
+      if (selected === file.files?.[0]) text.value = contents
+    } catch (reason) {
+      error.textContent = (reason as Error).message
+    } finally {
+      if (selected === file.files?.[0]) submit.disabled = false
+    }
+  }
+  form.onsubmit = (event) => {
+    event.preventDefault()
+    if (submit.disabled) return
+    try {
+      if (v.project !== project) throw new Error('The active project changed. Choose a plane again.')
+      const values: Record<string, number> = {}
+      for (const entry of form.querySelectorAll<HTMLSelectElement | HTMLInputElement>('[data-key]')) {
+        const number = entry instanceof HTMLInputElement ? entry.valueAsNumber : Number(entry.value)
+        if (!Number.isFinite(number)) throw new Error('Fill in each numeric value.')
+        values[entry.dataset.key!] = number
+      }
+      const draft = engine.airfoil({
+        ...values,
+        chord: values.chord,
+        flip: Boolean(values.flip),
+        name: name.value.trim(),
+        text: text.value,
+      })
+      const doc = structuredClone(project)
+      doc.features.push(feature(draft))
+      commit(readProject(JSON.stringify(doc)), doc.features.length - 1, true)
+      dialog.close()
+    } catch (reason) {
+      error.textContent = (reason as Error).message
+    }
+  }
+  dialog.showModal()
+  dialog.scrollTop = 0
+}
+function exportBodyDialog() {
+  if (v.assembly || pending || !v.part) return
+  const project = v.project
+  dialog.innerHTML = render('body-export', {
+    rows: project.features,
+    body_measures: engine.bodyReport(project.features),
+    selected: v.selected,
+  })
+  el('cancel').onclick = () => dialog.close()
+  const form = dialog.querySelector('form')!
+  const alert = form.querySelector<HTMLElement>('[role=alert]')!
+  form.oninput = () => alert.replaceChildren()
+  form.onsubmit = (event) => {
+    event.preventDefault()
+    try {
+      if (project !== v.project) throw new Error('The active part changed. Select the body again.')
+      const id = Number(form.querySelector<HTMLSelectElement>('[data-key=body]')!.value)
+      const format = form.querySelector<HTMLSelectElement>('[data-key=format]')!.value
+      const bytes = engine.exportBody(project, id, format)
+      download('.' + format, bytes, project.name + ' - Body ' + id)
+      dialog.close()
+    } catch (error) {
+      alert.textContent = (error as Error).message
+    }
+  }
+  dialog.showModal()
+  dialog.scrollTop = 0
+}
+function bodyRepeatDialog(command: 'body-linear' | 'body-mirror') {
+  if (v.assembly || pending || !v.part) return
+  const project = v.project
+  const context = {
+    rows: project.features,
+    body_measures: engine.bodyReport(project.features),
+    selected: v.selected,
+  }
+  dialog.innerHTML = render(command, context)
+  el('cancel').onclick = () => dialog.close()
+  const form = dialog.querySelector('form')!
+  const alert = form.querySelector<HTMLElement>('[role=alert]')
+  form.oninput = () => alert?.replaceChildren()
+  form.onsubmit = (event) => {
+    event.preventDefault()
+    if (!alert) return dialog.close()
+    try {
+      if (project !== v.project) throw new Error('The active part changed. Select a source again.')
+      const values: Record<string, string> = {}
+      for (const input of form.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-key]'))
+        values[input.dataset.key!] = input.value
+      const plan: { error: string; rows: Partial<Feature>[] } = JSON.parse(
+        render(command + '-change', { ...context, values }),
+      )
+      if (plan.error) throw new Error(plan.error)
+      const doc = structuredClone(project)
+      for (const row of plan.rows) doc.features.push(feature(row))
+      const next = readProject(JSON.stringify(doc))
+      buildProject(next)
+      commit(next, next.features.length - 1, true)
+      dialog.close()
+    } catch (error) {
+      alert.textContent = (error as Error).message
+    }
+  }
+  dialog.showModal()
+  dialog.scrollTop = 0
+}
+function bodyTargetsDialog() {
+  if (v.assembly || pending) return
+  const project = v.project
+  const context = { rows: project.features, body_measures: engine.bodyReport(project.features) }
+  const draw = (selected: number) => {
+    dialog.innerHTML = render('body-targets', { ...context, selected })
+    el('cancel').onclick = () => dialog.close()
+    const form = dialog.querySelector('form')!
+    const source = form.querySelector<HTMLSelectElement>('select[data-key=source]')!
+    const alert = form.querySelector<HTMLElement>('[role=alert]')!
+    source.onchange = () => draw(Number(source.value))
+    form.oninput = () => alert.replaceChildren()
+    form.onsubmit = (event) => {
+      event.preventDefault()
+      try {
+        if (project !== v.project) throw new Error('The active part changed. Select a source again.')
+        const values: Record<string, string> = {}
+        for (const input of form.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-key]'))
+          values[input.dataset.key!] = input.value
+        const edit: {
+          error: string
+          index: number
+          body_id: number | null
+          target_body: number | null
+          append: Partial<Feature> | null
+        } = JSON.parse(render('body-target-change', { ...context, selected: Number(source.value), values }))
+        if (edit.error) throw new Error(edit.error)
+        const doc = structuredClone(project)
+        if (edit.append) doc.features.push(feature(edit.append))
+        const row = doc.features[edit.index]
+        row.body_id = edit.body_id ?? undefined
+        row.target_body = edit.target_body ?? undefined
+        const next = readProject(JSON.stringify(doc))
+        buildProject(next)
+        commit(next, edit.index, true)
+        dialog.close()
+      } catch (error) {
+        alert.textContent = (error as Error).message
+      }
+    }
+  }
+  draw(v.selected)
+  dialog.showModal()
+  dialog.scrollTop = 0
+}
+function editHistory(command: string) {
+  const project = v.project
+  const paste = command === 'paste-features' ? featureClipboard : undefined
+  if (v.assembly || pending || (command === 'paste-features' && !paste)) return
+  dialog.innerHTML = render('history-edit', {
+    ...context(),
+    name: command,
+    names: paste?.ids.map((id) => paste.features[id - 1].name),
+  })
+  el('cancel').onclick = () => dialog.close()
+  const form = dialog.querySelector('form')!
+  const alert = form.querySelector<HTMLElement>('[role=alert]')!
+  form.oninput = () => alert.replaceChildren()
+  form.onsubmit = (event) => {
+    event.preventDefault()
+    try {
+      if (project !== v.project) throw new Error('The active part changed. Select the steps again.')
+      const ids =
+        paste?.ids ??
+        Array.from(form.querySelectorAll<HTMLSelectElement>('select[data-key=step]'))
+          .filter((row) => row.value !== '')
+          .map((row) => Number(row.value))
+      if (!ids.length) throw new Error('Include at least one step.')
+      if (command === 'copy-features') {
+        featureClipboard = { tab: new WeakRef(active()), features: structuredClone(project.features), ids }
+        dialog.close()
+        toast(ids.length === 1 ? 'Copied one feature.' : 'Copied ' + ids.length + ' features.')
+        return
+      }
+      const read = (key: string) =>
+        form.querySelector<HTMLInputElement | HTMLSelectElement>('[data-key=' + key + ']')!.value
+      const offset = (key: string) => {
+        const value = read(key)
+        if (!value.trim() || !Number.isFinite(Number(value)))
+          throw new Error('Enter a number for each offset.')
+        return Number(value)
+      }
+      const next = engine.timeline(project, ids, {
+        folder: read('folder').trim(),
+        after: paste ? 0 : Number(read('after')),
+        clipboard: paste && { features: paste.features, sameTab: active() === paste.tab.deref() },
+        offset: paste ? { x: offset('x'), y: offset('y'), z: offset('z') } : undefined,
+      })
+      // Validate the complete transaction before changing the viewport or undo stack.
+      const doc = readProject(JSON.stringify(next.doc))
+      buildProject(doc)
+      if (!paste) v.resetVisibility()
+      commit(doc, next.index)
+      dialog.close()
+    } catch (error) {
+      alert.textContent = (error as Error).message
+    }
+  }
+  dialog.showModal()
+  dialog.scrollTop = 0
+}
+
 function reorder(delta: number) {
   const doc = structuredClone(v.project),
     arr = doc.features
   const i = v.selected,
     j = i + delta
   if (!arr[i] || !arr[j]) return
-  swapFeatures(arr, i, j)
+  swapFeatures(arr, i, j, doc.configurations, doc.drawing_sheets)
   v.resetVisibility()
   commit(doc, j)
 }
-function workspace(assembly: boolean) {
+function workspace(assembly: boolean, chosen = true) {
   ribbonTab = ''
   if (!main.hidden && v.assembly === assembly) return drawRibbon()
   insight = undefined
   searchTree().value = ''
   show({ doc: v.project, assembly, index: -1 }, true)
   v.orient('Isometric', true)
+  // For a single saved project remember explicit workspace choices. Closing
+  // a panel can reveal the other workspace without changing that choice.
+  if (projects.length > 1 || (chosen && savedHere)) persist()
   tool('Select')
 }
 function download(suffix: string, content: BlobPart, name = v.project.name) {
@@ -1112,8 +1701,19 @@ function download(suffix: string, content: BlobPart, name = v.project.name) {
   a.click()
   window.setTimeout(() => URL.revokeObjectURL(url), 30000)
 }
+function checkFileSize(data: string) {
+  if (new Blob([data]).size > 1_000_000) throw new Error('This document exceeds the 1 MB project limit.')
+}
 function saveProject(doc: Project) {
-  download('.bloodform', JSON.stringify(doc, null, 2), doc.name)
+  const saved = { ...doc, start_in_assembly: v.assembly || undefined }
+  let text = JSON.stringify(saved, null, 2)
+  if (new Blob([text]).size > 1_000_000) text = JSON.stringify(saved)
+  try {
+    checkFileSize(text)
+  } catch (error) {
+    return toast(error, true)
+  }
+  download('.bloodform', text, doc.name)
   remember(doc, v.assembly)
   drawHome()
 }
@@ -1183,7 +1783,7 @@ function shortcuts() {
   dialog.scrollTop = 0
 }
 function search() {
-  dialog.innerHTML = render('search', context())
+  dialog.innerHTML = render('search', { ...context(), invalid: !!invalid })
   initIcons()
   const input = dialog.querySelector('input')!
   const options = Array.from(dialog.querySelectorAll<HTMLButtonElement>('button[data-act]'))
@@ -1218,6 +1818,706 @@ function search() {
   dialog.showModal()
   input.focus()
   highlight(0)
+}
+// Keep each imported history in the document. Reusing a component references
+// its existing slot. Refreshing a slot updates all its occurrences at once.
+function embedTab(doc: Project, tab: number, slot = (doc.components?.length ?? 0) + 1) {
+  const source = captureTab(engine, projects[tab])
+  const library = (doc.components ??= [])
+  library[slot - 1] = source
+  return slot
+}
+function drawingEditor() {
+  dialog.innerHTML = render('drawing-form', {
+    assembly: v.assembly,
+    rows: v.assembly ? [] : v.project.features,
+  })
+  const options = drawingDimensions(dialog.querySelector('form')!)
+  el('cancel').onclick = () => dialog.close()
+  dialog.querySelector('form')!.onsubmit = (event) => {
+    event.preventDefault()
+    try {
+      const scale = dialog.querySelector<HTMLInputElement>('[data-key=scale]')!.valueAsNumber
+      const enabled = (key: string) =>
+        dialog.querySelector<HTMLSelectElement>('[data-key=' + key + ']')!.value === 'yes'
+      const axis = dialog.querySelector<HTMLSelectElement>('[data-key=section_axis]')?.value
+      const { dimensions, annotation, detail, views, hole_table } = options()
+      const data = engine.drawingDxf(
+        v.project.features,
+        scale,
+        enabled('hidden'),
+        dimensions,
+        v.assembly ? v.project.instances : undefined,
+        v.assembly ? v.project.components : undefined,
+        axis && axis !== 'none'
+          ? {
+              axis: Number(axis),
+              percent: dialog.querySelector<HTMLInputElement>('[data-key=section_percent]')!.valueAsNumber,
+            }
+          : undefined,
+        undefined,
+        annotation,
+        detail,
+        views,
+        hole_table,
+      )
+      download('.dxf', data, v.project.name + ' drawing')
+      dialog.close()
+    } catch (error) {
+      dialog.querySelector('[role=alert]')!.innerHTML = render('alert', { name: (error as Error).message })
+    }
+  }
+  dialog.showModal()
+}
+function linkedComponent(action: string, index: number) {
+  const slot = v.project.instances[index]?.component
+  if (!slot) return
+  const link = active().links?.find((l) => l.slot === slot)
+  if (!link) return
+  if (action === 'unlink-component')
+    return commit(v.project, index, false, true, changeLink(active().links, slot))
+  const tab = sourceTab(projects, link)
+  if (action === 'open-linked' && tab < 0 && link.persistent?.tab) {
+    const source = link.persistent.tab
+    checkSavedLinks(render, projects, source)
+    return changeProject('open-project', 0, false, source)
+  }
+  if (tab < 0) return toast('The linked tab closed. The last valid copy is still available.', true)
+  if (action === 'open-linked') return changeProject('project-tab', tab)
+  if (active().redo.length)
+    return toast('Resolve pending redo history before refreshing this component.', true)
+  const doc = structuredClone(v.project)
+  embedTab(doc, tab, slot)
+  commit(
+    doc,
+    index,
+    true,
+    true,
+    changeLink(active().links, slot, projects[tab], doc.components![slot - 1], !!link.persistent),
+  )
+}
+function componentEditor(action: string) {
+  const index = v.selected
+  dialog.innerHTML = render('component-editor', { ...context(), name: action })
+  el('cancel').onclick = () => dialog.close()
+  const form = dialog.querySelector('form')
+  if (form)
+    form.onsubmit = (event) => {
+      event.preventDefault()
+      try {
+        const value = form.querySelector('select')!.value
+        const doc = structuredClone(v.project)
+        const row = doc.instances[index]
+        const slot = action === 'replace-component' ? undefined : row.component
+        const tab = Number(value.slice(1))
+        const id = value.startsWith('t') ? embedTab(doc, tab, slot) : Number(value)
+        if (id) row.component = id
+        else delete row.component
+        const links =
+          action === 'link-component' || action === 'relink-component'
+            ? changeLink(
+                active().links,
+                id,
+                projects[tab],
+                doc.components![id - 1],
+                form.querySelector<HTMLSelectElement>('[data-key=duration]')!.value === 'saved',
+              )
+            : active().links
+        commit(doc, index, true, true, links)
+        dialog.close()
+      } catch (error) {
+        const note = form.querySelector('[role=alert]')!
+        note.innerHTML = render('alert', { name: (error as Error).message })
+      }
+    }
+  dialog.showModal()
+}
+function accessibilityDialog() {
+  dialog.innerHTML = render('access-analysis', context())
+  el('cancel').onclick = () => dialog.close()
+  const form = dialog.querySelector('form')!
+  const report = el('access-report')
+  const alert = form.querySelector<HTMLElement>('[role=alert]')!
+  const approach = form.querySelector<HTMLSelectElement>('[data-key=approach]')!
+  const vector = el('access-vector')
+  const clear = () => {
+    vector.hidden = approach.value !== 'custom'
+    report.replaceChildren()
+    alert.replaceChildren()
+  }
+  const analyze = () => {
+    clear()
+    try {
+      const value = (key: string) =>
+        form.querySelector<HTMLInputElement>('[data-key=access-' + key + ']')!.valueAsNumber
+      const input =
+        approach.value === 'custom'
+          ? { direction: { x: value('X'), y: value('Y'), z: value('Z') } }
+          : JSON.parse(approach.value)
+      const access_info = engine.accessibility(v.project.features, {
+        ...input,
+        reverse: form.querySelector<HTMLSelectElement>('[data-key=sense]')!.value === 'reverse',
+      })
+      report.innerHTML = render('access-summary', { rows: rows(), access_info })
+    } catch (error) {
+      alert.innerHTML = render('alert', { name: (error as Error).message })
+    }
+  }
+  form.oninput = clear
+  form.onsubmit = (event) => {
+    event.preventDefault()
+    analyze()
+  }
+  analyze()
+  dialog.showModal()
+  dialog.scrollTop = 0
+}
+function draftDialog() {
+  dialog.innerHTML = render('draft-analysis', context())
+  el('cancel').onclick = () => dialog.close()
+  const form = dialog.querySelector('form')!
+  const report = el('draft-report')
+  const alert = form.querySelector<HTMLElement>('[role=alert]')!
+  const clear = () => {
+    report.replaceChildren()
+    alert.replaceChildren()
+  }
+  const analyze = () => {
+    clear()
+    try {
+      const pull = form.querySelector<HTMLSelectElement>('[data-key=pull]')!
+      const draft_info = engine.draftAnalysis(v.project.features, {
+        ...JSON.parse(pull.value),
+        reverse: form.querySelector<HTMLSelectElement>('[data-key=sense]')!.value === 'reverse',
+        tolerance: form.querySelector<HTMLInputElement>('[data-key=tolerance]')!.valueAsNumber,
+      })
+      report.innerHTML = render('draft-summary', { draft_info })
+    } catch (error) {
+      alert.innerHTML = render('alert', { name: (error as Error).message })
+    }
+  }
+  form.oninput = clear
+  form.onsubmit = (event) => {
+    event.preventDefault()
+    analyze()
+  }
+  analyze()
+  dialog.showModal()
+  dialog.scrollTop = 0
+}
+function asBuiltDialog() {
+  const project = v.project
+  const state = context()
+  dialog.innerHTML = render('as-built-joint', state)
+  el('cancel').onclick = () => dialog.close()
+  const form = dialog.querySelector('form')
+  if (form) {
+    const moving = form.querySelector<HTMLSelectElement>('[data-key=index]')!
+    const alert = form.querySelector<HTMLElement>('[role=alert]')!
+    form.oninput = (event) => {
+      alert.replaceChildren()
+      if (event.target === moving)
+        el('joint-anchor').innerHTML = render('joint-anchor', { ...state, tool_id: Number(moving.value) })
+    }
+    form.onsubmit = (event) => {
+      event.preventDefault()
+      try {
+        if (v.project !== project) throw new Error('The assembly changed. Choose instances again.')
+        const values: Record<string, number> = {}
+        for (const entry of form.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-key]')) {
+          const n = entry instanceof HTMLInputElement ? entry.valueAsNumber : Number(entry.value)
+          if (!Number.isFinite(n)) throw new Error('Enter a valid number.')
+          values[entry.dataset.key!] = n
+        }
+        const instances = engine.asBuilt(project.instances, {
+          ...values,
+          index: values.index,
+          anchor: values.anchor,
+          mate: values.mate,
+        })
+        commit({ ...project, instances }, values.index)
+        dialog.close()
+      } catch (error) {
+        alert.innerHTML = render('alert', { name: (error as Error).message })
+      }
+    }
+  }
+  dialog.showModal()
+  dialog.scrollTop = 0
+}
+function rigidGroupDialog(command: string) {
+  const project = v.project
+  const state = { ...context(), name: command }
+  dialog.innerHTML = render('rigid-dialog', state)
+  el('cancel').onclick = () => dialog.close()
+  const form = dialog.querySelector('form')
+  if (form) {
+    const anchor = form.querySelector<HTMLSelectElement>('[data-key=anchor]')!
+    const list = el('rigid-members')
+    const alert = form.querySelector<HTMLElement>('[role=alert]')!
+    form.onchange = (event) => {
+      alert.replaceChildren()
+      if (event.target === anchor)
+        list.innerHTML = render('rigid-members', { ...state, tool_id: Number(anchor.value) })
+    }
+    form.onsubmit = (event) => {
+      event.preventDefault()
+      try {
+        if (v.project !== project) throw new Error('The assembly changed. Choose members again.')
+        const members = Array.from(list.querySelectorAll('select'))
+          .filter((entry) => entry.value !== '')
+          .map((entry) => Number(entry.value))
+        const index = Number(anchor.value)
+        const instances = engine.rigidGroup(
+          project.instances,
+          index,
+          members,
+          command === 'release-rigid-group',
+        )
+        commit({ ...project, instances }, index)
+        dialog.close()
+      } catch (error) {
+        alert.innerHTML = render('alert', { name: (error as Error).message })
+      }
+    }
+  }
+  dialog.showModal()
+  dialog.scrollTop = 0
+}
+function reachPointDialog() {
+  dialog.innerHTML = render('reach-point', context())
+  el('cancel').onclick = () => dialog.close()
+  const form = dialog.querySelector('form')
+  if (form) {
+    const output = el('reach-report')
+    const fail = (error: unknown) => {
+      output.innerHTML = render('alert', { name: (error as Error).message })
+    }
+    form.oninput = () => output.replaceChildren()
+    form.onsubmit = (event) => {
+      event.preventDefault()
+      try {
+        const project = v.project
+        const index = Number(form.querySelector('select')!.value)
+        const read = (key: string) => (form.elements.namedItem(key) as HTMLInputElement).valueAsNumber
+        const reach = engine.reachPoint(
+          project.instances,
+          index,
+          { x: read('LocalX'), y: read('LocalY'), z: read('LocalZ') },
+          { x: read('WorldX'), y: read('WorldY'), z: read('WorldZ') },
+        )
+        output.innerHTML = render('reach-summary', { reach })
+        if (reach.changes.length) {
+          el('apply-reach').onclick = () => {
+            try {
+              if (project !== v.project) throw new Error('The assembly changed. Solve the position again.')
+              const doc = structuredClone(project)
+              for (const edit of reach.changes) doc.instances[edit.index][edit.key] = edit.value
+              commit(doc, index)
+              dialog.close()
+            } catch (error) {
+              fail(error)
+            }
+          }
+        }
+      } catch (error) {
+        fail(error)
+      }
+    }
+  }
+  dialog.showModal()
+  dialog.scrollTop = 0
+}
+function occurrenceDialog(command: 'occurrence-appearance' | 'inspect-occurrence') {
+  const project = v.project
+  const ctx = context()
+  dialog.innerHTML = render(command, ctx)
+  el('cancel').onclick = () => dialog.close()
+  const form = dialog.querySelector('form')!
+  const instance = form.querySelector<HTMLSelectElement>('[data-key=occurrence]')!
+  const output = el('occurrence-details')
+  const alert = form.querySelector<HTMLElement>('[role=alert]')!
+  const update = (save: boolean) => {
+    try {
+      if (project !== v.project) throw new Error('The assembly changed. Reopen the command.')
+      const selected = Number(instance.value)
+      if (!project.instances[selected] || project.instances[selected].suppressed)
+        throw new Error('Choose an active instance.')
+      if (save && command === 'occurrence-appearance') {
+        const value = form.querySelector<HTMLSelectElement>('[data-key=appearance]')!.value
+        const doc = structuredClone(project)
+        const row = doc.instances[selected]
+        if (value === 'source') delete row.appearance
+        else row.appearance = value as Project['material']
+        if (row.appearance !== project.instances[selected].appearance)
+          commit(readProject(JSON.stringify(doc)), selected)
+        dialog.close()
+        return
+      }
+      alert.replaceChildren()
+      output.replaceChildren()
+      output.innerHTML = render('occurrence-details', {
+        ...ctx,
+        selected,
+        name: project.material,
+        occurrence:
+          command === 'inspect-occurrence' ? engine.inspectOccurrence(project, selected) : undefined,
+      })
+    } catch (error) {
+      alert.textContent = (error as Error).message
+    }
+  }
+  instance.onchange = () => update(false)
+  form.onsubmit = (event) => {
+    event.preventDefault()
+    update(true)
+  }
+  update(false)
+  dialog.showModal()
+}
+function jointDynamicsDialog() {
+  dialog.innerHTML = render('joint-dynamics', context())
+  el('cancel').onclick = () => dialog.close()
+  const form = dialog.querySelector('form')
+  if (form) {
+    const project = v.project
+    const select = form.querySelector('select')!
+    const output = el('dynamic-report')
+    const selected = () => select.value.split(':').map(Number)
+    form.oninput = () => output.replaceChildren()
+    const run = (study: boolean) => {
+      try {
+        if (project !== v.project) throw new Error('The assembly changed. Reopen Joint dynamics.')
+        const [driver, axis] = selected()
+        const settings: Record<string, number> = {}
+        for (const input of form.querySelectorAll<HTMLInputElement>('input[data-setting]')) {
+          if (!input.reportValidity()) return
+          if (input.value !== '') settings[input.name] = input.valueAsNumber
+        }
+        const read = (key: string) => (form.elements.namedItem(key) as HTMLInputElement).valueAsNumber
+        const { csv, ...response } = engine.jointDynamics(project, driver, axis, {
+          settings,
+          study,
+          ...(study
+            ? {
+                force: read('force'),
+                speed: read('speed'),
+                duration: read('duration'),
+                gravity: form.querySelector<HTMLSelectElement>('[data-key="gravity"]')!.value === '1',
+              }
+            : {}),
+        })
+        if (study) {
+          output.innerHTML = render('dynamics-summary', { response })
+          el('dynamic-download').onclick = () => download('-joint-dynamics.csv', csv)
+          output.scrollIntoView({ block: 'nearest' })
+        } else {
+          const doc = structuredClone(project)
+          if (response.dynamics.length) doc.instances[driver].dynamics = response.dynamics
+          else delete doc.instances[driver].dynamics
+          commit(doc, driver)
+          dialog.close()
+        }
+      } catch (error) {
+        output.innerHTML = render('alert', { name: (error as Error).message })
+        output.scrollIntoView({ block: 'nearest' })
+      }
+    }
+    const fields = () => {
+      const [driver, axis] = selected()
+      el('dynamic-fields').innerHTML = render('dynamics-fields', {
+        tool_id: axis,
+        dynamics: project.instances[driver].dynamics,
+      })
+      el('save-dynamics').onclick = () => run(false)
+    }
+    select.onchange = fields
+    fields()
+    form.onsubmit = (event) => {
+      event.preventDefault()
+      run(true)
+    }
+  }
+  dialog.showModal()
+  dialog.scrollTop = 0
+}
+function jointLimitsDialog() {
+  dialog.innerHTML = render('joint-limits', context())
+  el('cancel').onclick = () => dialog.close()
+  const form = dialog.querySelector('form')
+  if (form) {
+    const output = el('limits-report')
+    const fail = (error: unknown) => {
+      output.innerHTML = render('alert', { name: (error as Error).message })
+    }
+    form.oninput = () => output.replaceChildren()
+    form.onsubmit = (event) => {
+      event.preventDefault()
+      try {
+        const [driver, axis] = form.querySelector('select')!.value.split(':').map(Number)
+        const samples = form.querySelector('input')!.valueAsNumber
+        const project = v.project
+        const limits = engine.jointLimits(project, driver, axis, samples)
+        output.innerHTML = render('limits-summary', { limits })
+        if (limits.applicable) {
+          el('apply-limits').onclick = () => {
+            try {
+              if (v.project !== project) throw new Error('The assembly changed. Find limits again.')
+              const doc = structuredClone(project)
+              doc.instances[driver][limits.low_key] = limits.lower.clear
+              doc.instances[driver][limits.high_key] = limits.upper.clear
+              commit(doc, driver)
+              dialog.close()
+            } catch (error) {
+              fail(error)
+            }
+          }
+        }
+      } catch (error) {
+        fail(error)
+      }
+    }
+  }
+  dialog.showModal()
+  dialog.scrollTop = 0
+}
+function jointSweepDialog() {
+  dialog.innerHTML = render('joint-sweep', context())
+  el('cancel').onclick = () => dialog.close()
+  const form = dialog.querySelector('form')
+  if (form) {
+    const output = el('sweep-report')
+    form.oninput = () => output.replaceChildren()
+    form.onsubmit = (event) => {
+      event.preventDefault()
+      try {
+        const [driver, axis] = form.querySelector('select')!.value.split(':').map(Number)
+        const samples = form.querySelector('input')!.valueAsNumber
+        const { csv, ...sweep } = engine.jointSweep(v.project, driver, axis, samples)
+        output.innerHTML = render('joint-summary', { sweep })
+        el('sweep-download').onclick = () => download('-joint-sweep.csv', csv)
+      } catch (error) {
+        output.innerHTML = render('alert', { name: (error as Error).message })
+      }
+    }
+  }
+  dialog.showModal()
+  dialog.scrollTop = 0
+}
+function plateJointEditor(command: string) {
+  dialog.innerHTML = render('plate-form', { ...context(), name: command })
+  el('cancel').onclick = () => dialog.close()
+  const form = dialog.querySelector('form')
+  if (form) {
+    const feedback = el('joint-fit')
+    const apply = form.querySelector<HTMLButtonElement>('.primary')!
+    const update = (accept: boolean) => {
+      try {
+        const values: Record<string, number> = {}
+        const others: number[] = []
+        for (const entry of form.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-key]')) {
+          if (entry.hasAttribute('data-optional') && entry.value === '' && entry.validity.valid) continue
+          const value = entry instanceof HTMLInputElement ? entry.valueAsNumber : Number(entry.value)
+          if (!Number.isFinite(value)) throw new Error('Enter a valid number.')
+          const key = entry.dataset.key!
+          if (key === 'other') {
+            if (value !== -1) others.push(value)
+          } else values[key] = value
+        }
+        const plan = engine.plateJoints(
+          v.project,
+          {
+            ...values,
+            first: values.first,
+            others,
+            fingers: command === 'finger-joint',
+            inverted: !!values.inverted,
+            roots: values.roots !== 0,
+            short_side: !!values.short_side,
+          },
+          active().links?.map((l) => l.slot),
+        )
+        if (accept) {
+          const doc = structuredClone(v.project)
+          for (const { component, tools } of plan.edits) {
+            const rows = component ? doc.components![component - 1].features : doc.features
+            rows.push(...tools.map(feature))
+          }
+          const raw = JSON.stringify(doc)
+          checkFileSize(raw)
+          const updated = readProject(raw)
+          buildProject(updated)
+          commit(updated, values.first)
+          dialog.close()
+          return
+        }
+        feedback.innerHTML = render('plate-summary', { tool_id: plan.tabs })
+        apply.disabled = false
+      } catch (error) {
+        feedback.innerHTML = render('alert', { name: (error as Error).message })
+        apply.disabled = true
+      }
+    }
+    form.oninput = () => update(false)
+    form.onsubmit = (event) => {
+      event.preventDefault()
+      update(true)
+    }
+    update(false)
+  }
+  dialog.showModal()
+  dialog.scrollTop = 0
+}
+function autoConstrainEditor(f: Feature, command: string) {
+  dialog.innerHTML = render('auto-constrain', { name: command })
+  el('cancel').onclick = () => dialog.close()
+  const form = dialog.querySelector('form')!
+  const feedback = el('auto-result')
+  const apply = form.querySelector<HTMLButtonElement>('.primary')!
+  const complete = command === 'auto-finish'
+  const update = (accept: boolean) => {
+    try {
+      const values: Record<string, number> = {}
+      for (const entry of form.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-key]')) {
+        const n = entry instanceof HTMLInputElement ? entry.valueAsNumber : Number(entry.value)
+        if (!Number.isFinite(n)) throw new Error('Enter a valid number.')
+        values[entry.dataset.key!] = n
+      }
+      const { path, ...proposal } = engine.autoConstrain(v.project.features, v.selected, values)
+      const { additions } = proposal
+      if (accept) {
+        dialog.close()
+        if (additions.length) {
+          if (!pending) edit()
+          change({ path, constraints: [...(f.constraints ?? []), ...additions] })
+        }
+        if (complete && !invalid) finish(true)
+        return
+      }
+      feedback.innerHTML = render('auto-result', { auto_result: proposal })
+      apply.disabled = !complete && !additions.length
+    } catch (error) {
+      feedback.innerHTML = render('alert', { name: (error as Error).message })
+      apply.disabled = true
+    }
+  }
+  form.oninput = () => update(false)
+  form.onsubmit = (event) => {
+    event.preventDefault()
+    update(true)
+  }
+  update(false)
+  dialog.showModal()
+  dialog.scrollTop = 0
+}
+function instancePatternEditor(command: string) {
+  dialog.innerHTML = render('instance-pattern', { ...context(), name: command })
+  el('cancel').onclick = () => dialog.close()
+  const form = dialog.querySelector('form')
+  if (form) {
+    const feedback = el('pattern-count')
+    const apply = form.querySelector<HTMLButtonElement>('.primary')!
+    const update = (accept: boolean) => {
+      try {
+        const values: Record<string, number> = {}
+        for (const entry of form.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-key]')) {
+          const n = entry instanceof HTMLInputElement ? entry.valueAsNumber : Number(entry.value)
+          if (!Number.isFinite(n)) throw new Error('Enter a valid number.')
+          values[entry.dataset.key!] = n
+        }
+        const copies = engine.instancePattern(v.project.instances, {
+          ...values,
+          source: values.source,
+          count: values.count,
+          circular: command === 'circular-instances',
+          rotate: values.rotate !== 0,
+        })
+        if (accept) {
+          const doc = structuredClone(v.project)
+          doc.instances.push(...copies)
+          commit(doc, values.source, true)
+          dialog.close()
+          return
+        }
+        feedback.innerHTML = render('instance-pattern-count', { tool_id: copies.length })
+        apply.disabled = false
+      } catch (error) {
+        feedback.innerHTML = render('alert', { name: (error as Error).message })
+        apply.disabled = true
+      }
+    }
+    form.oninput = () => update(false)
+    form.onsubmit = (event) => {
+      event.preventDefault()
+      update(true)
+    }
+    update(false)
+  }
+  dialog.showModal()
+  dialog.scrollTop = 0
+}
+function parameterEditor() {
+  const doc = structuredClone(v.project)
+  const edit = (selected: number) => {
+    dialog.innerHTML = render('parameters', { rows: doc.features, selected })
+    const input = dialog.querySelector('textarea')
+    el('cancel').onclick = () => dialog.close()
+    if (!input) return
+    const feedback = el('parameter-feedback')
+    const showError = (error: unknown) => {
+      feedback.innerHTML = render('alert', { name: (error as Error).message })
+    }
+    const update = () => {
+      doc.features[selected].parameters = input.value || undefined
+      try {
+        feedback.innerHTML = render('parameter-results', {
+          rows: doc.features,
+          selected,
+          bindings: engine.parameterValues(doc.features),
+        })
+      } catch (error) {
+        showError(error)
+      }
+    }
+    const picker = dialog.querySelector('select')!
+    picker.onchange = () => edit(Number(picker.value))
+    input.oninput = update
+    dialog.querySelector('form')!.onsubmit = (event) => {
+      event.preventDefault()
+      try {
+        commit(doc, selected, true)
+        dialog.close()
+      } catch (error) {
+        showError(error)
+      }
+    }
+    update()
+    input.focus()
+  }
+  edit(Math.max(v.selected, 0))
+  dialog.showModal()
+}
+function updateExploded() {
+  if (!pending?.exploded) return
+  const panel = el('properties')
+  const direction = panel.querySelector<HTMLSelectElement>('[data-key=explode_axis]')!
+  const separation = panel.querySelector<HTMLInputElement>('[data-key=separation]')!
+  pending.exploded.values = { explode_axis: direction.value, separation: separation.value }
+  try {
+    const { features, instances, components, material } = pending.base.doc
+    const part = engine.exploded(
+      features,
+      instances,
+      Number(direction.value),
+      separation.valueAsNumber,
+      components,
+      material,
+    )
+    v.show(pending.base.doc, part, -1, true)
+    validation()
+  } catch (error) {
+    validation((error as Error).message)
+  }
 }
 function section(axis: number, percent: number) {
   try {
@@ -1255,7 +2555,30 @@ function openContext(e: MouseEvent, id: number, edge?: ModelEdge, kind = '', fac
     (act) => run(act, id),
   )
 }
-function rollback(end: number, drag = false) {
+function playHistory() {
+  const step = JSON.parse(render('history-step', context()))
+  if (!step) return
+  if (step.reset) rollback(0)
+  const preview = pending
+  if (!preview || preview.mode !== 'Rollback') return
+  clearTimeout(preview.playbackTimer)
+  preview.playback = step.delay ? 'play' : 'pause'
+  inspector()
+  initIcons()
+  if (!step.delay) return
+  preview.playbackTimer = window.setTimeout(() => {
+    if (pending !== preview || preview.playback !== 'play') return
+    try {
+      rollback(step.next, false, true)
+      playHistory()
+    } catch (error) {
+      preview.playback = 'pause'
+      inspector()
+      toast(error, true)
+    }
+  }, step.delay)
+}
+function rollback(end: number, drag = false, playback = false) {
   if (v.assembly) return
   const doc = pending?.base.doc ?? v.project
   if (!doc.features.length) return
@@ -1266,6 +2589,10 @@ function rollback(end: number, drag = false) {
     searchTree().value = ''
     begin('Rollback')
   }
+  if (pending?.playback) {
+    clearTimeout(pending.playbackTimer)
+    pending.playback = playback ? 'advance' : 'pause'
+  }
   v.show(prefix, part, count - 1, true)
   if (!drag) return refresh()
   // Keep the active range mounted so dragging does not lose pointer capture.
@@ -1274,6 +2601,8 @@ function rollback(end: number, drag = false) {
   const content = el('properties')
   const scratch = document.createElement('template')
   scratch.innerHTML = render('properties', context())
+  if (pending?.playback)
+    content.querySelector('[data-playback]')?.replaceWith(scratch.content.querySelector('[data-playback]')!)
   for (const selector of ['.stat', '.links>b', '.steps'])
     content.querySelector(selector)!.replaceWith(scratch.content.querySelector(selector)!)
   stats()
@@ -1345,6 +2674,7 @@ function run(act: string, i = v.selected, add = false) {
       return
     const gate = render('command', {
       name: cmd,
+      tool_id: current()?.datum ?? 0,
       mode: pending?.mode ?? v.mode,
       busy: agent.busy(),
       preview: !!pending,
@@ -1458,14 +2788,158 @@ function run(act: string, i = v.selected, add = false) {
         select(n)
         el('tree').querySelector('.chosen')?.scrollIntoView({ block: 'nearest' })
         return
+      case 'motion-link':
+      case 'remove-motion-link': {
+        const doc = structuredClone(v.project)
+        Object.assign(doc.instances[i], engine.motionLink(doc.instances, i))
+        if (cmd === 'remove-motion-link') return commit(doc, i)
+        begin('Mate', '', i)
+        try {
+          stage(doc, i)
+        } catch (error) {
+          finish(false)
+          throw error
+        }
+        return
+      }
+      case 'dissolve-linkage': {
+        const pair: number[] | null = JSON.parse(render('linkage-plan', context()))
+        if (!pair) return toast(errors[67])
+        const doc = structuredClone(v.project)
+        // Read each pose before releasing any part of the linkage.
+        for (const index of pair)
+          Object.assign(doc.instances[index], engine.rebase(v.project.instances, index, 0))
+        return commit(doc, i)
+      }
+      case 'four-bar':
+      case 'slider-crank':
+      case 'cam-follower':
+      case 'mirror-instance': {
+        const loop = cmd !== 'mirror-instance'
+        const draft = JSON.parse(
+          render(loop ? 'linkage-plan' : 'mirror-instance-draft', { ...context(), name: cmd }),
+        )
+        if (!draft) return toast(errors[loop ? 67 : 85])
+        const doc = structuredClone(v.project)
+        const child = doc.instances.length
+        doc.instances.push(...(loop ? draft : [draft]))
+        begin('Mate', '', child)
+        try {
+          stage(doc, child, true)
+        } catch (error) {
+          finish(false)
+          throw error
+        }
+        return
+      }
+      case 'access-analysis':
+        return accessibilityDialog()
+      case 'draft-analysis':
+        return draftDialog()
+      case 'as-built-joint':
+        return asBuiltDialog()
+      case 'rigid-group':
+      case 'release-rigid-group':
+        return rigidGroupDialog(cmd)
+      case 'reach-point':
+        return reachPointDialog()
+      case 'occurrence-appearance':
+      case 'inspect-occurrence':
+        return occurrenceDialog(cmd)
+      case 'joint-dynamics':
+        return jointDynamicsDialog()
+      case 'joint-limits':
+        return jointLimitsDialog()
+      case 'joint-sweep':
+        return jointSweepDialog()
+      case 'finger-joint':
+      case 'tab-slot':
+        return plateJointEditor(cmd)
+      case 'linear-instances':
+      case 'circular-instances':
+        return instancePatternEditor(cmd)
+      case 'configurations':
+      case 'assembly-configurations':
+        return configurationEditor(dialog, v.project, (doc, fit) => commit(doc, v.selected, fit), v.assembly)
+      case 'parameters':
+        return parameterEditor()
+      case 'corner-radii':
+        if (f) begin('Corner radii', f.name, v.selected)
+        return
+      case 'clear-corners':
+        return change({ corner_radii: undefined })
+      case 'identical-copies': {
+        const copies = engine.identicalCopies(v.project)
+        dialog.innerHTML = render('identical-copies', { copies })
+        el('cancel').onclick = () => dialog.close()
+        for (const button of dialog.querySelectorAll<HTMLButtonElement>('[data-copy-group]')) {
+          button.onclick = () => {
+            const group = copies.groups[Number(button.dataset.copyGroup)]
+            dialog.close()
+            selectPicks(group.selection.map((id) => ({ id })))
+          }
+        }
+        dialog.showModal()
+        dialog.scrollTop = 0
+        return
+      }
+      case 'classify-points':
+      case 'clearance':
+      case 'interference': {
+        if (cmd === 'classify-points') {
+          const ctx = context()
+          const picks: number[] = JSON.parse(render('classify-picks', ctx))
+          const classified = picks.length ? engine.classifyPoints(v.project.features, picks) : []
+          dialog.innerHTML = render('classify-points', { ...ctx, picks, classified })
+        } else if (cmd === 'clearance') {
+          const picks: number[] = JSON.parse(render('clearance-pair', context()))
+          if (picks.length !== 2) return toast(errors[75])
+          const clearance = engine.clearance(
+            v.project.features,
+            v.project.instances,
+            picks[0],
+            picks[1],
+            v.project.components,
+          )
+          dialog.innerHTML = render('clearance', { picks, clearance })
+        } else {
+          const overlaps = engine.interference(v.project.features, v.project.instances, v.project.components)
+          dialog.innerHTML = render('interference', { rows: rows(), overlaps })
+        }
+        dialog.querySelector('button')!.onclick = () => dialog.close()
+        dialog.showModal()
+        dialog.scrollTop = 0
+        return
+      }
       case 'bom':
         insight = 'bom'
         return refresh()
+      case 'placement-export':
+        return download(
+          '-placements.csv',
+          render('placement-csv', {
+            ...context(),
+            name: v.project.material,
+            placements: engine.placements(v.project.instances, true),
+          }),
+        )
       case 'bom-export':
         return download('-BOM.csv', render('csv', { ...context(), name: v.project.material }))
       case 'dismiss':
         insight = undefined
         return refresh()
+      case 'compute-all': {
+        const picks = v.picks
+        const part = engine.build(v.project.features)
+        v.show(v.project, part, v.selected, false)
+        v.setPicks(picks)
+        refresh()
+        return toast(render('compute-report', context()))
+      }
+      case 'play-history':
+        return playHistory()
+      case 'history-start':
+        return rollback(0)
       case 'history':
         return rollback((pending?.base.doc ?? v.project).features.length)
       case 'rollback':
@@ -1477,19 +2951,108 @@ function run(act: string, i = v.selected, add = false) {
       case 'edit-source':
         if (f?.profile) edit(f.profile - 1)
         return
+      case 'sketch-tool': {
+        const draft = JSON.parse(render('sketch-tool-draft', { ...context(), tool_id: n }))
+        if (!draft.name) return
+        const doc = structuredClone(v.project)
+        doc.features.push(feature(draft))
+        begin('Edit', draft.name)
+        try {
+          stage(doc, doc.features.length - 1)
+        } catch (error) {
+          correctDraft(doc, error)
+        }
+        return
+      }
+      case 'curve-curvature':
+      case 'curve-tangent':
+        if ((f?.sketch_op === 5 || f?.sketch_op === 6) && pending?.mode === 'Edit')
+          return change(JSON.parse(render(cmd, { ...context(), tool_id: n })))
+        return
+      case 'spline-tangent':
+      case 'arc-tangent':
+        if (f?.sketch_op === (cmd === 'arc-tangent' ? 5 : 6) && pending?.mode === 'Edit')
+          return change(JSON.parse(render(cmd, { ...context(), tool_id: n })))
+        return
+      case 'spline-slope':
+      case 'arc-radius': {
+        const slope = cmd === 'spline-slope'
+        if (f?.sketch_op !== (slope ? 6 : 5) || pending?.mode !== 'Edit' || dialog.open) return
+        dialog.innerHTML = render(cmd, {
+          ...context(),
+          tool_id: n,
+          bindings: f.parameters ? engine.parameterValues(v.project.features) : [],
+        })
+        const input = dialog.querySelector('input')
+        if (input)
+          dialog.querySelector('form')!.onsubmit = (event) => {
+            event.preventDefault()
+            dialog.close()
+            if (slope)
+              change({
+                [n === 1 ? 'slope_start' : 'slope_end']: input.value ? input.valueAsNumber : undefined,
+              })
+            else change({ radius: input.valueAsNumber })
+          }
+        el('cancel').onclick = () => dialog.close()
+        dialog.showModal()
+        return input?.select()
+      }
+      case 'auto-constrain':
+      case 'auto-finish':
+        if (!f?.sketch || f.sketch_op || f.hidden || dialog.open) return
+        if (cmd === 'auto-finish' && pending?.mode !== 'Sketch') return
+        if (invalid) return toast(invalid, true)
+        return autoConstrainEditor(f, cmd)
+      case 'sketch-diagnostics': {
+        const analyze =
+          f?.sketch_op === 15
+            ? engine.analyzeSketchLink
+            : f?.sketch_op === 5
+              ? engine.analyzeArc
+              : f?.sketch_op === 6
+                ? engine.analyzeSpline
+                : undefined
+        if (!f?.sketch || pending?.mode !== (analyze ? 'Edit' : 'Sketch') || dialog.open) return
+        if (invalid) return toast(invalid, true)
+        const sketch_report = analyze
+          ? analyze(v.project.features, v.selected)
+          : engine.analyzeSketch(engine.constraintSeed(f), f.constraints)
+        dialog.innerHTML = render(cmd, { ...context(), sketch_report })
+        el('cancel').onclick = () => dialog.close()
+        return dialog.showModal()
+      }
       case 'constraint':
+      case 'constraint-value':
       case 'remove-constraint': {
-        if (!f?.sketch || pending?.mode !== 'Sketch') return
+        if (!f?.sketch || pending?.mode !== 'Sketch' || dialog.open) return
+        const request = { ...context(), name: cmd, tool_id: n }
+        if (f.parameters) {
+          const guard = render('constraint-guard', {
+            ...request,
+            bindings: engine.parameterValues(v.project.features),
+          })
+          if (guard) return toast(guard, true)
+        }
+        const path = engine.constraintSeed(f)
+        const apply = (rule_length: number) => {
+          const constraints = JSON.parse(render('constraint-draft', { ...request, rule_length }))
+          change({ constraints, path })
+        }
+        if (cmd === 'constraint-value') {
+          dialog.innerHTML = render(cmd, request)
+          const input = dialog.querySelector('input')!
+          dialog.querySelector('form')!.onsubmit = (e) => {
+            e.preventDefault()
+            dialog.close()
+            apply(input.valueAsNumber)
+          }
+          el('cancel').onclick = () => dialog.close()
+          dialog.showModal()
+          return input.select()
+        }
         const length = (el('rule-length') as HTMLInputElement).valueAsNumber
-        const constraints = JSON.parse(
-          render('constraint-draft', {
-            ...context(),
-            name: cmd,
-            tool_id: n,
-            rule_length: Number.isFinite(length) ? length : 0,
-          }),
-        )
-        return change({ constraints, path: engine.constraintSeed(f) })
+        return apply(Number.isFinite(length) ? length : 0)
       }
       case 'equal':
         if (f?.sketch && f.shape === 0) return change({ equal: !f.equal })
@@ -1526,7 +3089,7 @@ function run(act: string, i = v.selected, add = false) {
         if (!v.assembly || !doc.instances[i]) return toast('Select an instance in Assembly 1.')
         const row = doc.instances[i]
         if (cmd === 'fix') {
-          if (row.parent) return toast('Detach the fastened mate before fixing this instance.')
+          if (row.parent) return toast('Detach the mate before fixing this instance.')
           row.fixed = !row.fixed
           return commit(doc, i)
         }
@@ -1541,6 +3104,10 @@ function run(act: string, i = v.selected, add = false) {
         }
         return
       }
+      case 'explode':
+        if (!v.assembly || !v.part) return toast('Insert a part into the assembly first.')
+        begin('Exploded view')
+        return updateExploded()
       case 'section':
         if (!v.part) return toast('Create a solid to inspect a section.')
         begin('Section')
@@ -1551,6 +3118,30 @@ function run(act: string, i = v.selected, add = false) {
         section(sectionAxis, sectionAt)
         inspector()
         return
+      case 'section-properties':
+      case 'section-dxf': {
+        if (v.assembly || !v.part || invalid) return
+        const { normalX: x, normalY: y, normalZ: z } = sectionNormal
+        const plane =
+          pending?.mode === 'Section'
+            ? { axis: sectionAxis, percent: sectionAt, normal: { x, y, z } }
+            : { reference: v.selected + 1 }
+        if (cmd === 'section-properties') {
+          const { area, perimeter, centroid, world_centroid, moments } = engine.sectionCurves(
+            v.project.features,
+            plane,
+          )
+          dialog.innerHTML = render('section-properties', {
+            section_info: { area, perimeter, centroid, world_centroid, moments },
+          })
+          dialog.querySelector('button')!.onclick = () => dialog.close()
+          dialog.showModal()
+          dialog.scrollTop = 0
+          return
+        }
+        download('.dxf', engine.sectionDxf(v.project.features, plane), v.project.name + ' section')
+        return
+      }
       case 'section-step':
       case 'section-stl': {
         if (pending?.mode !== 'Section' || invalid || !v.part) return
@@ -1578,15 +3169,108 @@ function run(act: string, i = v.selected, add = false) {
         return file.click()
       case 'save':
         return saveProject(v.project)
+      case 'sheet-iges':
+        if (f && !f.hidden && !v.assembly)
+          download('.iges', engine.sheetIges(v.project.features, v.selected), f.name)
+        return
+      case 'sheet-step':
+        if (f && !f.hidden && !v.assembly)
+          download('.step', engine.sheetStep(v.project.features, v.selected), f.name)
+        return
+      case 'open-step-assembly':
+        return el('open-step-assembly').click()
+      case 'assembly-3mf':
+        return download('.3mf', engine.assembly3mf(v.project))
+      case 'assembly-urdf':
+        return download('.urdf.zip', engine.urdf(v.project))
+      case 'assembly-step':
+        return download('.step', engine.assemblyStep(v.project))
       case 'step':
         if (v.part) download('.step', engine.step(v.part))
         return
+      case 'obj':
+      case 'iges':
+      case 'glb':
+      case '3mf':
       case 'stl':
-        if (v.part) download('.stl', engine.stl(v.part))
+        if (v.part) download('.' + cmd, engine[cmd](v.part))
         return
+      case 'arrange-drawing':
+      case 'drawing-templates':
+      case 'drawing-sheets':
+        return drawingSheetEditor(
+          dialog,
+          v.project,
+          v.assembly,
+          engine,
+          (doc) => commit(doc, v.selected),
+          download,
+          cmd,
+        )
+      case 'drawing-pdf':
+      case 'drawing-svg':
+      case 'drawing-png':
+      case 'drawing-print':
+        return drawingPlotDialog(dialog, v.project, v.assembly, engine, cmd, download)
+      case 'drawing-dxf':
+        return drawingEditor()
+      case 'bend-csv':
+        if (f) download('.csv', engine.bendCsv(v.project.features, v.selected), f.name + ' bends')
+        return
+      case 'weld-csv':
+      case 'weld-cut-list': {
+        if (!f) return
+        const { features, material } = v.project
+        const index = v.selected
+        const weld_info = engine.weldment(features, index, material)
+        if (cmd === 'weld-csv') return download('.csv', weld_info.csv, f.name + ' cut list')
+        dialog.innerHTML = render('weld-cut-list', { weld_info })
+        dialog.querySelectorAll<HTMLButtonElement>('button[data-piece]').forEach((button) => {
+          const piece = Number(button.dataset.piece)
+          button.onclick = () =>
+            download('.step', engine.weldmentStep(features, index, piece), f.name + ' piece ' + piece)
+        })
+        dialog.querySelector<HTMLButtonElement>('button.primary')!.onclick = () => dialog.close()
+        dialog.showModal()
+        dialog.scrollTop = 0
+        return
+      }
+      case 'recognize-sheet':
+      case 'sheet-stock': {
+        const stock_info =
+          cmd === 'recognize-sheet'
+            ? engine.recognizeSheet(v.project.features)
+            : engine.sheetStock(v.project.features, v.selected)
+        dialog.innerHTML = render('sheet-stock', { stock_info })
+        dialog.querySelector('button')!.onclick = () => dialog.close()
+        dialog.showModal()
+        dialog.scrollTop = 0
+        return
+      }
+      case 'developed-dxf':
+        if (f) download('.dxf', engine.developedDxf(v.project.features), f.name + ' developed')
+        return
+      case 'flat-dxf':
+        if (f)
+          download(
+            '.dxf',
+            engine.dxf(engine.resolveParameters(v.project.features)[v.selected]),
+            f.name + ' flat pattern',
+          )
+        return
+      case 'svg':
       case 'dxf':
-        if (f && !f.dress && !f.datum)
-          download('.dxf', engine.dxf(f.profile ? v.project.features[f.profile - 1] : f), f.name)
+        if (f && !f.dress && !f.datum) {
+          const writePattern = cmd === 'svg' ? engine.patternSvg : engine.patternDxf
+          const writeProfile = cmd === 'svg' ? engine.svg : engine.dxf
+          const bytes =
+            f.pattern_guide || (f.profile && (f.nx > 1 || f.ny > 1 || f.polar))
+              ? writePattern(v.project.features.slice(0, v.selected + 1))
+              : writeProfile(
+                  engine.resolveSketches(v.project.features)[f.profile ? f.profile - 1 : v.selected],
+                )
+          download('.' + cmd, bytes, f.name)
+        }
         return
       case 'rename':
         return rename(true)
@@ -1620,6 +3304,21 @@ function run(act: string, i = v.selected, add = false) {
           if (!agent.busy()) void agent.connect()
         }
         return
+      case 'replay-actions': {
+        const base = v.project
+        return replay(
+          dialog,
+          active(),
+          base,
+          proposalPart,
+          ({ doc, index, assembly }) => {
+            if (base !== v.project || pending || agent.busy())
+              throw new Error('The project changed. Preview the list again.')
+            commit(doc, index, true, assembly)
+          },
+          (text) => download('.actions.json', text),
+        )
+      }
       case 'stop':
         return agent.stop()
       case 'suggest': {
@@ -1646,10 +3345,34 @@ function run(act: string, i = v.selected, add = false) {
       case 'insert':
         if (v.assembly) begin('Insert')
         return
+      case 'open-component': {
+        const source = v.project.components?.[(v.project.instances[i]?.component ?? 0) - 1]
+        if (source)
+          openCopy({
+            ...empty(),
+            ...structuredClone(source),
+            ...(source.instances ? { start_in_assembly: true } : {}),
+          })
+        return
+      }
+      case 'open-linked':
+      case 'refresh-linked':
+      case 'unlink-component':
+        return linkedComponent(cmd, i)
+      case 'relink-component':
+        if (active().redo.length)
+          return toast('Resolve pending redo history before relinking this component.', true)
+        return componentEditor(cmd)
+      case 'link-component':
+      case 'replace-component':
+      case 'update-component':
+        return componentEditor(cmd)
+      case 'pick-tab':
       case 'pick-part': {
         if (pending?.mode !== 'Insert' || v.selected >= 0) return
         const doc = structuredClone(v.project)
-        doc.instances.push({ x: 0, y: 0, z: 0, angle: 0 })
+        const component = cmd === 'pick-tab' ? embedTab(doc, n) : n
+        doc.instances.push({ x: 0, y: 0, z: 0, angle: 0, ...(component ? { component } : {}) })
         stage(doc, doc.instances.length - 1, true)
         return
       }
@@ -1660,6 +3383,9 @@ function run(act: string, i = v.selected, add = false) {
       }
       case 'part':
         select(-2, undefined, add)
+        return
+      case 'pick-profile':
+        if (pending?.mode === 'PickProfile') return select(n)
         return
       case 'feature':
         if (pending?.mode === 'Rollback') return rollback(i + 1)
@@ -1686,6 +3412,38 @@ function run(act: string, i = v.selected, add = false) {
       case 'toggle-planes':
         v.showPlanes = !v.showPlanes
         return refresh()
+      case 'wire-trim': {
+        const content = render('wire-trim', context())
+        if (!content) return toast(JSON.parse(render('wire-change', context())).error)
+        dialog.innerHTML = content
+        const form = dialog.querySelector('form')!
+        const input = form.querySelector('textarea')!
+        el('cancel').onclick = () => dialog.close()
+        form.onsubmit = (event) => {
+          event.preventDefault()
+          try {
+            const { replace, error, ...draft } = JSON.parse(
+              render('wire-change', { ...context(), query: input.value }),
+            )
+            if (error) throw new Error(error)
+            const doc = structuredClone(v.project)
+            if (replace < 0) doc.features.push(feature(draft))
+            else doc.features[replace].trim_wires = draft.trim_wires
+            commit(doc, replace < 0 ? doc.features.length - 1 : replace)
+            dialog.close()
+          } catch (error) {
+            el('wire-issue').innerHTML = render('alert', { name: (error as Error).message })
+          }
+        }
+        dialog.showModal()
+        input.focus()
+        input.select()
+        return
+      }
+      case 'surface':
+        return createReference(n, 'surface-draft')
+      case 'construct':
+        return createReference(n)
       case 'datum':
         return createPlane()
       case 'plane-offset':
@@ -1707,16 +3465,131 @@ function run(act: string, i = v.selected, add = false) {
       case 'sketch':
         if (!v.assembly) sketch(act === 'sketch' ? undefined : n)
         return
+      case 'sketch-regions':
+        return sketchRegions()
+      case 'airfoil':
+        return insertAirfoil()
+      case 'body-export':
+        return exportBodyDialog()
+      case 'body-mirror':
+        return bodyRepeatDialog('body-mirror')
+      case 'body-linear':
+        return bodyRepeatDialog('body-linear')
+      case 'body-targets':
+        return bodyTargetsDialog()
+      case 'move-features':
+      case 'copy-features':
+      case 'paste-features':
+        return editHistory(cmd)
+      case 'compare-parts':
+        return comparePartsDialog()
+      case 'fill-mode':
+        return change(JSON.parse(render('fill-mode', { tool_id: n })))
+      case 'open-tool-b':
+        if (f?.operand_b) openCopy({ ...empty(), ...structuredClone(f.operand_b) })
+        return
+      case 'open-tool':
+        if (f?.operand) openCopy({ ...empty(), ...structuredClone(f.operand) })
+        return
+      case 'split-parts': {
+        const plan: { name: string; feature: Partial<Feature> }[] = JSON.parse(
+          render('split-members', { ...context(), names: projectNames() }),
+        )
+        // Validate both independent part histories before opening either tab.
+        const docs = plan.map(({ name, feature: cut }) => {
+          const { features, material, extrusion_unit, configurations } = v.project
+          const raw = JSON.stringify({
+            ...empty(),
+            name,
+            material,
+            extrusion_unit,
+            configurations,
+            features: [...features, feature(cut)],
+          })
+          checkFileSize(raw)
+          const doc = readProject(raw)
+          buildProject(doc)
+          return doc
+        })
+        for (const doc of docs) openDocument(doc)
+        return
+      }
       case 'modify':
         return modifyBody(n)
       case 'keep-body':
       case 'replace-body':
         return change({ keep: cmd === 'keep-body', cut: false, intersect: false })
+      case 'drop-web':
+      case 'add-web':
+        return change({ profiles: JSON.parse(render('web-guides', { ...context(), name: cmd, tool_id: n })) })
       case 'drop-station':
       case 'add-station':
         return change({ rail: JSON.parse(render('rail-draft', { ...context(), name: cmd, tool_id: n })) })
       case 'form':
         if (!v.assembly) extrude(false, n)
+        return
+      case 'continuity':
+      case 'curvature': {
+        dialog.innerHTML = render(cmd, context())
+        const form = dialog.querySelector('form')
+        if (!form) return
+        el('cancel').onclick = () => dialog.close()
+        const output = el(cmd + '-values')
+        const measure = () => {
+          try {
+            if (cmd === 'continuity') {
+              const value = (key: string) =>
+                Number(form.querySelector<HTMLSelectElement>('[data-key=' + key + ']')!.value)
+              const continuity_report = engine.continuity(
+                v.project.features,
+                value('source'),
+                value('edge'),
+                value('target'),
+                value('side'),
+                Boolean(value('direction')),
+              )
+              output.innerHTML = render('continuity-summary', { continuity_report })
+              return
+            }
+            const [u, t] = form.querySelectorAll('input')
+            const curvature = engine.curvature(
+              v.project.features,
+              v.selected,
+              u.valueAsNumber,
+              t?.valueAsNumber,
+            )
+            output.innerHTML = render('curvature-summary', { curvature })
+          } catch (error) {
+            output.innerHTML = render('alert', { name: (error as Error).message })
+          }
+        }
+        form.oninput = (event) => {
+          output.replaceChildren()
+          const select = event.target
+          if (cmd !== 'continuity' || !(select instanceof HTMLSelectElement)) return
+          const key = select.dataset.key
+          if (key !== 'source' && key !== 'target') return
+          const edge = form.querySelector<HTMLSelectElement>(
+            '[data-key=' + (key === 'source' ? 'edge' : 'side') + ']',
+          )!
+          edge.innerHTML = render('seam-options', { ...context(), selected: Number(select.value) })
+        }
+        form.onsubmit = (event) => {
+          event.preventDefault()
+          measure()
+        }
+        measure()
+        dialog.showModal()
+        dialog.scrollTop = 0
+        return
+      }
+      case 'curve-dxf':
+        if (!v.assembly && f) download('.dxf', engine.curveDxf(v.project.features, v.selected), f.name)
+        return
+      case 'curve-sweep':
+      case 'extrude-limit':
+      case 'pocket-limit':
+        if (!v.assembly) extrude(cmd === 'pocket-limit', 0, cmd)
         return
       case 'extrude':
       case 'pocket':
@@ -1737,6 +3610,12 @@ function run(act: string, i = v.selected, add = false) {
         return previewEdges([])
       case 'remove-edge':
         return previewEdges(finishRefs(f).filter((_, index) => index !== n))
+      case 'inertia':
+        dialog.innerHTML = render('inertia', { inertia: engine.principalInertia(v.project, v.assembly) })
+        el('cancel').onclick = () => dialog.close()
+        dialog.showModal()
+        dialog.scrollTop = 0
+        return
       case 'mass':
         state.info = true
         state.document_open = true
@@ -1755,12 +3634,23 @@ function run(act: string, i = v.selected, add = false) {
         inspector()
         el('properties').scrollTop = el('properties').scrollHeight
         return
+      case 'path-pattern':
       case 'single':
-        return change({ nx: 1, ny: 1, polar: false })
       case 'grid-pattern':
-        return change({ nx: 2, ny: 1, polar: false })
-      case 'polar':
-        return change({ nx: 4, ny: 1, polar: true })
+      case 'polar': {
+        const draft = JSON.parse(render('pattern-draft', { ...context(), name: cmd }))
+        if (draft.error) return toast(draft.error)
+        if (cmd !== 'path-pattern') return change(draft)
+        edit()
+        state.pattern = true
+        if (!f?.pattern_guide) change(draft)
+        inspector()
+        el('properties').scrollTop = el('properties').scrollHeight
+        return
+      }
+      case 'follow-path':
+      case 'fixed-direction':
+        return change({ pattern_follow: cmd === 'follow-path' })
       case 'join':
         return change({ cut: false, through: false, intersect: false })
       case 'cut':
@@ -1790,18 +3680,26 @@ function run(act: string, i = v.selected, add = false) {
           pending!.edgeSize = f.dress === 1 ? f.radius : f.bevel
           return
         }
-        const doc = structuredClone(v.project)
-        doc.features.push({ ...structuredClone(f), name: f.name.slice(0, 58) + ' copy' })
+        const doc = f.body_id
+          ? engine.timeline(v.project, [i + 1], {
+              clipboard: { features: v.project.features, sameTab: true },
+            }).doc
+          : structuredClone(v.project)
+        if (!f.body_id) doc.features.push(structuredClone(f))
+        doc.features.at(-1)!.name = f.name.slice(0, 58) + ' copy'
         if (f.sketch)
           v.sketchRef = f.face ? doc.features.length - 1 : f.reference ? f.reference - 1 : -1 - f.support
         begin(
-          f.datum ? 'Plane' : f.sketch ? 'Sketch' : f.profile ? 'Extrude' : 'Edit',
+          f.datum ? 'Plane' : f.sketch && !f.sketch_op ? 'Sketch' : f.profile ? 'Extrude' : 'Edit',
           doc.features.at(-1)!.name,
         )
         try {
           if (f.sketch && f.face) pending!.face = { owner: f.reference - 1, code: f.face }
           stage(doc, doc.features.length - 1, true)
         } catch (error) {
+          // A copied body, stamp or tab initially coincides with its source. Keep the
+          // invalid draft editable until the user gives it a free position.
+          if (f.body_id || f.shell_kind === 48 || f.shell_kind === 49) return correctDraft(doc, error)
           finish(false)
           throw error
         }
@@ -1811,12 +3709,8 @@ function run(act: string, i = v.selected, add = false) {
         if (v.chosenEdge || v.picks.length > 1 || v.picks.at(-1)?.face != null) return select(-1)
         if (i < 0) return
         const doc = structuredClone(v.project)
-        if (v.assembly) {
-          if (doc.instances.some((row) => row.parent === i + 1))
-            return toast('Detach dependent mates before removing this instance.', true)
-          doc.instances.splice(i, 1)
-          for (const item of doc.instances) if (item.parent && item.parent > i + 1) item.parent--
-        } else removeFeature(doc, i)
+        if (v.assembly) removeInstance(doc, i)
+        else removeFeature(doc, i)
         return commit(doc, -1, true)
       }
       case 'normal':
@@ -1900,15 +3794,41 @@ function events() {
 
   let lastIndex = -1,
     lastTime = 0
-  file.onchange = async () => {
+  const assemblyFile = el('open-step-assembly') as HTMLInputElement
+  file.onchange = assemblyFile.onchange = async (event) => {
+    const input = event.currentTarget as HTMLInputElement
     // The same row number in another document is a different feature.
     lastIndex = -1
-    const picked = file.files?.[0]
-    file.value = ''
+    const picked = input.files?.[0]
+    input.value = ''
     if (!picked) return
     try {
-      if (picked.size > 1000000) throw new Error('Project exceeds the 1 MB size limit.')
-      const doc = readProject(await picked.text())
+      const readers = new Map<string, [(bytes: Uint8Array) => string, number]>([
+        ['step', [engine.importStep, stepInputLimit]],
+        ['stp', [engine.importStep, stepInputLimit]],
+        ['dxf', [engine.importDxf, 1_000_000]],
+        ['svg', [engine.importSvg, 1_000_000]],
+        ['stl', [engine.importStl, stlInputLimit]],
+        ['obj', [engine.importObj, objInputLimit]],
+        ['glb', [engine.importGlb, 1_000_000]],
+        ['iges', [engine.importIges, igesInputLimit]],
+        ['igs', [engine.importIges, igesInputLimit]],
+        ['3mf', [engine.import3mf, mfInputLimit]],
+      ])
+      const ext = picked.name.match(/\.([^.]+)$/)?.[1].toLowerCase() ?? ''
+      const [importer, limit] =
+        input === assemblyFile
+          ? [engine.importStepAssembly, stepAssemblyLimit]
+          : (readers.get(ext) ?? [undefined, 1_000_000])
+      if (picked.size > limit) {
+        const format = input === assemblyFile || ext === 'stp' ? 'STEP' : ext.toUpperCase()
+        throw new Error(
+          (importer ? format + ' file' : 'Project') + ' exceeds the ' + limit / 1_000_000 + ' MB size limit.',
+        )
+      }
+      const doc = readProject(
+        importer ? importer(new Uint8Array(await picked.arrayBuffer())) : await picked.text(),
+      )
       if (pending || agent.busy()) return toast('Complete the current edit before opening a project.')
       openDocument(doc)
       remember(doc, v.assembly)
@@ -2025,9 +3945,11 @@ function events() {
     }
     const k = input.dataset.key!
     if (!k || input.tagName !== 'INPUT') return
+    if (k === 'separation') return updateExploded()
+    if (k === 'lettering' || k.startsWith('equation_')) return change({ [k]: input.value }, true)
     const val = input.valueAsNumber
     if (!Number.isFinite(val)) return validation('Enter a valid number.')
-    if (k.startsWith('rail.')) return change({}, true)
+    if (k.startsWith('rail.') || k.startsWith('corner_radii.')) return change({}, true)
     if (k === 'percent') return section(sectionAxis, val)
     if (k === 'normalX' || k === 'normalY' || k === 'normalZ') {
       sectionNormal[k] = val
@@ -2061,18 +3983,134 @@ function events() {
       else pending.ruleOther = Number(t.value)
       return
     }
-    if (t.dataset.key === 'open_face') return change({ open_face: Number(t.value) })
-    if (t.dataset.key === 'parent') {
+    if (t.dataset.key === 'explode_axis') return updateExploded()
+    if (
+      ['sheet_edge', 'target_edge', 'continuity', 'target_continuity', 'pole_u', 'pole_v'].includes(
+        t.dataset.key ?? '',
+      )
+    ) {
+      return change({ [t.dataset.key!]: Number(t.value) })
+    }
+    if (t.dataset.key?.startsWith('surface.')) {
+      const profiles = current()?.profiles?.slice()
+      if (!profiles) return
+      profiles[Number(t.dataset.key.split('.')[1])] = Number(t.value)
+      return change({ profiles })
+    }
+    if (t.dataset.key === 'material-region') {
+      if (t.value === 'subset') return
+      return change({ profiles: t.value ? [Number(t.value)] : undefined })
+    }
+    if (t.dataset.key === 'extent') return change({ reference_b: Number(t.value) })
+    if (t.dataset.key === 'pattern_guide') return change({ pattern_guide: Number(t.value) })
+    if (t.dataset.key === 'seam' && current()?.operand) {
+      const patch = JSON.parse(render('seam-change', { ...context(), tool_id: Number(t.value) }))
+      return change({
+        seam_kind: patch.seam_kind ?? undefined,
+        seam_size: patch.seam_size ?? undefined,
+        seam_opposite: patch.seam_opposite ?? undefined,
+      })
+    }
+    if (['tool_tab', 'tool_tab_b'].includes(t.dataset.key!) && current()?.operand && t.value !== 'saved') {
+      try {
+        const key = t.dataset.key === 'tool_tab_b' ? 'operand_b' : 'operand'
+        return change({
+          [key]: t.value === 'none' ? undefined : componentPart(projects[Number(t.value)].doc),
+        })
+      } catch (error) {
+        t.value = 'saved'
+        return toast((error as Error).message, true)
+      }
+    }
+    if (pending && t.dataset.key === 'opening_slot') {
+      pending.openingSlot = Number(t.value)
+      return inspector()
+    }
+    if (pending && t.dataset.key === 'split_tool') {
+      const [reference, face] = t.value.split('.').map(Number)
+      return change({ reference, face })
+    }
+    if (pending && t.dataset.key === 'opening_face') {
+      const openings = current()?.opening_faces?.slice()
+      if (!openings || t.value === 'choose') return
+      const index = pending.openingSlot ?? 0
+      if (t.value === 'remove') {
+        openings.splice(index, 1)
+        pending.openingSlot = Math.min(index, openings.length - 1)
+      } else {
+        const [reference, face] = t.value.split('.').map(Number)
+        openings[index] = { reference, face }
+      }
+      return change({ opening_faces: openings })
+    }
+    if (t.dataset.key === 'open_face' || t.dataset.key === 'cell_fit')
+      return change({ open_face: Number(t.value) })
+    if (t.dataset.key === 'tangent-point')
+      return change(JSON.parse(render('tangent-target', { ...context(), tool_id: Number(t.value) })))
+    if (t.dataset.key === 'sketch-relation')
+      return change(JSON.parse(render('sketch-link-relation', { ...context(), tool_id: Number(t.value) })))
+    if (t.dataset.key === 'sketch-source')
+      return change(JSON.parse(render('sketch-link-source', { ...context(), tool_id: Number(t.value) })))
+    if (t.dataset.key === 'link_edge' || t.dataset.key === 'sketch_link')
+      return change({ [t.dataset.key]: Number(t.value) })
+    if (t.dataset.key === 'guide_edge') return change({ guide_edge: Number(t.value) })
+    if (t.dataset.key === 'branch' && invalid) {
+      t.value = String(v.project.instances[v.selected].branch)
+      return toast(invalid, true)
+    }
+    if (t.dataset.key === 'mirror_axis' || t.dataset.key === 'mirror_heading' || t.dataset.key === 'branch')
+      return change({ [t.dataset.key]: Number(t.value) })
+    if (t.dataset.key === 'link_source' || t.dataset.key === 'link_target') {
+      const row = v.project.instances[v.selected]
+      const input = t.dataset.key === 'link_source'
+      const previous = input ? String(row.driver) + ':' + row.link_source : String(row.link_target)
       try {
         if (invalid) {
-          t.value = String(v.project.instances[v.selected].parent ?? 0)
+          t.value = previous
           return toast(invalid, true)
         }
-        change(engine.rebase(v.project.instances, v.selected, Number(t.value)))
-      } catch (e) {
-        validation((e as Error).message)
+        const [driver, source] = input ? t.value.split(':').map(Number) : [row.driver, row.link_source]
+        const target = input ? row.link_target : Number(t.value)
+        change(engine.motionLink(v.project.instances, v.selected, driver, source, target))
+        if (invalid) t.value = previous
+      } catch (error) {
+        t.value = previous
+        toast(error, true)
       }
       return
+    }
+    if (t.dataset.key === 'parent' || t.dataset.key === 'mate' || t.dataset.key === 'driver') {
+      const row = v.project.instances[v.selected]
+      const key = t.dataset.key
+      try {
+        if (invalid) {
+          t.value = String(row[key] ?? 0)
+          return toast(invalid, true)
+        }
+        const parent = key === 'parent' ? Number(t.value) : (row.parent ?? 0)
+        const mate = key === 'mate' ? Number(t.value) : undefined
+        const driver = key === 'driver' ? Number(t.value) : undefined
+        change(engine.rebase(v.project.instances, v.selected, parent, mate, driver))
+        // A dependent link may reject a new parent or mate type. Keep the
+        // previous valid selection available for further edits.
+        if (invalid) {
+          t.value = String(row[key] ?? 0)
+          toast(invalid, true)
+          validation()
+        }
+      } catch (e) {
+        t.value = String(row[key] ?? 0)
+        toast(e, true)
+      }
+      return
+    }
+    if (t.dataset.key === 'reference_b' || t.dataset.key === 'reference_c') {
+      const ref = Number(t.value)
+      return change(
+        t.dataset.key === 'reference_b'
+          ? { reference_b: Math.max(0, ref), support_b: Math.max(0, -ref), dir_x: 0, dir_y: 0, dir_z: 1 }
+          : { reference_c: Math.max(0, ref), support_c: Math.max(0, -ref) },
+      )
     }
     if (t.dataset.key === 'base') {
       const ref = Number(t.value)
@@ -2096,20 +4134,7 @@ function events() {
       selectedEdges(),
       faceReference(),
       (doc, index, assembly) => {
-        const part = engine.build(doc.features, assembly ? doc.instances : undefined)
-        if (assembly && !part && !doc.instances.every((row) => row.suppressed))
-          throw new Error('A solid is required before inserting Part 1 into Assembly 1.')
-        for (const [i, frame] of engine.frames) {
-          if (
-            i >= 0 &&
-            frame.error &&
-            !doc.features[i].hidden &&
-            !doc.features[doc.features[i].profile - 1]?.hidden
-          )
-            throw new Error(doc.features[i].name + ' — ' + errors[frame.error])
-        }
-        if (part?.inactive.size)
-          throw new Error('Feature ' + ([...part.inactive][0] + 1) + ' does not change the model.')
+        const part = proposalPart(doc, assembly, engine)
         if (!pending) begin('Agent')
         v.resetVisibility()
         v.assembly = assembly
@@ -2123,6 +4148,8 @@ function events() {
   el('guides').onpointerdown = (e) => {
     if (e.button !== 0 || !(e.target as Element).closest('[data-handle]')) return
     if (!current() || pending?.mode !== 'Extrude') return
+    if (document.querySelector<HTMLInputElement>('[data-key=depth]')?.readOnly)
+      return toast('Depth is linked. Open Parameters from search to edit it.')
     const start = e.clientY,
       startX = e.clientX,
       axis = v.dragAxis.clone(),
@@ -2222,6 +4249,7 @@ function events() {
           f: 'fit',
           s: 'sketch',
           e: 'extrude',
+          q: 'modify47',
           v: 'select',
           p: 'help',
           m: 'measure',
@@ -2290,7 +4318,15 @@ async function init() {
       const restored = restoreProjects(raw)
       projects = restored.projects
       damagedSave = restored.damaged
-      if (damagedSave)
+      try {
+        checkSavedLinks(render, projects)
+      } catch (error) {
+        // Reject corrupt link graphs independently of readable documents.
+        for (const tab of projects) delete tab.links
+        damagedSave = true
+        toast(error, true)
+      }
+      if (restored.damaged)
         toast('Some saved tabs could not be restored. The original autosave will be kept separately.', true)
       activeProject = restored.current
       doc = active().doc
@@ -2306,6 +4342,7 @@ async function init() {
   const wasm = await fetch(kernelURL).then((r) => r.arrayBuffer())
   engine = await startEngine(wasm)
   previews = samplePreviews(wasm)
+  replay = actionReplay(wasm)
   v = new Viewport(engine, {
     select,
     create,
@@ -2320,7 +4357,7 @@ async function init() {
   try {
     if (!projects.length) projects = [session(doc)]
     v.assembly = active().assembly
-    part = engine.build(doc.features, v.assembly ? doc.instances : undefined)
+    part = buildProject(doc, v.assembly)
   } catch (e) {
     previous = null
     savedHere = false
@@ -2348,6 +4385,7 @@ async function init() {
   cameras = active().cameras
   v.showPlanes = active().visiblePlanes
   v.show(doc, part, -1, true)
+  showLinkIssues()
   if (import.meta.hot) {
     // A background rebuild of either Blood module reloads the whole page.
     // Carry the camera through that single reload, scoped to this tab.

@@ -1,0 +1,45 @@
+namespace workbench
+
+test "sketch links appear for earlier circles and accepted polylines only" {
+    let stock=Row {name:"Web",shape:4,sketch:true,reference:0,cut:false,through:false,intersect:false,
+        hidden:false,polar:false,nx:1,ny:1,path:[Corner{x:0.0,y:0.0},Corner{x:3.0,y:0.0},Corner{x:0.0,y:4.0}]}
+    let circle=stock.clone()
+    circle.name="Ring"
+    circle.path=[]
+    circle.shape=1
+    let s=State {region_name:"search",rows:[stock,circle],selected:0,tool_id:15}
+    assert search(s).contains("Link sketch geometry")
+    s.selected=1
+    assert !search(s).contains("Link sketch geometry")
+}
+
+test "sketch links switch valid source selectors as a single edit" {
+    let target=Row {name:"Target",shape:4,sketch:true,reference:0,cut:false,through:false,intersect:false,
+        hidden:false,polar:false,nx:1,ny:1,path:[Corner{x:0.0,y:0.0},Corner{x:3.0,y:0.0},Corner{x:0.0,y:4.0}]}
+    let source=target.clone()
+    source.name="Rail"
+    let circle=target.clone()
+    circle.shape=1
+    circle.name="Bore"
+    circle.path=[]
+    let s=State {region_name:"sketch-tool-draft",rows:[target,source,circle],selected:0,tool_id:15}
+    let f=std.json.decode<LinkSketchDraft>(panel(s))?
+    assert f.reference==1 && f.reference_b==2 && f.link_edge==1 && f.sketch_link==1
+    s.rows.push(Row {name:f.name.clone(),sketch:true,shape:4,sketch_op:15,reference:1,reference_b:2,guide_edge:1,link_edge:1,
+        sketch_link:1,cut:false,through:false,intersect:false,hidden:false,polar:false,nx:1,ny:1})
+    s.selected=3
+    s.mode="Edit"
+    s.preview=true
+    assert inspector(s).contains("Source vertex") && inspector(s).contains("Equal projected length")
+    s.region_name="sketch-link-source"
+    s.tool_id=3
+    assert panel(s)==r#"{"reference_b":3,"sketch_link":4,"link_edge":0}"#
+    s.rows[3].reference_b=3
+    s.rows[3].sketch_link=4
+    s.rows[3].link_edge=0
+    assert inspector(s).contains("Vertex on circle") && !inspector(s).contains("Source vertex")
+    assert search(s).contains("Constraint diagnostics")
+    s.rows[3].name="<Locator>"
+    assert diagnostic_labels(s)[0]=="Sketch link · &lt;Locator&gt;"
+    assert !search(s).contains("Link sketch geometry")
+}

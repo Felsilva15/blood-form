@@ -73,13 +73,35 @@ priv fn evaluate_combine(data:[u8],mut part:EvaluatedPart) -> u32 {
 
 // p' = offset + scale * R p. R is orthogonal, possibly a reflection.
 // The same map applies to every partition plane and the underlying meridian.
-priv struct BodyMap { basis:Frame,scale:f64,reflect:bool }
+priv struct BodyMap { basis:Frame,scale:f64,reflect:bool,stretch:Option<Point> = .None }
+
+priv fn unequal_factors(f:Feature) -> bool {
+    f.transform==5 && (f.dir_x!=f.dir_y || f.dir_y!=f.dir_z)
+}
+
+priv fn axis_map(f:Feature,origin:Point) -> BodyMap {
+    let d=vec(f.dir_x,f.dir_y,f.dir_z)
+    let shift=sub(origin,vec(d.x*origin.x,d.y*origin.y,d.z*origin.z))
+    let m=BodyMap {basis:Frame {origin:shift},scale:d.x,reflect:false}
+    if unequal_factors(f) { m.stretch=.Some(d) }
+    m
+}
 
 priv fn map_point(m:BodyMap,p:Point) -> Point {
+    if m.stretch is .Some(d) {
+        return add(m.basis.origin,vec(d.x*p.x,d.y*p.y,d.z*p.z))
+    }
     world(m.basis,times(p,m.scale))
 }
 
 priv fn map_plane(m:BodyMap,p:Plane) -> Plane {
+    // A plane transforms by the inverse transpose. Apply the same
+    // normalization to its offset and to its normal before translation.
+    if m.stretch is .Some(d) {
+        let v=vec(p.n.x/d.x,p.n.y/d.y,p.n.z/d.z)
+        let n=unit(v)
+        return Plane {n,h:p.h/norm(v)+dot(n,m.basis.origin)}
+    }
     let n=direction(m.basis,p.n)
     Plane { n,h:p.h*m.scale+dot(n,m.basis.origin) }
 }
@@ -134,30 +156,28 @@ priv fn transform_meridian(mut m:Meridian,t:BodyMap) {
 }
 
 priv fn transform_issue(f:Feature) -> u32 {
-    if f.transform>3 || f.shell_kind!=0 || f.profile!=0 || f.dress!=0 || f.form!=0 ||
+    if f.transform==5 {
+        if f.x!=0.0 || f.y!=0.0 || f.z!=0.0 || f.support!=0 || f.reference_b!=0 ||
+            f.reference_c!=0 || f.shape!=0 || f.edge!=0 || f.radius!=0.0 || !f.path.is_empty() ||
+            (f.cut && f.intersect) || f.dir_x<0.000001 || f.dir_y<0.000001 || f.dir_z<0.000001 ||
+            f.dir_x>10000.0 || f.dir_y>10000.0 || f.dir_z>10000.0 { return 46 }
+    }
+    if f.transform>5 || f.shell_kind!=0 || f.profile!=0 || f.dress!=0 || f.form!=0 ||
         f.datum!=0 || f.sketch || f.through || f.polar || f.nx!=1 || f.ny!=1 ||
-        f.reference!=0 || f.symmetric || f.reverse || f.second!=0.0 || f.draft!=0.0 ||
+        f.symmetric || f.reverse || f.second!=0.0 || f.draft!=0.0 ||
         f.bevel!=0.0 || (!f.keep && (f.cut || f.intersect)) { return 46 }
     if f.transform!=3 && f.factor!=1.0 { return 46 }
-    if f.transform!=1 && f.angle!=0.0 { return 46 }
+    if f.transform!=1 && f.transform!=4 && f.angle!=0.0 { return 46 }
     if !f.factor.is_finite() || f.factor<0.000001 || f.factor>10000.0 { return 46 }
     let n=vec(f.dir_x,f.dir_y,f.dir_z)
     if !query_point(n) || !query_point(vec(f.pivot_x,f.pivot_y,f.pivot_z)) ||
-        ((f.transform==2 || f.angle!=0.0) && norm(n)<1e-12) { return 46 }
+        (f.reference==0 && (f.transform==2 || f.angle!=0.0) && norm(n)<1e-12) { return 46 }
     0
 }
 
-priv fn place_body(mut history:History,f:Feature,id:u32,fs:[Feature]) -> u32 {
-    if !treatments(fs,id).is_empty() { return 21 }
-    if f.hidden {
-        history.frames.push(Frame {error:25})
-        history.planes.push(0.0)
-        return 0
-    }
-    if history.model.faces.is_empty() { return 47 }
-    let m=body_map(f)
-    let faces=if f.keep { history.model.faces.clone() } else { std.mem.take(mut history.model.faces) }
-    let box=empty_box()
+// Move the complete boundary. Independent tools and copies need fresh
+// support keys, while a replacement keeps existing planar references.
+priv fn map_boundary(mut faces:Vec<Polygon>,m:BodyMap,id:u32,remap:bool,mut box:Bounds) -> u32 {
     let support:Map<u32,u32>=Map.new()
     let code=1u32
     for face in mut faces {
@@ -169,7 +189,7 @@ priv fn place_body(mut history:History,f:Feature,id:u32,fs:[Feature]) -> u32 {
             p=moved
             grow(mut box,moved)
         }
-        if f.keep && face.support!=0 {
+        if remap && face.support!=0 {
             if support.lookup(face.support) is .Some(key) { face.support=key }
             else {
                 if code>=64000 { return 12 }
@@ -181,11 +201,68 @@ priv fn place_body(mut history:History,f:Feature,id:u32,fs:[Feature]) -> u32 {
         }
         face.owner=id
     }
+    0
+}
+
+// Resolve references during replay and during exact shape recognition.
+priv fn resolved_map(f:Feature,frames:[Frame]) -> BodyMap {
+    if f.transform==4 { return alignment_map(f,frames) }
+    if f.transform==5 && f.reference==0 { return axis_map(f,vec(f.pivot_x,f.pivot_y,f.pivot_z)) }
+    if f.reference==0 { return body_map(f) }
+    let ref:view Frame=frames[f.reference-1]
+    if ref.error!=0 { return BodyMap {basis:Frame {error:25},scale:1.0,reflect:false} }
+    if f.transform==5 { return axis_map(f,ref.origin) }
+    let params=f.clone()
+    params.pivot_x=ref.origin.x
+    params.pivot_y=ref.origin.y
+    params.pivot_z=ref.origin.z
+    params.dir_x=ref.n.x
+    params.dir_y=ref.n.y
+    params.dir_z=ref.n.z
+    body_map(params)
+}
+
+priv fn place_body(mut history:History,f:Feature,id:u32,fs:[Feature]) -> u32 {
+    if !treatments(fs,id).is_empty() { return 21 }
+    if f.hidden {
+        history.frames.push(Frame {error:25})
+        history.planes.push(0.0)
+        return 0
+    }
+    // A named copy maps the source boundary into the empty destination.
+    // Its partition log and face owners are independent of the parent.
+    let separate=f.body_id!=0 && f.target_body!=0
+    if !separate && history.model.faces.is_empty() { return 47 }
+    if f.reference>0 && fs[f.reference-1].datum==0 { return 46 }
+    let m=resolved_map(f,history.frames)
+    if m.basis.error!=0 {
+        history.inactive.push(id)
+        history.planes.push(0.0)
+        history.frames.push(Frame {error:25})
+        return 0
+    }
+    let faces=if separate {
+        let source=for scope in history.scopes {
+            if scope.id==f.target_body { break scope.model.faces.clone() }
+        } else { return 47 }
+        if source.is_empty() {
+            history.inactive.push(id)
+            history.planes.push(0.0)
+            history.frames.push(Frame {error:25})
+            return 0
+        }
+        move source
+    } else if f.keep { history.model.faces.clone() } else { std.mem.take(mut history.model.faces) }
+    let box=empty_box()
+    let mapped=map_boundary(mut faces,m,id,f.keep,mut box)
+    if mapped!=0 { return mapped }
     let old=volume_of(history.model.faces)
     if f.keep {
         let op:u32=if f.cut { 1 } else if f.intersect { 2 } else { 0 }
         let status=apply_solid(mut history.model,move faces,op,id)
         if status!=0 { return status }
+        // A missing source or target leaves the original blend exact.
+        history.rounded.r=0.0
         history.turned.available=false
         if (volume_of(history.model.faces)-old).abs()<1e-9 { history.inactive.push(id) }
     } else {
@@ -196,7 +273,25 @@ priv fn place_body(mut history:History,f:Feature,id:u32,fs:[Feature]) -> u32 {
                 for branch in mut cell.nodes { branch.divider=map_plane(m,branch.divider) }
             }
         }
+        if m.stretch.is_some() {
+            // Spheres and circles no longer retain the radii used by
+            // analytic recognition. Subsequent edits use the mapped shell.
+            history.turned.available=false
+            history.rounded.r=0.0
+            history.blend=BallBlend {}
+            history.corners=CornerPrism {}
+            history.pair=RoundPair {}
+            history.drill=Drilled {}
+            history.low=box.lo.z
+            history.high=box.hi.z
+            if properties(tessellate(history.model.faces),false).is_empty() { return 46 }
+        }
+        if !history.sewn.stats.is_empty() && !move_patch_solid(mut history.sewn,m,box) { return 57 }
         transform_meridian(mut history.turned,m)
+        if history.blend.pair.d>0.0 { move_blend(mut history.blend,m) }
+        if !history.corners.edges.is_empty() { move_corner_prism(mut history.corners,m) }
+        if history.pair.d>0.0 { move_round_pair(mut history.pair,m) }
+        if machined(history.drill) { move_plate(mut history.drill,m) }
         if history.rounded.r>0.0 { move_ball_box(mut history.rounded,m) }
     }
     history.planes.push(box.hi.z)

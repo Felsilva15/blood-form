@@ -1,0 +1,13 @@
+namespace bloodform
+
+priv fn gallery_sketch_fillet() -> GalleryCase {
+    GalleryCase {
+        title:"Inside corner gusset",group:"Sketches",kind:.Build,
+        check:"Round the inside corner of an L profile with a 4 mm tangent radius. The fillet adds material to the 384 mm² blank.",
+        input:r#"[{"name":"Gusset outline","shape":4,"sketch":true,"width":30,"length":20,
+            "path":[{"x":0,"y":0},{"x":30,"y":0},{"x":30,"y":8},{"x":12,"y":8},{"x":12,"y":20},{"x":0,"y":20}]},
+            {"name":"Inside radius","sketch":true,"shape":4,"sketch_op":9,"reference":1,"guide_edge":4,"radius":4},
+            {"name":"Raise gusset","profile":2,"depth":5}]"#,
+        volume:.Some((384.0+16.0*(1.0-16.0*(PI/64.0).sin()))*5.0),euler:.Some(2)
+    }
+}

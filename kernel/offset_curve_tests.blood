@@ -1,0 +1,87 @@
+namespace bloodform
+
+test "offset curve miters the intersection of shifted guide legs and drives a sweep" {
+    let rows=[Feature {datum:39,rail:[RailSection {x:0.0,y:0.0,z:0.0},RailSection {x:24.0,y:0.0,z:0.0},
+            RailSection {x:24.0,y:12.0,z:0.0}]},
+        Feature {datum:52,reference:1,z:3.0},Feature {datum:36,reference:2,edge_fraction:0.8},
+        Feature {sketch:true,reference:2,width:2.0,length:2.0},Feature {profile:4,form:4,reference_c:2}]
+    let h=History {}
+    assert replay(rows,mut h)==0
+    assert h.curves.len()==2 && h.curves[1].points.len()==3
+    assert norm(sub(h.curves[1].points[1],vec(21.0,3.0,0.0)))<TOL
+    assert norm(sub(h.frames[2].origin,vec(21.0,6.0,0.0)))<TOL
+    assert (volume_of(h.model.faces)-120.0).abs()<TOL
+    rows[1].reverse=true
+    let flipped=History {}
+    assert replay(rows,mut flipped)==0
+    assert (volume_of(flipped.model.faces)-168.0).abs()<TOL
+    rows[1].reverse=false
+    rows[1].z=13.0
+    let collapsed=History {}
+    assert replay(rows,mut collapsed)==298
+}
+
+test "offset curve preserves the signed sweep and exact circular section on Front" {
+    let rows=[Feature {datum:40,support:1,rail:[RailSection {x:20.0,y:0.0,z:0.0},
+            RailSection {x: -20.0,y:0.0,z:0.0},RailSection {x:0.0,y: -20.0,z:0.0}]},
+        Feature {datum:52,reference:1,z:4.0},Feature {datum:35,reference:2,edge_fraction:2.0/3.0},
+        Feature {datum:27,profiles:[2],dir_y:1.0,dir_z:0.0,depth:14.0}]
+    let h=History {}
+    assert replay(rows,mut h)==0
+    assert norm(sub(h.frames[2].origin,vec(-16.0,0.0,0.0)))<TOL
+    assert spatial_output(h.curves[1]).contains("0\nARC\n")
+    let s:view Spline=h.patches[0].patch
+    assert !s.weights.is_empty()
+    for i in 0..41u64 {
+        let q=trim_point(s,XY {x:i.to_f64()/40.0,y:0.5}).point
+        assert (q.x*q.x+q.z*q.z-256.0).abs()<TOL && (q.y-7.0).abs()<TOL
+    }
+    rows[0].reverse=true
+    let reversed=History {}
+    assert replay(rows,mut reversed)==0
+    assert norm(sub(reversed.frames[1].origin,vec(0.0,0.0,-24.0)))<TOL
+    rows[1].z= -20.0
+    let collapsed=History {}
+    assert replay(rows,mut collapsed)==298
+}
+
+test "offset curve fits an open cubic and refuses a cusp or local reversal" {
+    let rows=[Feature {datum:41,rail:[RailSection {x:0.0,y:0.0,z:0.0},RailSection {x:10.0,y:20.0,z:0.0},
+            RailSection {x:20.0,y:20.0,z:0.0},RailSection {x:30.0,y:0.0,z:0.0}]},
+        Feature {datum:52,reference:1,z:3.0}]
+    let h=History {}
+    assert replay(rows,mut h)==0
+    let p:view SpatialCurve=h.curves[1]
+    assert p.points.len()<=64 && p.points.len()>4
+    assert norm(sub(p.points[0],times(unit(vec(-2.0,1.0,0.0)),3.0)))<TOL
+    assert norm(sub(p.points[p.points.len()/2],vec(15.0,18.0,0.0)))<TOL
+    assert spatial_output(p).contains("AcDb3dPolyline")
+    // The control polygon above represents x=30t, y=60t(1-t).
+    // Check intermediate samples of its exact normal offset, too.
+    for i in 0..401u64 {
+        let t=i.to_f64()/400.0
+        let target=add(vec(30.0*t,60.0*t*(1.0-t),0.0),times(unit(vec(4.0*t-2.0,1.0,0.0)),3.0))
+        let distance=1e30
+        for j in 1..p.points.len() {
+            let edge=sub(p.points[j],p.points[j-1])
+            let q=sub(target,p.points[j-1])
+            let u=std.num.max(0.0,std.num.min(1.0,dot(edge,q)/dot(edge,edge)))
+            distance=std.num.min(distance,norm(sub(q,times(edge,u))))
+        }
+        assert distance<=0.05
+    }
+    for d in [-7.5f64,-8.0,0.0,0.005,11000.0] {
+        rows[1].z=d
+        let invalid=History {}
+        assert replay(rows,mut invalid)==298
+    }
+}
+
+test "offset curve rejects a missing or incompatible source even if suppressed" {
+    let rows=[Feature {datum:1},Feature {datum:52,reference:1,z:2.0,hidden:true}]
+    let invalid=History {}
+    assert replay(rows,mut invalid)==298
+    rows[1].reference=0
+    let missing=History {}
+    assert replay(rows,mut missing)==298
+}

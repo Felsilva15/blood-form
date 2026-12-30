@@ -1,0 +1,83 @@
+namespace workbench
+
+priv fn arc_command() -> str {
+    button("sketch-tool5","Three-point arc",Caption { icon:"sketch",help:"Bend a polyline edge through a midpoint offset" })
+}
+
+priv fn curve_operation(k:u32) -> bool { k==5 || k==6 }
+
+priv fn curve_used(s:State,source:u32,edge:u32) -> bool {
+    let id=source
+    while id>0 && id.to_u64()<=s.rows.len() {
+        let f:view Row=s.rows[id.to_u64()-1]
+        if !curve_operation(f.sketch_op) { break }
+        if f.guide_edge==edge || f.reference>=id { return true }
+        id=f.reference
+    }
+    false
+}
+
+// Match the kernel's reserved subdivisions on the original polygon.
+priv fn next_curve_edge(s:State,source:u32,spline:bool) -> u32 {
+    let n=sketch_edge_count(s,source)
+    let required=n+if spline { 7u64 } else { 3u64 }
+    let id=source
+    while id>0 && id.to_u64()<=s.rows.len() {
+        let f:view Row=s.rows[id.to_u64()-1]
+        if !curve_operation(f.sketch_op) { break }
+        if f.reference>=id { return 0 }
+        required+=if f.sketch_op==6 { 7u64 } else { 3u64 }
+        id=f.reference
+    }
+    if required>96 || (spline && id==source && n>49) { return 0 }
+    for i in 0..n {
+        let edge=i.to_u32()+1
+        if !curve_used(s,source,edge) { return edge }
+    }
+    0
+}
+
+priv fn arc_tool_fields(s:State,edges:str) -> str {
+    let out=select_field("guide_edge",SelectLabel { text:"Arc edge",name:"Arc edge" },edges)
+    let f:view Row=s.rows[s.selected.to_u64()]
+    if f.radius>0.0 || f.arc_tangent!=0 || f.curve_tangent!=0 || driven(s,"radius") {
+        out.push(mm(s,"arc_height","Arc height seed"))
+        out.push(mm(s,"radius","Arc radius"))
+        if f.arc_tangent!=0 || f.curve_tangent==0 {
+            out.push("<div class=\"stat\">Line tangency<b>${tangent_ends(f.arc_tangent)}</b></div>")
+        }
+        if f.curve_tangent!=0 {
+            out.push("<div class=\"stat\">Curve tangency<b>${tangent_ends(f.curve_tangent)}</b></div>")
+        }
+        if f.curve_curvature!=0 {
+            out.push("<div class=\"stat\">Curvature matched<b>${tangent_ends(f.curve_curvature)}</b></div>")
+        }
+        out.push("<p>Use the seed sign to set the bend side. Set the radius to 0 to release it. Change tangency in Search commands.</p>")
+        return out
+    }
+    out.push(mm(s,"arc_height","Arc height"))
+    out.push("<p>Height measures from the edge midpoint. Positive bends left from start to end, negative bends right. Use up to half the edge length.</p>")
+    out
+}
+
+test "arc through the midpoint offset uses the source edge picker and stays editable" {
+    let source=Row { name:"Outline",shape:4,sketch:true,reference:0,cut:false,through:false,hidden:false,
+        intersect:false,polar:false,nx:1,ny:1,path:[Corner{x:0.0,y:0.0},Corner{x:10.0,y:0.0},Corner{x:0.0,y:10.0}] }
+    let s=State { region_name:"search",selected:0,rows:[source],tool_id:5 }
+    assert sketch_tool_commands(s).contains("Three-point arc")
+    let draft=std.json.decode<SketchToolDraft>(sketch_tool_draft(s))?
+    assert draft.reference==1 && draft.guide_edge==1 && draft.sketch_op==5 && draft.arc_height!=0.0
+    s.rows.push(Row { name:"Arc",shape:4,sketch:true,reference:1,cut:false,through:false,hidden:false,
+        intersect:false,polar:false,nx:1,ny:1,sketch_op:5,guide_edge:3 })
+    s.selected=1
+    assert inspector(s).contains("Arc height") && inspector(s).contains("3 → 1")
+    assert sketch_tool_commands(s).contains(arc_command()) && sketch_tool_commands(s).contains("Bézier spline")
+    s.rows[1].guide_edge=1
+    let next=std.json.decode<SketchToolDraft>(sketch_tool_draft(s))?
+    assert next.reference==2 && next.guide_edge==2
+    s.tool_id=6
+    let spline=std.json.decode<SketchToolDraft>(sketch_tool_draft(s))?
+    assert spline.reference==2 && spline.guide_edge==2
+    s.tool_id=2
+    assert sketch_tool_draft(s)=="{}"
+}

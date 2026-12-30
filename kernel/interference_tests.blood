@@ -1,0 +1,22 @@
+namespace bloodform
+
+test "interference keeps only positive volume pairs in source order" {
+    let a=MateInput {x:0.0,y:0.0,z:0.0,angle:0.0}
+    let b=a.clone()
+    b.x=20.0
+    let c=a.clone()
+    c.x=15.0
+    let report:Vec<f64>=[0.0,0.0,0.0,0.0,0.0,0.0,0.0]
+    assert assembly_interference([Feature {}],[move a,move b,move c],mut report)==0
+    assert report[0]==2.0
+    assert report[1]==0.0 && report[2]==2.0 && (report[3]-250.0).abs()<TOL
+    assert report[4]==1.0 && report[5]==2.0 && (report[6]-750.0).abs()<TOL
+}
+
+test "interference errors do not write a truncated result" {
+    let a=MateInput {x:0.0,y:0.0,z:0.0,angle:0.0}
+    let report:Vec<f64>=[17.0,18.0,19.0,20.0]
+    assert assembly_interference([Feature {}],[a.clone(),a.clone(),move a],mut report)==12
+    assert interference(b"broken",mut report)==13
+    assert report[0]==17.0 && report[3]==20.0
+}

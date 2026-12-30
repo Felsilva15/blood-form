@@ -1,0 +1,31 @@
+namespace workbench
+
+test "open sketch commands start on a plane and honor construction point pick order" {
+    let s=State {region_name:"reference-draft",tool_id:40,plane:true,sketch_ref: -2}
+    assert panel(s).contains("\"datum\":40")
+    assert panel(s).contains("\"support\":1")
+    assert search(s).contains("Open polyline") && search(s).contains("Open arc") && search(s).contains("Open spline")
+    let row=Row {name:"Point",shape:0,datum:3,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    s.rows=[row.clone(),row.clone(),row.clone()]
+    s.picks=[2,0,1]
+    assert panel(s).contains("\"profiles\":[3,1,2]")
+    row.datum=40
+    s.selected=3
+    row.profiles=[3,1,2]
+    s.rows.push(row.clone())
+    assert reference_editor(s,row).contains("Through")
+    assert search(s).contains("Export curve DXF") && search(s).contains("Plane along path")
+    assert surface_input(40)
+}
+
+test "open sketch points can be added or removed in the existing plane inspector" {
+    let s=State {region_name:"command",preview:true,mode:"Plane",name:"add-station"}
+    assert permit(s)=="ok"
+    s.name="drop-station"
+    assert permit(s)=="ok"
+}
+test "open sketch selection drafts a fractional path reference" {
+    let row=Row {name:"Curve",shape:0,datum:40,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let s=State {region_name:"reference-draft",tool_id:36,rows:[row],selected:0}
+    assert panel(s).contains("\"reference\":1")
+}

@@ -1,0 +1,57 @@
+namespace bloodform
+
+test "mixed sketch replays the original corners and preserves both cubics and a semicircle" {
+    let c=gallery_mixed_curves()
+    let rows=std.json.decode<Vec<Feature>>(c.input)?
+    let solved:Vec<Feature>=[]
+    let history=History {}
+    assert resolve_profiles(rows,mut solved,mut history)==0
+    assert solved[3].path.len()==93 && rows[3].path.is_empty()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && !run.step.is_empty() && !run.stl.is_empty()
+}
+
+test "mixed sketch profile exporters preserve handles, a half circle and pattern stations" {
+    let input=gallery_mixed_curves().input
+    let rows=std.json.decode<Vec<Feature>>(input)?
+    rows[4].nx=2
+    rows[4].dx=75.0
+    let data=std.bytes.of_str(std.json.encode(rows))
+    let out=Vec.filled<u8>(65536,0)
+    let len=pattern_file(data,.Dxf,mut out)
+    assert len>0
+    let dxf_text=out[0..len.to_u64()].to_str() ?? ""
+    assert dxf_text.split("0\nSPLINE\n").len()==3
+    assert dxf_text.contains("70\n13\n71\n3\n72\n17\n73\n13\n")
+    let count=pattern_file(data,.Svg,mut out)
+    assert count>0
+    let svg_text=out[0..count.to_u64()].to_str() ?? ""
+    assert svg_text.split(" C ").len()==5 && svg_text.split(" A ").len()==3
+}
+
+test "mixed sketch rejects contacts strictly between samples and a second contact near a shared corner" {
+    // This Bézier peaks at x=10 and t=1/3, independent of display sampling.
+    let control=spline_handles(XY{x:0.0,y:0.0},XY{x:30.0,y:0.0},9.0,0.0)
+    for rise in [3.999f64,4.0,4.001] {
+        let .Some(arc)=sketch_chord(XY{x:18.0,y:8.0},XY{x:2.0,y:8.0},rise) else { assert false; return }
+        assert spline_arc_clear(control,arc,false,false)==(rise<4.0)
+    }
+    // The sum of the inward offsets is 54t(1-t)^2, with maximum 8.
+    let lower=spline_handles(XY{x:0.0,y:0.0},XY{x:20.0,y:0.0},5.0,2.0)
+    let upper=CurveSpan {edge:3,a:-2.0,b:13.0}
+    for gap in [7.999f64,8.0,8.001] {
+        assert spline_pair_clear(lower,XY{x:20.0,y:gap},XY{x:0.0,y:gap},upper,false,false)==(gap>8.0)
+    }
+    let .Some(returning)=sketch_chord(XY{x:20.0,y:0.0},XY{x:20.0,y:8.0},4.0) else { assert false; return }
+    assert !spline_arc_clear(lower,returning,false,true)
+}
+
+test "mixed sketch half circle converts into a cubic rational span without an infinite control" {
+    let control:Vec<XY>=[]
+    let weight=elevated_chord(XY{x:2.0,y:1.0},XY{x:14.0,y:17.0},-10.0,mut control)
+    assert (weight-1.0/3.0).abs()<TOL && control.len()==4
+    // Midpoint (8,9) plus 10 mm right of the 3:4 chord.
+    let x=(control[0].x+3.0*weight*(control[1].x+control[2].x)+control[3].x)/(2.0+6.0*weight)
+    let y=(control[0].y+3.0*weight*(control[1].y+control[2].y)+control[3].y)/(2.0+6.0*weight)
+    assert line_length(XY{x,y},XY{x:16.0,y:3.0})<TOL
+}

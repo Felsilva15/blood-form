@@ -1,0 +1,171 @@
+namespace bloodform
+
+// Edges are directed in their authored order. The left normal is taken
+// in the plane of the first selection, even if a second sketch is reversed.
+priv struct ContactSegment { a:Point, u:Point, left:Point, span:f64 }
+
+priv fn contact_plane(f:Feature,h:History,j:u64) -> Frame {
+    let r:view Frame=h.frames[j]
+    if f.sketch { return h.frames[j].clone() }
+    if f.datum==39 {
+        if f.reference==0 { return principal(f.support) }
+        return h.frames[f.reference-1].clone()
+    }
+    // A linked straight guide stores the sketch normal as its section X.
+    Frame {origin:r.origin,u:r.n,v:cross(r.u,r.n),n:r.u}
+}
+
+priv fn contact_count(raw:Feature,f:Feature) -> u64 {
+    if f.datum==39 {
+        let n=f.rail.len()+f.profiles.len()
+        return if n>=2 { n-1 } else { 0u64 }
+    }
+    if f.datum>=59 && f.datum<=61 { return 1 }
+    if !f.sketch || f.polar || f.nx!=1 || f.ny!=1 || !f.corner_radii.is_empty() { return 0 }
+    // Never interpret the sampled chords of a curve as authored edges.
+    let k=raw.sketch_op
+    if k!=0 && k!=1 && k!=2 && k!=3 && k!=7 && k!=8 && k!=12 && k!=13 && k!=15 { return 0 }
+    if f.shape==0 && f.radius==0.0 { return 4 }
+    if f.shape==3 { return f.sides }
+    if f.shape==4 { return f.path.len() }
+    0
+}
+
+priv fn contact_segment(f:Feature,h:History,j:u64,edge:u64,plane:Frame) -> Option<ContactSegment> {
+    let from=contact_plane(f,h,j)
+    if norm(cross(from.n,plane.n))>EPS { return .None }
+    let a=vec(0.0,0.0,0.0)
+    let b=a
+    if f.sketch {
+        let m=Mesh {}
+        let pose=placement(f,0)
+        if f.shape==3 { ring(mut m,f,pose,0.0,0.0) }
+        else {
+            for p in dogbone_source(f) { point(mut m,pose,p.x,p.y,0.0) }
+        }
+        let count=m.vertices.len()/3
+        if edge>count { return .None }
+        a=world(from,at3(m.vertices,(edge-1).to_u32()))
+        b=world(from,at3(m.vertices,(edge%count).to_u32()))
+    } else {
+        let id=for k in 0..h.curves.len() { if h.curves[k].index==j { break k } } else { return .None }
+        let guide:view SpatialCurve=h.curves[id]
+        if edge>=guide.points.len() || (f.datum!=39 && !guide.line) { return .None }
+        a=guide.points[edge-1]
+        b=guide.points[edge]
+    }
+    a=unrotate(plane,sub(a,plane.origin))
+    b=unrotate(plane,sub(b,plane.origin))
+    if a.z.abs()>TOL || b.z.abs()>TOL { return .None }
+    a.z=0.0
+    b.z=0.0
+    let span=norm(sub(b,a))
+    if span<=TOL { return .None }
+    let u=unit(sub(b,a))
+    .Some(ContactSegment {a,u,left:vec(-u.y,u.x,0.0),span})
+}
+
+// For inward unit normals n, each constraint is n·(center - a) = r.
+// Subtract the first equation in the three-edge case to eliminate the
+// radius. Work relative to the first endpoint to limit cancellation.
+priv fn contact_solution(lines:[ContactSegment],branch:u32,radius:f64) -> Option<Point> {
+    let normals:Vec<Point>=[]
+    let heights:Vec<f64>=[]
+    let bits=branch-1
+    let origin=lines[0].a
+    for line in lines {
+        let n=if bits%2==0 { line.left } else { times(line.left,-1.0) }
+        bits/=2
+        normals.push(n)
+        heights.push(dot(n,sub(line.a,origin)))
+    }
+    let u=normals[0]
+    let v=normals[1]
+    let a=radius
+    let b=heights[1]+radius
+    if lines.len()==3 {
+        u=sub(normals[1],normals[0])
+        v=sub(normals[2],normals[0])
+        a=heights[1]
+        b=heights[2]
+    }
+    let det=cross(u,v).z
+    if det.abs()<=EPS { return .None }
+    let offset=vec((a*v.y-b*u.y)/det,(b*u.x-a*v.x)/det,0.0)
+    let center=add(origin,offset)
+    let r=if lines.len()==3 { dot(normals[0],offset) } else { radius }
+    if !r.is_finite() || r<0.005 || r>5000.0 || !query_point(center) { return .None }
+    for i in 0..lines.len() {
+        let delta=sub(center,lines[i].a)
+        let t=dot(delta,lines[i].u)
+        if t< -TOL || t>lines[i].span+TOL || (dot(delta,normals[i])-r).abs()>TOL { return .None }
+        for j in 0..i {
+            if norm(sub(normals[i],normals[j]))*r<=TOL { return .None }
+        }
+    }
+    .Some(vec(center.x,center.y,r))
+}
+
+priv fn replay_contact_circle(input:[Feature],mut solved:Vec<Feature>,i:u64,mut h:History) -> u32 {
+    let failure=(i.to_u32()+1)*100+98
+    let f=solved[i].clone()
+    let three=f.sketch_op==17
+    let choices=if three { 8u32 } else { 4u32 }
+    if !f.sketch || f.shape!=1 || f.datum!=0 || f.profile!=0 || f.shell_kind!=0 || f.dress!=0 ||
+        f.form!=0 || f.transform!=0 || f.support!=0 || f.face!=0 || f.edge!=0 || f.cut || f.reverse ||
+        f.through || f.intersect || f.polar || f.nx!=1 || f.ny!=1 || f.angle!=0.0 || f.bevel!=0.0 ||
+        f.x!=0.0 || f.y!=0.0 || f.z!=0.0 || !f.path.is_empty() || !f.constraints.is_empty() ||
+        !f.profiles.is_empty() || !f.extra_edges.is_empty() || f.pattern_guide!=0 ||
+        three!=(f.reference_c!=0) || three!=(f.target_edge!=0) || f.sketch_link>choices { return failure }
+    if three {
+        if f.radius!=0.0 { return failure }
+    } else if !f.radius.is_finite() || f.radius<0.005 || f.radius>5000.0 { return failure }
+    let status=replay_rows(solved,i,mut h)
+    if status!=0 { return status }
+    let refs=[f.reference,f.reference_b,f.reference_c]
+    let edges=[f.guide_edge,f.link_edge,f.target_edge.to_u64()]
+    let count=if three { 3u64 } else { 2u64 }
+    for k in 0..count {
+        if refs[k]==0 || refs[k]>i || edges[k]==0 { return failure }
+        let j=refs[k]-1
+        if edges[k]>contact_count(input[j],solved[j]) { return failure }
+        if solved[j].hidden || h.frames[j].error!=0 { f.hidden=true }
+    }
+    let plane=contact_plane(solved[f.reference-1],h,f.reference-1)
+    if f.hidden { f.width=1.0 }
+    else {
+        let lines:Vec<ContactSegment>=[]
+        for k in 0..count {
+            let j=refs[k]-1
+            let line=contact_segment(solved[j],h,j,edges[k],plane) ?? { return failure }
+            lines.push(line)
+        }
+        let found=false
+        for branch in 1..(choices+1) {
+            if f.sketch_link!=0 && f.sketch_link!=branch { continue }
+            let .Some(answer)=contact_solution(lines,branch,f.radius) else { continue }
+            if found { return failure }
+            found=true
+            f.x=answer.x
+            f.y=answer.y
+            f.width=2.0*answer.z
+        }
+        if !found { return failure }
+    }
+    f.length=f.width
+    f.radius=0.0
+    f.sketch_op=0
+    f.sketch_link=0
+    f.guide_edge=0
+    f.link_edge=0
+    f.target_edge=0
+    f.reference_b=0
+    f.reference_c=0
+    solved[i]=move f
+    let code=replay_rows(solved,i+1,mut h)
+    if code==0 && !solved[i].hidden {
+        h.frames[i]=move plane
+        h.planes[i+1]=h.frames[i].origin.z
+    }
+    code
+}

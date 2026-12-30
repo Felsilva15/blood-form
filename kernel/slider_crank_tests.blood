@@ -1,0 +1,100 @@
+namespace bloodform
+
+priv fn slider_crank_rows() -> Vec<MateInput> {
+    std.json.decode<Vec<MateInput>>(r#"[
+        {"x":0,"y":0,"z":0,"angle":0,"fixed":true},
+        {"x":0,"y":0,"z":4,"angle":0,"mate":1,"parent":1},
+        {"x":0,"y":0,"z":4,"angle":0,"mate":12,"parent":2,"crank_radius":12,"coupler_length":41,"slide_angle":0,"slide_offset":9,"branch":1},
+        {"x":0,"y":0,"z":0,"angle":0,"mate":13,"parent":3}
+    ]"#) ?? { [] }
+}
+
+test "slider-crank places the crosshead at the end of a 9 by 40 right triangle" {
+    let rows=slider_crank_rows()
+    let poses:Vec<Instance>=[]
+    assert mate_positions(rows,mut poses)==0
+    assert poses.len()==4
+    assert (poses[3].travel-52.0).abs()<1e-9
+    assert norm(sub(world(occurrence_frame(poses[2]),vec(41.0,0.0,-4.0)),vec(52.0,9.0,4.0)))<1e-8
+    assert norm(sub(occurrence_frame(poses[3]).origin,vec(52.0,9.0,4.0)))<1e-8
+}
+
+test "slider-crank both branches follow an oblique axis and preserve tilted suppressed datums" {
+    let rows=slider_crank_rows()
+    rows[0].x=145.0; rows[0].angle_x=49.0; rows[0].angle_y=90.0; rows[0].angle=22.0
+    rows[1].angle_x=5.0; rows[1].angle_y= -34.0; rows[1].angle=76.0
+    rows[1].suppressed=true
+    rows[2].slide_angle=37.0
+    rows[2].slide_offset= -5.0
+    let poses:Vec<Instance>=[]
+    for branch in [1u32,2] {
+        rows[2].branch=branch
+        for spin in [-180.0f64,-55.0,0.0,98.0,180.0] {
+            rows[1].spin=spin
+            poses.clear()
+            assert mate_positions(rows,mut poses)==0
+            let crank=occurrence_frame(poses[1])
+            let rod=occurrence_frame(poses[2])
+            let slider=occurrence_frame(poses[3])
+            assert norm(sub(rod.origin,world(crank,vec(12.0,0.0,4.0))))<1e-8
+            assert norm(sub(world(rod,vec(41.0,0.0,-4.0)),slider.origin))<1e-8
+            assert (dot(rod.u,slider.u)>0.0)==(branch==1)
+            assert (dot(sub(slider.origin,crank.origin),slider.v)+5.0).abs()<1e-8
+            assert (dot(sub(slider.origin,crank.origin),slider.u)-poses[3].travel).abs()<1e-8
+        }
+    }
+}
+
+test "slider-crank refuses tangencies, collapsed pins, altered ground and mixed inputs" {
+    let rows=slider_crank_rows()
+    let poses:Vec<Instance>=[]
+    for y in [-42.0f64,-41.0,41.0,42.0] {
+        rows[2].slide_offset=y
+        poses.clear()
+        assert mate_positions(rows,mut poses)==67
+    }
+    rows[2].slide_offset=0.0
+    rows[2].coupler_length=12.0
+    rows[2].branch=2
+    poses.clear()
+    assert mate_positions(rows,mut poses)==67
+    rows[2].branch=1
+    rows[2].pivot_y=1.0
+    poses.clear()
+    assert mate_positions(rows,mut poses)==67
+    rows[2].pivot_y=0.0
+    rows[0].fixed=false
+    poses.clear()
+    assert mate_positions(rows,mut poses)==67
+    rows[0].fixed=true
+    rows[3].travel=2.0
+    poses.clear()
+    assert mate_positions(rows,mut poses)==67
+    rows[3].travel=0.0
+    rows[3].travel_max=23.9
+    poses.clear()
+    assert mate_positions(rows,mut poses)==67
+    rows[3].travel_max=24.0
+    poses.clear()
+    assert mate_positions(rows,mut poses)==0
+}
+
+test "slider-crank a tilted guide reaches an inclusive stop at full extension" {
+    let rows=slider_crank_rows()
+    rows[2].crank_radius=36.0
+    rows[2].coupler_length=12.0
+    rows[2].slide_offset=0.0
+    rows[3].travel_max=48.0
+    let poses:Vec<Instance>=[]
+    for n in 0..361 {
+        let spin=n.to_f64()-180.0
+        rows[1].spin=spin
+        rows[2].slide_angle=spin
+        poses.clear()
+        assert mate_positions(rows,mut poses)==0
+        assert (poses[3].travel-48.0).abs()<1e-8
+    }
+    rows[3].travel_max=47.99999
+    poses.clear()
+    assert mate_positions(rows,mut poses)==67
+}

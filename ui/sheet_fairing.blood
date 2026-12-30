@@ -1,0 +1,39 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct MorphDraft {
+    name:str,datum:u32=51,profiles:Vec<u32>
+    offset_x:f64=0.5,offset_y:f64=0.5,z:f64=1.0,tension:f64=1.0
+}
+
+priv fn fair_editor(s:State,f:Row) -> str {
+    let out=editor_title(f.name,true)
+    out.push("<div class=\"section\"><div class=\"fields\">")
+    out.push(sheet_picker(s,f,0,"Source sheet"))
+    out.push(sheet_choice("continuity","Preserve at edges",f.continuity,["Position (G0)","Tangent (G1)","Curvature (G2)"]))
+    if f.datum==51 {
+        out.push(sheet_ratio(s,"offset_x","Handle U"))
+        out.push(sheet_ratio(s,"offset_y","Handle V"))
+        out.push(mm(s,"x","Move X"))
+        out.push(mm(s,"y","Move Y"))
+        out.push(mm(s,"z","Move Z"))
+    }
+    out.push(sheet_ratio(s,"tension",if f.datum==51 { "Spread" } else { "Strength" }))
+    let note=if f.datum==51 { "Choose a point inside the sheet with U and V between 0 and 1. Move it in world coordinates." }
+        else { "Smooth the interior while holding all four edges. Higher strength reduces more variation." }
+    out.push("</div><p>$note</p></div>")
+    out
+}
+
+test "fairing and morphing preserve the chosen sheet and expose world motion only on morph" {
+    let row=Row {name:"Base",datum:27,shape:0,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let s=State {region_name:"surface-draft",tool_id:51,rows:[row.clone(),row.clone()],picks:[0]}
+    let m=std.json.decode<MorphDraft>(panel(s))?
+    assert m.profiles.len()==1 && m.profiles[0]==1 && m.offset_y==0.5 && m.z==1.0
+    s.selected=1
+    row.profiles=[1]
+    row.datum=51
+    assert sheet_join_editor(s,row).contains("Move Z")
+    row.datum=50
+    assert sheet_join_editor(s,row).contains("Strength") && !sheet_join_editor(s,row).contains("Move Z")
+}

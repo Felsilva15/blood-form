@@ -1,0 +1,21 @@
+namespace bloodform
+
+priv fn gallery_open_sketch() -> GalleryCase {
+    GalleryCase {
+        title:"Half-ring pull",group:"Sweeps"
+        check:"Three points define a 26 mm radius open arc on Front. A 4 × 6 mm section follows 32 straight chords."
+        input:r#"[{"name":"Left foot","datum":3,"x":-26},
+            {"name":"Crown","datum":3,"z":26},
+            {"name":"Right foot","datum":3,"x":26},
+            {"name":"Open arc","datum":40,"support":1,"profiles":[1,2,3]},
+            {"name":"Grip section","sketch":true,"reference":4,"width":4,"length":6},
+            {"name":"Half-ring pull","form":4,"profile":5,"reference_c":4}]"#
+        volume:.Some(24.0*32.0*52.0*(PI/64.0).sin()),euler:.Some(2)
+    }
+}
+
+test "open sketch gallery sweeps a linked arc and exports a valid editable solid" {
+    let c=gallery_open_sketch()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.solid && run.row.editable && !gallery_project(c).is_empty()
+}

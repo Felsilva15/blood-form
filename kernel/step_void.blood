@@ -1,0 +1,92 @@
+namespace bloodform
+
+// Both shells are outward-oriented solids before the void's reversal.
+// Measure each independently, in its own local support coordinates.
+priv struct StepBlank {
+    frame:Frame=Frame {}
+    r:f64=0.0
+    end:f64=0.0
+    bore:f64=0.0
+    h:f64=0.0
+    area:f64=0.0
+}
+
+priv fn step_closed_profile(file:StepInput,id:u64,mut blank:StepBlank) -> bool {
+    let shell:view StepRecord=file.rows[step_get(file,id)]
+    if shell.ids.len()!=4 && shell.ids.len()!=6 { return false }
+    let turned=StepTurn {}
+    if shell.ids.len()==4 && step_conical_turn(file,id,mut turned) {
+        if !turned.seats.is_empty() { return false }
+        let s=turned.exteriors[0]
+        blank.frame=shifted(turned.axis,s.mouth)
+        blank.r=s.large
+        blank.end=s.small
+        blank.h=s.throat-s.mouth
+        blank.area=turned.area
+        return true
+    }
+    for key in shell.ids {
+        if !step_turn_vertices(file,file.rows[step_get(file,key)]) { return false }
+    }
+    let turn=StepTurn {}
+    if !step_cylindrical_turn(file,id,mut turn) { return false }
+    let outer:Vec<HalfWall>=[]
+    let inner:Vec<HalfWall>=[]
+    if !step_half_pairs(turn,mut outer,mut inner) || outer.len()!=1 || inner.len()>1 { return false }
+    let w=outer[0]
+    if !inner.is_empty() {
+        let b=inner[0]
+        if b.r>=w.r || (b.lo-w.lo).abs()>TOL || (b.hi-w.hi).abs()>TOL { return false }
+        blank.bore=b.r
+    }
+    blank.frame=shifted(turn.axis,w.lo)
+    blank.frame.v=unit(cross(blank.frame.n,blank.frame.u))
+    blank.frame.u=cross(blank.frame.v,blank.frame.n)
+    blank.r=w.r
+    blank.end=w.r
+    blank.h=w.hi-w.lo
+    blank.area=turn.area
+    true
+}
+
+priv fn step_blank_volume(b:StepBlank) -> f64 {
+    PI*b.h*((b.r*b.r+b.r*b.end+b.end*b.end)/3.0-b.bore*b.bore)
+}
+
+priv fn step_closed_hollow(file:StepInput,mut rows:Vec<Feature>) -> bool {
+    let shell:view StepRecord=file.rows[step_get(file,file.shell)]
+    if shell.ids.len()==6 {
+        let face:view StepRecord=file.rows[step_get(file,shell.ids[0])]
+        if face.ids.len()==2 && file.rows[step_get(file,face.ids[1])].form=="PLANE('',#)" {
+            return step_box_void(file,mut rows)
+        }
+    }
+    let a=StepBlank {}
+    let b=StepBlank {}
+    if !step_closed_profile(file,file.shell,mut a) ||
+        !step_closed_profile(file,step_cavity(file,file.shell),mut b) { return false }
+    let t=(a.h-b.h)/2.0
+    if t<=TOL || norm(cross(a.frame.n,b.frame.n))>TOL { return false }
+    let same=dot(a.frame.n,b.frame.n)>0.0
+    let p=shifted(b.frame,if same { 0.0 } else { b.h }).origin
+    let q=shifted(b.frame,if same { b.h } else { 0.0 }).origin
+    if norm(sub(p,shifted(a.frame,t).origin))>TOL ||
+        norm(sub(q,shifted(a.frame,a.h-t).origin))>TOL { return false }
+    // The cap inset changes the radius along a taper in addition to the
+    // normal offset. A through bore grows inward into the annular cavity.
+    let slope=(a.end-a.r)/a.h
+    let gap=t*(1.0+slope*slope).sqrt()
+    let bore=if a.bore>0.0 { a.bore+t } else { 0.0 }
+    if (a.r+slope*t-gap-(if same { b.r } else { b.end })).abs()>TOL ||
+        (a.end-slope*t-gap-(if same { b.end } else { b.r })).abs()>TOL ||
+        (bore-b.bore).abs()>TOL { return false }
+    let shape=if a.bore>0.0 { 8u32 } else if a.r==a.end { 1u32 } else { 6u32 }
+    rows.push(Feature {shape,width:2.0*a.r,length:2.0*(if a.bore>0.0 { a.bore } else { a.end }),depth:a.h})
+    rows.push(Feature {shell_kind:4,thickness:t})
+    step_axial_pose(a.frame,mut rows)
+    let part=EvaluatedPart {}
+    if rebuild(rows,false,[],3,0.0,mut part)!=0 || part.stats.len()!=26 || !part.inactive.is_empty() { return false }
+    let area=a.area+b.area
+    let volume=step_blank_volume(a)-step_blank_volume(b)
+    (part.stats[21]-volume).abs()<=TOL*volume && (part.stats[22]-area).abs()<=TOL*area
+}

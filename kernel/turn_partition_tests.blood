@@ -1,0 +1,33 @@
+namespace bloodform
+
+test "thin ring turns retain their analytical and polygonal volumes in both directions" {
+    // The sampled profile has 128 sides. Sweeping its centroid around a
+    // 64-sided path multiplies the section area by 64 R sin(2π / 64).
+    let r=1.124818
+    let major=21.086
+    let area=64.0*r*r*(PI/64.0).sin()
+    let volume=area*64.0*major*(PI/32.0).sin()
+    for reverse in [true,false] {
+        let section=Feature {shape:1,width:2.0*r,x:major,sketch:true,support:1}
+        let turn=Feature {profile:1,form:1,reverse}
+        let part=EvaluatedPart {}
+        assert rebuild([section,turn],false,[],3,0.0,mut part)==0
+        assert part.stats.len()==26
+        assert (part.stats[0]-volume).abs()<1e-6
+        assert (part.stats[21]-2.0*PI*PI*r*r*major).abs()<1e-6
+        assert (part.stats[22]-4.0*PI*PI*r*major).abs()<1e-6
+    }
+}
+
+test "thin ring turns preserve cap references on partial sweeps" {
+    let section=Feature {shape:1,width:2.249636,x:21.086,sketch:true,support:1}
+    let turn=Feature {profile:1,form:1,turn_degrees:355.0}
+    let part=EvaluatedPart {}
+    assert rebuild([section.clone(),turn.clone()],false,[],3,0.0,mut part)==0
+    let theta=(355.0*PI/180.0)/64.0
+    let area=64.0*1.124818*1.124818*(PI/64.0).sin()
+    assert part.stats.len()==21 && (part.stats[0]-area*64.0*21.086*theta.sin()).abs()<1e-6
+    let h=History {}
+    assert replay([section,turn],mut h)==0
+    for key in [1u32,2] { assert (support_area(h.model.faces,support_key(1,key))-area).abs()<1e-7 }
+}

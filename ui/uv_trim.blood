@@ -1,0 +1,83 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct WireChange {
+    replace:i32= -1,name:str="",datum:u32=34,profiles:Vec<u32>=[],trim_wires:Vec<Vec<SheetUV>>=[]
+}
+
+priv fn wire_editable(s:State) -> bool {
+    if s.preview || s.assembly || !selected(s) { return false }
+    let i=s.selected.to_u64()
+    let f:view Row=s.rows[i]
+    if f.hidden || (i<s.issues.len() && s.issues[i]!=0) { return false }
+    trimmable(s,i) || ((f.datum==34 || f.datum==54) && !f.trim_wires.is_empty())
+}
+
+priv fn wire_dialog(s:State) -> str {
+    if !wire_editable(s) { return "" }
+    let f:view Row=s.rows[s.selected.to_u64()]
+    let value=""
+    for wire in f.trim_wires {
+        if !value.is_empty() { value.push("\n") }
+        for i in 0..wire.len() {
+            if i!=0 { value.push(" ") }
+            value.push("${wire[i].u},${wire[i].v}")
+        }
+    }
+    if value.is_empty() { value="0,0 1,0 0,1" }
+    let out=heading("Trim UV boundary")
+    out.push("<form><p>${escape(f.name)} · Enter U,V pairs from 0 to 1, separated by spaces. Use one line for the outer boundary, then one per opening. Each loop closes automatically.</p>")
+    out.push(entry("UV loops",Entry {attrs:"rows=\"5\" maxlength=\"16384\" required",multiline:true,value:move value}))
+    out.push("<div id=\"wire-issue\" role=\"alert\"></div>${form_actions("Cancel",if f.trim_wires.is_empty() { "Trim sheet" } else { "Update trim" })}</form>")
+    out
+}
+
+priv fn wire_change(s:State) -> str {
+    if !wire_editable(s) { return r#"{"error":"Select a sheet without a trim or select an existing UV trim."}"# }
+    let f:view Row=s.rows[s.selected.to_u64()]
+    let change=WireChange {}
+    if f.trim_wires.is_empty() {
+        let count=1u32
+        for prior in s.rows { if prior.datum==34 { count+=1 } }
+        change.name="Trim sheet $count"
+        change.profiles=[s.selected.to_u32()+1]
+    } else { change.replace=s.selected }
+    let issue=r#"{"error":"Use U,V pairs from 0 to 1 with at least three vertices per loop."}"#
+    let count=0u32
+    if s.query.len()>16384 { return issue }
+    for line in s.query.split("\n") {
+        if line.trim().is_empty() { continue }
+        let wire:Vec<SheetUV>=[]
+        for pair in line.trim().replace("\t"," ").split(" ") {
+            if pair.is_empty() { continue }
+            let xy=pair.split(",")
+            if xy.len()!=2 { return issue }
+            let u=std.num.parse_f64(xy[0]) ?? { return issue }
+            let v=std.num.parse_f64(xy[1]) ?? { return issue }
+            if !u.is_finite() || !v.is_finite() || u<0.0 || u>1.0 || v<0.0 || v>1.0 { return issue }
+            wire.push(SheetUV {u,v})
+            count+=1
+        }
+        if wire.len()<3 { return issue }
+        change.trim_wires.push(move wire)
+    }
+    if change.trim_wires.is_empty() { return issue }
+    if change.trim_wires.len()>16 || count>192 { return r#"{"error":"Use at most 16 loops and 192 vertices in total."}"# }
+    std.json.encode(change)
+}
+
+test "UV trim creates a linked row and edits its outer and inner boundary together" {
+    let row=Row {name:"Roof",datum:54,shape:0,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let s=State {region_name:"wire-change",selected:0,rows:[row.clone()],query:"0,0 1,0 0,1\n0.1,0.1 0.2,0.1 0.1,0.2"}
+    let draft=std.json.decode<WireChange>(panel(s))?
+    assert draft.replace== -1 && draft.datum==34 && draft.profiles==[1u32] && draft.trim_wires.len()==2
+    row.datum=34
+    row.profiles=[1]
+    row.trim_wires=move draft.trim_wires
+    s.rows.push(row)
+    s.selected=1
+    let change=std.json.decode<WireChange>(panel(s))?
+    assert change.replace==1 && change.trim_wires.len()==2 && wire_dialog(s).contains("Update trim")
+    s.query="0,0 1,0 1.01,0.5"
+    assert panel(s).contains("error")
+}

@@ -1,0 +1,133 @@
+namespace bloodform
+
+// Split the common tensor net into Bernstein cells without changing
+// its surfaces. Product weights are needed if the two denominators differ.
+priv fn sheet_bernstein(a:KnotAxis,degree:u64) -> KnotAxis {
+    let knots:Vec<f64>=[0.0]
+    for i in a.degree..axis_count(a) {
+        if a.knots[i]==a.knots[i+1] { continue }
+        for _ in 0..degree { knots.push(a.knots[i]) }
+    }
+    for _ in 0..(degree+1) { knots.push(1.0) }
+    KnotAxis {degree,knots:move knots}
+}
+
+priv fn sheet_product_factors(p:u64) -> Vec<f64> {
+    let row=binomial_row(p)
+    let whole=binomial_row(2*p)
+    let out:Vec<f64>=[]
+    for i in 0..(p+1) {
+        for j in 0..(p+1) { out.push(row[i]*row[j]/whole[i+j]) }
+    }
+    out
+}
+
+// With A=X/W and B=Y/Z, interpolate ((1-t)XZ + tYW)/(WZ).
+// Multiplication in Bernstein form preserves the parameter correspondence
+// exactly even where the two surfaces use unequal rational weights.
+priv fn middle_product(t:f64,mut a:Spline,mut b:Spline) -> Option<Spline> {
+    let p=a.u.degree
+    let q=a.v.degree
+    if p>6 || q>6 { return .None }
+    let u=sheet_bernstein(a.u,p*2)
+    let v=sheet_bernstein(a.v,q*2)
+    let nx=axis_count(u)
+    let ny=axis_count(v)
+    if nx==0 || ny==0 || nx*ny>16384 { return .None }
+    let x=sheet_bernstein(a.u,p)
+    let y=sheet_bernstein(a.v,q)
+    if !sheet_refine(mut a,x) || !sheet_refine(mut b,x) { return .None }
+    let c=transpose_net(a)
+    let d=transpose_net(b)
+    if !sheet_refine(mut c,y) || !sheet_refine(mut d,y) { return .None }
+    let stride=axis_count(c.u)
+    let fx=sheet_product_factors(p)
+    let fy=sheet_product_factors(q)
+    let net=Spline {u:move u,v:move v,points:[]}
+    for j in 0..ny {
+        let y0=std.num.min(j/(2*q),(ny-1)/(2*q)-1)*q
+        let ky=j-2*y0
+        for i in 0..nx {
+            let x0=std.num.min(i/(2*p),(nx-1)/(2*p)-1)*p
+            let kx=i-2*x0
+            let w=0.0f64
+            let xyz=vec(0.0,0.0,0.0)
+            for r in 0..(p+1) {
+                if r>kx || kx-r>p { continue }
+                for s in 0..(q+1) {
+                    if s>ky || ky-s>q { continue }
+                    let pa=pole_at(c,(x0+r)*stride+y0+s)
+                    let pb=pole_at(d,(x0+kx-r)*stride+y0+ky-s)
+                    let weight=pa.w*pb.w*fx[r*(p+1)+kx-r]*fy[s*(q+1)+ky-s]
+                    xyz=add(xyz,times(add(times(pa.p,1.0-t),times(pb.p,t)),weight))
+                    w+=weight
+                }
+            }
+            if w<1e-8 || w>1e8 { return .None }
+            add_pole(mut net,Pole {p:times(xyz,1.0/w),w},true)
+        }
+    }
+    .Some(move net)
+}
+
+priv fn middle_sheet(f:Feature,mut a:Spline,mut b:Spline) -> Option<Spline> {
+    if !sheet_common(mut a,mut b) { return .None }
+    let c=transpose_net(a)
+    let d=transpose_net(b)
+    if !sheet_common(mut c,mut d) { return .None }
+    let same=true
+    let different=false
+    for i in 0..c.points.len() {
+        if spline_weight(c,i)!=spline_weight(d,i) { same=false }
+        if norm(sub(c.points[i],d.points[i]))>TOL { different=true }
+    }
+    if !same {
+        let left=transpose_net(c)
+        let right=transpose_net(d)
+        return middle_product(f.edge_fraction,mut left,mut right)
+    }
+    if !different { return .None }
+    for i in 0..c.points.len() {
+        c.points[i]=add(c.points[i],times(sub(d.points[i],c.points[i]),f.edge_fraction))
+    }
+    .Some(transpose_net(c))
+}
+
+// Continue the first span analytically, using the blossom at the new
+// start and the old start. Keep the old knots and original control rows.
+// The common boundary pole is stored once at a full interior knot.
+priv fn extend_sheet_span(f:Feature,s:Spline) -> Option<Spline> {
+    let c=transpose_net(s)
+    let p=c.u.degree
+    let n=axis_count(c.u)
+    let rows=axis_count(c.v)
+    if n+p>256 || rows*(n+p)>16384 { return .None }
+    let start=c.u.knots[p]
+    let last=c.u.knots[n]
+    let length=(last-start)*f.tension
+    let t= -length/(c.u.knots[p+1]-start)
+    let knots=Vec.filled<f64>(p+1,start-length)
+    for i in 1..c.u.knots.len() { knots.push(c.u.knots[i]) }
+    let axis=KnotAxis {degree:p,knots:move knots}
+    if !skin_interval(mut axis,0.0,1.0) { return .None }
+    let extended=new_rows(c,move axis)
+    let weighted= !c.weights.is_empty()
+    for j in 0..rows {
+        let row:Vec<ProjectivePole>=[]
+        for i in 0..(p+1) {
+            let pole=span_pole(c,j*n,p,i)
+            row.push(ProjectivePole {xyz:times(pole.p,pole.w),w:pole.w})
+        }
+        let across:Vec<Pole>=[]
+        for step in 0..p {
+            for i in 0..(p-step) {
+                row[i]=pole_step(row[i],pole_delta(row[i],row[i+1],1.0),t)
+            }
+            if row[0].w<1e-8 || row[0].w>1e8 { return .None }
+            across.push(real_control(row[0]))
+        }
+        for i in 0..p { add_pole(mut extended,across[p-1-i],weighted) }
+        for i in 0..n { add_pole(mut extended,pole_at(c,j*n+i),weighted) }
+    }
+    .Some(sheet_chart(transpose_net(extended),f.sheet_edge,false,true))
+}

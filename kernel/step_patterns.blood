@@ -1,0 +1,164 @@
+namespace bloodform
+
+@derive(Copy)
+priv struct StepOpening {
+    face:u64
+    ring:u64
+    center:Point
+    depth:f64
+    through:bool
+    used:bool=false
+    floor_face:u64=0
+}
+
+priv fn step_repeat(a:StepOpening,b:StepOpening,patches:[StepPatch]) -> bool {
+    a.face==b.face && a.through==b.through && (a.depth-b.depth).abs()<=TOL &&
+        step_ring_match(patches[a.face].rings[a.ring],patches[b.face].rings[b.ring],sub(b.center,a.center))
+}
+
+// Choose a sketch frame from the most common translated profile.
+// Neighboring rows of a staggered array can be just as close as the
+// next column. Among candidate directions, prefer the compact box of
+// centers to avoid splitting a rectangle into many diagonal fragments.
+// This frame is only a proposal, never evidence for adding an opening.
+priv fn step_pattern_angle(cuts:[StepOpening],patches:[StepPatch],r:Frame) -> f64 {
+    let centers:Vec<Point>=[]
+    for i in 0..cuts.len() {
+        if cuts.len()-i<=centers.len() { break }
+        let group:Vec<Point>=[]
+        for j in i..cuts.len() {
+            if step_repeat(cuts[i],cuts[j],patches) {
+                group.push(unrotate(r,sub(cuts[j].center,cuts[i].center)))
+            }
+        }
+        if group.len()>centers.len() { centers=move group }
+    }
+    let best= -1.0f64
+    let angle=0.0f64
+    for i in 1..centers.len() {
+        let d=centers[i]
+        if norm(d)<=TOL { continue }
+        let a=if d.x.abs()>=d.y.abs() { d.y.atan2(d.x) } else { (-d.x).atan2(d.y) }
+        if a>PI*0.5 { a-=PI }
+        if a< -PI*0.5 { a+=PI }
+        let (s,c)=a.sin_cos()
+        let box=empty_box()
+        for p in centers { grow(mut box,vec(c*p.x+s*p.y,c*p.y-s*p.x,0.0)) }
+        let area=(box.hi.x-box.lo.x)*(box.hi.y-box.lo.y)
+        if best<0.0 || area<best-TOL || ((area-best).abs()<=TOL && a.abs()<angle.abs()) {
+            best=area
+            angle=a
+        }
+    }
+    angle*180.0/PI
+}
+
+// Partition into complete rectangles of translated openings. Gaps stop
+// growth. A shorter row becomes another feature, never an inferred hole.
+priv fn step_pattern(mut cuts:Vec<StepOpening>,patches:[StepPatch],r:Frame,i:u64,mut f:Feature) -> bool {
+    let ids:Vec<u64>=[]
+    let shifts:Vec<Point>=[]
+    let dx=0.0f64
+    let dy=0.0f64
+    for k in 0..cuts.len() {
+        if cuts[k].used || !step_repeat(cuts[i],cuts[k],patches) { continue }
+        let d=unrotate(r,sub(cuts[k].center,cuts[i].center))
+        if d.x< -TOL || d.y< -TOL { continue }
+        if d.y.abs()<=TOL && d.x>TOL && (dx==0.0 || d.x<dx) { dx=d.x }
+        if d.x.abs()<=TOL && d.y>TOL && (dy==0.0 || d.y<dy) { dy=d.y }
+        ids.push(k)
+        shifts.push(d)
+    }
+    f.nx=0
+    f.ny=0
+    for y in 0..64u64 {
+        if y>0 && (dy==0.0 || f.nx*(y+1)>64) { break }
+        let row:Vec<u64>=[]
+        for x in 0..64u64 {
+            if (y>0 && x==f.nx) || (x>0 && dx==0.0) { break }
+            let target=vec(x.to_f64()*dx,y.to_f64()*dy,0.0)
+            let id=for j in 0..ids.len() {
+                if norm(sub(shifts[j],target))<=TOL { break ids[j] }
+            } else { break }
+            row.push(id)
+        }
+        if y==0 { f.nx=row.len() }
+        if row.len()!=f.nx { break }
+        for id in row {
+            if cuts[id].used { return false }
+            cuts[id].used=true
+        }
+        f.ny+=1
+    }
+    if f.nx>1 { f.dx=dx }
+    if f.ny>1 { f.dy=dy }
+    cuts[i].used
+}
+
+priv fn step_pocket_rows(patches:[StepPatch],mut cuts:Vec<StepOpening>,a:u64,axis:Point,mut rows:Vec<Feature>) -> bool {
+    let support=rows.len()-2
+    let frame=if support==0 { Frame {} } else { construction_frame(History {},rows[0],[],Frame {}) }
+    // Keep the existing individual, ordered sketch links on small parts.
+    let pack=cuts.len()>16
+    if pack {
+        for cut in cuts { if cut.floor_face!=0 { return false } }
+        let angle=step_pattern_angle(cuts,patches,frame)
+        if angle.abs()>1e-10 {
+            let base:view Vec<Point>=patches[a].rings[0]
+            let p=base[0]
+            let datum=Feature {datum:5,x:p.x,y:p.y,z:p.z,dir_x:axis.x,dir_y:axis.y,dir_z:axis.z,angle}
+            frame=construction_frame(History {},datum,[],Frame {})
+            if frame.error!=0 { return false }
+            let stock=rows[support+1].clone()
+            stock.profile=2
+            rows.clear()
+            rows.push(move datum)
+            rows.push(step_profile(base[..],frame,1))
+            rows.push(move stock)
+            support=1
+        }
+    }
+    let remaining=cuts.len()
+    while remaining>0 {
+        if rows.len()>=35 { return false }
+        let i=cuts.len()-remaining
+        if pack {
+            // Start at the lowest unused row, then its leftmost station.
+            i=cuts.len()
+            for j in 0..cuts.len() {
+                if cuts[j].used { continue }
+                if i==cuts.len() { i=j; continue }
+                let d=unrotate(frame,sub(cuts[j].center,cuts[i].center))
+                if d.y< -TOL || (d.y.abs()<=TOL && d.x<0.0) { i=j }
+            }
+            if i==cuts.len() { return false }
+        }
+        let cut=cuts[i]
+        let sketch=if cut.floor_face==0 {
+            step_profile(patches[cut.face].rings[cut.ring],frame,support)
+        } else {
+            let floor=step_profile(patches[cut.floor_face-1].rings[0],frame,support)
+            floor.z=rows[support].z
+            floor
+        }
+        if cut.face!=a {
+            // A top pocket follows the extruded end when depth changes.
+            sketch.reference=support+2
+            sketch.z=0.0
+        }
+        let f=Feature {profile:rows.len()+1,cut:true,depth:cut.depth,reverse:cut.face==a,through:cut.through}
+        if pack {
+            if !step_pattern(mut cuts,patches,frame,i,mut f) { return false }
+            // The rectangular pattern is centered about its source sketch.
+            let x=0.5*(f.nx-1).to_f64()*f.dx
+            let y=0.5*(f.ny-1).to_f64()*f.dy
+            sketch.x+=x
+            sketch.y+=y
+            for p in mut sketch.path { p.x+=x; p.y+=y }
+        }
+        rows.push(move sketch)
+        remaining-=f.nx*f.ny
+        rows.push(move f)
+    }
+    true
+}

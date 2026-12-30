@@ -1,0 +1,111 @@
+namespace bloodform
+
+priv fn obj_tetrahedron() -> str {
+    let s="# Part coordinates in mm\r\nmtllib sample.mtl\r\no Machined wedge\r\n"
+    s.push("v .125 -2 4\nv 8.125 -2 4 1\nv +.125 +4.0e0 4\nv\t.125\t-2\t9 # apex\n")
+    s.push("vt 0\nvt 1 0\nvt 0 1 0\nvn 0 0 -1\nvn 0 -1 0\n")
+    s.push("g Base\ns off\nusemtl steel\nf 1/1/1 3/2/1 2/3/1\nf 1//-1 2//-1 4//-1\n")
+    s.push("g Walls\ns 1\nf -4/-3 -1/-2 -2/-1\nf +4 +2 +3")
+    s
+}
+
+priv fn obj_test_part(s:str) -> EvaluatedPart {
+    let doc=std.json.decode<PartDocument>(s) ?? { return EvaluatedPart {} }
+    let fs=std.json.decode<Vec<Feature>>(std.json.encode(doc.features)) ?? { return EvaluatedPart {} }
+    let p=EvaluatedPart {}
+    assert rebuild(fs,false,[],3,0.0,mut p)==0 && p.stats.len()>=21
+    assert p.stats[17]==1.0 && p.stats[18]==0.0 && p.stats[19]==2.0
+    p
+}
+
+test "OBJ reader resolves independent vertex, texture and normal references without shifting coordinates" {
+    let s=obj_tetrahedron()
+    let out:Vec<u8>=[8,17]
+    let size=import_obj(std.bytes.of_str(s),mut out)
+    assert size>100 && out[0]==8 && out[1]==17
+    out=Vec.filled<u8>(size.to_u64(),0)
+    assert import_obj(std.bytes.of_str(s),mut out)==size
+    let p=obj_test_part(out.to_str()?)
+    assert p.stats.len()>=21 && (p.stats[0]-40.0).abs()<1e-8
+    let expected=[0.125f64,-2.0,4.0,8.125,4.0,9.0,2.125,-0.5,5.25]
+    for i in 0..9u64 { assert (p.stats[i+2]-expected[i]).abs()<1e-9 }
+}
+
+priv fn obj_angle_block() -> str {
+    let s="v 0 0 0\nv 7 0 0\nv 7 2 0\nv 2 2 0\nv 2 5 0\nv 0 5 0\n"
+    s.push("v 0 0 3\nv 7 0 3\nv 7 2 3\nv 2 2 3\nv 2 5 3\nv 0 5 3\n")
+    s.push("f 6 5 4 3 2 1\nf -6 -5 -4 -3 -2 -1\n")
+    s.push("f 1 2 8 7\nf 2 3 9 8\nf 3 4 10 9\nf 4 5 11 10\nf 5 6 12 11\nf 6 1 7 12\n")
+    s
+}
+
+test "OBJ reader triangulates concave caps and planar quadrilaterals in the supplied planes" {
+    let text=obj_angle_block()
+    let req=SewInput {faces:[]}
+    assert obj_read(std.bytes.of_str(text),mut req) && req.faces.len()==20
+    let out=Vec.filled<u8>(100000,0)
+    let size=import_obj(std.bytes.of_str(text),mut out).to_u64()
+    assert size>100 && size<out.len()
+    let p=obj_test_part(out[..size].to_str()?)
+    // A 7 x 5 rectangle less a 5 x 3 notch, extruded by 3.
+    assert p.stats.len()>=21 && (p.stats[0]-60.0).abs()<1e-8 && (p.stats[1]-112.0).abs()<1e-8
+}
+
+test "OBJ reader rejects invalid channels, incomplete files and unsupported records without a partial project" {
+    let text=obj_tetrahedron()
+    let out:Vec<u8>=[8,17]
+    for bad in [text.replace("1/1/1","0/1/1"),text.replace("1/1/1","1/0/1"),text.replace("1/1/1","1/1/3"),
+        text.replace("1/1/1","1/1/"),text.replace("1/1/1","1/1"),text.replace("1/1/1","1/1/1/1"),
+        text.replace("1//-1","1//-3"),text.replace("-4/-3","-5/-3"),text.replace("-4/-3","-4/-4"),
+        text.replace("+4 +2","4.0 +2"),text.replace("+4 +2","2 +2"),text.replace("+4 +2","-0 +2"),
+        text.replace("f +4 +2 +3",""),text.replace("v .125 -2 4","v .125 -2"),text.replace("8.125","1e309"),
+        text.replace("8.125","NaN"),text.replace("vt 1 0","vt 1 inf"),text.replace("vn 0 0 -1","vn 0 0 0"),
+        text.replace("4 1\nv","4 0\nv"),text.replace("4 1\nv","4 0.5\nv"),text.replace("4 1\nv","4 -1\nv"),
+        text.replace("4 1\nv","4 2\nv"),"$text\np 2","$text\nl 1 2","$text\ncurv 0 1 2 3","$text\nsurf 1 2 3 4",
+        "$text\nf 1 2","$text\nf 1 2 3","$text\ncall other.obj","$text\nunknown geometry"] {
+        assert text!=bad
+        assert import_obj(std.bytes.of_str(bad),mut out)==0 && out[0]==8 && out[1]==17
+    }
+}
+
+test "OBJ reader checks polygon planarity, simplicity and limits before sewing" {
+    let text=obj_angle_block()
+    for bad in [text.replace("7 2 3\n","7 2 3.5\n"),text.replace("6 5 4 3 2 1","6 5 2 3 4 1"),
+        text.replace("6 5 4 3 2 1","6 5 4 4 3 2 1"),text.replace("6 5 4 3 2 1","6 5 4 3 2 1 6")] {
+        let req=SewInput {faces:[]}
+        assert bad!=text && !obj_read(std.bytes.of_str(bad),mut req)
+    }
+    let out:Vec<u8>=[8,17]
+    let huge=Vec.filled<u8>(1000001,32)
+    assert import_obj(huge,mut out)==0 && out[0]==8 && out[1]==17
+}
+
+test "OBJ reader uses the count at each negative reference across groups and continued records" {
+    let text=obj_tetrahedron().replace("f +4 +2 +3","f -1 -3 -2")
+    text.push("\no Second\nv 20 0 0\nv 28 0 0\nv 20 6 0\nv 20 0 5\n")
+    text.push("f -4 -2 -3\nf 5 6 8\nf 5 8 7\nf 8 6 \\\r\n 7")
+    let doc=obj_document(std.bytes.of_str(text))
+    let model=std.json.decode<Assembly>(doc)?
+    assert model.components.len()==2 && model.instances.len()==2
+    let part=EvaluatedPart {}
+    assert evaluate_assembly(std.bytes.of_str(doc),mut part)==0 && part.stats[17]==2.0
+    assert (part.stats[0]-80.0).abs()<1e-8
+}
+
+test "OBJ reader counts emitted triangles and enforces the three megabyte input limit" {
+    let text="v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\n"
+    for i in 0..22499u64 { text.push("f 1 2 3 4\n") }
+    let req=SewInput {faces:[]}
+    assert obj_read(std.bytes.of_str(text),mut req) && req.faces.len()==44998
+    let next=SewInput {faces:[]}
+    text.push("f 1 2 3\n")
+    assert !obj_read(std.bytes.of_str(text),mut next)
+    let s=obj_tetrahedron()
+    s.push("\n#")
+    let bytes=Vec.filled<u8>(3000000,32)
+    let _=std.slice.copy_from(mut bytes[..s.len()],std.bytes.of_str(s))
+    let out:Vec<u8>=[]
+    assert import_obj(bytes,mut out)>100
+    bytes.push(32)
+    assert import_obj(bytes,mut out)==0
+}

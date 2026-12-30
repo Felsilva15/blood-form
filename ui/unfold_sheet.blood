@@ -1,0 +1,51 @@
+namespace workbench
+
+priv fn can_unfold(s:State) -> bool {
+    if s.assembly || s.preview || s.rows.is_empty() || s.rows[0].shell_kind!=22 || s.rows[0].hidden { return false }
+    for i in 1..s.rows.len() {
+        if !s.rows[i].hidden && s.rows[i].shell_kind!=30 && s.rows[i].shell_kind!=48 && s.rows[i].shell_kind!=49 { return false }
+    }
+    true
+}
+
+priv fn unfold_draft(s:State) -> str {
+    let sides=sheet_sides(s)
+    if sides.root!=0 && !s.assembly && !s.preview && !sides.later && !sides.flat && (sides.existing || sides.left || sides.right) {
+        let root=sides.root
+        return "{\"name\":\"Unfold sheet\",\"shell_kind\":31,\"reference\":$root}"
+    }
+    if !can_unfold(s) { return r#"{"error":"Choose one channel with optional perforations before other edits."}"# }
+    r#"{"name":"Unfold sheet","shell_kind":31,"reference":1}"#
+}
+
+priv fn unfold_commands(s:State,mut out:Vec<ToolOption>) {
+    if selected(s) && s.selected.to_u64()+1==s.rows.len() && s.rows[s.selected.to_u64()].shell_kind==31 {
+        if !s.rows[s.selected.to_u64()].hidden {
+            out.push(sheet_toggle(39,"Suppress Unfold to recover the original bends"))
+        } else if can_unfold(s) {
+            out.push(sheet_toggle(38,"Restore the developed blank"))
+        }
+        return
+    }
+    let before=out.len()
+    refold_command(s,mut out)
+    if out.len()==before && can_unfold(s) {
+        out.push(sheet_edit(38,"Develop the linked channel and perforations as a flat solid"))
+    }
+}
+
+test "Unfold is a linked edit and Refold targets the selected unfold" {
+    let f=Row {name:"Base",shell_kind:22,shape:0,cut:false,through:false,intersect:false,
+        hidden:false,nx:1,ny:1,polar:false,reference:0}
+    let s=State {region_name:"body-draft",rows:[f.clone()],has_part:true,tool_id:38,selected:0}
+    assert search(s).contains("Unfold sheet") && !ribbon(s).contains("Unfold sheet")
+    assert panel(s).contains(r#""shell_kind":31"#)
+    f.shell_kind=31
+    f.reference=1
+    s.rows.push(f)
+    assert !search(s).contains("Refold sheet")
+    s.selected=1
+    assert search(s).contains("Refold sheet") && inspector(s).contains("K-factor")
+    s.rows[1].hidden=true
+    assert flat_pattern_command(s).contains("suppress") && flat_pattern_command(s).contains("Unfold sheet")
+}

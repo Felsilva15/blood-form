@@ -1,0 +1,108 @@
+namespace bloodform
+
+priv const BAD_PULL:u32=90101
+priv const BAD_WALL_LIMIT:u32=90102
+
+@derive(std.Json)
+priv struct DraftRequest {
+    features:Vec<Feature>
+    axis:Option<u32> = .None
+    reference:Option<u64> = .None
+    reverse:bool=false
+    tolerance:f64=1.0
+}
+
+@derive(Copy,std.Json)
+priv struct DraftBand {
+    area:f64=0.0,percent:f64=0.0,facets:u64=0
+    minimum:f64=0.0,maximum:f64=0.0
+}
+
+@derive(std.Json)
+priv struct DraftReport {
+    direction:Point=vec(0.0,0.0,1.0)
+    tolerance:f64=1.0
+    total:f64=0.0
+    positive:DraftBand=DraftBand {}
+    neutral:DraftBand=DraftBand {}
+    negative:DraftBand=DraftBand {}
+}
+
+priv fn draft_pull(q:DraftRequest,h:History) -> Option<Point> {
+    let pull=vec(0.0,0.0,1.0)
+    if q.reference is .Some(link) {
+        if q.axis.is_some() || link==0 || link>q.features.len() { return .None }
+        let row:view Feature=q.features[link-1]
+        let frame:view Frame=h.frames[link-1]
+        if row.hidden || frame.error!=0 || !axis_datum(row.datum) { return .None }
+        pull=frame.n
+    } else if q.axis is .Some(axis) {
+        if axis>2 { return .None }
+        if axis==0 { pull=vec(1.0,0.0,0.0) }
+        if axis==1 { pull=vec(0.0,1.0,0.0) }
+    }
+    let length=norm(pull)
+    if !length.is_finite() || length<TOL { return .None }
+    .Some(times(pull,if q.reverse { -1.0/length } else { 1.0/length }))
+}
+
+priv fn draft_sample(mut band:DraftBand,area:f64,angle:f64) {
+    if band.facets==0 || angle<band.minimum { band.minimum=angle }
+    if band.facets==0 || angle>band.maximum { band.maximum=angle }
+    band.area+=area
+    band.facets+=1
+}
+
+// Use the signed angle of the outward normal above the plane perpendicular
+// to pull. Parallel walls have zero draft. A face perpendicular to pull is
+// a cap at +90 or -90 degrees. This local test does not trace a release path.
+priv fn analyze_draft(q:DraftRequest,mut report:DraftReport) -> u32 {
+    if !q.tolerance.is_finite() || q.tolerance<0.0 || q.tolerance>=90.0 { return BAD_WALL_LIMIT }
+    let h=History {}
+    let code=replay(q.features,mut h)
+    if code!=0 { return code }
+    if h.model.faces.is_empty() { return 15 }
+    let pull=draft_pull(q,h) ?? { return BAD_PULL }
+    let body=tessellate(h.model.faces)
+    let ids=body.mesh.indices[..]
+    let v=body.mesh.vertices[..]
+    let mesh=Incidence {}
+    let shells:Vec<Shell>=[]
+    if !boundary_shells(v,ids,[],mut mesh,mut shells) { return 33 }
+    report=DraftReport {direction:pull,tolerance:q.tolerance}
+    for i in 0..mesh.normals.len() {
+        let a=at3(v,ids[i*3])
+        let b=at3(v,ids[i*3+1])
+        let c=at3(v,ids[i*3+2])
+        let area=0.5*norm(cross(sub(b,a),sub(c,a)))
+        let n=mesh.normals[i]
+        let angle=dot(n,pull).atan2(norm(cross(n,pull)))*180.0/PI
+        // Protect inclusive boundaries from roundoff at oblique poses.
+        if angle.abs()<1e-9 { angle=0.0 }
+        if 90.0-angle.abs()<1e-9 { angle=if angle<0.0 { -90.0 } else { 90.0 } }
+        if angle.abs()<90.0 && angle.abs()<=q.tolerance+1e-9 {
+            draft_sample(mut report.neutral,area,angle)
+        } else if angle>0.0 { draft_sample(mut report.positive,area,angle) }
+        else { draft_sample(mut report.negative,area,angle) }
+    }
+    let total=report.positive.area+report.neutral.area+report.negative.area
+    if !total.is_finite() || total<=0.0 { return 33 }
+    report.total=total
+    report.positive.percent=100.0*report.positive.area/total
+    report.neutral.percent=100.0*report.neutral.area/total
+    report.negative.percent=100.0*report.negative.area/total
+    0
+}
+
+@export("cad_draft_analysis")
+pub fn draft_analysis(data:[u8],mut out:[u8]) -> i32 {
+    if data.len()>1048576 { return -12 }
+    let raw=data.to_str() ?? { return -13 }
+    let q=std.json.decode<DraftRequest>(raw) ?? { return -13 }
+    let report=DraftReport {}
+    let code=analyze_draft(q,mut report)
+    if code!=0 { return -code.to_i32() }
+    let text=std.json.encode(report)
+    if text.len()>out.len() { return text.len().to_i32() }
+    std.slice.copy_from(mut out,std.bytes.of_str(text)).to_i32()
+}

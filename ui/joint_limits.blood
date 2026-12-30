@@ -1,0 +1,70 @@
+namespace workbench
+
+@derive(Copy,std.Json)
+priv struct JointLimitEdge { stop:f64,clear:f64,reason:u32,first:u32,second:u32 }
+
+@derive(std.Json)
+priv struct JointLimitSummary {
+    axis:u32,current:f64,checks:u32,applicable:bool
+    lower:JointLimitEdge,upper:JointLimitEdge
+}
+
+priv fn limit_dialog(s:State) -> str {
+    let out=heading("Find joint limits")
+    let choices=independent_coordinates(s)
+    if choices.is_empty() {
+        out.push("<p>Use at least two active instances and one independent moving mate.</p>")
+        out.push(push_button("type=\"button\" id=\"cancel\" class=\"primary\"","Done"))
+        return out
+    }
+    let count=entry("Samples per side",Entry { attrs:"type=\"number\" min=\"2\" max=\"101\" step=\"1\" required",value:"24" })
+    out.push("<form><div class=\"fields\">")
+    out.push(select_field("joint",SelectLabel {text:"Driver",name:"Driver"},choices))
+    out.push("<label>${label_text("Samples per side")}<span class=\"field\">$count</span></label></div>")
+    out.push("<p>Sample from the current pose toward both stops. Refine the first overlap or joint restriction on each side. Contact alone is allowed.</p>")
+    out.push("<p>Independent slides also check between samples for supported convex and round parts. Other motion or geometry can miss obstructions. Curved surfaces may be faceted.</p>")
+    out.push("<div id=\"limits-report\" aria-live=\"polite\"></div>${form_actions("Done","Find limits")}</form>")
+    out
+}
+
+priv fn limit_detail(label:str,edge:JointLimitEdge,axis:u32) -> str {
+    let value=sweep_value(edge.clear,axis)
+    let note=if edge.reason==1 { "Interference between instances ${edge.first} and ${edge.second}" }
+        else if edge.reason==2 { "Linked limit or unsolvable pose" }
+        else { "Existing stop reached" }
+    "<div class=\"stat\">$label<b>$value</b></div><p>$note</p>"
+}
+
+priv fn limit_summary(s:State) -> str {
+    let .Some(info)=s.limits else { return "" }
+    let out="<div class=\"stat\">Current position<b>${sweep_value(info.current,info.axis)}</b></div>"
+    out.push("<div class=\"stat\">Existing range<b>${sweep_value(info.lower.stop,info.axis)} to ${sweep_value(info.upper.stop,info.axis)}</b></div>")
+    out.push(limit_detail("Lower limit",info.lower,info.axis))
+    out.push(limit_detail("Upper limit",info.upper,info.axis))
+    out.push("<p>${info.checks} poses checked. ")
+    if info.applicable {
+        out.push("Apply to this coordinate only. The current pose stays in place.</p>")
+        out.push(push_button("type=\"button\" id=\"apply-limits\"","Apply limits"))
+    } else if info.lower.clear>=info.upper.clear {
+        out.push("No travel left. Existing limits kept.</p>")
+    } else { out.push("No changes to the existing limits.</p>") }
+    out
+}
+
+namespace workbench
+
+test "find joint limits uses Assembly search, accepts only independent axes and shows the sampling caveat" {
+    let s=State {region_name:"search"}
+    assert !search(s).contains("Find joint limits")
+    s.assembly=true
+    assert search(s).contains("Find joint limits") && !ribbon(s).contains("Find joint limits")
+    let row=Row {name:"Table",shape:9,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    s.rows.push(row.clone())
+    row.parent=1; row.mate=5; row.name="Plate <2>"; row.link_target=1
+    s.rows.push(row)
+    let form=limit_dialog(s)
+    assert form.contains("Plate &lt;2&gt;") && !form.contains("Planar spin") && form.contains("Planar cross travel")
+    assert form.contains("between samples") && !form.contains("Apply limits")
+    s.preview=true
+    assert !search(s).contains("Find joint limits")
+}

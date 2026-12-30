@@ -1,0 +1,118 @@
+namespace bloodform
+
+@derive(Copy)
+priv struct StepSeat { mouth:f64,throat:f64,large:f64,small:f64,angle:f64,start:Point }
+
+// In a conical STEP support the radius is defined at the placement
+// origin. Only the signed distance along that support's axis determines
+// the opening. The axis may oppose the stock's own machining direction.
+priv fn step_read_seat(file:StepInput,face:StepRecord,surface:StepRecord,r:Frame,mut turn:StepTurn) -> bool {
+    let outside=face.form=="ADVANCED_FACE('',(#),#,.T.)"
+    if (!outside && face.form!="ADVANCED_FACE('',(#),#,.F.)") ||
+        (outside && turn.exteriors.len()>=2) || (!outside && turn.seats.len()>=2) { return false }
+    let angle=surface.values[1]*file.radians
+    let radius=surface.values[0]*file.scale
+    if angle<=0.0 || angle>=PI/2.0 || radius<0.0 { return false }
+    let edges:Vec<TurnEdge>=[]
+    turn.sloping=true
+    if !step_turn_loop(file,face.ids[0],false,mut turn,mut edges) || edges.len()!=4 { return false }
+    turn.sloping=false
+    let k=if edges[0].r>0.0 { 0u64 } else { 1u64 }
+    let a=edges[k].clone()
+    let b=edges[k+2].clone()
+    if edges[1-k].r!=0.0 || edges[3-k].r!=0.0 || a.r<=0.0 || b.r<=0.0 ||
+        a.positive==b.positive || (a.positive==(a.z<b.z))!=outside || (a.r-b.r).abs()<=TOL ||
+        (a.z-b.z).abs()<0.01 { return false }
+    let slope=angle.sin()/angle.cos()
+    for arc in [a.clone(),b.clone()] {
+        let center=shifted(turn.axis,arc.z).origin
+        if (arc.r-radius-dot(sub(center,r.origin),r.n)*slope).abs()>TOL { return false }
+    }
+    let p=shifted(turn.axis,a.z).origin
+    let q=shifted(turn.axis,b.z).origin
+    if norm(sub(unit(sub(a.a,p)),unit(sub(b.b,q))))>TOL ||
+        norm(sub(unit(sub(a.b,p)),unit(sub(b.a,q))))>TOL { return false }
+    let large=if a.r>b.r { a.clone() } else { b.clone() }
+    let small=if a.r>b.r { b.clone() } else { a.clone() }
+    let dz=large.z-small.z
+    let dr=large.r-small.r
+    turn.area+=0.5*PI*(large.r+small.r)*(dz*dz+dr*dr).sqrt()
+    let seat=StepSeat {mouth:large.z,throat:small.z,large:large.r,small:small.r,angle,start:large.a}
+    if outside { turn.exteriors.push(seat) } else { turn.seats.push(seat) }
+    true
+}
+
+priv fn step_seat_pair(axis:Frame,halves:[StepSeat]) -> bool {
+    if halves.len()!=2 { return false }
+    let a=halves[0]
+    let b=halves[1]
+    let center=shifted(axis,a.mouth).origin
+    norm(sub(times(add(a.start,b.start),0.5),center))<=TOL && (a.mouth-b.mouth).abs()<=TOL &&
+        (a.throat-b.throat).abs()<=TOL && (a.large-b.large).abs()<=TOL && (a.small-b.small).abs()<=TOL &&
+        (a.angle-b.angle).abs()<=TOL
+}
+
+priv fn seat_feature(turn:StepTurn,walls:[HalfWall],p:Point,height:f64,mut sinks:Vec<Feature>,mut volume:f64) -> bool {
+    if walls.len()!=1 || !step_seat_pair(turn.axis,turn.seats) { return false }
+    let a=turn.seats[0]
+    if a.large-a.small<0.005 { return false }
+    let w=walls[0]
+    let top=a.mouth>a.throat
+    let end=if top { height } else { 0.0 }
+    let joint=if top { w.hi } else { w.lo }
+    let depth=if top { height-(w.lo+p.z) } else { w.hi+p.z }
+    if (a.mouth+p.z-end).abs()>TOL || (w.r-a.small).abs()>TOL ||
+        (joint-a.throat).abs()>TOL || depth>height+TOL || w.hi-w.lo<0.01 { return false }
+    let through=(depth-height).abs()<=TOL
+    let angle=a.angle*360.0/PI
+    let tool=Feature {shell_kind:25,open_face:2,reference:1,face:if top { 1 } else { 2 },
+        offset_x:if top { p.x } else { -p.x },offset_y:p.y,cut:true,through,
+        depth:if through { height } else { depth },width:2.0*a.small,length:2.0*a.large,angle}
+    sinks.push(move tool)
+    volume-=PI*((w.hi-w.lo)*w.r*w.r+(a.mouth-a.throat).abs()*(a.large*a.large+a.large*a.small+a.small*a.small)/3.0)
+    true
+}
+
+// A boss is entirely above or below a cap. Reconstruct the two concentric
+// skins only when they share stations and taper toward each other equally.
+priv fn step_post_feature(turn:StepTurn,outer:[HalfWall],inner:[HalfWall],p:Point,height:f64,
+    mut tools:Vec<Feature>,mut volume:f64) -> bool {
+    let foot=0.0
+    let tip=0.0
+    let r=0.0
+    let pilot=0.0
+    let inset=0.0
+    let draft=0.0
+    if turn.exteriors.is_empty() {
+        if !turn.seats.is_empty() || outer.len()!=1 || inner.len()!=1 { return false }
+        let a=outer[0]
+        let b=inner[0]
+        if (a.lo-b.lo).abs()>TOL || (a.hi-b.hi).abs()>TOL { return false }
+        let top=(a.lo+p.z-height).abs()<=TOL
+        foot=if top { a.lo } else { a.hi }
+        tip=if top { a.hi } else { a.lo }
+        r=a.r
+        pilot=b.r
+    } else {
+        if !outer.is_empty() || !inner.is_empty() ||
+            !step_seat_pair(turn.axis,turn.exteriors) || !step_seat_pair(turn.axis,turn.seats) { return false }
+        let a=turn.exteriors[0]
+        let b=turn.seats[0]
+        inset=a.large-a.small
+        if (a.mouth-b.throat).abs()>TOL || (a.throat-b.mouth).abs()>TOL ||
+            (a.angle-b.angle).abs()>TOL || (inset-(b.large-b.small)).abs()>TOL { return false }
+        foot=a.mouth
+        tip=a.throat
+        r=a.large
+        pilot=b.small
+        draft=a.angle*180.0/PI
+    }
+    let top=tip>foot
+    let depth=(tip-foot).abs()
+    if (foot+p.z-if top { height } else { 0.0 }).abs()>TOL || depth<0.01 ||
+        r-pilot-2.0*inset<=TOL || pilot<0.005 { return false }
+    tools.push(Feature {shell_kind:27,reference:1,face:if top { 1 } else { 2 },
+        offset_x:if top { p.x } else { -p.x },offset_y:p.y,width:2.0*pilot,depth,thickness:r-pilot,draft})
+    volume+=PI*(r+pilot)*(r-pilot-inset)*depth
+    true
+}

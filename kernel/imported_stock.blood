@@ -1,0 +1,266 @@
+namespace bloodform
+
+// Indexed vertices retain the original coordinates. Editing the envelope
+// scales from these immutable samples, never from the preceding preview.
+@derive(std.Json)
+pub struct StockBoundary {
+    vertices:Vec<f64>
+    indices:Vec<u32>
+    @std.Json(omit_empty) precise:Option<PreciseStock>=.None
+    @std.Json(omit_empty) compact:Option<CompactStock>=.None
+}
+
+priv fn stock_issue(f:Feature) -> u32 {
+    if f.sketch || f.shape!=0 || f.datum!=0 || f.transform!=0 || f.form!=0 || f.profile!=0 ||
+        f.reference!=0 || f.reference_b!=0 || f.reference_c!=0 || f.support!=0 || f.face!=0 ||
+        f.cut || f.intersect || f.through || f.reverse || f.symmetric || f.second!=0.0 || f.draft!=0.0 ||
+        f.nx!=1 || f.ny!=1 || f.polar || f.dress!=0 || f.bevel!=0.0 || f.radius!=0.0 || f.angle!=0.0 ||
+        f.open_face!=0 || f.thickness!=0.0 || !f.path.is_empty() || !f.rail.is_empty() || !f.profiles.is_empty() ||
+        !f.constraints.is_empty() || !f.extra_edges.is_empty() { return 49 }
+    for d in [f.x,f.y,f.z,f.width,f.length,f.depth] {
+        if !d.is_finite() || d.abs()>10000.0 { return 2 }
+    }
+    if f.width<0.01 || f.length<0.01 || f.depth<0.01 { return 3 }
+    let .Some(body)=f.facets else { return 49 }
+    if body.precise is .Some(p) {
+        if body.compact.is_some() || !body.vertices.is_empty() || !body.indices.is_empty() || !precise_size(p) { return 49 }
+        return 0
+    }
+    if body.compact is .Some(p) {
+        if !body.vertices.is_empty() || !body.indices.is_empty() || !compact_size(p) { return 49 }
+        return 0
+    }
+    if body.vertices.len()<12 || body.vertices.len()>STL_TRIANGLES*3 || body.vertices.len()%3!=0 ||
+        body.indices.len()<12 || body.indices.len()>STL_TRIANGLES*3 || body.indices.len()%3!=0 { return 49 }
+    0
+}
+
+priv fn apply_stock(mut history:History,f:Feature,id:u32,fs:[Feature]) -> u32 {
+    if f.hidden {
+        history.planes.push(history.high)
+        history.frames.push(Frame {error:25})
+        return 0
+    }
+    if !treatments(fs,id).is_empty() { return 21 }
+    let .Some(body)=f.facets else { return 49 }
+    if body.precise is .Some(p) {
+        let mesh=expand_precise(p) ?? { return 49 }
+        return apply_stock_body(mut history,f,id,mesh)
+    }
+    if body.compact is .Some(p) {
+        let mesh=expand_stock(p) ?? { return 49 }
+        return apply_stock_body(mut history,f,id,mesh)
+    }
+    apply_stock_body(mut history,f,id,body)
+}
+
+priv fn apply_stock_body(mut history:History,f:Feature,id:u32,body:StockBoundary) -> u32 {
+    let n=body.vertices.len()/3
+    let seen:Set<u32>=Set.new()
+    for index in body.indices {
+        if index.to_u64()>=n { return 49 }
+        seen.insert(index)
+    }
+    if seen.len()!=n { return 49 }
+    let box=empty_box()
+    for i in 0..n {
+        let p=at3(body.vertices,i.to_u32())
+        if !query_point(p) { return 49 }
+        grow(mut box,p)
+    }
+    let extent=sub(box.hi,box.lo)
+    if extent.x<=TOL || extent.y<=TOL || extent.z<=TOL { return 49 }
+    let center=times(add(box.lo,box.hi),0.5)
+    let out=Output {box:empty_box()}
+    let shift=vec(f.x-center.x,f.y-center.y,f.z-center.z)
+    let stretch=vec(f.width/extent.x-1.0,f.length/extent.y-1.0,f.depth/extent.z-1.0)
+    for i in 0..n {
+        let p=at3(body.vertices,i.to_u32())
+        let d=sub(p,center)
+        let q=add(add(p,shift),vec(stretch.x*d.x,stretch.y*d.y,stretch.z*d.z))
+        if !query_point(q) { return 49 }
+        append_vertex(mut out,q)
+    }
+    out.mesh.indices=body.indices.clone()
+    let ids=out.mesh.indices[..]
+    let points=out.mesh.vertices[..]
+    let index=Incidence {}
+    let shells:Vec<Shell>=[]
+    if !boundary_shells(points,ids,[],mut index,mut shells) { return 50 }
+    // One outer shell can contain multiple disjoint, inward-facing
+    // voids. A second island instead owns its own component.
+    let exteriors=0u64
+    for shell in shells {
+        if shell.parent==0 { exteriors+=1; continue }
+        let sample=at3(points,ids[3*shell.patches[0][0]])
+        for other in shells {
+            if other.parent!=0 && other.volume<shell.volume && encloses(points,ids,other,sample) { return 50 }
+        }
+    }
+    if exteriors!=1 { return 50 }
+    for i in 0..(ids.len()/3) { out.owners.push(i.to_u32()) }
+    if !sewn_clear(out) { return 50 }
+
+    // Give every connected planar face one support, including any holes.
+    let tool:Vec<Polygon>=[]
+    let surfaces=Vec.filled<u32>(ids.len()/3,0)
+    let code=1u32
+    for shell in shells {
+        for patch in shell.patches {
+            for i in patch { surfaces[i]=support_key(id,code) }
+            code+=1
+        }
+    }
+    for i in 0..surfaces.len() {
+        let tri:Vec<Point>=[]
+        for j in 0..3u64 { tri.push(at3(points,ids[3*i+j])) }
+        poly(mut tool,move tri,id)
+        if tool.len()!=i+1 { return 50 }
+        tool[i].support=surfaces[i]
+    }
+    // Meshing the only stock feature does not classify another operand.
+    // For a cut, section or further operation, build the usual partition.
+    if history.single_stock {
+        history.model.faces=move tool
+    } else {
+        let status=apply_solid(mut history.model,move tool,0,id)
+        if status!=0 { return status }
+    }
+    history.count+=1
+    history.turned.available=false
+    history.rounded.r=0.0
+    let bounds=shell_box(history.model.faces)
+    history.low=bounds.lo.z
+    history.high=bounds.hi.z
+    history.planes.push(out.box.hi.z)
+    history.frames.push(shifted(Frame {},out.box.hi.z))
+    0
+}
+
+// Feed the same stock feature from validated polygonal STEP or mesh input.
+// Independent boundary checks run again when a saved project is opened.
+priv fn stock_feature(out:Output,mut rows:Vec<Feature>) -> bool {
+    stock_feature_data(out,false,mut rows)
+}
+
+priv fn stock_feature_data(out:Output,compact:bool,mut rows:Vec<Feature>) -> bool {
+    let size=sub(out.box.hi,out.box.lo)
+    let center=times(add(out.box.hi,out.box.lo),0.5)
+    let data=StockBoundary {vertices:[],indices:[]}
+    if compact {
+        data.compact=compact_stock(out.mesh)
+        if !data.compact.is_some() {
+            data.precise=precise_stock(out.mesh)
+            if !data.precise.is_some() { return false }
+        }
+    } else {
+        data.vertices=out.mesh.vertices.clone()
+        data.indices=out.mesh.indices.clone()
+        for v in mut data.vertices { if v==0.0 { v=0.0 } }
+    }
+    let f=Feature {shell_kind:50,width:size.x,length:size.y,depth:size.z,x:center.x,y:center.y,z:center.z,
+        facets:.Some(move data)}
+    if stock_issue(f)!=0 { return false }
+    rows.push(move f)
+    true
+}
+
+priv fn stock_loops(m:Mesh,shell:PlanarShell,mut patches:Vec<StepPatch>) -> bool {
+    for face in shell.faces {
+        let patch=StepPatch {}
+        for loop_ids in face.loops {
+            let ring:Vec<Point>=[]
+            for index in loop_ids { ring.push(at3(m.vertices,index)) }
+            let corners=step_corners(ring)
+            if corners.len()<3 { return false }
+            patch.rings.push(move corners)
+        }
+        patches.push(move patch)
+    }
+    true
+}
+
+priv fn imported_stock(out:Output,compact:bool,mut rows:Vec<Feature>) -> bool {
+    let m:view Mesh=out.mesh
+    let boundary=PlanarBody {}
+    if !planar_body(m.vertices,m.indices,[],mut boundary) || boundary.shells.is_empty() { return false }
+    if boundary.shells.len()==1 && boundary.shells[0].faces.len()<=STEP_SHELL_FACES {
+        let patches:Vec<StepPatch>=[]
+        if !stock_loops(m,boundary.shells[0],mut patches) { return false }
+        if step_planar_features(patches,mut rows) { return true }
+        rows.clear()
+    }
+    if !stock_feature_data(out,compact,mut rows) { return false }
+    let p=EvaluatedPart {}
+    if rebuild(rows,false,[],3,0.0,mut p)!=0 || p.stats.is_empty() || !p.inactive.is_empty() { return false }
+    // Faceted stock preserves triangle order and handedness, including
+    // all interior surfaces. Vertex numbering may change on tessellation.
+    let mesh:view Mesh=p.body.mesh
+    if mesh.indices.len()!=m.indices.len() { return false }
+    for k in 0..m.indices.len() {
+        let original=at3(m.vertices,m.indices[k])
+        let restored=at3(mesh.vertices,mesh.indices[k])
+        if norm(sub(original,restored))>TOL { return false }
+    }
+    true
+}
+
+priv fn stock_matches(patches:[StepPatch],rows:[Feature]) -> bool {
+    let body=EvaluatedPart {}
+    rebuild(rows,false,[],3,0.0,mut body)==0 && !body.stats.is_empty() && body.inactive.is_empty() &&
+        step_boundary_match(patches,body)
+}
+
+priv fn step_planar_stock(patches:[StepPatch],mut rows:Vec<Feature>) -> bool {
+    let request=SewInput {faces:[]}
+    for patch in patches {
+        if patch.rings.len()==1 && patch.rings[0].len()<=96 {
+            request.faces.push(SewFace {points:patch.rings[0].clone()})
+        } else if !stock_panels(patch,mut request) { return false }
+    }
+    let out=Output {box:empty_box()}
+    sew_body(request,mut out)==0 && stock_feature(out,mut rows) && stock_matches(patches,rows)
+}
+
+// Split a holed support on the ordered heights of its vertices. Each
+// resulting strip shares its endpoints with both neighboring strips.
+// The sewer stitches new points into the adjacent walls before replay.
+priv fn stock_panels(patch:StepPatch,mut request:SewInput) -> bool {
+    let outer:view Vec<Point>=patch.rings[0]
+    let origin=outer[0]
+    let u=unit(sub(outer[1],origin))
+    let n=unit(polygon_area_vector(outer[..]))
+    if norm(n)<0.99 { return false }
+    let v=cross(n,u)
+    let scale=0.0f64
+    for p in outer { scale=std.num.max(scale,norm(sub(p,origin))) }
+    if scale<=TOL { return false }
+    let r=TrimRegion {origin:XY {x:0.0,y:0.0},extent:XY {x:1.0,y:1.0}}
+    for ring in patch.rings {
+        let w:Vec<XY>=[]
+        for p in ring {
+            let delta=sub(p,origin)
+            if dot(n,delta).abs()>TOL { return false }
+            w.push(XY {x:dot(u,delta)/scale,y:dot(v,delta)/scale})
+        }
+        if !simple(w) || (dot(polygon_area_vector(ring[..]),n)>0.0)!=r.wires.is_empty() { return false }
+        for j in 0..r.wires.len() {
+            let prior=r.wires[j][..]
+            if wires_cross(prior,w) || trim_location(prior,w[0])!=if j==0 { 1 } else { -1 } { return false }
+            if j!=0 && trim_location(w,prior[0])!= -1 { return false }
+        }
+        r.wires.push(move w)
+    }
+    let mesh=TrimMesh {}
+    if !trim_panels(r,[],[],mut mesh) { return false }
+    for i in 0..(mesh.body.mesh.indices.len()/3) {
+        if request.faces.len()>=2048 { return false }
+        let triangle:Vec<Point>=[]
+        for j in 0..3u64 {
+            let uv=mesh.uv[mesh.body.mesh.indices[i*3+j]]
+            triangle.push(add(origin,add(times(u,scale*uv.x),times(v,scale*uv.y))))
+        }
+        request.faces.push(SewFace {points:move triangle})
+    }
+    true
+}

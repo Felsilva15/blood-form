@@ -1,0 +1,66 @@
+namespace workbench
+
+@derive(Copy, std.Json)
+priv struct SheetUV { u:f64,v:f64 }
+
+@derive(std.Json)
+priv struct PatchGrid { index:u32,nu:u32,nv:u32,trimmed:bool=false,wire_sizes:Vec<u32>=[] }
+
+@derive(std.Json)
+priv struct PoleDraft {
+    name:str,datum:u32=55,profiles:Vec<u32>
+    pole_u:u32=1,pole_v:u32=1,z:f64=1.0,tension:f64=1.0
+}
+
+priv fn pole_number(key:str,label:str,selected_id:u32,count:u32) -> str {
+    let choices=""
+    if selected_id>count { choices.push(option("$selected_id","$selected_id (unavailable)",true)) }
+    for j in 0..count { choices.push(option("${j+1}","${j+1}",selected_id==j+1)) }
+    select_field(key,SelectLabel {text:label.clone(),name:label.clone()},choices)
+}
+
+priv fn net_editor(s:State,f:Row) -> str {
+    let out=editor_title(f.name,true)
+    let editing=f.datum==55
+    let source=if editing && !f.profiles.is_empty() { f.profiles[0] } else { s.selected.to_u32()+1 }
+    let info=""
+    out.push("<div class=\"section\"><div class=\"fields\">")
+    if editing { out.push(sheet_picker(s,f,0,"Source sheet")) }
+    for grid in s.patch_grids {
+        if grid.index+1!=source { continue }
+        info="${grid.nu} × ${grid.nv} control points. "
+        if editing {
+            out.push(pole_number("pole_u","U column",f.pole_u,grid.nu))
+            out.push(pole_number("pole_v","V row",f.pole_v,grid.nv))
+        }
+        break
+    }
+    out.push(mm(s,"x","Move X"))
+    out.push(mm(s,"y","Move Y"))
+    out.push(mm(s,"z","Move Z"))
+    if editing {
+        out.push(sheet_ratio(s,"tension","Weight multiplier"))
+        info.push("Move one point from its source position. A multiplier above 1 pulls the sheet toward that point.")
+    } else if !f.trim_wires.is_empty() {
+        info.push("Move the sheet and its trim boundaries together. Use Untrim surface to recover the full support.")
+    } else {
+        info.push("Move the entire sheet. Use Edit surface pole to adjust an individual control point.")
+    }
+    out.push("</div><p>$info</p></div>")
+    out
+}
+
+test "a spline sheet supports translation and one-based control net edits" {
+    let row=Row {name:"Imported surface",datum:54,shape:0,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let s=State {region_name:"surface-draft",tool_id:55,rows:[row.clone()],picks:[0],selected:0,
+        patch_grids:[PatchGrid {index:0,nu:4,nv:3}]}
+    let draft=std.json.decode<PoleDraft>(panel(s))?
+    assert draft.profiles==[1u32] && surface_commands().contains("Edit surface pole")
+    let imported=surface_editor(s,row)
+    assert imported.contains("4 × 3") && imported.contains("Move X") && !imported.contains("U column")
+    row.datum=55
+    row.profiles=[1]
+    s.selected=1
+    let edit=surface_editor(s,row)
+    assert edit.contains("V row") && edit.contains("Weight multiplier") && edit.contains("U column")
+}

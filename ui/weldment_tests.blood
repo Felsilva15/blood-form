@@ -1,0 +1,16 @@
+namespace workbench
+
+test "structural member is opt-in through search, without a body requirement" {
+    let s=State {region_name:"search"}
+    assert search(s).contains("Structural member")
+    assert !ribbon(s).contains("Structural member")
+    s.tool_id=44
+    assert body_draft(s).contains(r#""shell_kind":36"#)
+}
+
+test "a curved selected path does not create an unrelated sample run" {
+    let s=State {region_name:"body-draft",tool_id:44,selected:0,picks:[0],
+        rows:[Row {name:"Arc",datum:40,shape:0,cut:false,intersect:false,
+            through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}]}
+    assert body_draft(s).contains("error")
+}

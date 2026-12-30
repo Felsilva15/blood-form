@@ -1,0 +1,62 @@
+namespace bloodform
+
+test "accessibility subtracts the canopy's shadow from both the deck and upright" {
+    let fs:Vec<Feature>=[Feature {width:40.0,length:30.0,depth:4.0},
+        Feature {width:10.0,length:10.0,z:4.0,depth:8.0},
+        Feature {width:24.0,length:20.0,z:12.0,depth:3.0}]
+    let r=AccessReport {}
+    assert analyze_access(AccessRequest {features:fs.clone()},mut r)==0
+    assert (r.clear-1200.0).abs()<TOL && (r.blocked-380.0).abs()<TOL
+    assert (r.side-824.0).abs()<TOL && (r.side_blocked-320.0).abs()<TOL
+    assert (r.back-1580.0).abs()<TOL && (r.total-4304.0).abs()<TOL
+    let hit=r.shadow ?? { assert false; return }
+    assert hit.owner==1 && hit.blocker==3 && (hit.gap-8.0).abs()<TOL
+    assert (hit.point.z-4.0).abs()<TOL
+    fs[2].hidden=true
+    assert analyze_access(AccessRequest {features:fs},mut r)==0
+    assert r.blocked==0.0 && r.side_blocked==0.0 && r.shadow is .None
+}
+
+test "accessibility distinguishes an enclosed pocket from an equally deep open pocket" {
+    let fs:Vec<Feature>=[Feature {width:30.0,length:20.0,depth:10.0},
+        Feature {width:12.0,length:10.0,z:7.0,depth:4.0,cut:true}]
+    let r=AccessReport {}
+    assert analyze_access(AccessRequest {features:fs.clone()},mut r)==0
+    assert (r.clear-600.0).abs()<TOL && (r.blocked-120.0).abs()<TOL
+    assert (r.side-1000.0).abs()<TOL && (r.side_blocked-176.0).abs()<TOL
+    assert (r.back-720.0).abs()<TOL
+    fs[1].z=10.0
+    assert analyze_access(AccessRequest {features:fs.clone()},mut r)==0
+    assert (r.clear-600.0).abs()<TOL && r.blocked==0.0
+    assert (r.side-1176.0).abs()<TOL && r.side_blocked==0.0
+    assert analyze_access(AccessRequest {features:fs,reverse:true},mut r)==0
+    assert (r.clear-600.0).abs()<TOL && (r.side_blocked-176.0).abs()<TOL
+}
+
+test "accessibility clips partial shadows and counts overlapping obstructions once" {
+    let fs:Vec<Feature>=[Feature {width:40.0,length:30.0,depth:4.0},
+        Feature {width:1.0,length:10.0,x:19.7,z:10.0,depth:2.0},
+        Feature {width:3.0,length:8.0,x:19.7,z:18.0,depth:2.0}]
+    let r=AccessReport {}
+    assert analyze_access(AccessRequest {features:fs},mut r)==0
+    // 16 on the large base and 8 on top of the narrow bar.
+    assert (r.blocked-24.0).abs()<TOL && (r.clear-1210.0).abs()<TOL
+    assert (r.side_blocked-72.0).abs()<TOL
+}
+
+test "accessibility refuses invalid directions, empty bodies and inactive axes" {
+    let out:Vec<u8>=[49,11]
+    for raw in [r#"{"features":[{}],"axis":3}"#,r#"{"features":[{}],"direction":{"x":0,"y":0,"z":0}}"#,
+        r#"{"features":[{},{"datum":4,"hidden":true}],"reference":2}"#,
+        r#"{"features":[{}],"reference":1}"#,r#"{"features":[]}"#] {
+        assert accessibility(std.bytes.of_str(raw),mut out)<0
+        assert out[0]==49 && out[1]==11
+    }
+    let data=std.bytes.of_str(r#"{"features":[{"width":30,"length":20,"depth":10}]}"#)
+    let size=accessibility(data,mut out)
+    assert size>2 && out[0]==49 && out[1]==11
+    out=Vec.filled<u8>(size.to_u64(),0)
+    assert accessibility(data,mut out)==size
+    let text=out.to_str()?
+    assert text.contains("clear") && text.contains("2200") && text.contains("600")
+}

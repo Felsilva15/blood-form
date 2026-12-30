@@ -1,0 +1,22 @@
+namespace bloodform
+
+priv fn gallery_sketch_links() -> GalleryCase {
+    // A vertical projected line x=4 cuts a 5 mm circle at y=±3.
+    // The seed is on the positive branch. The notch area is 20*3/2.
+    GalleryCase {
+        title:"Adjustable V locator",group:"Sketches",kind:.Build,
+        check:"The notch follows a projected edge of the right-hand guide and the gauge circle. Change the gauge diameter to 12 mm to raise the notch.",
+        input:r#"[{"name":"Locator outline","sketch":true,"shape":4,"width":20,"length":12,
+            "path":[{"x":0,"y":0},{"x":20,"y":0},{"x":20,"y":12},{"x":12,"y":10},{"x":0,"y":12}],
+            "constraints":[{"kind":5,"a":0},{"kind":5,"a":1},{"kind":5,"a":2},{"kind":5,"a":4}]},
+            {"name":"Right guide","sketch":true,"shape":4,"support":2,"z":4,"width":14,"length":6,
+            "path":[{"x":0,"y":0},{"x":14,"y":0},{"x":14,"y":6},{"x":0,"y":6}]},
+            {"name":"Gauge","sketch":true,"shape":1,"width":10},
+            {"name":"Guide line","sketch":true,"shape":4,"sketch_op":15,"reference":1,"reference_b":2,
+            "guide_edge":4,"link_edge":1,"sketch_link":3},
+            {"name":"Gauge contact","sketch":true,"shape":4,"sketch_op":15,"reference":4,"reference_b":3,
+            "guide_edge":4,"sketch_link":5},
+            {"name":"Locator","profile":5,"depth":6}]"#,
+        volume:.Some(1260.0),euler:.Some(2)
+    }
+}

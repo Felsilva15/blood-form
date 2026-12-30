@@ -1,0 +1,63 @@
+namespace workbench
+
+priv fn instance_pattern_commands() -> str {
+    let linear=button("linear-instances","Linear instance pattern",Caption { icon:"cad-pattern",help:"Repeat a source on one or two local vectors" })
+    let ring=button("circular-instances","Circular instance pattern",Caption { icon:"cad-pattern",help:"Repeat a source about a parallel Z axis" })
+    "$linear$ring"
+}
+
+priv fn instance_pattern_editor(s:State) -> str {
+    let circular=s.name=="circular-instances"
+    let title=if circular { "Circular instance pattern" } else { "Linear instance pattern" }
+    let out=heading(title)
+    let choices=""
+    for i in 0..s.rows.len() {
+        let f:view Row=s.rows[i]
+        if !f.hidden { choices.push(option("$i",f.name,s.selected==i.to_i32())) }
+    }
+    if choices.is_empty() || s.rows.len()>=32 {
+        if choices.is_empty() { out.push("<p>Insert or unsuppress a source instance first.</p>") }
+        else { out.push("<p>The assembly has reached its limit of 32 instances.</p>") }
+        out.push(push_button("type=\"button\" id=\"cancel\" class=\"primary\"","Done"))
+        return out
+    }
+    out.push("<form><div class=\"fields\">")
+    out.push(select_field("source",SelectLabel {text:"Source",name:"Source instance"},choices))
+    out.push(field("count","Count",Quantity {unit:"",value:if circular { "4" } else { "2" }}))
+    if circular {
+        out.push(field("center_x","Center X",Quantity {unit:"mm",value:"-40"}))
+        out.push(field("center_y","Center Y",Quantity {unit:"mm",value:"0"}))
+        out.push(field("sweep","Sweep",Quantity {unit:"°",value:"360"}))
+        let options=option("1","Follow arc",true)
+        options.push(option("0","Keep orientation",false))
+        out.push(select_field("rotate",SelectLabel {text:"Orientation",name:"Orientation"},options))
+        out.push("<p>Center offsets use the source axes. A full circle omits the duplicate endpoint. Partial arcs include both ends.</p>")
+    } else {
+        out.push(field("step_x","Step X",Quantity {unit:"mm",value:"40"}))
+        out.push(field("step_y","Step Y",Quantity {unit:"mm",value:"0"}))
+        out.push(field("step_z","Step Z",Quantity {unit:"mm",value:"0"}))
+        out.push(field("rows","Rows",Quantity {unit:"",value:"1"}))
+        out.push(field("row_x","Row step X",Quantity {unit:"mm",value:"0"}))
+        out.push(field("row_y","Row step Y",Quantity {unit:"mm",value:"40"}))
+        out.push(field("row_z","Row step Z",Quantity {unit:"mm",value:"0"}))
+        out.push("<p>Steps use the source axes. For a grid, set Rows above one and use a separate row direction.</p>")
+    }
+    out.push("</div><div id=\"pattern-count\" aria-live=\"polite\"></div>${form_actions("Cancel","Apply")}</form>")
+    out
+}
+
+priv fn instance_pattern_count(s:State) -> str {
+    let count=s.tool_id
+    let noun=if count==1 { "copy" } else { "copies" }
+    "<div class=\"stat\">Pattern including source<b>${count+1}</b></div><p>$count new $noun will follow the source as editable fastened mates.</p>"
+}
+
+test "instance patterns are opt-in assembly search actions" {
+    let s=State {region_name:"search"}
+    assert !search(s).contains("instance pattern")
+    s.assembly=true
+    assert search(s).contains("Linear instance pattern") && search(s).contains("Circular instance pattern")
+    assert !ribbon(s).contains("instance pattern")
+    s.preview=true
+    assert !search(s).contains("instance pattern")
+}

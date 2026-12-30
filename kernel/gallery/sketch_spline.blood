@@ -1,0 +1,14 @@
+namespace bloodform
+
+priv fn gallery_sketch_spline() -> GalleryCase {
+    GalleryCase {
+        title:"Cubic cam shoe",group:"Sketches",kind:.Build,
+        check:"Bend a 24 mm edge using offsets of −8 and −4 mm. The cubic contributes 72 mm² before sampling with 48 chords.",
+        input:r#"[{"name":"Blank","shape":4,"sketch":true,"width":24,"length":10,
+            "path":[{"x":0,"y":0},{"x":24,"y":0},{"x":24,"y":10},{"x":0,"y":10}]},
+            {"name":"Cam profile","sketch":true,"shape":4,"sketch_op":6,"reference":1,
+                "guide_edge":1,"spline_start":-8,"spline_end":-4},
+            {"name":"Raise shoe","profile":2,"depth":4}]"#,
+        volume:.Some((240.0+72.0*(1.0-1.0/(48.0*48.0)))*4.0),euler:.Some(2)
+    }
+}

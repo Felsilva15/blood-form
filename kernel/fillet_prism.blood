@@ -136,6 +136,10 @@ priv struct FilletBody {
     height:f64=0.0
 }
 
+priv fn valid_prism_radius(r:f64) -> bool {
+    r.is_finite() && (r==0.0 || (r>=0.001 && r<=20000.0))
+}
+
 priv fn build_fillet_prism(bytes:[u8],mut body:FilletBody) -> u32 {
     if bytes.len()>1048576 { return 60 }
     let raw=bytes.to_str() ?? { return 60 }
@@ -147,7 +151,7 @@ priv fn build_fillet_prism(bytes:[u8],mut body:FilletBody) -> u32 {
         if !p.x.is_finite() || !p.y.is_finite() || p.x.abs()>20000.0 || p.y.abs()>20000.0 { return 60 }
     }
     for r in data.radii {
-        if !r.is_finite() || (r!=0.0 && r<0.001) || r>20000.0 { return 60 }
+        if !valid_prism_radius(r) { return 60 }
     }
     body.height=data.height
     body.edges=fillet_wire(data)

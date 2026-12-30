@@ -1,0 +1,101 @@
+namespace bloodform
+
+priv fn reflex_station(points:[Point],axis:Point) -> bool {
+    let n=points.len()
+    for k in 0..n {
+        let e=sub(points[(k+1)%n],points[k])
+        let next=sub(points[(k+2)%n],points[(k+1)%n])
+        if dot(axis,cross(e,next))<0.0 { return true }
+    }
+    false
+}
+
+// Match by oriented edge directions. A change of first vertex, winding,
+// support origin or offset cannot change the resulting set of wall faces.
+priv fn align_loft_rings(low:[Point],high:[Point]) -> Vec<Point> {
+    let n=low.len()
+    if n!=high.len() || n>96 { return [] }
+    for start in 0..n {
+        let ok=for i in 0..n {
+            let j=(start+i)%n
+            let a=unit(sub(low[(i+1)%n],low[i]))
+            let b=unit(sub(high[(j+1)%n],high[j]))
+            if norm(sub(a,b))>1e-12 { break false }
+        } else { true }
+        if ok {
+            let result:Vec<Point>=[]
+            for i in 0..n { result.push(high[(start+i)%n]) }
+            return result
+        }
+    }
+    []
+}
+
+priv fn loft_gap(r:[Point],i:u64,j:u64,dir:Point) -> f64 {
+    let one=std.num.max(dot(r[i],dir),dot(r[(i+1)%r.len()],dir))
+    let two=std.num.min(dot(r[j],dir),dot(r[(j+1)%r.len()],dir))
+    two-one
+}
+
+// Corresponding edges stay parallel and nonzero throughout the interval.
+// A strict projected gap in the same direction at both ends guarantees
+// that non-neighboring edges cannot touch at any intermediate height.
+priv fn loft_separated(a:[Point],b:[Point],i:u64,j:u64,axis:Point) -> bool {
+    for k in [i,j] {
+        let edge=unit(sub(a[(k+1)%a.len()],a[k]))
+        for dir in [edge,cross(axis,edge)] {
+            if loft_gap(a,i,j,dir)>TOL && loft_gap(b,i,j,dir)>TOL { return true }
+            if loft_gap(a,j,i,dir)>TOL && loft_gap(b,j,i,dir)>TOL { return true }
+        }
+    }
+    false
+}
+
+priv fn loft_cap(r:[Point],axis:Point,id:u32,lower:bool,mut faces:Vec<Polygon>) -> bool {
+    let u=unit(sub(r[1],r[0]))
+    let v=cross(axis,u)
+    let xy:Vec<XY>=[]
+    for point in r {
+        let offset=sub(point,r[0])
+        xy.push(XY {x:dot(u,offset),y:dot(v,offset)})
+    }
+    let m=Mesh {}
+    if !triangulate_outline(mut m,xy,false) { return false }
+    for k in 0..(m.indices.len()/3) {
+        let a=r[m.indices[3*k]]
+        let b=r[m.indices[3*k+1]]
+        let c=r[m.indices[3*k+2]]
+        let before=faces.len()
+        if lower { poly(mut faces,[a,c,b],id) } else { poly(mut faces,[a,b,c],id) }
+        if faces.len()!=before+1 { return false }
+        faces[before].support=support_key(id,if lower { 2 } else { 1 })
+    }
+    true
+}
+
+priv fn ruled_loft_interval(mut skin:Vec<Polygon>,mut cells:Vec<Partition>,a:[Point],next:[Point],
+    axis:Point,id:u32,first:bool,last:bool) -> bool {
+    let b=align_loft_rings(a,next)
+    if b.is_empty() { return false }
+    let n=a.len()
+    let faces:Vec<Polygon>=[]
+    for i in 0..n {
+        let k=(i+1)%n
+        for j in (i+1)..n {
+            if j==k || (j+1)%n==i { continue }
+            if !loft_separated(a,b,i,j,axis) { return false }
+        }
+        poly(mut faces,[a[i],a[k],b[k],b[i]],id)
+        if faces.len()!=i+1 { return false }
+    }
+    if !loft_cap(a,axis,id,true,mut faces) { return false }
+    let split=faces.len()
+    if !loft_cap(b,axis,id,false,mut faces) || volume_of(faces)<=0.0 { return false }
+    let cell=build_partition(faces)
+    if cell.nodes.is_empty() { return false }
+    cells.push(move cell)
+    for i in 0..faces.len() {
+        if i<n || (i<split && first) || (i>=split && last) { skin.push(faces[i].clone()) }
+    }
+    true
+}

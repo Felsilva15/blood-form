@@ -1,0 +1,62 @@
+namespace bloodform
+
+priv fn gallery_point_sketch(id:u32) -> GalleryCase {
+    if id==0 {
+        return GalleryCase {
+            title:"Oblique roller",group:"Sketches",kind:.Build,
+            check:"Fit a circle through three points on a tilted plane. Its 6 × 8 mm right triangle sets the roller diameter to 10 mm.",
+            input:r#"[{"name":"Corner","datum":3,"x":1,"y":2,"z":3},
+                {"name":"Axis point","datum":3,"x":7,"y":2,"z":3},
+                {"name":"Rise","datum":3,"x":1,"y":6.8,"z":9.4},
+                {"name":"Three-point circle","sketch":true,"shape":1,"sketch_op":10,"reference":1,"reference_b":2,"reference_c":3},
+                {"name":"Roller","profile":4,"depth":14}]"#,
+            volume:.Some(350.0*PI),euler:.Some(2),analytic:true
+        }
+    }
+    if id==2 {
+        return GalleryCase {
+            title:"Twin inspection windows",group:"Sketches",kind:.Build,
+            check:"Two opposite corners define an 8 × 16 mm rectangle. Repeat the opening 14 mm apart across the cover.",
+            input:r#"[{"name":"Cover","width":36,"length":26,"depth":4},
+                {"name":"Lower right","datum":3,"x":4,"y":-8},
+                {"name":"Upper left","datum":3,"x":-4,"y":8},
+                {"name":"Midpoint rectangle","sketch":true,"sketch_op":12,"reference":2,"reference_b":3},
+                {"name":"Windows","sketch":true,"sketch_op":4,"reference":4,"nx":2,"dx":14},
+                {"name":"Cut windows","profile":5,"cut":true,"through":true}]"#,
+            volume:.Some((36.0*26.0-2.0*8.0*16.0)*4.0),euler:.Some(-2)
+        }
+    }
+    if id==3 {
+        return GalleryCase {
+            title:"Oblique instrument frame",group:"Sketches",kind:.Build,
+            check:"Orient a 20 × 12 mm frame on three points in space. Cut an 8 × 4 mm opening on the same tilted support.",
+            input:r#"[{"name":"Start","datum":3},
+                {"name":"Base end","datum":3,"x":12,"y":16},
+                {"name":"Top edge","datum":3,"x":3,"y":4,"z":12},
+                {"name":"Three-point rectangle","sketch":true,"sketch_op":13,"reference":1,"reference_b":2,"reference_c":3},
+                {"name":"Frame","profile":4,"depth":4},
+                {"name":"Aperture","sketch":true,"reference":4,"x":10,"y":6,"width":8,"length":4},
+                {"name":"Cut aperture","profile":6,"cut":true,"through":true}]"#,
+            volume:.Some((20.0*12.0-8.0*4.0)*4.0),euler:.Some(0)
+        }
+    }
+    GalleryCase {
+        title:"Diagonal slide guide",group:"Sketches",kind:.Build,
+        check:"Cut a 4 mm slot between two points 20 mm apart. Moving either point rotates the guide and adjusts the travel.",
+        input:r#"[{"name":"Slide","width":24,"length":28,"depth":4},
+            {"name":"Start center","datum":3,"x":-6,"y":-8},
+            {"name":"End center","datum":3,"x":6,"y":8},
+            {"name":"Two-point slot","sketch":true,"shape":2,"sketch_op":11,"reference":2,"reference_b":3,"length":4},
+            {"name":"Cut guide","profile":4,"cut":true,"through":true}]"#,
+        volume:.Some((24.0*28.0-80.0-256.0*(PI/64.0).sin())*4.0),euler:.Some(0)
+    }
+}
+
+test "point sketch examples export complete solids and editable recipes" {
+    for id in 0..4u32 {
+        let c=gallery_point_sketch(id)
+        let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+        assert run.row.status=="pass" && run.row.editable
+        assert gallery_project(c).contains("sketch_op")
+    }
+}

@@ -1,0 +1,110 @@
+namespace bloodform
+
+// Keep the contact circles and the two spherical supports in their own
+// frame. A sharp RoundPair would classify material inside the removed edge.
+priv struct BallBlend {
+    pair:RoundPair=RoundPair {}
+    join:Junction=Junction {}
+    edges:Vec<PrismEdge>=[]
+    volume:f64=0.0,area:f64=0.0,axial:f64=0.0
+}
+
+priv fn move_blend(mut b:BallBlend,t:BodyMap) {
+    move_round_pair(mut b.pair,t)
+    let scale=t.scale
+    scale_wire(mut b.edges,scale)
+    b.join.a=times(b.join.a,scale)
+    b.join.b=times(b.join.b,scale)
+    b.join.center=times(b.join.center,scale)
+    b.join.radius*=scale
+    b.axial*=scale
+    b.volume*=scale*scale*scale
+    b.area*=scale*scale
+}
+
+priv fn seam_spec(f:Feature) -> bool {
+    if f.seam_kind==0 { return f.seam_size==0.0 && f.seam_opposite== -1.0 }
+    f.shell_kind==24 && f.seam_kind<=2 && f.seam_size.is_finite() && f.seam_size>=0.0 &&
+        f.seam_opposite.is_finite() && (f.seam_opposite== -1.0 || f.seam_opposite>=0.0) &&
+        (f.seam_size>0.0 || f.seam_opposite>0.0)
+}
+
+// Between adjacent azimuths the inscribed rings have straight chords.
+// A meridian strip alone therefore classifies the entire wedge, including
+// reentrant walls. Split by angle first so a later Boolean needs only one
+// strip at each point. Interior dividers never become boundary faces.
+priv fn ball_sector(frame:Frame,vertices:[f64],owner:u32,lo:u32,hi:u32,
+    mut faces:Vec<Polygon>,mut nodes:Vec<Branch>) -> bool {
+    if hi-lo>1 {
+        let mid=(lo+hi)/2
+        let (s,c)=(2.0*PI*mid.to_f64()/BALL_SECTORS.to_f64()).sin_cos()
+        let normal=direction(frame,vec(-s,c,0.0))
+        let index=nodes.len()
+        nodes.push(Branch {divider:Plane {n:normal,h:dot(normal,frame.origin)},back:index+2})
+        if !ball_sector(frame,vertices,owner,lo,mid,mut faces,mut nodes) { return false }
+        nodes[index].front=nodes.len()+1
+        return ball_sector(frame,vertices,owner,mid,hi,mut faces,mut nodes)
+    }
+    let n=BALL_SECTORS
+    let pole=(vertices.len()/3).to_u32()-2
+    let last=pole-n
+    let i=lo
+    let j=hi%n
+    let strip:Vec<Polygon>=[]
+    poly(mut strip,[at3(vertices,pole),at3(vertices,j),at3(vertices,i)],owner)
+    for k in 0..(last/n) {
+        let a=k*n+i
+        let b=k*n+j
+        poly(mut strip,[at3(vertices,a),at3(vertices,b),at3(vertices,b+n),at3(vertices,a+n)],owner)
+    }
+    poly(mut strip,[at3(vertices,pole+1),at3(vertices,last+i),at3(vertices,last+j)],owner)
+    if strip.len()!=(pole/n).to_u64()+1 { return false }
+    let tree=build_partition(strip)
+    let offset=nodes.len()
+    if tree.nodes.is_empty() || offset+tree.nodes.len()>30000 { return false }
+    for node in tree.nodes {
+        let branch=node
+        if branch.front!=0 { branch.front+=offset }
+        if branch.back!=0 { branch.back+=offset }
+        nodes.push(branch)
+    }
+    faces.append_move(move strip)
+    true
+}
+
+priv fn finished_ball(mut h:History,p:RoundPair,finish:SeamFinish,id:u32) -> u32 {
+    let edges:Vec<PrismEdge>=[]
+    let join=Junction {}
+    if !ball_sections(p,finish,mut join,mut edges) { return 66 }
+    let out=Output {box:empty_box()}
+    if !ball_join_mesh(edges,p.frame,mut out) { return 66 }
+    let measure=AxialMeasures {}
+    for edge in edges { ball_arc_measure(edge,mut measure) }
+    if !measure.volume.is_finite() || measure.volume<=0.0 ||
+        !measure.area.is_finite() || measure.area<=0.0 { return 66 }
+    let axial=measure.moment/measure.volume
+    if !query_point(shifted(p.frame,axial).origin) { return 66 }
+    let nodes:Vec<Branch>=[]
+    if !ball_sector(p.frame,out.mesh.vertices,id,0,BALL_SECTORS,mut h.model.faces,mut nodes) { return 66 }
+    let cell=Partition {nodes:move nodes,box:out.box,convex:false}
+    h.model.log.push(Operand {cells:[move cell],op:0})
+    h.blend=BallBlend {pair:p.clone(),join,edges:move edges,volume:measure.volume,area:measure.area,axial}
+    0
+}
+
+priv fn finished_pair(mut h:History,p:RoundPair,f:Feature,id:u32) -> u32 {
+    let finish=SeamFinish {kind:if f.seam_kind==1 { "fillet" } else { "chamfer" },distance:f.seam_size}
+    if f.seam_opposite>=0.0 { finish.opposite=.Some(f.seam_opposite) }
+    h.model=Model {}
+    h.turned=Meridian {available:false}
+    h.pair=RoundPair {}
+    h.drill=Drilled {}
+    if p.spherical { return finished_ball(mut h,p,finish,id) }
+    let prism=CornerPrism {}
+    let code=seam_profile(p,finish,mut prism.frame,mut prism.height,mut prism.edges)
+    if code!=0 { return code }
+    let faces:Vec<Polygon>=[]
+    if !wire_faces(prism,false,id,mut faces) { return 66 }
+    h.corners=move prism
+    apply_solid(mut h.model,move faces,0,id)
+}

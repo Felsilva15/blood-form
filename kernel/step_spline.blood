@@ -1,0 +1,154 @@
+namespace bloodform
+
+// Read the numeric and aggregate fields left in StepRecord.form. References
+// have already been collected in file order. Consume every delimiter so a
+// ragged grid cannot masquerade as a rectangular net of the same size.
+priv fn step_take(s:str,mut i:u64,token:str) -> bool {
+    if i+token.len()>s.len() || s[i..(i+token.len())]!=token { return false }
+    i+=token.len()
+    true
+}
+
+priv fn step_scalar(s:str,mut i:u64) -> Option<f64> {
+    let start=i
+    while i<s.len() {
+        let ch=s.byte(i)
+        if !digit(ch) && ch!=43 && ch!=45 && ch!=46 && ch!=69 { break }
+        i+=1
+    }
+    if i==start || i-start>48 { return .None }
+    let value=std.num.parse_f64(s[start..i]) ?? { return .None }
+    if !value.is_finite() { return .None }
+    .Some(value)
+}
+
+priv fn step_integer(s:str,mut i:u64) -> u64 {
+    let start=i
+    while i<s.len() && digit(s.byte(i)) { i+=1 }
+    if i==start || i-start>3 { return 0 }
+    std.num.parse_u64(s[start..i]) ?? 0
+}
+
+priv fn spline_multiplicities(s:str,mut i:u64,degree:u64) -> Vec<u64> {
+    if !step_take(s,mut i,"(") { return [] }
+    let counts:Vec<u64>=[]
+    while counts.len()<257 {
+        let m=step_integer(s,mut i)
+        if m==0 || m>degree+1 { return [] }
+        counts.push(m)
+        if step_take(s,mut i,")") { return counts }
+        if !step_take(s,mut i,",") { return [] }
+    }
+    []
+}
+
+priv fn spline_abscissae(s:str,mut i:u64,m:[u64],degree:u64,count:u64) -> Option<KnotAxis> {
+    if m.len()<2 || m[0]!=degree+1 || m[m.len()-1]!=degree+1 || !step_take(s,mut i,",(") { return .None }
+    let k=KnotAxis {degree,knots:[]}
+    for j in 0..m.len() {
+        if j>0 && !step_take(s,mut i,",") { return .None }
+        let t=step_scalar(s,mut i) ?? { return .None }
+        if (j>0 && t<=k.knots[k.knots.len()-1]) || k.knots.len()+m[j]>count+degree+1 { return .None }
+        for r in 0..m[j] { k.knots.push(t) }
+    }
+    if !step_take(s,mut i,")") || axis_count(k)!=count { return .None }
+    .Some(move k)
+}
+
+priv fn step_control_shape(s:str,mut i:u64,patch:bool,count:u64) -> u64 {
+    if !step_take(s,mut i,",(") { return 0 }
+    let columns=0u64
+    let rows=0u64
+    while columns<256 {
+        if columns!=0 && !step_take(s,mut i,",") { return 0 }
+        if patch && !step_take(s,mut i,"(") { return 0 }
+        let height=1u64
+        if !step_take(s,mut i,"#") { return 0 }
+        if patch {
+            while step_take(s,mut i,",#") { height+=1 }
+            if height<2 || height>256 || !step_take(s,mut i,")") { return 0 }
+        }
+        if columns!=0 && height!=rows { return 0 }
+        rows=height
+        columns+=1
+        if step_take(s,mut i,")") {
+            if columns*rows!=count || columns<2 { return 0 }
+            return columns
+        }
+    }
+    0
+}
+
+priv fn step_control_weights(s:str,mut i:u64,cols:u64,rows:u64,mut weights:Vec<f64>) -> bool {
+    if !step_take(s,mut i,"(") { return false }
+    weights=Vec.filled<f64>(cols*rows,0.0)
+    for a in 0..cols {
+        if a!=0 && !step_take(s,mut i,",") { return false }
+        if rows>1 && !step_take(s,mut i,"(") { return false }
+        for b in 0..rows {
+            if b!=0 && !step_take(s,mut i,",") { return false }
+            weights[b*cols+a]=step_scalar(s,mut i) ?? { return false }
+        }
+        if rows>1 && !step_take(s,mut i,")") { return false }
+    }
+    step_take(s,mut i,")")
+}
+
+priv fn step_control_point(file:StepInput,key:u64,uv:bool,mut p:Point) -> bool {
+    if !uv { return step_read_xyz(file,key,false,mut p) }
+    let point:view StepRecord=file.rows[step_get(file,key)]
+    if point.form!="CARTESIAN_POINT('',(?,?))" { return false }
+    p=vec(point.values[0],point.values[1],0.0)
+    query_point(p)
+}
+
+// Simple entities encode polynomial splines. Complex entities split the
+// common attributes, knots and positive rational weights into three records.
+priv fn step_spline(file:StepInput,row:StepRecord,patch:bool,uv:bool) -> Option<Spline> {
+    let s:view str=row.form
+    let kind=if patch { "SURFACE" } else { "CURVE" }
+    let i=0u64
+    let rational=step_take(s,mut i,"(BOUNDED_${kind}()B_SPLINE_${kind}(")
+    if !rational && !step_take(s,mut i,"B_SPLINE_${kind}_WITH_KNOTS('',") { return .None }
+    let p=step_integer(s,mut i)
+    if p<1 || p>12 { return .None }
+    let q=0u64
+    if patch {
+        if !step_take(s,mut i,",") { return .None }
+        q=step_integer(s,mut i)
+        if q<1 || q>12 { return .None }
+    }
+    let nx=step_control_shape(s,mut i,patch,row.ids.len())
+    if nx==0 { return .None }
+    let ny=row.ids.len()/nx
+    if !step_take(s,mut i,",.UNSPECIFIED.,.F.") || (patch && !step_take(s,mut i,",.F.")) ||
+        !(step_take(s,mut i,",.U.") || step_take(s,mut i,",.F.")) { return .None }
+    if rational {
+        if !step_take(s,mut i,")B_SPLINE_${kind}_WITH_KNOTS(") { return .None }
+    } else if !step_take(s,mut i,",") { return .None }
+    let mu=spline_multiplicities(s,mut i,p)
+    if patch && !step_take(s,mut i,",") { return .None }
+    let mv=if patch { spline_multiplicities(s,mut i,q) } else { [] }
+    let u=spline_abscissae(s,mut i,mu,p,nx) ?? { return .None }
+    let surface=Spline {u:move u,points:[]}
+    if patch { surface.v=spline_abscissae(s,mut i,mv,q,ny) ?? { return .None } }
+    if !(step_take(s,mut i,",.UNSPECIFIED.)") || step_take(s,mut i,",.PIECEWISE_BEZIER_KNOTS.)") ||
+        step_take(s,mut i,",.QUASI_UNIFORM_KNOTS.)") || step_take(s,mut i,",.UNIFORM_KNOTS.)")) { return .None }
+    if rational {
+        if !patch && !step_take(s,mut i,"CURVE()") { return .None }
+        if !step_take(s,mut i,"GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_${kind}(") ||
+            !step_control_weights(s,mut i,nx,ny,mut surface.weights) ||
+            !step_take(s,mut i,")REPRESENTATION_ITEM('')") ||
+            (patch && !step_take(s,mut i,"SURFACE()")) || !step_take(s,mut i,")") { return .None }
+    }
+    if i!=s.len() { return .None }
+    let point=vec(0.0,0.0,0.0)
+    for b in 0..ny {
+        for a in 0..nx {
+            if !step_control_point(file,row.ids[a*ny+b],uv,mut point) { return .None }
+            surface.points.push(point)
+        }
+    }
+    if !spline_valid(surface,patch) { return .None }
+    .Some(move surface)
+}

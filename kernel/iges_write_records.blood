@@ -1,0 +1,92 @@
+namespace bloodform
+
+// Fixed-format IGES records carry 72 data characters, except in P where
+// columns 65-72 hold a blank followed by the directory entry reference.
+priv struct IgesWriter {
+    directory:str=""
+    records:str=""
+    d:u64=0
+    p:u64=0
+    failed:bool=false
+}
+
+priv fn iges_spaces(n:u64) -> str {
+    b"                                                                        "[..n].to_str() ?? ""
+}
+
+priv fn iges_column(n:u64,width:u64) -> str {
+    let s="$n"
+    "${iges_spaces(width-s.len())}$s"
+}
+
+priv fn iges_seq(n:u64) -> str {
+    let s="$n"
+    let zeros=b"0000000"[..(7-s.len())].to_str() ?? ""
+    "$zeros$s"
+}
+
+// Never split numeric tokens across physical records. The byte budget
+// reserves the current P line, two D lines and five S/G/T lines.
+priv fn iges_put(mut file:IgesWriter,kind:u64,values:str) -> u64 {
+    // Topology and geometric supports are physically dependent on the
+    // solid. Edge lists defer display to their parent (hierarchy code 01).
+    let status=match kind {
+        186=>"00000000",116=>"00010400",123=>"00010200",504=>"00010001",_=>"00010000"
+    }
+    iges_entity(mut file,kind,values,status)
+}
+
+priv fn iges_entity(mut file:IgesWriter,kind:u64,values:str,status:str) -> u64 {
+    if file.failed { return 0 }
+    let first=file.p+1
+    let de=file.d+1
+    let text="$kind,$values;"
+    let data=std.bytes.of_str(text)
+    let start=0u64
+    let backlink=iges_seq(de)
+    while start<data.len() {
+        let end=std.num.min(data.len(),start+64)
+        while end>start && data[end-1]!=44 && data[end-1]!=59 { end-=1 }
+        if end==start || (file.d+file.p+8)*81>IGES_BYTES { file.failed=true; return 0 }
+        let chunk=data[start..end].to_str() ?? { file.failed=true; return 0 }
+        file.p+=1
+        file.records.push("$chunk${iges_spaces(64-chunk.len())} $backlink")
+        file.records.push("P${iges_seq(file.p)}\n")
+        start=end
+    }
+    let form=if kind>=502 { 1u64 } else { 0u64 }
+    let tag=iges_column(kind,8)
+    file.directory.push("$tag${iges_column(first,8)}       0       0       0       0       0       0")
+    file.directory.push("${status}D$backlink\n")
+    file.directory.push("$tag       0       0${iges_column(file.p-first+1,8)}${iges_column(form,8)}")
+    file.directory.push("                               0D${iges_seq(de+1)}\n")
+    file.d+=2
+    de
+}
+
+priv fn iges_finish(file:IgesWriter,maximum:f64,stamp:str) -> str {
+    if file.failed || file.d==0 { return "" }
+    // The host supplies the same ISO time used for STEP downloads.
+    // In IGES 5.3 the date and time occupy one 15-character string.
+    if !std.bytes.is_ascii(std.bytes.of_str(stamp)) || stamp.len()!=24 ||
+        stamp.byte(4)!=45 || stamp.byte(7)!=45 || stamp.byte(10)!=84 ||
+        stamp.byte(13)!=58 || stamp.byte(16)!=58 || stamp.byte(19)!=46 || stamp.byte(23)!=90 { return "" }
+    let date="15H${stamp[..4]}${stamp[5..7]}${stamp[8..10]}.${stamp[11..13]}${stamp[14..16]}${stamp[17..19]}"
+    if !iges_timestamp(date) { return "" }
+    let text=""
+    let lines=["BloodForm geometry",
+        ",,9HBloodForm,13HBloodForm.igs,9HBloodForm,9HBloodForm,",
+        "32,38,6,308,15,9HBloodForm,1.,2,2HMM,1,0.01,$date,",
+        "1.E-8,${step_real(maximum)},,,11,0,$date,;"]
+    for i in 0..lines.len() {
+        let line=lines[i]
+        if line.len()>72 { return "" }
+        let code=if i==0 { "S0000001" } else { "G${iges_seq(i)}" }
+        text.push("$line${iges_spaces(72-line.len())}$code\n")
+    }
+    text.push(file.directory)
+    text.push(file.records)
+    text.push("S      1G      3D${iges_column(file.d,7)}P${iges_column(file.p,7)}")
+    text.push("                                        T0000001\n")
+    text
+}

@@ -1,0 +1,252 @@
+namespace bloodform
+
+priv const BAD_HOLE_TABLE:u32=90011
+priv const BAD_HOLE_OPTIONS:u32=90012
+priv const CROWDED_HOLES:u32=90013
+
+@derive(std.Json)
+priv struct DrawingHoleTable {
+    view:str,datum:str="Lower left",sort:str="Rows",units:str="mm"
+    @std.Json(omit_empty) x:Option<f64> = .None
+    @std.Json(omit_empty) y:Option<f64> = .None
+}
+
+priv struct HoleLeader {
+    tip:Point,elbow:Point,label:Point,occupied:Bounds
+}
+
+priv struct ScheduledHole {
+    center:Point,position:Point
+    diameter:f64,mouth:f64,clearance:f64
+    depth:f64,through:bool
+    seat:f64=0.0,argument:f64=0.0,sink:bool=false,back:bool=false
+    cells:Vec<str>=[]
+    leader:Option<HoleLeader> = .None
+}
+
+priv struct HoleSchedule {
+    axis:u32=3
+    rows:Vec<ScheduledHole>=[]
+    outline:Vec<Point>=[]
+    hidden:Vec<Point>=[]
+    heading:str=""
+    widths:Vec<f64>=[]
+    size:Point=vec(0.0,0.0,0.0)
+    anchor:Point=vec(0.0,0.0,0.0)
+}
+
+priv fn hole_options(q:DrawingRequest,o:DrawingHoleTable) -> bool {
+    if q.instances.is_some() || view_index(o.view)>2 || o.x.is_some()!=o.y.is_some() { return false }
+    for value in [o.x,o.y] {
+        if value is .Some(v) && (!v.is_finite() || v.abs()>1000000.0) { return false }
+    }
+    if o.datum!="Lower left" && o.datum!="Upper left" && o.datum!="Center" && o.datum!="Model origin" { return false }
+    if o.sort!="Rows" && o.sort!="Columns" && o.sort!="Diameter" { return false }
+    (o.units=="mm" || o.units=="in")
+}
+
+// A web between opposing blind bores makes the removed regions
+// disconnected. Validate both cuts against the stock independently and
+// keep both ordered intervals for selecting the side facing the observer.
+priv fn opposed_bores(mut d:Drilled,x:f64,y:f64,cut:Band) -> bool {
+    let i=for j in 0..d.holes.len() {
+        if x==d.holes[j].x && y==d.holes[j].y { break j }
+    } else { return false }
+    let prior=d.holes.remove(i) ?? { return false }
+    if prior.cuts.len()!=1 || prior.cuts[0].outer!=prior.cuts[0].end { return false }
+    let old=prior.cuts[0]
+    if cut.high+TOL>=old.low && old.high+TOL>=cut.low { return false }
+    if !add_pocket(mut d,x,y,cut) { return false }
+    let last=d.holes.len()-1
+    d.holes[last].radius=std.num.max(prior.radius,cut.outer)
+    d.holes[last].cuts.push(old)
+    if old.low<cut.low { d.holes[last].cuts.swap(0,1) }
+    true
+}
+
+priv fn schedule_face_drill(mut d:Drilled,f:Feature,mouth:Frame) -> bool {
+    if record_drill(mut d,f,mouth) { return true }
+    if f.open_face!=0 || f.through || f.depth>=d.height || norm(cross(d.frame.n,mouth.n))>1e-10 { return false }
+    let p=unrotate(d.frame,sub(mouth.origin,d.frame.origin))
+    let top=dot(d.frame.n,mouth.n)>0.0
+    if (p.z-if top { d.height } else { 0.0 }).abs()>TOL { return false }
+    let low=if top { d.height-f.depth } else { 0.0 }
+    let high=if top { d.height } else { f.depth }
+    opposed_bores(mut d,p.x,p.y,interval(low,high,0.0,0.5*f.width))
+}
+
+// Reuse the evaluated analytic stock when available. A concentric bore may
+// have taken the turning path, so also try the standard plate recognizer.
+// A sketch-driven cut has its own support and pattern coordinates. Solve
+// its axial interval in the local machining frame without changing the part.
+priv fn schedule_stock(h:History,fs:[Feature]) -> Drilled {
+    if machined(h.drill) { return h.drill.clone() }
+    let d=drilled_section(fs,h.planes,h.frames)
+    if machined(d) { return d }
+    for i in 0..fs.len() {
+        let f:view Feature=fs[i]
+        if recognition_skip(f,i,h.frames) { continue }
+        if unequal_factors(f) { return Drilled {} }
+        if d.height==0.0 {
+            d=drilled_section(fs[..i+1],h.planes,h.frames)
+            if d.height<=0.0 { return Drilled {} }
+            continue
+        }
+        if f.transform!=0 && !f.keep {
+            move_plate(mut d,resolved_map(f,h.frames))
+            continue
+        }
+        if f.shell_kind==25 {
+            if !schedule_face_drill(mut d,f,h.frames[i]) { return Drilled {} }
+            continue
+        }
+        if !f.cut || f.intersect || f.form!=0 || f.shell_kind!=0 || f.transform!=0 || f.dress!=0 ||
+            f.bevel!=0.0 || f.draft!=0.0 || f.pattern_guide!=0 || f.reference_b!=0 ||
+            !treatments(fs,i.to_u32()).is_empty() { return Drilled {} }
+        let profile=if f.profile==0 { i } else { f.profile-1 }
+        let source:view Feature=fs[profile]
+        if source.hidden { continue }
+        if source.shape!=1 { return Drilled {} }
+        let basis=if f.profile==0 { Frame {} } else { h.frames[profile].clone() }
+        if !orient_drill_stock(mut d,basis) { return Drilled {} }
+        let sign=dot(basis.n,d.frame.n)
+        let plane=if f.profile==0 { h.planes[f.reference] } else { 0.0 }
+        let span=heights(f,plane,0.0,0.0)
+        let offset=dot(sub(basis.origin,d.frame.origin),d.frame.n)
+        let low=if f.through { 0.0 } else { std.num.max(0.0,offset+sign*(if sign>0.0 { span.low } else { span.high })) }
+        let high=if f.through { d.height } else { std.num.min(d.height,offset+sign*(if sign>0.0 { span.high } else { span.low })) }
+        let tool=interval(low,high,0.0,0.5*source.width)
+        let pattern:Feature=fs[i].clone()
+        pattern.x=source.x
+        pattern.y=source.y
+        for j in 0..(f.nx*f.ny) {
+            let p=placement(pattern,j)
+            let center=unrotate(d.frame,sub(world(basis,vec(p.x,p.y,0.0)),d.frame.origin))
+            if !add_pocket(mut d,center.x,center.y,tool) &&
+                !opposed_bores(mut d,center.x,center.y,tool) { return Drilled {} }
+        }
+    }
+    d
+}
+
+// Read the connected void from the near skin. A separate blind bore on
+// the back is invisible to this view. Preserve far-side seats on through
+// holes and distinguish the mouth radius from the pilot diameter.
+priv fn schedule_column(d:Drilled,q:HoleColumn,top:bool,center:Point,datum:Point,mut rows:Vec<ScheduledHole>) -> bool {
+    if q.cuts.is_empty() { return false }
+    let count=0u64
+    let depth=0.0f64
+    for j in 0..q.cuts.len() {
+        let band=q.cuts[if top { q.cuts.len()-j-1 } else { j }]
+        let from=if top { d.height-band.high } else { band.low }
+        if (from-depth).abs()>TOL { break }
+        depth+=band.high-band.low
+        count+=1
+    }
+    if count==0 { return true }
+    if count>2 || rows.len()>=24 { return false }
+    let first=if top { q.cuts[q.cuts.len()-1] } else { q.cuts[0] }
+    let mouth=if top { first.end } else { first.outer }
+    let row=ScheduledHole {center,position:sub(center,datum),diameter:2.0*mouth,mouth,clearance:q.radius,
+        depth,through:(depth-d.height).abs()<=TOL}
+    if count==1 {
+        if first.outer!=first.end { return false }
+    } else {
+        let second=if top { q.cuts[q.cuts.len()-2] } else { q.cuts[1] }
+        let far=if top { second.outer } else { second.end }
+        if (mouth-far).abs()<=TOL { return false }
+        row.back=mouth<far
+        if row.back && !row.through { return false }
+        let seat=if row.back { second } else { first }
+        let pilot=if row.back { first } else { second }
+        if pilot.outer!=pilot.end { return false }
+        row.diameter=2.0*pilot.outer
+        row.seat=2.0*std.num.max(mouth,far)
+        row.argument=seat.high-seat.low
+        row.sink=seat.outer!=seat.end
+        if row.sink {
+            if (std.num.min(seat.outer,seat.end)-pilot.outer).abs()>TOL { return false }
+            row.argument=360.0*(0.5*(row.seat-row.diameter)).atan2(row.argument)/PI
+        }
+    }
+    rows.push(move row)
+    true
+}
+
+// Validate the exact dimensions against the surviving face in the final
+// boundary. A partial opening, a filled-in bore or an unmatched inner wire
+// cannot be silently included in a machining table.
+priv fn schedule_face(body:Output,r:Frame,mut table:HoleSchedule) -> bool {
+    let cap=Output {box:body.box,mesh:body.mesh.clone()}
+    for i in 0..body.owners.len() {
+        let near=for j in 0..3u64 {
+            let p=at3(body.mesh.vertices,body.mesh.indices[3*i+j])
+            if dot(sub(p,r.origin),r.n).abs()>TOL { break false }
+        } else { true }
+        cap.owners.push(if near { SPLIT_CAP } else { 0u32 })
+    }
+    let curves=SectionCurves {origin:r.origin,u:r.u,v:r.v,normal:r.n}
+    if !section_cap_loops(cap,r,mut curves) || curves.loops.len()!=table.rows.len()+1 { return false }
+    let found:Set<u64>=Set.new()
+    for ring in curves.loops {
+        let points:Vec<Point>=[]
+        for p in ring.points { points.push(vec(p.x,p.y,0.0)) }
+        if ring.signed_area>0.0 {
+            if !table.outline.is_empty() { return false }
+            table.outline=move points
+            continue
+        }
+        if points.len()!=128 { return false }
+        let center=times(add(points[0],points[64]),0.5)
+        let i=for j in 0..table.rows.len() {
+            if norm(sub(table.rows[j].center,center))<=TOL { break j }
+        } else { return false }
+        let cuts:Vec<FlatCut>=[]
+        if !found.insert(i) || !stock_round(points,center,mut cuts) || (cuts[0].r-table.rows[i].mouth).abs()>TOL { return false }
+    }
+    found.len()==table.rows.len() && !table.outline.is_empty()
+}
+
+priv fn hole_before(a:ScheduledHole,b:ScheduledHole,sort:str) -> bool {
+    if sort=="Diameter" && (a.diameter-b.diameter).abs()>TOL { return a.diameter<b.diameter }
+    let columns=sort=="Columns"
+    let u=if columns { a.position.x-b.position.x } else { a.position.y-b.position.y }
+    if u.abs()>TOL { return u<0.0 }
+    if columns { a.position.y<b.position.y } else { a.position.x<b.position.x }
+}
+
+priv fn collect_holes(h:History,fs:[Feature],body:Output,o:DrawingHoleTable,mut table:HoleSchedule) -> u32 {
+    if body.mesh.indices.len()>150000 { return 12 }
+    table.axis=view_index(o.view)
+    let r=principal(table.axis)
+    let d=schedule_stock(h,fs)
+    if d.holes.is_empty() || !d.posts.is_empty() || norm(cross(r.n,d.frame.n))>1e-10 { return BAD_HOLE_TABLE }
+    let top=dot(r.n,d.frame.n)>0.0
+    let bounds=unrotate(r,body.box.lo)
+    let size=view_span(sub(body.box.hi,body.box.lo),table.axis,1.0)
+    let datum=match o.datum {
+        "Center"=>times(size,0.5)
+        "Upper left"=>vec(0.0,size.y,0.0)
+        "Model origin"=>vec(-bounds.x,-bounds.y,0.0)
+        _=>vec(0.0,0.0,0.0)
+    }
+    let w=dot(r.n,d.frame.origin)+if top { d.height } else { 0.0 }
+    r.origin=direction(r,vec(bounds.x,bounds.y,w))
+    for hole in d.holes {
+        let p=unrotate(r,sub(world(d.frame,vec(hole.x,hole.y,0.0)),r.origin))
+        p.z=0.0
+        let before=table.rows.len()
+        if !schedule_column(d,hole,top,p,datum,mut table.rows) { return BAD_HOLE_TABLE }
+        if before==table.rows.len() { table.hidden.push(vec(p.x,p.y,hole.radius)) }
+    }
+    if table.rows.is_empty() || !schedule_face(body,r,mut table) { return BAD_HOLE_TABLE }
+    for i in 1..table.rows.len() {
+        let j=i
+        while j>0 && hole_before(table.rows[j],table.rows[j-1],o.sort) {
+            table.rows.swap(j,j-1)
+            j-=1
+        }
+    }
+    table_cells(o,mut table)
+    0
+}

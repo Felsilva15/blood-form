@@ -1,0 +1,237 @@
+namespace bloodform
+
+// A stock cylinder has a fixed world direction. In its own XY plane only
+// two or three boundary vertices are needed to determine the enclosing disk.
+@derive(Copy)
+priv struct StockDisk { center:Point,radius:f64 }
+
+priv fn stock_diameter(a:Point,b:Point) -> StockDisk {
+    StockDisk {center:times(add(a,b),0.5),radius:0.5*norm(sub(a,b))}
+}
+
+priv fn stock_circumcircle(a:Point,b:Point,c:Point) -> StockDisk {
+    let u=sub(b,a)
+    let v=sub(c,a)
+    let det=2.0*(u.x*v.y-u.y*v.x)
+    if det.abs()<=1e-14*norm(u)*norm(v) {
+        let longest=stock_diameter(a,b)
+        for pair in [stock_diameter(a,c),stock_diameter(b,c)] {
+            if pair.radius>longest.radius { longest=pair }
+        }
+        return longest
+    }
+    let x=dot(u,u)
+    let y=dot(v,v)
+    let offset=vec((x*v.y-y*u.y)/det,(y*u.x-x*v.x)/det,0.0)
+    StockDisk {center:add(a,offset),radius:norm(offset)}
+}
+
+priv fn stock_disk(move points:Vec<Point>) -> StockDisk {
+    // Deterministic shuffle avoids repeatedly growing disks on sorted arcs.
+    let seed=17u64
+    for i in 0..points.len() {
+        seed=(seed*48271)%2147483647
+        let j=seed%(i+1)
+        let tmp=points[i]
+        points[i]=points[j]
+        points[j]=tmp
+    }
+    let disk=StockDisk {center:points[0],radius:0.0}
+    for i in 1..points.len() {
+        let a=points[i]
+        if norm(sub(a,disk.center))<=disk.radius+EPS { continue }
+        disk=StockDisk {center:a,radius:0.0}
+        for j in 0..i {
+            let b=points[j]
+            if norm(sub(b,disk.center))<=disk.radius+EPS { continue }
+            disk=stock_diameter(a,b)
+            for k in 0..j {
+                let c=points[k]
+                if norm(sub(c,disk.center))>disk.radius+EPS { disk=stock_circumcircle(a,b,c) }
+            }
+        }
+    }
+    // Keep the final outer support, even for vertices within roundoff.
+    for p in points { disk.radius=std.num.max(disk.radius,norm(sub(p,disk.center))) }
+    disk
+}
+
+priv fn stock_frame(kind:u32) -> Frame {
+    if kind==6 { return principal(2) }
+    if kind==7 { return Frame {u:vec(0.0,0.0,1.0),v:vec(1.0,0.0,0.0),n:vec(0.0,1.0,0.0)} }
+    Frame {}
+}
+
+@derive(Copy)
+priv struct StockRing { height:f64,radius:f64 }
+
+// Under projection an inclined rim becomes an ellipse with semiaxes
+// r and r*cos(theta). All rim centers lie along the projected spindle.
+// Symmetry places the enclosing center on that same line. The farthest
+// squared distance is a concave quadratic in the rim's angular cosine.
+priv fn rim_disk(rims:[StockRing],origin:Point,axis:Point) -> StockDisk {
+    let along=vec(axis.x,axis.y,0.0)
+    let s=norm(along)
+    let c=axis.z.abs()
+    let lo=rims[0].height*s
+    let hi=lo
+    for rim in rims {
+        lo=std.num.min(lo,rim.height*s)
+        hi=std.num.max(hi,rim.height*s)
+    }
+    let center=0.0f64
+    let radius=0.0f64
+    for _ in 0..80 {
+        center=(lo+hi)*0.5
+        let max_d= -1.0f64
+        let toward=0.0f64
+        for rim in rims {
+            let d=rim.height*s-center
+            let r=rim.radius
+            let u=if r*s*s==0.0 { 0.0 } else { std.num.clamp(d*c/(r*s*s),-1.0,1.0) }
+            let delta=d+r*c*u
+            let square=delta*delta+r*r*(1.0-u*u)
+            if square>max_d { max_d=square; toward=delta }
+        }
+        radius=max_d.sqrt()
+        if hi-lo<EPS { break }
+        // Moving toward a farthest point minimizes the upper envelope
+        // of squared distances. A tie may be resolved in either direction.
+        if toward>0.0 { lo=center } else { hi=center }
+    }
+    StockDisk {center:add(vec(origin.x,origin.y,0.0),times(unit(along),center)),radius}
+}
+
+// Each end ring bounds a frustum. Include its full support in each axis
+// even when a rotated seam puts the extreme between tessellation samples.
+priv fn round_stock(body:Meridian,frame:Frame,mut bounds:Bounds) -> StockDisk {
+    let axis=unrotate(frame,body.axis.n)
+    let origin=unrotate(frame,body.axis.origin)
+    let radii=vec(norm(vec(axis.y,axis.z,0.0)),norm(vec(axis.x,axis.z,0.0)),norm(vec(axis.x,axis.y,0.0)))
+    let rims:Vec<StockRing>=[]
+    let extra=body.ball+body.torus_minor
+    let pad=vec(extra,extra,extra)
+    if body.ball>0.0 || body.torus_major>0.0 {
+        rims.push(StockRing {height:0.0,radius:body.torus_major})
+    } else {
+        for row in body.bands {
+            rims.push(StockRing {height:row.low,radius:row.outer})
+            rims.push(StockRing {height:row.high,radius:row.end})
+        }
+    }
+    for rim in rims {
+        let center=add(origin,times(axis,rim.height))
+        let span=add(times(radii,rim.radius),pad)
+        grow(mut bounds,sub(center,span))
+        grow(mut bounds,add(center,span))
+    }
+    let disk=rim_disk(rims,origin,axis)
+    disk.radius+=extra
+    disk
+}
+
+priv fn stock_limits(history:History,frame:Frame,box:bool,prefix:[Feature],mut bounds:Bounds) -> StockDisk {
+    let body:view Meridian=history.turned
+    if body.available && body.reliefs.is_empty() &&
+        (!body.bands.is_empty() || body.ball>0.0 || body.torus_major>0.0) {
+        return round_stock(body,frame,mut bounds)
+    }
+    // A validated off-axis drilling does not cut the exterior rim.
+    // Preserve its exact supports even when the seam has been rotated.
+    if !body.available && history.rounded.r==0.0 {
+        let plate=drilled_section(prefix,history.planes,history.frames)
+        if plate.round && plate.posts.is_empty() && !plate.holes.is_empty() {
+            let blank=Meridian {axis:move plate.frame,bands:[interval(0.0,plate.height,0.0,plate.a)]}
+            return round_stock(blank,frame,mut bounds)
+        }
+    }
+    let points:Vec<Point>=[]
+    let rounded:view BallBox=history.rounded
+    if rounded.r>0.0 {
+        let core=rounded.core
+        for i in 0..8u32 {
+            let q=vec(core.x*box_sign(i,0),core.y*box_sign(i,1),core.z*box_sign(i,2))
+            let p=unrotate(frame,world(rounded.frame,q))
+            grow(mut bounds,p)
+            points.push(vec(p.x,p.y,0.0))
+        }
+        let pad=vec(rounded.r,rounded.r,rounded.r)
+        bounds.lo=sub(bounds.lo,pad)
+        bounds.hi=add(bounds.hi,pad)
+    } else {
+        for face in history.model.faces {
+            for vertex in face.pts {
+                let p=unrotate(frame,vertex)
+                grow(mut bounds,p)
+                if !box { points.push(vec(p.x,p.y,0.0)) }
+            }
+        }
+    }
+    if box { return StockDisk {center:vec(0.0,0.0,0.0),radius:0.0} }
+    let disk=stock_disk(move points)
+    disk.radius+=rounded.r
+    disk
+}
+
+// A bounding feature replaces the active solid, leaving the source history
+// editable. Rebuild the partition log and planar sketch supports together.
+priv fn bounding_stock(mut history:History,f:Feature,id:u32,fs:[Feature]) -> u32 {
+    if properties(tessellate(history.model.faces),false).is_empty() { return 33 }
+    let box=f.shell_kind==5
+    let frame=stock_frame(f.shell_kind)
+    let bounds=empty_box()
+    let disk=stock_limits(history,frame,box,fs[..id.to_u64()],mut bounds)
+    let mid=times(add(bounds.hi,bounds.lo),0.5)
+    let size=sub(bounds.hi,bounds.lo)
+    let gap=f.thickness
+    let blank=Feature {x:mid.x,y:mid.y,z:bounds.lo.z-gap,width:size.x+2.0*gap,
+        length:size.y+2.0*gap,depth:size.z+2.0*gap}
+    history.rounded=BallBox {}
+    history.turned=Meridian {available:false}
+    if !box {
+        let radius=disk.radius+gap
+        blank.shape=1
+        blank.x=disk.center.x
+        blank.y=disk.center.y
+        blank.width=2.0*radius
+        let spindle=frame.clone()
+        spindle.origin=world(frame,disk.center)
+        history.turned=Meridian {axis:move spindle,bands:[interval(blank.z,blank.z+blank.depth,0.0,radius)]}
+    }
+    let tool=make_tool(blank,id)
+    tag_supports(mut tool,blank,id,0,placement(blank,0),fs,mut history.chamfer_faces)
+    orient_tool(mut tool,frame)
+    let extent=shell_box(tool)
+    if !query_point(extent.lo) || !query_point(extent.hi) { return 2 }
+    history.model=Model {}
+    let code=apply_solid(mut history.model,move tool,0,id)
+    if code!=0 { return code }
+    history.low=extent.lo.z
+    history.high=extent.hi.z
+    history.count+=1
+    history.planes.push(history.high)
+    history.frames.push(shifted(Frame {},history.high))
+    0
+}
+
+test "stock support solves the aperture across repeated and collinear vertices" {
+    let a=vec(4.0,0.0,0.0)
+    let b=vec(-2.0,0.0,0.0)
+    let c=vec(0.0,4.0,0.0)
+    let d=vec(2.0,0.0,0.0)
+    let pair=stock_disk([a,a,b,d,d])
+    assert norm(sub(pair.center,vec(1.0,0.0,0.0)))<TOL && (pair.radius-3.0).abs()<TOL
+    let triple=stock_disk([b,c,d,a,b,c])
+    assert norm(sub(triple.center,vec(1.0,1.0,0.0)))<TOL && (triple.radius-10.0f64.sqrt()).abs()<TOL
+}
+
+test "a bounding cylinder installs a new partition and planar end supports" {
+    let h=History {}
+    let box=Feature {width:6.0,length:8.0,depth:10.0}
+    let blank=Feature {shell_kind:8,thickness:1.0}
+    assert replay([box,blank],mut h)==0
+    assert h.turned.available && h.turned.bands.len()==1
+    assert (h.turned.bands[0].outer-6.0).abs()<TOL && h.model.log.len()==1
+    let plane=sketch_support(h.model.faces,Feature {reference:2,face:1,sketch:true})
+    assert plane.error==0 && (plane.origin.z-11.0).abs()<TOL
+}

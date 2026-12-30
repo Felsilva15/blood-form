@@ -1,0 +1,37 @@
+namespace workbench
+
+@derive(Copy, std.Json)
+priv struct Overlap { first:u32,second:u32,volume:f64 }
+
+priv fn interference_report(s:State) -> str {
+    let out=heading("Assembly interference")
+    let count=0u32
+    for row in s.rows { if !row.hidden { count+=1 } }
+    if count<2 {
+        out.push("<p>At least two unsuppressed instances are needed to check interference.</p>")
+    } else if s.overlaps.is_empty() {
+        out.push("<p>No interference detected across $count active instances.</p>")
+    } else {
+        let noun=if s.overlaps.len()==1 { "pair" } else { "pairs" }
+        out.push("<p>${s.overlaps.len()} overlapping $noun across $count active instances.</p>")
+        for row in s.overlaps {
+            let amount=if row.volume<0.0001 { "&lt;0.0001" } else { gallery_measure(row.volume) }
+            out.push("<div class=\"stat\">Instances ${row.first+1} and ${row.second+1}<b>$amount mm³</b></div>")
+        }
+    }
+    if count>1 {
+        out.push("<p>Touching faces, edges and points are excluded. Curved surfaces may use faceted approximations.</p>")
+    }
+    out.push("<div class=\"group\">${push_button("class=\"primary\"","Done")}</div>")
+    out
+}
+
+test "interference is available only through assembly search outside an edit" {
+    let s=State {region_name:"search"}
+    assert !search(s).contains("Check interference")
+    s.assembly=true
+    assert search(s).contains("Check interference")
+    assert !ribbon(s).contains("Check interference")
+    s.preview=true
+    assert !search(s).contains("Check interference")
+}

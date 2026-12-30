@@ -1,0 +1,44 @@
+namespace bloodform
+
+// source^-1 expresses a world vector in the source basis. Twist that
+// vector around the target normal before returning to world coordinates.
+// Translation is expressed in the untwisted target basis.
+priv fn alignment_map(f:Feature,frames:[Frame]) -> BodyMap {
+    let source=if f.reference==0 { principal(f.support) } else { frames[f.reference-1].clone() }
+    let target=if f.reference_b==0 { principal(f.support_b) } else { frames[f.reference_b-1].clone() }
+    if source.error!=0 || target.error!=0 {
+        return BodyMap {basis:Frame {error:25},scale:1.0,reflect:false}
+    }
+    let (s,c)=(f.angle*PI/180.0).sin_cos()
+    let twisted=Frame {u:add(times(target.u,c),times(target.v,s)),
+        v:sub(times(target.v,c),times(target.u,s)),n:target.n}
+    let r=Frame {}
+    r.u=direction(twisted,unrotate(source,r.u))
+    r.v=direction(twisted,unrotate(source,r.v))
+    r.n=direction(twisted,unrotate(source,r.n))
+    r.origin=sub(world(target,vec(f.x,f.y,f.z)),direction(r,source.origin))
+    BodyMap {basis:move r,scale:1.0,reflect:false}
+}
+
+priv fn alignment_valid(f:Feature,index:u64,fs:[Feature]) -> bool {
+    if f.reference>index || f.reference_b>index || (f.reference==f.reference_b && f.support==f.support_b) ||
+        f.dir_x!=0.0 || f.dir_y!=0.0 || f.dir_z!=1.0 || f.pivot_x!=0.0 || f.pivot_y!=0.0 || f.pivot_z!=0.0 ||
+        f.reference_c!=0 || f.support_c!=0 || f.edge!=0 || f.radius!=0.0 || f.shape!=0 { return false }
+    if f.reference!=0 && (f.support!=0 || !plane_datum(fs[f.reference-1].datum)) { return false }
+    if f.reference_b!=0 && (f.support_b!=0 || !plane_datum(fs[f.reference_b-1].datum)) { return false }
+    true
+}
+
+test "all principal alignments map source vectors, preserve handedness and invert" {
+    let p=vec(-12.0,2.0,9.0)
+    for a in 0u32..3 {
+        for b in 0u32..3 {
+            if a==b { continue }
+            let m=alignment_map(Feature {transform:4,support:a,support_b:b},[])
+            let other=alignment_map(Feature {transform:4,support:b,support_b:a},[])
+            assert norm(sub(map_point(m,world(principal(a),p)),world(principal(b),p)))<TOL
+            assert norm(sub(map_point(other,map_point(m,p)),p))<TOL
+            assert dot(cross(m.basis.u,m.basis.v),m.basis.n)>0.99999999
+        }
+    }
+}

@@ -1,0 +1,24 @@
+namespace bloodform
+
+priv fn gallery_bend_relief() -> GalleryCase {
+    // Of 80 mm along the axis, the end notches take 6 mm each and the
+    // central aperture takes 14 mm. The 54 mm left follows the bend.
+    let strip=4.0*64.0*(PI/128.0).sin()
+    let volume=2.0*(80.0*80.0-(12.0-1.9*PI)*26.0+54.0*strip)
+    GalleryCase {
+        title:"Relieved hinge rail",group:"Body",volume:.Some(volume),euler:.Some(0),
+        check:"Select Refold with bend reliefs and unfold the rail. Edit the width of the window, refold and inspect both 27 mm bend segments in the developed DXF.",
+        input:r#"[{"name":"Rail","shell_kind":22,"width":60,"length":80,"depth":20,"angle":90,"radius":3,"thickness":2,"edge_fraction":0.4},
+            {"name":"Blank","shell_kind":31,"reference":1},
+            {"name":"End reliefs","cut":true,"through":true,"x":33,"width":12,"length":12,"ny":2,"dy":80},
+            {"name":"Hinge window","cut":true,"through":true,"x":33,"width":12,"length":14},
+            {"name":"Refold with bend reliefs","shell_kind":32,"reference":2,"open_face":1}]"#
+    }
+}
+
+test "bend relief rail has an editable history and a watertight folded export" {
+    let c=gallery_bend_relief()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && !run.step.is_empty() && !run.stl.is_empty()
+    assert gallery_project(c).contains("Hinge window")
+}

@@ -1,0 +1,192 @@
+namespace bloodform
+
+// Import exactly the represented sheet. A mixed model, a duplicate root
+// or a second face must not be silently reduced to a single support.
+priv fn step_sheet_root(file:StepInput) -> bool {
+    if file.sheet_model==0 || file.open_shell==0 ||
+        file.rows[step_get(file,file.sheet_model)].ids[0]!=file.open_shell { return false }
+    let root=0u64
+    let target=0u64
+    let faces=0u64
+    for row in file.rows {
+        for key in row.ids { if !file.table.contains(key) { return false } }
+        if row.form.starts_with("SHAPE_DEFINITION_REPRESENTATION(") {
+            if target!=0 || row.form!="SHAPE_DEFINITION_REPRESENTATION(#,#)" ||
+                !file.rows[step_get(file,row.ids[0])].form.starts_with("PRODUCT_DEFINITION_SHAPE(") { return false }
+            target=row.ids[1]
+        }
+        if row.form.starts_with("ADVANCED_FACE(") || row.form.starts_with("FACE_SURFACE(") { faces+=1 }
+        if row.form.starts_with("FACE(") || row.form.starts_with("GEOMETRIC_SET(") ||
+            row.form.starts_with("GEOMETRIC_CURVE_SET(") || row.form.contains("REPRESENTATION_RELATIONSHIP(") ||
+            row.form.starts_with("SHELL_BASED_WIREFRAME_MODEL(") || row.form.starts_with("TESSELLATED_") { return false }
+        if !row.form.contains("SHAPE_REPRESENTATION(") { continue }
+        if root!=0 || (row.form!="MANIFOLD_SURFACE_SHAPE_REPRESENTATION('',(#),#)" &&
+            row.form!="MANIFOLD_SURFACE_SHAPE_REPRESENTATION('',(#,#),#)") { return false }
+        let n=row.ids.len()-1
+        if !step_assembly_context(file,file.rows[step_get(file,row.ids[n])]) { return false }
+        for i in 0..n {
+            if row.ids[i]==file.sheet_model {
+                if root!=0 { return false }
+                root=row.key
+            } else {
+                let axis=Frame {}
+                if !step_product_frame(file,row.ids[i],mut axis) { return false }
+            }
+        }
+        if root==0 { return false }
+    }
+    root!=0 && (target==0 || target==root) && faces==1
+}
+
+priv fn unit_sheet_axis(mut k:KnotAxis) {
+    let a=k.knots[0]
+    let span=k.knots[k.knots.len()-1]-a
+    for i in 0..k.knots.len() { k.knots[i]=(k.knots[i]-a)/span }
+}
+
+// Verify all poles and knot ratios of the declared 3D boundary, including
+// the weight scale. A corner-only comparison would accept a different arc.
+priv fn step_same_edge(a:Spline,b:Spline) -> bool {
+    if a.u.degree!=b.u.degree || a.points.len()!=b.points.len() { return false }
+    let ka=a.u.clone()
+    let kb=b.u.clone()
+    unit_sheet_axis(mut ka)
+    unit_sheet_axis(mut kb)
+    for j in 0..ka.knots.len() {
+        if (ka.knots[j]-kb.knots[j]).abs()>1e-10 { return false }
+    }
+    let factor=spline_weight(a,0)/spline_weight(b,0)
+    for j in 0..a.points.len() {
+        if norm(sub(a.points[j],b.points[j]))>TOL ||
+            (factor*spline_weight(b,j)/spline_weight(a,j)-1.0).abs()>1e-10 { return false }
+    }
+    true
+}
+
+priv fn step_edge_line(file:StepInput,line:StepRecord,a:Point,b:Point,uv:bool) -> bool {
+    if line.form!="LINE('',#,#)" { return false }
+    let v:view StepRecord=file.rows[step_get(file,line.ids[1])]
+    if v.form!="VECTOR('',#,?)" || v.values[0]<=0.0 { return false }
+    let dir:view StepRecord=file.rows[step_get(file,v.ids[0])]
+    let origin=vec(0.0,0.0,0.0)
+    if dir.form!=(if uv { "DIRECTION('',(?,?))" } else { "DIRECTION('',(?,?,?))" }) ||
+        !step_control_point(file,line.ids[0],uv,mut origin) { return false }
+    let d=vec(dir.values[0],dir.values[1],if uv { 0.0 } else { dir.values[2] })
+    if !query_point(d) || norm(d)<TOL { return false }
+    let axis=unit(d)
+    dot(sub(b,a),axis)>0.0 && norm(cross(sub(a,origin),axis))<=TOL && norm(cross(sub(b,origin),axis))<=TOL
+}
+
+priv fn step_straight_edge(edge:Spline,a:Point,b:Point) -> bool {
+    if norm(sub(edge.points[0],a))>TOL || norm(sub(edge.points[edge.points.len()-1],b))>TOL { return false }
+    let axis=unit(sub(b,a))
+    let last=0.0
+    for i in 1..edge.points.len() {
+        let d=sub(edge.points[i],a)
+        if norm(cross(d,axis))>TOL || dot(d,axis)<=last { return false }
+        last=dot(d,axis)
+    }
+    true
+}
+
+// A surface curve may supply a second representation in parameter space.
+// Require it to be the same full isoparametric edge on this specific face.
+priv fn step_sheet_uv(file:StepInput,id:u64,support:u64,a:Point,b:Point) -> bool {
+    let pc:view StepRecord=file.rows[step_get(file,id)]
+    if pc.form!="PCURVE('',#,#)" || pc.ids[0]!=support { return false }
+    let rep:view StepRecord=file.rows[step_get(file,pc.ids[1])]
+    if rep.form!="DEFINITIONAL_REPRESENTATION('',(#),#)" ||
+        !file.rows[step_get(file,rep.ids[1])].form.contains("GEOMETRIC_REPRESENTATION_CONTEXT(2)") { return false }
+    let row:view StepRecord=file.rows[step_get(file,rep.ids[0])]
+    if row.form.starts_with("LINE(") { return step_edge_line(file,row,a,b,true) }
+    let curve=step_spline(file,row,false,true) ?? { return false }
+    step_straight_edge(curve,a,b)
+}
+
+priv fn step_sheet_perimeter(file:StepInput,s:Spline,face:StepRecord) -> bool {
+    let bound:view StepRecord=file.rows[step_get(file,face.ids[0])]
+    if bound.form!="FACE_BOUND('',#,.T.)" && bound.form!="FACE_OUTER_BOUND('',#,.T.)" &&
+        bound.form!="FACE_BOUND('',#,.F.)" && bound.form!="FACE_OUTER_BOUND('',#,.F.)" { return false }
+    let loop_row:view StepRecord=file.rows[step_get(file,bound.ids[0])]
+    if loop_row.ids.len()!=4 || !step_list(loop_row,"EDGE_LOOP") { return false }
+    let ccw=face.form.ends_with(".T.)")==bound.form.ends_with(".T.)")
+    let corners=[0u64,axis_count(s.u)-1,s.points.len()-1,s.points.len()-axis_count(s.u)]
+    let x=s.u.knots[0]
+    let y=s.v.knots[0]
+    let dx=s.u.knots[s.u.knots.len()-1]
+    let dy=s.v.knots[s.v.knots.len()-1]
+    let uv=[vec(x,y,0.0),vec(dx,y,0.0),vec(dx,dy,0.0),vec(x,dy,0.0)]
+    let first=0u64
+    let end=0u64
+    let corner=0u64
+    for id in loop_row.ids {
+        let use:view StepRecord=file.rows[step_get(file,id)]
+        if use.form!="ORIENTED_EDGE('',*,*,#,.T.)" && use.form!="ORIENTED_EDGE('',*,*,#,.F.)" { return false }
+        let edge:view StepRecord=file.rows[step_get(file,use.ids[0])]
+        if edge.form!="EDGE_CURVE('',#,#,#,.T.)" && edge.form!="EDGE_CURVE('',#,#,#,.F.)" { return false }
+        let side=if use.form.ends_with(".T.)") { 0u64 } else { 1u64 }
+        let start=edge.ids[side]
+        let a=vec(0.0,0.0,0.0)
+        let b=a
+        if !step_read_vertex(file,start,mut a) || !step_read_vertex(file,edge.ids[1-side],mut b) { return false }
+        if first==0 {
+            first=start
+            corner=for j in 0..4u64 {
+                if norm(sub(a,s.points[corners[j]]))<=TOL { break j }
+            } else { return false }
+        } else if start!=end { return false }
+        end=edge.ids[1-side]
+        let next=(corner+if ccw { 1u64 } else { 3u64 })%4
+        if norm(sub(b,s.points[corners[next]]))>TOL { return false }
+        let side_index=if ccw { corner } else { next }
+        let oriented=use.form.ends_with(".T.)")==edge.form.ends_with(".T.)")
+        let backwards=((side_index>=2)==ccw)==oriented
+        let chart=sheet_chart(s,[0u32,3,1,2][side_index],backwards,false)
+        let boundary=Spline {u:chart.u.clone(),points:[]}
+        for j in 0..axis_count(chart.u) { add_pole(mut boundary,pole_at(chart,j),!chart.weights.is_empty()) }
+        let curve_id=edge.ids[2]
+        let wrapper:view StepRecord=file.rows[step_get(file,curve_id)]
+        if wrapper.form=="SURFACE_CURVE('',#,(#),.PCURVE_S1.)" || wrapper.form=="SURFACE_CURVE('',#,(#),.CURVE_3D.)" {
+            let from=if oriented { corner } else { next }
+            let to=if oriented { next } else { corner }
+            if !step_sheet_uv(file,wrapper.ids[1],face.ids[1],uv[from],uv[to]) { return false }
+            curve_id=wrapper.ids[0]
+        }
+        let curve:view StepRecord=file.rows[step_get(file,curve_id)]
+        if curve.form.starts_with("LINE(") {
+            let p=boundary.points[0]
+            let q=boundary.points[boundary.points.len()-1]
+            if !step_edge_line(file,curve,p,q,false) || !step_straight_edge(boundary,p,q) { return false }
+        } else {
+            let shape=step_spline(file,curve,false,false) ?? { return false }
+            // Sewn faces may share one degree-elevated edge. Compare
+            // the whole curve after degree and knot refinement.
+            if !step_same_edge(boundary,shape) && (file.open_shell!=0 || !matched_seam(boundary,shape,false)) { return false }
+        }
+        corner=next
+    }
+    first==end
+}
+
+priv fn step_import_sheet(file:StepInput) -> str {
+    let shell:view StepRecord=file.rows[step_get(file,file.open_shell)]
+    let face:view StepRecord=file.rows[step_get(file,shell.ids[0])]
+    if !read_sheet_face(face) { return "" }
+    let source:view StepRecord=file.rows[step_get(file,face.ids[face.ids.len()-1])]
+    if source.form=="PLANE('',#)" { return step_plane_sheet(file,face,source) }
+    let model=step_spline(file,source,true,false) ?? { return "" }
+    let patch=model.clone()
+    unit_sheet_axis(mut patch.u)
+    unit_sheet_axis(mut patch.v)
+    if !patch_exportable(patch) { return "" }
+    let wires:Vec<Vec<TrimUV>>=[]
+    if face.ids.len()!=2 || !step_sheet_perimeter(file,model,face) {
+        if !step_trim_wires(file,face,model,patch,mut wires) { return "" }
+    }
+    if face.form.ends_with(".F.)") { patch=reverse_rows(patch) }
+    if !wires.is_empty() && make_region(TrimInput {surface:patch.clone(),loops:wires.clone()}).is_empty() { return "" }
+    let row=Feature {datum:54,control_net:.Some(move patch),trim_wires:move wires}
+    let doc=PartDocument {name:"Imported sheet"}
+    if !step_features([move row],mut doc.features) { return "" }
+    std.json.encode(doc)
+}

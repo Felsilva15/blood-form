@@ -1,0 +1,43 @@
+namespace bloodform
+
+// Write each exact lifted edge once. Its neighbor references the same
+// EDGE_CURVE with the opposite traversal. A reflection reverses all uses.
+priv fn wire_shell_step(mut file:StepFile,surfaces:[Spline],regions:[TrimRegion],reflected:bool) -> u64 {
+    let uses:Vec<WireUse>=[]
+    let corners=Indexed {}
+    if !wire_topology(surfaces,regions,mut uses,mut corners) { return 0 }
+    let vertices:Vec<u64>=[]
+    for p in corners.points { vertices.push(rim_vertex(mut file,p)) }
+    let edges=Vec.filled<u64>(uses.len(),0)
+    let faces=""
+    let start=0u64
+    for i in 0..surfaces.len() {
+        let s:view Spline=surfaces[i]
+        let controls=step_controls(mut file,s)
+        let support=patch_geometry(mut file,s,controls,patch_knots(s.u),patch_knots(s.v))
+        let bounds=""
+        for j in 0..regions[i].wires.len() {
+            let count=regions[i].wires[j].len()
+            let loop_ids=""
+            for k in 0..count {
+                let id=start+if reflected { count-1-k } else { k }
+                let use:view WireUse=uses[id]
+                if edges[id]==0 {
+                    let curve:view Spline=use.edge
+                    let poles=step_controls(mut file,curve)
+                    let edge=patch_edge(mut file,curve,poles,patch_knots(curve.u),true,0,vertices[use.start],vertices[use.end])
+                    edges[id]=edge
+                    edges[use.twin]=edge
+                }
+                step_ref(mut loop_ids,arc_use(mut file,edges[id],(id<use.twin)!=reflected))
+            }
+            let wire=step_entity(mut file,"EDGE_LOOP('',($loop_ids))")
+            let tag=if j==0 { "FACE_OUTER_BOUND" } else { "FACE_BOUND" }
+            step_ref(mut bounds,step_entity(mut file,"$tag('',#$wire,.T.)"))
+            start+=count
+        }
+        step_ref(mut faces,step_entity(mut file,"ADVANCED_FACE('',($bounds),#$support,${step_flag(!reflected)})"))
+    }
+    let closed=step_entity(mut file,"CLOSED_SHELL('',($faces))")
+    step_entity(mut file,"MANIFOLD_SOLID_BREP('Solid 1',#$closed)")
+}

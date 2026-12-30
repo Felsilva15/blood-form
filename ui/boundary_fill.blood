@@ -1,0 +1,69 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct FillDraft { name:str,tool_tab:i32,shell_kind:u32=42,rail:Vec<Station> }
+
+priv fn fill_draft(s:State) -> str {
+    if s.assembly || s.preview || !s.has_part { return r#"{"error":"Create a solid in Model first."}"# }
+    let n=1u32
+    for row in s.rows { if row.shell_kind==42 { n+=1 } }
+    for part in s.open_parts {
+        if can_insert(part) {
+            return std.json.encode(FillDraft {name:"Boundary fill $n",tool_tab:part.tab,rail:[Station {z:1.0}]})
+        }
+    }
+    r#"{"error":"Open another solid part in a second tab first."}"#
+}
+
+@derive(Copy,std.Json)
+priv struct FillMode {keep:bool,cut:bool,intersect:bool}
+
+priv fn fill_mode(s:State) -> str {
+    std.json.encode(FillMode {keep:s.tool_id==1,cut:s.tool_id==2,intersect:s.tool_id==3})
+}
+
+priv fn fill_editor(s:State,f:Row) -> str {
+    let .Some(tool)=f.operand else { return "" }
+    let out="<div class=\"section\"><div class=\"segments\">"
+    out.push(segment("fill-mode0","New",!f.keep && !f.cut && !f.intersect))
+    out.push(segment("fill-mode1","Join",f.keep))
+    out.push(segment("fill-mode2","Cut",f.cut))
+    out.push(segment("fill-mode3","Intersect",f.intersect))
+    out.push("</div><p>Tool 1 is the current body. Select saved copies from other tabs for the remaining tools.</p><div class=\"fields\">")
+    let first=option("saved","${tool.name} · saved",true)
+    let second=option("none","None",!f.operand_b.is_some())
+    if f.operand_b is .Some(extra) { second.push(option("saved","${extra.name} · saved",true)) }
+    for part in s.open_parts {
+        if can_insert(part) {
+            let item=option("${part.tab}","${part.name} · tab ${part.tab+1}",false)
+            first.push(item)
+            second.push(item)
+        }
+    }
+    out.push(select_field("tool_tab",SelectLabel {text:"Tool 2",name:"Tool 2"},first))
+    out.push(mm(s,"x","Tool 2 X"))
+    out.push(mm(s,"y","Tool 2 Y"))
+    out.push(mm(s,"z","Tool 2 Z"))
+    out.push(field("angle","Tool 2 rotation Z",Quantity {value:value(s,"angle"),unit:"°",linked:driven(s,"angle")}))
+    out.push(select_field("tool_tab_b",SelectLabel {text:"Tool 3",name:"Tool 3"},second))
+    out.push("</div><p>Enter one interior point in mm per bounded cell. Avoid faces and edges.</p><div class=\"fields\">")
+    out.push(rail_inputs(f))
+    out.push("</div></div>")
+    out
+}
+
+test "boundary fill is a Model search command with saved tools and editable cells" {
+    let s=State {region_name:"body-draft",has_part:true,tool_id:50}
+    assert panel(s).contains("second tab") && !ribbon(s).contains("Boundary fill")
+    s.open_parts.push(PartLabel {name:"Assembly",material:"Steel",nested:true,tab:1})
+    s.open_parts.push(PartLabel {name:"Strip",material:"Steel",tab:2})
+    let draft=std.json.decode<FillDraft>(panel(s))?
+    assert draft.tool_tab==2 && draft.rail.len()==1
+    let row=Row {name:draft.name,operand:.Some(s.open_parts[1].clone()),shell_kind:42,shape:0,cut:false,intersect:false,
+        through:false,hidden:false,polar:false,nx:1,ny:1,reference:0,rail:draft.rail}
+    let fields=shell_editor(s,row)
+    assert fields.contains("Cell 1 X") && fields.contains("Tool 3") && !fields.contains("Assembly")
+    assert fields.contains("Add cell") && search(s).contains("Boundary fill")
+    s.assembly=true
+    assert !search(s).contains("Boundary fill")
+}

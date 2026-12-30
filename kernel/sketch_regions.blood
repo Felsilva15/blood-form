@@ -1,0 +1,121 @@
+namespace bloodform
+
+// A region sketch groups earlier solved profiles. The one-based feature
+// references are also the region keys, independent of selection order.
+priv fn grouped_sketch(f:Feature) -> bool { f.sketch && !f.profiles.is_empty() }
+
+priv fn region_extrude(f:Feature,fs:[Feature]) -> bool {
+    f.profile>0 && f.profile<=fs.len() && grouped_sketch(fs[f.profile-1])
+}
+
+priv struct RegionLoop {
+    key:u64
+    wire:Vec<XY>=[]
+    level:u64=0
+    parent:u64=0
+}
+
+// Classify only disjoint simple boundaries. A contact would make containment
+// depend on the sample vertex and could introduce a zero-thickness wall.
+priv fn region_loops(keys:[u64],fs:[Feature],frames:[Frame],mut loops:Vec<RegionLoop>) -> u32 {
+    if keys.len()<2 || keys.len()>16 { return 83 }
+    for key in keys {
+        if key==0 || key>frames.len() || key>fs.len() { return 83 }
+        let s:view Feature=fs[key-1]
+        if !s.sketch || grouped_sketch(s) || s.nx!=1 || s.ny!=1 || s.polar { return 83 }
+    }
+    let base:view Frame=frames[keys[0]-1]
+    for key in keys {
+        let s=fs[key-1].clone()
+        if s.equal { s.length=s.width }
+        let frame:view Frame=frames[key-1]
+        if frame.error!=0 || s.hidden { return 25 }
+        let pose=relative_frame(base,frame)
+        if pose.origin.z.abs()>EPS || pose.n.x.abs()>EPS || pose.n.y.abs()>EPS { return 83 }
+        let mesh=Mesh {}
+        ring(mut mesh,s,placement(s,0),0.0,0.0)
+        let row=RegionLoop {key}
+        for k in 0..mesh.vertices.len()/3 {
+            let p=world(pose,at3(mesh.vertices,k.to_u32()))
+            row.wire.push(XY {x:p.x,y:p.y})
+        }
+        if row.wire.len()<3 { return 83 }
+        for other in loops {
+            if other.key==key || wires_cross(row.wire,other.wire) { return 83 }
+        }
+        loops.push(move row)
+    }
+    for i in 0..loops.len() {
+        let level=0u64
+        let p=loops[i].wire[0]
+        for j in 0..loops.len() {
+            if i==j { continue }
+            let location=trim_location(loops[j].wire,p)
+            if location==0 { return 83 }
+            if location>0 { level+=1 }
+        }
+        loops[i].level=level
+    }
+    for i in 0..loops.len() {
+        let p=loops[i].wire[0]
+        for j in 0..loops.len() {
+            if loops[j].level+1==loops[i].level && trim_location(loops[j].wire,p)>0 {
+                let parent=loops[j].key
+                loops[i].parent=parent
+                break
+            }
+        }
+    }
+    0
+}
+
+priv fn region_frame(mut r:Frame,f:Feature,fs:[Feature],frames:[Frame]) -> u32 {
+    if f.face!=0 || f.reference!=0 || f.z!=0.0 || f.x!=0.0 || f.y!=0.0 || f.angle!=0.0 ||
+        f.support!=0 || f.shape!=0 || f.nx!=1 || f.ny!=1 || f.polar || f.radius!=0.0 ||
+        !f.constraints.is_empty() || !f.path.is_empty() { return 83 }
+    let loops:Vec<RegionLoop>=[]
+    let code=region_loops(f.profiles,fs,frames,mut loops)
+    if code==25 { r.error=25; return 0 }
+    if code!=0 { return code }
+    r=frames[f.profiles[0]-1].clone()
+    0
+}
+
+// Build a separate cutter first. Cutting each outer profile from stock
+// and then adding back holes would incorrectly fill existing cavities.
+priv fn apply_regions(mut history:History,f:Feature,id:u32,fs:[Feature],h:Span,before:f64) -> u32 {
+    let sketch:view Feature=fs[f.profile-1]
+    let loops:Vec<RegionLoop>=[]
+    let code=region_loops(sketch.profiles,fs,history.frames,mut loops)
+    if code!=0 { return code }
+    let selected=0u64
+    for row in loops {
+        if row.level%2==0 && f.profiles.contains(row.key) { selected+=1 }
+    }
+    if selected!=f.profiles.len() { return 83 }
+    let base=history.frames[f.profile-1].clone()
+    let model=Model {}
+    for level in 0..loops.len() {
+        for row in loops {
+            if row.level!=level { continue }
+            let key=if level%2==0 { row.key } else { row.parent }
+            if !f.profiles.is_empty() && !f.profiles.contains(key) { continue }
+            let s=fs[row.key-1].clone()
+            if s.equal { s.length=s.width }
+            s.bevel=0.0
+            s.draft=0.0
+            let frame:view Frame=history.frames[row.key-1]
+            let span=if dot(frame.n,base.n)<0.0 { Span {low:-h.high,high:-h.low} } else { h }
+            let tool=prism(s,placement(s,0),span,id)
+            orient_tool(mut tool,frame)
+            let issue=apply_solid(mut model,move tool,(level%2).to_u32(),id)
+            if issue!=0 { return issue }
+        }
+    }
+    history.turned.available=false
+    let op:u32=if f.cut { 1 } else if f.intersect { 2 } else { 0 }
+    let issue=apply_solid(mut history.model,move model.faces,op,id)
+    if issue!=0 { return issue }
+    if (volume_of(history.model.faces)-before).abs()<1e-9 { history.inactive.push(id) }
+    0
+}

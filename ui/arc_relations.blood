@@ -1,0 +1,102 @@
+namespace workbench
+
+// Existing linked curves all name original chord indices. Stop at the
+// authored polyline; derived polygons have no editable point system.
+priv fn curve_root(s:State,mut chain:Vec<u64>) -> u64 {
+    if !s.preview || s.mode!="Edit" || s.assembly || !selected(s) { return 0 }
+    let id=s.selected.to_u64()+1
+    if !curve_operation(s.rows[id-1].sketch_op) { return 0 }
+    while id>0 && curve_operation(s.rows[id-1].sketch_op) {
+        let f:view Row=s.rows[id-1]
+        if !f.sketch || f.reference>=id { return 0 }
+        chain.push(id-1)
+        id=f.reference.to_u64()
+    }
+    if id==0 { return 0 }
+    let source:view Row=s.rows[id-1]
+    if !source.sketch || source.shape!=4 || source.sketch_op!=0 || source.path.len()<3 { return 0 }
+    id
+}
+
+priv fn curve_relation_commands(s:State) -> str {
+    if s.preview && s.mode=="Edit" && !s.assembly && selected(s) && s.rows[s.selected.to_u64()].sketch_op==15 {
+        return button("sketch-diagnostics","Constraint diagnostics · Degrees of freedom",
+            Caption {icon:"measure",help:"Check projected relations and the original sketch together"})
+    }
+    let chain:Vec<u64>=[]
+    let root=curve_root(s,mut chain)
+    if root==0 { return "" }
+    let f:view Row=s.rows[s.selected.to_u64()]
+    let count=s.rows[root-1].path.len().to_u32()
+    let spline=f.sketch_op==6
+    let out=if spline { spline_commands() } else { button("arc-radius","Arc radius",Caption { icon:"measure",help:"Set or release the true radius of the selected arc" }) }
+    let edge=f.guide_edge
+    if edge>0 && edge<=count {
+        let prev=if edge==1 { count } else { edge-1 }
+        let next=edge%count+1
+        out.push(tangent_command(s,f,prev,true))
+        out.push(tangent_command(s,f,next,false))
+    }
+    out.push(button("sketch-diagnostics","Constraint diagnostics · Degrees of freedom",
+        Caption { icon:"measure",help:"Check the polyline and its curve constraints together" }))
+    out
+}
+
+priv fn arc_radius_form(s:State) -> str {
+    let chain:Vec<u64>=[]
+    if curve_root(s,mut chain)==0 { return "" }
+    let f:view Row=s.rows[s.selected.to_u64()]
+    let title=heading("Arc radius")
+    if driven(s,"radius") {
+        title.push("<p>The radius is set by Parameters.</p>")
+        title.push(push_button("type=\"button\" id=\"cancel\"","Done"))
+        return title
+    }
+    let input=entry("Radius in mm",Entry {attrs:"type=\"number\" min=\"0\" max=\"10000\" step=\"any\" required",value:"${f.radius}"})
+    "<form>$title<p>Use 0.01 to 10,000 mm. Enter 0 to release the radius.</p>$input${form_actions("Cancel","Apply")}</form>"
+}
+
+priv fn arc_switch(s:State) -> str {
+    let chain:Vec<u64>=[]
+    if curve_root(s,mut chain)==0 || (s.tool_id!=1 && s.tool_id!=2) { return "{}" }
+    let f:view Row=s.rows[s.selected.to_u64()]
+    if s.region_name=="curve-curvature" { return curvature_toggle(f,s.tool_id.to_u32()) }
+    let join=s.region_name=="curve-tangent"
+    let mask=if join { f.curve_tangent } else if f.sketch_op==6 { f.spline_tangent } else { f.arc_tangent }
+    let bit=s.tool_id.to_u32()
+    let next=if (mask/bit)%2==1 { mask-bit } else { mask+bit }
+    if join && (f.curve_curvature/bit)%2==1 {
+        return "{\"curve_tangent\":$next,\"curve_curvature\":${f.curve_curvature-bit}}"
+    }
+    if join { return "{\"curve_tangent\":$next}" }
+    if f.sketch_op==6 { return "{\"spline_tangent\":$next}" }
+    "{\"arc_tangent\":$next}"
+}
+
+// Rank indices follow the solver's order, regardless of the edge order.
+priv fn diagnostic_labels(s:State) -> Vec<str> {
+    if selected(s) && s.rows[s.selected.to_u64()].sketch_op==15 { return sketch_link_labels(s) }
+    let chain:Vec<u64>=[]
+    let root=curve_root(s,mut chain)
+    let index=if root==0 { s.selected.to_u64() } else { root-1 }
+    let labels:Vec<str>=[]
+    for r in s.rows[index].constraints { labels.push(relation_label(r)) }
+    if root==0 { return labels }
+    chain.reverse()
+    for i in chain {
+        let f:view Row=s.rows[i]
+        if f.sketch_op==6 { spline_labels(f,mut labels); continue }
+        if f.radius>0.0 { labels.push("Edge ${f.guide_edge} · Arc radius") }
+        if f.arc_tangent%2==1 { labels.push("Edge ${f.guide_edge} · Tangent at start") }
+        if f.arc_tangent>=2 { labels.push("Edge ${f.guide_edge} · Tangent at end") }
+    }
+    // Curve joins are assembled after their endpoint variables.
+    for i in chain {
+        let f:view Row=s.rows[i]
+        if f.curve_tangent%2==1 { labels.push("Edge ${f.guide_edge} · Curve tangent at start") }
+        if f.curve_curvature%2==1 { labels.push("Edge ${f.guide_edge} · Match curvature at start") }
+        if f.curve_tangent>=2 { labels.push("Edge ${f.guide_edge} · Curve tangent at end") }
+        if f.curve_curvature>=2 { labels.push("Edge ${f.guide_edge} · Match curvature at end") }
+    }
+    labels
+}

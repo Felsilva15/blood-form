@@ -1,0 +1,158 @@
+namespace workbench
+
+// Linked tools live in command search for a selected, accepted profile.
+// These operations use the ordinary feature preview and history transaction.
+priv fn sketch_tool_available(s:State) -> bool {
+    if s.assembly || s.preview || !selected(s) { return false }
+    let i=s.selected.to_u64()
+    let f:view Row=s.rows[i]
+    let supported=f.sketch_op<4 || f.sketch_op==15 || f.sketch_op==16 || f.sketch_op==17 || curve_operation(f.sketch_op) || f.sketch_op==7 || f.sketch_op==8 || (f.sketch_op>=10 && f.sketch_op<=13)
+    f.sketch && supported && !patterned(f) && !f.hidden && (i>=s.issues.len() || s.issues[i]==0)
+}
+
+priv fn sketch_tool_commands(s:State) -> str {
+    let out=point_sketch_commands(s)
+    out.push(contact_circle_commands(s))
+    if !sketch_tool_available(s) { return out }
+    let id=s.selected.to_u32()+1
+    if curve_operation(s.rows[s.selected.to_u64()].sketch_op) {
+        if next_curve_edge(s,id,false)!=0 { out.push(arc_command()) }
+        if next_curve_edge(s,id,true)!=0 { out.push(spline_command()) }
+        return out
+    }
+    out.push(button("sketch-tool4","Pattern sketch",Caption { icon:"array",help:"Create linked grid or circular copies" }))
+    if dogbone_count(s,id)!=0 {
+        out.push(button("sketch-tool14","Dogbone relief",Caption { icon:"sketch",help:"Clear a pocket corner with a circular cutter" }))
+    }
+    if s.rows[s.selected.to_u64()].shape!=4 { return out }
+    out.push(sketch_link_command(s))
+    out.push(button("sketch-tool1","Offset sketch",Caption { icon:"sketch",help:"Create a linked polyline at a signed distance" }))
+    out.push(button("sketch-tool2","Mirror sketch",Caption { icon:"sketch",help:"Reflect a linked copy across a source edge" }))
+    out.push(button("sketch-tool3","Project sketch",Caption { icon:"plane",help:"Project the selected outline onto a plane" }))
+    if next_curve_edge(s,id,false)!=0 { out.push(arc_command()) }
+    out.push(corner_tool_commands(s))
+    let n=sketch_edge_count(s,s.selected.to_u32()+1)
+    if n>=3 && n<=92 {
+        out.push(button("sketch-tool9","Sketch fillet",Caption { icon:"sketch",help:"Round a vertex with an arc tangent to both edges" }))
+    }
+    if next_curve_edge(s,id,true)!=0 { out.push(spline_command()) }
+    out
+}
+
+@derive(std.Json)
+priv struct SketchToolDraft {
+    name:str,sketch:bool=true,shape:u32=4,reference:u32,reference_b:u32=0
+    sketch_op:u32,sketch_offset:f64=0.0,guide_edge:u32=0,arc_height:f64=0.0
+    spline_start:f64=0.0,spline_end:f64=0.0
+    trim_in:f64=0.0,trim_out:f64=0.0,radius:f64=0.0
+}
+
+priv fn sketch_tool_draft(s:State) -> str {
+    if s.tool_id==16 || s.tool_id==17 { return contact_circle_draft(s) }
+    if s.tool_id>=10 && s.tool_id<=13 { return point_sketch_draft(s) }
+    if !sketch_tool_available(s) || s.tool_id<1 || s.tool_id>15 { return "{}" }
+    let k=s.tool_id.to_u32()
+    if curve_operation(s.rows[s.selected.to_u64()].sketch_op) && !curve_operation(k) { return "{}" }
+    let count=1u32
+    for f in s.rows { if f.sketch_op==k { count+=1 } }
+    if k==4 { return sketch_pattern_draft(s,count) }
+    if k==14 { return dogbone_draft(s,count) }
+    if k==15 { return sketch_link_draft(s,count) }
+    if s.rows[s.selected.to_u64()].shape!=4 { return "{}" }
+    if k==7 || k==8 { return corner_tool_draft(s,k,count) }
+    if k==9 { return sketch_fillet_draft(s,count) }
+    let title=match k { 1=>"Offset sketch",2=>"Mirror sketch",5=>"Three-point arc",6=>"Bézier spline",_=>"Project sketch" }
+    let draft=SketchToolDraft { name:"$title $count",reference:s.selected.to_u32()+1,sketch_op:k }
+    if k==1 { draft.sketch_offset=1.0 }
+    if k==2 { draft.guide_edge=1 }
+    if curve_operation(k) {
+        draft.guide_edge=next_curve_edge(s,draft.reference,k==6)
+        if draft.guide_edge==0 { return "{}" }
+        if k==5 { draft.arc_height= -1.0 }
+        else { draft.spline_start= -2.0; draft.spline_end= -6.0 }
+    }
+    if k==3 {
+        let source:view Row=s.rows[s.selected.to_u64()]
+        for i in 0..s.rows.len() {
+            let plane:view Row=s.rows[i]
+            if plane.hidden || plane.datum==0 || i+1==source.reference.to_u64() || (i<s.issues.len() && s.issues[i]!=0) { continue }
+            if reference_icon(plane.datum)=="plane" || plane.datum==5 { draft.reference_b=i.to_u32()+1 }
+        }
+    }
+    std.json.encode(draft)
+}
+
+// Count the vertices of the linked outline without storing duplicate paths.
+priv fn sketch_edge_count(s:State,source:u32) -> u64 {
+    let id=source
+    let change=0i64
+    while id>0 && id.to_u64()<=s.rows.len() {
+        let f:view Row=s.rows[id.to_u64()-1]
+        if f.sketch_op==0 || f.sketch_op==12 || f.sketch_op==13 {
+            let n=(if f.sketch_op==0 { f.path.len().to_i64() } else { 4i64 })+change
+            return if n>=3 && n<=96 { n.to_u64() } else { 0u64 }
+        }
+        if f.sketch_op==7 { change+=1 }
+        if f.sketch_op==8 { change-=1 }
+        if f.reference>=id { return 0 }
+        id=f.reference
+    }
+    0
+}
+
+priv fn sketch_tool_editor(s:State,f:Row) -> str {
+    if f.sketch_op==16 || f.sketch_op==17 { return contact_circle_editor(s,f) }
+    if f.sketch_op>=10 && f.sketch_op<=13 { return point_sketch_editor(s,f) }
+    let out=editor_title(f.name,true)
+    if f.reference==0 || f.reference.to_u64()>s.rows.len() { return out }
+    let source=escape(s.rows[f.reference.to_u64()-1].name)
+    out.push("<div class=\"section\"><div class=\"reference\">${glyph("sketch")}$source</div><div class=\"fields\">")
+    if f.sketch_op==4 {
+        out.push(sketch_pattern_editor(s,f))
+    } else if f.sketch_op==1 {
+        out.push(mm(s,"sketch_offset","Offset"))
+        out.push("<p>Positive expands the outline. Negative moves it inward. Corners stay sharp.</p>")
+    } else if f.sketch_op==15 {
+        out.push(sketch_link_fields(s,f))
+    } else if f.sketch_op==14 {
+        out.push(dogbone_fields(s,f))
+    } else if f.sketch_op==9 {
+        out.push(sketch_fillet_fields(s,f))
+    } else if f.sketch_op==3 {
+        out.push(link_field(s,f,2,"plane","Projection plane"))
+        out.push("<p>Project along the target normal. An edge-on outline cannot enclose a region.</p>")
+    } else {
+        let n=sketch_edge_count(s,f.reference)
+        let edges=""
+        for i in 0..n {
+            if curve_operation(f.sketch_op) && i+1!=f.guide_edge.to_u64() && curve_used(s,f.reference,i.to_u32()+1) { continue }
+            edges.push(option("${i+1}","${i+1} → ${(i+1)%n+1}",i+1==f.guide_edge.to_u64()))
+        }
+        if f.sketch_op==5 { out.push(arc_tool_fields(s,edges)) }
+        else if f.sketch_op==6 { out.push(spline_tool_fields(s,edges)) }
+        else if f.sketch_op==7 || f.sketch_op==8 { out.push(corner_tool_fields(s,f.sketch_op==7,edges)) }
+        else {
+            out.push(select_field("guide_edge",SelectLabel { text:"Mirror edge",name:"Mirror edge" },edges))
+            out.push("<p>Choose the edge of the source sketch that defines the mirror line.</p>")
+        }
+    }
+    out.push("</div></div>")
+    out
+}
+
+test "sketch tools use earlier polylines and keep source numbering across derived copies" {
+    let f=Row { sketch:true,name:"Source",shape:4,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0,
+        path:[Corner{x:0.0,y:0.0},Corner{x:2.0,y:0.0},Corner{x:0.0,y:2.0}] }
+    let s=State { region_name:"search",rows:[f],selected:0,tool_id:2 }
+    assert search(s).contains("Offset sketch") && search(s).contains("Mirror sketch")
+    let draft=std.json.decode<SketchToolDraft>(sketch_tool_draft(s))?
+    assert draft.sketch_op==2 && draft.guide_edge==1 && draft.reference==1 && draft.sketch
+    s.rows.push(Row { sketch:true,name:"Offset",shape:4,cut:false,intersect:false,through:false,
+        hidden:false,polar:false,nx:1,ny:1,reference:1,sketch_op:1 })
+    assert sketch_edge_count(s,2)==3
+    s.preview=true
+    assert sketch_tool_commands(s)==""
+    s.preview=false
+    s.assembly=true
+    assert sketch_tool_commands(s)==""
+}

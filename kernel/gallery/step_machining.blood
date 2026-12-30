@@ -1,0 +1,98 @@
+namespace bloodform
+
+priv fn gallery_step_drilled() -> GalleryCase {
+    GalleryCase {
+        title:"Manifold drill pattern",group:"Exchange",analytic:true,check_drills:6,
+        check:"Open the STEP file. Widen the two pilots below their counterbores or change the depths of the two blind ports. The six cuts remain independent.",
+        input:r#"[{"name":"Hydraulic block","width":64,"length":36,"depth":18},
+         {"name":"Pilot pair","shape":1,"width":6,"cut":true,"through":true,"x":0,"y":-10,"nx":2,"dx":40},
+         {"name":"Recess pair","shape":1,"width":12,"cut":true,"reference":1,"depth":4,"x":0,"y":-10,"nx":2,"dx":40},
+         {"name":"Blind return","shape":1,"width":9,"cut":true,"reference":1,"depth":11,"x":-12,"y":8},
+         {"name":"Blind feed","shape":1,"width":11,"cut":true,"reference":1,"depth":13,"x":12,"y":8},
+         {"name":"Install","transform":1,"dir_x":1,"dir_z":0,"angle":25,"z":5}]"#,
+        volume:.Some(64.0*36.0*18.0-PI*(2.0*(9.0*14.0+36.0*4.0)+20.25*11.0+30.25*13.0)),euler:.Some(-2)
+    }
+}
+
+priv fn gallery_step_rounded() -> GalleryCase {
+    GalleryCase {
+        title:"Radiused fork lug",group:"Exchange",analytic:true,check_rounds:8,
+        check:"Open the STEP file. Use Corner radii on the extrusion to adjust the two inner returns independently of the outside corners.",
+        input:r#"[{"name":"Fork","shape":4,"sketch":true,"width":58,"length":46,"path":[
+          {"x":0,"y":0},{"x":58,"y":0},{"x":58,"y":46},{"x":42,"y":46},
+          {"x":42,"y":17},{"x":16,"y":17},{"x":16,"y":46},{"x":0,"y":46}]},
+          {"name":"Lug","profile":1,"depth":14,"corner_radii":[9,9,5,3,6,6,3,5]},
+          {"name":"Incline","transform":1,"angle":37,"dir_y":1,"dir_z":0}]"#,
+        volume:.Some(14.0*(58.0*46.0-26.0*29.0-158.0*(1.0-PI/4.0))),euler:.Some(2)
+    }
+}
+
+priv fn gallery_step_seat() -> GalleryCase {
+    GalleryCase {
+        title:"Flush sensor wheel",group:"Exchange",analytic:true,check_drills:3,
+        check:"Choose Open with this STEP file. Two countersinks with different included angles seat from opposite sides. Change the angle and check the through hole.",
+        input:r#"[{"name":"Rotor","shape":1,"width":66,"depth":10},
+         {"name":"Spindle","shape":1,"width":16,"cut":true,"through":true},
+         {"name":"Front seat","shell_kind":25,"open_face":2,"reference":1,"face":1,"cut":true,"through":true,
+             "width":5,"length":10,"angle":82,"offset_x":21},
+         {"name":"Rear seat","shell_kind":25,"open_face":2,"reference":1,"face":2,"cut":true,"through":true,
+             "width":5,"length":10,"angle":100,"offset_x":21}]"#,
+        volume:.Some(PI*(10.0*(33.0*33.0-64.0-12.5)-seat_extra(82.0)-seat_extra(100.0))),euler:.Some(-4)
+    }
+}
+
+priv fn seat_extra(angle:f64) -> f64 {
+    let (s,c)=(angle*PI/360.0).sin_cos()
+    let depth=2.5*c/s
+    depth*((25.0+12.5+6.25)/3.0-6.25)
+}
+
+priv fn step_machining_check(bytes:[u8],model:EvaluatedPart,c:GalleryCase) -> bool {
+    let rows:Vec<Feature>=[]
+    if !step_recover(bytes,mut rows) || rows.is_empty() || model.stats.len()!=26 { return false }
+    let posts=0u64
+    let drills=0u64
+    for row in rows {
+        if row.shell_kind==27 { posts+=1 }
+        if !row.cut { continue }
+        if row.shape==1 || row.shell_kind==25 ||
+            (row.profile>0 && row.profile<=rows.len() && rows[row.profile-1].shape==1) { drills+=1 }
+    }
+    if posts!=c.check_posts || drills!=c.check_drills || rows[rows.len()-1].corner_radii.len()!=c.check_rounds { return false }
+    let result=EvaluatedPart {}
+    if rebuild(rows,false,[],3,0.0,mut result)!=0 || result.stats.len()!=26 { return false }
+    for i in 21..26u64 { if (model.stats[i]-result.stats[i]).abs()>1e-6 { return false } }
+    true
+}
+
+test "machined STEP examples recover independent seats and tangent inside and outside radii" {
+    for c in [gallery_step_drilled(),gallery_step_rounded(),gallery_step_seat()] {
+        let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+        assert run.row.status=="pass" && run.row.editable
+        let out:Vec<u8>=[]
+        let size=import_step(run.step,mut out)
+        assert size>0
+        out=Vec.filled<u8>(size.to_u64(),0)
+        assert import_step(run.step,mut out)==size
+        let text=out.to_str()?
+        if c.check_rounds!=0 { assert text.contains("corner_radii") }
+        if c.check_drills!=0 { assert text.contains("Hole 2") }
+        if c.check_drills==3 { assert text.contains("Countersink 3") }
+    }
+}
+
+priv fn gallery_opposed_bores() -> GalleryCase {
+    GalleryCase {
+        title:"Double-ended bearing cup",group:"Exchange",analytic:true,check_drills:2,
+        check:"Open the STEP file and inspect the two blind sockets in section. A 4 mm web separates the bearing seat from the drive socket.",
+        input:r#"[{"name":"Blank","shape":1,"width":46,"depth":26},
+            {"name":"Bearing seat","shape":1,"width":30,"cut":true,"reference":1,"depth":13},
+            {"name":"Drive socket","shape":1,"width":18,"cut":true,"reverse":true,"depth":9}]"#,
+        volume:.Some(PI*(23.0*23.0*26.0-15.0*15.0*13.0-9.0*9.0*9.0)),euler:.Some(2)
+    }
+}
+
+test "STEP bearing cup keeps the web between its two blind sockets" {
+    let run=gallery_execute(gallery_opposed_bores(),"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable
+}

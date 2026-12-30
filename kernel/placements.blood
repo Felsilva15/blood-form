@@ -1,0 +1,38 @@
+namespace bloodform
+
+// Keep every occurrence, including suppressed datums, so the report can use
+// the same one-based source and driver numbers as the original document.
+@export("cad_placements")
+pub fn placements(data:[u8],mut out:[f64]) -> u32 {
+    let raw=data.to_str() ?? { return 13 }
+    let items=std.json.decode<Vec<MateInput>>(raw) ?? { return 13 }
+    let poses:Vec<Instance>=[]
+    let status=mate_positions(items,mut poses)
+    if status!=0 { return status }
+    let stride=if out.len()==6*poses.len() { 6u64 } else { 4u64 }
+    if out.len()!=stride*poses.len() { return 13 }
+    for i in 0..poses.len() {
+        let p=poses[i]
+        let at=i*stride
+        out[at]=p.x
+        out[at+1]=p.y
+        out[at+2]=p.z
+        out[at+3]=p.angle
+        if stride==6 {
+            out[at+4]=p.angle_x
+            out[at+5]=p.angle_y
+        }
+    }
+    0
+}
+
+test "placement report keeps suppressed datums and refuses incomplete buffers" {
+    let data=r#"[{"x":1,"y":2,"z":3,"angle":90,"suppressed":true},{"x":4,"y":5,"z":6,"angle":75,"parent":1}]"#
+    let out=Vec.filled<f64>(8,0.0)
+    assert placements(std.bytes.of_str(data),mut out)==0
+    assert out[0]==1.0 && out[3]==90.0
+    assert (out[4]+4.0).abs()<1e-8 && (out[5]-6.0).abs()<1e-8
+    assert out[6]==9.0 && out[7]==165.0
+    out.push(0.0)
+    assert placements(std.bytes.of_str(data),mut out)==13
+}

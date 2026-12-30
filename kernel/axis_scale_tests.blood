@@ -1,0 +1,61 @@
+namespace bloodform
+
+test "axis scaling changes each dimension about a fixed pivot, preserves supports and updates subsequent cuts" {
+    let rows:Vec<Feature>=[Feature {width:40.0,length:20.0,depth:10.0},
+        Feature {transform:5,dir_x:1.5,dir_y:0.5,dir_z:2.0,pivot_x:4.0,pivot_y:2.0,pivot_z:3.0}]
+    let h=History {}
+    assert replay(rows,mut h)==0
+    let stats=properties(tessellate(h.model.faces),false)
+    assert (stats[0]-12000.0).abs()<TOL
+    assert (stats[1]-4000.0).abs()<TOL
+    assert norm(sub(vec(stats[8],stats[9],stats[10]),vec(-2.0,1.0,7.0)))<TOL
+    let r=sketch_support(h.model.faces,Feature {reference:1,face:14})
+    assert r.error==0 && norm(sub(r.origin,vec(28.0,1.0,7.0)))<TOL
+    rows.push(Feature {cut:true,through:true,width:8.0,length:6.0,x:20.0,y:1.0})
+    let cut=History {}
+    assert replay(rows,mut cut)==0
+    assert (volume_of(cut.model.faces)-11040.0).abs()<TOL
+}
+
+test "axis scaling maps oblique planes by their inverse transpose and keeps the transformed plane usable" {
+    let fs=[Feature {width:40.0,length:20.0,depth:10.0},Feature {transform:1,angle:45.0},
+        Feature {transform:5,dir_x:2.0,dir_y:0.5,dir_z:1.0},
+        Feature {sketch:true,reference:1,face:14,width:6.0,length:4.0},Feature {profile:4,depth:3.0}]
+    let h=History {}
+    assert replay(fs,mut h)==0
+    assert norm(sub(h.frames[3].n,unit(vec(1.0,4.0,0.0))))<TOL
+    assert (volume_of(h.model.faces)-8072.0).abs()<TOL
+}
+
+test "axis scaling removes stale circular recognition but equal factors preserve analytic mass" {
+    let fs=[Feature {shape:1,width:16.0,depth:10.0},
+        Feature {transform:5,dir_x:2.0,dir_y:0.5,dir_z:2.0}]
+    let h=History {}
+    assert replay(fs,mut h)==0 && !h.turned.available
+    assert (volume_of(h.model.faces)-64.0*64.0*(PI/64.0).sin()*20.0).abs()<TOL
+    fs[1].dir_y=2.0
+    let equal=History {}
+    assert replay(fs,mut equal)==0 && equal.turned.available
+    assert (equal.turned.bands[0].outer-16.0).abs()<TOL
+}
+
+test "axis scaling refuses invalid factors, mixed operations and bad pivots" {
+    let scale=Feature {transform:5,dir_x:2.0,dir_y:1.0,dir_z:1.0}
+    for v in [0.0f64,-1.0,0.0000001,10001.0] {
+        scale.dir_y=v
+        assert transform_issue(scale)==46
+    }
+    scale.dir_y=1.0
+    assert transform_issue(scale)==0
+    scale.cut=true
+    assert transform_issue(scale)==46
+    scale.keep=true
+    scale.intersect=true
+    assert transform_issue(scale)==46
+    scale.intersect=false
+    scale.angle=15.0
+    assert transform_issue(scale)==46
+    let fs=[Feature {},Feature {transform:5,dir_x:2.0,dir_y:1.0,reference:1}]
+    let h=History {}
+    assert replay(fs,mut h)==246
+}

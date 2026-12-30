@@ -1,0 +1,84 @@
+namespace bloodform
+
+// Pattern descriptors are consumed once. The generated children are ordinary
+// editable fastened occurrences in the source's moving coordinate frame.
+@derive(std.Json)
+priv struct InstancePattern {
+    instances:Vec<MateInput>
+    source:u64, count:u32, rows:u32=1
+    step_x:f64=0.0,step_y:f64=0.0,step_z:f64=0.0
+    row_x:f64=0.0,row_y:f64=0.0,row_z:f64=0.0
+    circular:bool=false,center_x:f64=0.0,center_y:f64=0.0,sweep:f64=360.0,rotate:bool=true
+}
+
+@derive(Copy,std.Json)
+priv struct PatternCopy { parent:u64,x:f64,y:f64,z:f64,angle:f64 }
+
+priv fn generate_instances(job:InstancePattern,mut copies:Vec<PatternCopy>) -> u32 {
+    if job.source>=job.instances.len() || job.instances[job.source].suppressed { return 82 }
+    if job.count<2 || job.count>32 || job.rows<1 || job.rows>32 { return 82 }
+    if (job.count*job.rows).to_u64()+job.instances.len()>33 { return 82 }
+    let poses:Vec<Instance>=[]
+    let status=mate_positions(job.instances,mut poses)
+    if status!=0 { return status }
+    for n in [job.step_x,job.step_y,job.step_z,job.row_x,job.row_y,job.row_z,job.center_x,job.center_y,job.sweep] {
+        if !n.is_finite() || n.abs()>10000.0 { return 2 }
+    }
+    let first=vec(job.step_x,job.step_y,job.step_z)
+    let second=vec(job.row_x,job.row_y,job.row_z)
+    if job.circular {
+        if job.rows!=1 || job.sweep==0.0 || job.sweep.abs()>360.0 { return 82 }
+    } else {
+        if norm(first)<0.01 { return 82 }
+        if job.rows>1 && norm(cross(first,second))<0.01*norm(first) { return 82 }
+    }
+    let offset:Vec<f64>=[0.0,0.0,0.0,0.0]
+    for row in 0..job.rows {
+        for column in 0..job.count {
+            if row==0 && column==0 { continue }
+            if pattern_offset(job.count,column,job.sweep,first.x,first.y,first.z,mut offset)==0 { return 82 }
+            let point=add(vec(offset[0],offset[1],offset[2]),times(second,row.to_f64()))
+            let angle=0.0
+            if job.circular {
+                // Rotate the vector from the requested center to the source
+                // origin, then add the center back in the same local frame.
+                let (s,c)=(offset[3]*PI/180.0).sin_cos()
+                point=vec((1.0-c)*job.center_x+s*job.center_y,(1.0-c)*job.center_y-s*job.center_x,0.0)
+                if job.rotate { angle=offset[3] }
+            }
+            for v in [point.x,point.y,point.z] { if v.abs()>10000.0 { return 2 } }
+            if norm(point)<0.01 { return 82 }
+            for other in copies {
+                if norm(sub(point,vec(other.x,other.y,other.z)))<0.01 { return 82 }
+            }
+            copies.push(PatternCopy {parent:job.source+1,x:point.x,y:point.y,z:point.z,angle})
+        }
+    }
+    0
+}
+
+@export("cad_instance_pattern")
+pub fn instance_pattern(data:[u8],mut out:[u8]) -> i32 {
+    let text=data.to_str() ?? { return -13 }
+    let job=std.json.decode<InstancePattern>(text) ?? { return -13 }
+    let copies:Vec<PatternCopy>=[]
+    let status=generate_instances(job,mut copies)
+    if status!=0 { return -status.to_i32() }
+    let result=std.json.encode(copies)
+    if result.len()>out.len() { return result.len().to_i32() }
+    std.slice.copy_from(mut out,std.bytes.of_str(result)).to_i32()
+}
+
+test "instance pattern uses the source once and refuses coincident endpoints" {
+    let job=InstancePattern {
+        source:0,count:4,circular:true,center_x:12.0
+        instances:[MateInput {x:1.0,y:2.0,z:3.0,angle:0.0,fixed:true}]
+    }
+    let copies:Vec<PatternCopy>=[]
+    assert generate_instances(job,mut copies)==0
+    assert copies.len()==3 && copies[2].angle==270.0 && copies[2].parent==1
+    assert (copies[0].y+12.0).abs()<1e-8
+    job.sweep=359.9999
+    let rejected:Vec<PatternCopy>=[]
+    assert generate_instances(job,mut rejected)==82
+}

@@ -1,0 +1,144 @@
+namespace workbench
+
+test "four-bar is a search command on grounded drivers and leaves the ribbon unchanged" {
+    let row=Row {name:"Crank",shape:9,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let s=State {region_name:"search",assembly:true,rows:[row.clone(),row],selected:1}
+    s.rows[1].mate=1
+    s.rows[1].parent=1
+    assert !search(s).contains("Four-bar linkage")
+    s.rows[0].fixed=true
+    assert search(s).contains("Four-bar linkage") && !ribbon(s).contains("Four-bar linkage")
+}
+
+@derive(std.Json)
+priv struct CouplerDraft {
+    @std.Json(omit_empty) component:Option<u32> = .None
+    parent:u32,mate:u32=10,x:f64=0.0,y:f64=0.0,z:f64=4.0,angle:f64=0.0
+    crank_radius:f64=12.0,coupler_length:f64=45.0,rocker_length:f64=27.0
+    pivot_x:f64=48.0,pivot_y:f64=0.0,branch:u32=1
+}
+
+@derive(Copy,std.Json)
+priv struct RockerDraft {
+    @std.Json(omit_empty) component:Option<u32> = .None
+    parent:u32,mate:u32=11,x:f64=0.0,y:f64=0.0,z:f64=0.0,angle:f64=0.0
+}
+
+priv fn linkage_commands(s:State) -> str { search_options(linkage_options(s)) }
+
+priv fn linkage_options(s:State) -> Vec<ToolOption> {
+    if !s.assembly || s.preview || !selected(s) { return [] }
+    let i=s.selected.to_u64()
+    let row:view Row=s.rows[i]
+    if row.mate==10 || row.mate==11 {
+        let rocker=if row.mate==10 { i+2 } else { i+1 }
+        let used=for follow in s.rows {
+            if (follow.mate==10 || follow.mate==12) && follow.parent.to_u64()==rocker { break true }
+        } else { false }
+        let out:Vec<ToolOption>=[]
+        if !used {
+            out.push(offered("dissolve-linkage","Dissolve four-bar linkage",Caption {icon:"links",help:"Keep the current coupler and rocker as free placements"}))
+        }
+        if row.mate==11 && !row.hidden && s.rows.len()<=30 {
+            out.push(offered("four-bar","Four-bar linkage",Caption {icon:"links",help:"Drive another coupler and rocker from this output"}))
+            out.push(offered("slider-crank","Slider-crank linkage",Caption {icon:"links",help:"Drive a connecting rod and carriage from this output"}))
+        }
+        return out
+    }
+    if row.mate==12 || row.mate==13 {
+        return [offered("dissolve-linkage","Dissolve slider-crank linkage",Caption {icon:"links",help:"Keep the current rod and carriage as free placements"})]
+    }
+    if row.mate==14 {
+        return [offered("dissolve-linkage","Dissolve cam follower",Caption {icon:"links",help:"Keep the current follower position as a free placement"})]
+    }
+    if s.rows.len()>=32 || row.hidden || (row.mate!=1 && row.mate!=7) ||
+        row.parent==0 || row.parent.to_u64()>i || !s.rows[row.parent-1].fixed { return [] }
+    let cam=offered("cam-follower","Cam follower",Caption {icon:"links",help:"Drive a guided roller or knife edge from this rotating cam"})
+    if s.rows.len()==31 { return [cam] }
+    let out=[offered("four-bar","Four-bar linkage",Caption {icon:"links",help:"Add a coupler and rocker to this grounded input"})]
+    out.push(offered("slider-crank","Slider-crank linkage",Caption {icon:"links",help:"Add a connecting rod and guided carriage to this crank"}))
+    out.push(cam)
+    out
+}
+
+priv fn linkage_plan(s:State) -> str {
+    if linkage_commands(s).is_empty() { return "null" }
+    let i=s.selected.to_u64()
+    let row:view Row=s.rows[i]
+    let extend=row.mate==11 && (s.name=="four-bar" || s.name=="slider-crank")
+    if !extend && (row.mate==10 || row.mate==11 || row.mate==12 || row.mate==13) {
+        let first=if row.mate==10 || row.mate==12 { i } else { i-1 }
+        return "[$first,${first+1}]"
+    }
+    if row.mate==14 { return "[$i]" }
+    if s.name=="cam-follower" { return cam_follower_draft(s,row) }
+    if s.rows.len()>30 { return "null" }
+    if s.name=="slider-crank" { return slider_crank_draft(s,row) }
+    let link=CouplerDraft {parent:i.to_u32()+1}
+    let lever=RockerDraft {parent:s.rows.len().to_u32()+1}
+    if row.component!=0 {
+        link.component=.Some(row.component)
+        lever.component=.Some(row.component)
+    }
+    "[${std.json.encode(link)},${std.json.encode(lever)}]"
+}
+
+priv fn linkage_drive_hint(s:State,row:Row) -> str {
+    if row.parent!=0 && row.parent.to_u64()<=s.rows.len() && s.rows[row.parent-1].mate==11 {
+        return "The rocker drives this linkage. Edit the original crank to move both loops."
+    }
+    "Edit input ${row.parent} to drive the linkage."
+}
+
+priv fn four_bar_editor(s:State,row:Row) -> str {
+    if row.mate==11 {
+        let fields=mm(s,"z","Rocker offset")
+        fields.push("<p>Edit Coupler · ${row.parent} to set both link lengths, the grounded pivot and the solution branch.</p>")
+        return fields
+    }
+    let options=option("1","Left of chord",row.branch==1)
+    options.push(option("2","Right of chord",row.branch==2))
+    let out=select_field("branch",SelectLabel {text:"Branch",name:"Linkage branch"},options)
+    out.push(mm(s,"crank_radius","Crank radius"))
+    out.push(mm(s,"coupler_length","Coupler length"))
+    out.push(mm(s,"rocker_length","Rocker length"))
+    out.push(mm(s,"pivot_x","Fixed pivot X"))
+    out.push(mm(s,"pivot_y","Fixed pivot Y"))
+    out.push(mm(s,"z","Coupler offset"))
+    out.push("<p>Use pin spacing. The fixed pivot is relative to the input at zero spin. Offsets follow its axis. ${linkage_drive_hint(s,row)}</p>")
+    out.push("<p>Use Replace component after accepting to choose the solid for each link.</p>")
+    out
+}
+
+test "four-bar adds an adjacent passive pair and offers atomic release on either member" {
+    let row=Row {name:"Arm",shape:9,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let s=State {region_name:"search",assembly:true,rows:[row.clone(),row.clone()],selected:1}
+    s.rows[0].fixed=true
+    s.rows[1].mate=7; s.rows[1].parent=1; s.rows[1].component=4
+    let text=linkage_plan(s)
+    assert text.contains("coupler_length") && text.contains(r#""component":4"#)
+    s.rows.push(row.clone()); s.rows.push(row)
+    s.rows[2].mate=10; s.rows[3].mate=11
+    for i in [2i32,3] {
+        s.selected=i
+        assert linkage_plan(s)=="[2,3]"
+        assert search(s).contains("Dissolve four-bar linkage")
+    }
+    s.preview=true
+    assert linkage_plan(s)=="null"
+}
+
+test "rocker output offers another loop and protects its driving pair until the follower is released" {
+    let row=Row {name:"Link",shape:9,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let s=State {region_name:"linkage-plan",assembly:true,selected:3,name:"slider-crank"}
+    for _ in 0..4 { s.rows.push(row.clone()) }
+    s.rows[2].mate=10; s.rows[3].mate=11; s.rows[3].parent=3
+    assert linkage_plan(s).contains(r#""parent":4"#)
+    s.name="four-bar"
+    assert linkage_plan(s).contains(r#""mate":10"#)
+    s.rows.push(row)
+    s.rows[4].mate=12; s.rows[4].parent=4
+    assert !linkage_commands(s).contains("Dissolve")
+    s.selected=2
+    assert !linkage_commands(s).contains("Dissolve")
+}

@@ -1,0 +1,139 @@
+namespace bloodform
+
+priv fn corner_error(s:Spline,c:CornerSection,t:f64,f:Feature) -> bool {
+    let lo=trim_point(s,XY {x:t,y:0.0})
+    let hi=trim_point(s,XY {x:t,y:1.0})
+    if !regular_normal(lo) || !regular_normal(hi) ||
+        norm(sub(lo.point,c.first))>0.0001 || norm(sub(hi.point,c.last))>0.0001 { return true }
+    if f.datum==47 { return false }
+    for hit in [lo,hi] {
+        let spoke=unit(sub(hit.point,c.center))
+        if dot(spoke,unit(cross(hit.du,hit.dv))).abs()<0.999999 { return true }
+    }
+    for v in [0.25f64,0.5,0.75] {
+        let q=trim_point(s,XY {x:t,y:v})
+        if (norm(sub(q.point,c.center))-f.radius).abs()>0.0001 { return true }
+    }
+    false
+}
+
+// Restore the contact coordinates from the working V-start charts.
+priv fn corner_uv(p:XY,side:u32,flip:bool) -> XY {
+    let x=if flip { 1.0-p.x } else { p.x }
+    let y=if side%2==1 { 1.0-p.y } else { p.y }
+    if side>=2 { XY {x:y,y:x} } else { XY {x,y} }
+}
+
+priv fn rail_point(mut ring:Vec<XY>,p:XY) {
+    let n=ring.len()
+    if n>1 && redundant_trim_vertex(ring[n-2],ring[n-1],p) { ring[n-1]=p; return }
+    ring.push(p)
+}
+
+// Validate the fitted rails between all interpolation stations. Keep
+// a UV wire on each original sheet for a subsequent linked trim.
+priv fn verify_corner(mut result:LinkedSurface,f:Feature,a:Spline,b:Spline,n:u64) -> bool {
+    if !patch_exportable(result.patch) { return false }
+    let left:Vec<XY>=[]
+    let right:Vec<XY>=[]
+    let prev=XY {x:0.0,y:0.0}
+    let next=prev
+    let trim_ok=true
+    for i in 0..(n+1) {
+        let t=i.to_f64()/n.to_f64()
+        let c=corner_at(f,a,b,t) ?? { return false }
+        if corner_error(result.patch,c,t,f) || (i>0 && c.b.x<=next.x) { return false }
+        if i==0 || i==n {
+            if (c.b.x-t).abs()>1e-9 { trim_ok=false }
+            c.b.x=t
+        }
+        if i>0 {
+            let mid=corner_at(f,a,b,(i.to_f64()-0.5)/n.to_f64()) ?? { return false }
+            if corner_error(result.patch,mid,(i.to_f64()-0.5)/n.to_f64(),f) { return false }
+            let u=trim_point(a,trim_lerp(prev,c.a,0.5)).point
+            let v=trim_point(b,trim_lerp(next,c.b,0.5)).point
+            if norm(sub(u,mid.first))>0.001 || norm(sub(v,mid.last))>0.001 { return false }
+        }
+        prev=c.a
+        next=c.b
+        rail_point(mut left,corner_uv(c.a,f.sheet_edge,false))
+        rail_point(mut right,corner_uv(c.b,f.target_edge,f.reverse))
+    }
+    if trim_ok {
+        for x in [1.0f64,0.0] {
+            let p=XY {x,y:1.0}
+            left.push(corner_uv(p,f.sheet_edge,false))
+            right.push(corner_uv(p,f.target_edge,f.reverse))
+        }
+        result.rails.push(move left)
+        result.rails.push(move right)
+    }
+    true
+}
+
+priv fn corner_strip(a:Spline,b:Spline,f:Feature,id:u32) -> Option<LinkedSurface> {
+    let round=f.datum==46
+    let first=corner_at(f,a,b,0.0) ?? { return .None }
+    if corner_ruled(a,b,first,round) is .Some(net) {
+        let out=LinkedSurface {index:id,patch:move net}
+        if verify_corner(mut out,f,a,b,16) { return .Some(move out) }
+    }
+    // Cubic homogeneous interpolation along the joint. The circular
+    // sections themselves use exact rational quadratic weights.
+    for count in [6u64,12,24,40] {
+        let sections:Vec<Spline>=[]
+        for i in 0..(count+1) {
+            let c=corner_at(f,a,b,i.to_f64()/count.to_f64()) ?? { return .None }
+            sections.push(corner_section_curve(c,round))
+        }
+        let skin=skin_patch(sections,[],3)
+        let net=skin.pop() ?? { continue }
+        let out=LinkedSurface {index:id,patch:transpose_net(net)}
+        if verify_corner(mut out,f,a,b,4*count) { return .Some(move out) }
+    }
+    .None
+}
+
+priv fn cut_contact(f:Feature,fs:[Feature],sheets:[LinkedSurface],id:u32) -> Option<LinkedSurface> {
+    let a=f.profiles[0]-1
+    let source=for i in 0..sheets.len() {
+        if sheets[i].index.to_u64()==a { break i }
+    } else { return .None }
+    let sheet:view LinkedSurface=sheets[source]
+    if f.datum==49 {
+        if sheet.domain is .None { return .None }
+        return .Some(LinkedSurface {index:id,patch:sheet.patch.clone()})
+    }
+    let b=f.profiles[1]-1
+    let joint:view Feature=fs[b]
+    if (joint.datum!=46 && joint.datum!=47) || sheet.domain is .Some(_) { return .None }
+    let side=if joint.profiles[0]==a+1 { 0u64 } else if joint.profiles[1]==a+1 { 1u64 } else { return .None }
+    for r in sheets {
+        if r.index.to_u64()!=b || r.rails.len()!=2 { continue }
+        let data=TrimInput {surface:sheet.patch.clone(),loops:[section_uv_ring(sheet.patch,r.rails[side])]}
+        let domains=make_region(data)
+        let d=domains.pop() ?? { return .None }
+        return .Some(LinkedSurface {index:id,patch:sheet.patch.clone(),domain:.Some(move d)})
+    }
+    .None
+}
+
+priv fn corner_feature(mut h:History,f:Feature,id:u32,fs:[Feature]) -> Frame {
+    let bad=Frame {error:55}
+    let out=if f.datum>=48 { cut_contact(f,fs,h.patches,id) ?? { return bad } }
+        else {
+            let join=f.clone()
+            if join.sheet_edge==4 && !auto_seam(h,mut join) { return bad }
+            let a=comparison_edge(h,(join.profiles[0]-1).to_u32(),join.sheet_edge,false) ?? { return bad }
+            let b=comparison_edge(h,(join.profiles[1]-1).to_u32(),join.target_edge,join.reverse) ?? { return bad }
+            if !common_seam(a,b) { return bad }
+            corner_strip(a,b,join,id) ?? { return bad }
+        }
+    let start=if out.domain is .Some(d) { d.wires[0][0] } else { XY {x:0.0,y:0.0} }
+    let p=trim_point(out.patch,start)
+    if !regular_normal(p) { return bad }
+    let u=unit(p.du)
+    let n=unit(cross(u,p.dv))
+    h.patches.push(move out)
+    Frame {origin:p.point,u,v:cross(n,u),n}
+}

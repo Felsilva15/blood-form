@@ -147,7 +147,7 @@ priv fn help() -> str {
     out.push("<p>Drag left to right to select enclosed items, or right to left to select items the box touches. Hold Shift to add. Right-click for lasso selection.</p>")
     out.push("<p>Shift + right drag snaps the view. Ctrl or ⌘ + left drag orbits from empty space. Ctrl, ⌘ or Shift + click toggles a selection.</p>")
     out.push("<p>Select Top, start a sketch and choose Rectangle. Click to anchor the first corner, then click again to finish. With Snap on, click near the origin to start at zero. For a polyline, press Enter to close.</p>")
-    out.push("<p>Accept the sketch, select its region and extrude. Double-click a feature to edit it. Select multiple edges for Fillet or Chamfer. While editing, click an edge to add or remove it.</p>")
+    out.push("<p>Choose Extrude or press E. Pick a sketch or draw a new one. A selected sketch opens the depth preview immediately. Double-click a feature to edit it. Select multiple edges for Fillet or Chamfer. While editing, click an edge to add or remove it.</p>")
     out.push("<p>For a revolve, straight sweep or scaled loft, select the sketch region and choose the operation under Solid.</p>")
     out.push("<p>Pick a flat face and choose Sketch, or choose Pocket to sketch and cut in sequence. Accept the profile, then set the cut depth or choose Through all. You can select sharp opening edges and hole rims for a finish.</p>")
     out.push("<p>Use File → Save project to keep editable features. File → Export saves STEP solids or STL meshes in millimeters. Mass properties shows whether the STEP boundary is analytic or faceted. DXF saves the selected profile.</p><div class=\"group\">${push_button("class=\"primary\"","Done")}</div>")

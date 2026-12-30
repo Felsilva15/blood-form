@@ -1,0 +1,31 @@
+namespace workbench
+
+test "editable multi-shell uses the existing inspector and a search-only draft" {
+    let s=State {region_name:"body-draft",has_part:true,tool_id:25}
+    assert body_commands(true,true).contains("Multi-face shell")
+    assert !body_commands(false,true).contains("Multi-face shell")
+    assert !ribbon(s).contains("Multi-face shell")
+    assert body_draft(s).contains("opening_faces")
+}
+
+test "editable multi-shell keeps local supports and lists every selected face" {
+    let a=OpeningFace {reference:1,face:14}
+    let b=OpeningFace {reference:1,face:1}
+    let s=State {region_name:"body-draft",has_part:true,tool_id:25,opening_picks:[a,b,a],opening_options:[a,b]}
+    let draft=std.json.decode<OpeningDraft>(body_draft(s))?
+    assert draft.opening_faces.len()==2 && draft.opening_faces[0].face==14
+    let stock=Row {name:"Solid",shape:0,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    s.rows.push(stock.clone())
+    stock.name=draft.name.clone()
+    stock.shell_kind=2
+    stock.opening_faces=draft.opening_faces.clone()
+    s.rows.push(stock.clone())
+    s.selected=1
+    let html=shell_editor(s,stock)
+    assert html.contains("Opening face") && html.contains("Side face 4") && html.contains("Add opening")
+    assert html.contains("Thickness") && !html.contains("Remove opening")
+    assert parent(stock,0)
+    stock.opening_faces.push(OpeningFace {reference:0,face:2})
+    s.opening_slot=2
+    assert shell_editor(s,stock).contains("Remove opening")
+}

@@ -1,0 +1,124 @@
+namespace bloodform
+
+// Imported faces may have oblique edges and openings. Recover only edges
+// that are restrictions of the support to straight spans in its UV chart.
+// Projection locates endpoints. Agreement of the entire lifted spline,
+// including interior knot breaks and weights, is the acceptance test.
+priv fn step_trim_knot(axis:KnotAxis,t:f64) -> f64 {
+    for k in axis.knots { if (t-k).abs()<1e-11 { return k } }
+    t
+}
+
+priv fn step_trim_vertex(s:Spline,p:Point) -> Option<XY> {
+    let seed=ProjectionSeed {u:0.0,v:0.0}
+    let distance=1e30
+    for j in 0..7u64 {
+        for i in 0..7u64 {
+            let uv=XY {x:i.to_f64()/6.0,y:j.to_f64()/6.0}
+            let d=norm(sub(trim_point(s,uv).point,p))
+            if d<distance { distance=d; seed.u=uv.x; seed.v=uv.y }
+        }
+    }
+    let out=Vec.filled<f64>(6,0.0)
+    if closest_patch(s,p,seed,mut out[..])!=6 || out[5]>TOL { return .None }
+    // A nearest point is accurate to model tolerance. Refine its UV
+    // coordinates once more so a trim on a mesh row cannot create a
+    // second sliver row a few trillionths of a parameter away.
+    let hit=trim_point(s,XY {x:out[0],y:out[1]})
+    let normal=cross(hit.du,hit.dv)
+    let gap=sub(p,hit.point)
+    let det=dot(normal,normal)
+    if det<=0.0 { return .None }
+    let u=out[0]+dot(cross(gap,hit.dv),normal)/det
+    let v=out[1]+dot(cross(hit.du,gap),normal)/det
+    let uv=XY {x:step_trim_knot(s.u,clamp_to_axis(s.u,u)),y:step_trim_knot(s.v,clamp_to_axis(s.v,v))}
+    if norm(sub(trim_point(s,uv).point,p))>TOL { return .None }
+    .Some(uv)
+}
+
+priv fn step_trim_edge(file:StepInput,model:Spline,s:Spline,edge:StepRecord,support:u64,a:XY,b:XY) -> bool {
+    let curve_id=edge.ids[2]
+    let wrapper:view StepRecord=file.rows[step_get(file,curve_id)]
+    if wrapper.form=="SURFACE_CURVE('',#,(#),.PCURVE_S1.)" || wrapper.form=="SURFACE_CURVE('',#,(#),.CURVE_3D.)" {
+        let u=vec(trim_knot(model.u,a.x),trim_knot(model.v,a.y),0.0)
+        let v=vec(trim_knot(model.u,b.x),trim_knot(model.v,b.y),0.0)
+        if !step_sheet_uv(file,wrapper.ids[1],support,u,v) { return false }
+        curve_id=wrapper.ids[0]
+    }
+    let candidates=lift_trim(s,a,b)
+    let lifted=candidates.pop() ?? { return false }
+    let curve=step_spline(file,file.rows[step_get(file,curve_id)],false,false) ?? { return false }
+    if step_same_edge(curve,lifted) { return true }
+    // Each side of an exact shared boundary can lift to a different
+    // degree and knot vector. Compare on the same normalized basis.
+    unit_sheet_axis(mut curve.u)
+    matched_seam(curve,lifted,false)
+}
+
+priv fn step_wire_refs(file:StepInput,loop_row:StepRecord,s:Spline,mut uv:Vec<XY>) -> bool {
+    if !step_list(loop_row,"EDGE_LOOP") || loop_row.ids.len()<3 || loop_row.ids.len()>192 { return false }
+    let first=0u64
+    let last=0u64
+    for id in loop_row.ids {
+        let use:view StepRecord=file.rows[step_get(file,id)]
+        if use.form!="ORIENTED_EDGE('',*,*,#,.T.)" && use.form!="ORIENTED_EDGE('',*,*,#,.F.)" { return false }
+        let edge:view StepRecord=file.rows[step_get(file,use.ids[0])]
+        if edge.form!="EDGE_CURVE('',#,#,#,.T.)" && edge.form!="EDGE_CURVE('',#,#,#,.F.)" { return false }
+        let i=if use.form.ends_with(".T.)") { 0u64 } else { 1u64 }
+        let key=edge.ids[i]
+        if first==0 { first=key } else if key!=last { return false }
+        last=edge.ids[1-i]
+        let p=vec(0.0,0.0,0.0)
+        if !step_read_vertex(file,key,mut p) { return false }
+        let q=step_trim_vertex(s,p) ?? { return false }
+        uv.push(q)
+    }
+    first==last
+}
+
+priv fn step_trim_wires(file:StepInput,face:StepRecord,model:Spline,s:Spline,mut wires:Vec<Vec<TrimUV>>) -> bool {
+    let n=face.ids.len()-1
+    let forward=face.form.ends_with(".T.)")
+    let total=0u64
+    let outside=false
+    for k in 0..n {
+        let bound:view StepRecord=file.rows[step_get(file,face.ids[k])]
+        let outer=bound.form.starts_with("FACE_OUTER_BOUND(")
+        if bound.form!="FACE_BOUND('',#,.T.)" && bound.form!="FACE_OUTER_BOUND('',#,.T.)" &&
+            bound.form!="FACE_BOUND('',#,.F.)" && bound.form!="FACE_OUTER_BOUND('',#,.F.)" { return false }
+        let ring:view StepRecord=file.rows[step_get(file,bound.ids[0])]
+        total+=ring.ids.len()
+        let uv:Vec<XY>=[]
+        if total>192 || !step_wire_refs(file,ring,s,mut uv) { return false }
+        let area=0.0
+        let path:Vec<TrimUV>=[]
+        for i in 0..ring.ids.len() {
+            let use:view StepRecord=file.rows[step_get(file,ring.ids[i])]
+            let edge:view StepRecord=file.rows[step_get(file,use.ids[0])]
+            let agrees=use.form.ends_with(".T.)")==edge.form.ends_with(".T.)")
+            let a=uv[i]
+            let b=uv[(i+1)%uv.len()]
+            if !step_trim_edge(file,model,s,edge,face.ids[n],if agrees { a } else { b },
+                if agrees { b } else { a }) { return false }
+            area+=a.x*b.y-a.y*b.x
+            path.push(TrimUV {u:if forward { a.x } else { 1.0-a.x },v:a.y})
+        }
+        let positive=(area>0.0)==(forward==bound.form.ends_with(".T.)"))
+        if (positive && outside) || (outer && !positive) { return false }
+        if !bound.form.ends_with(".T.)") { path.reverse() }
+        wires.push(move path)
+        if positive {
+            outside=true
+            if k>0 { wires.swap(0,k) }
+        }
+    }
+    outside
+}
+
+priv fn read_sheet_face(face:StepRecord) -> bool {
+    if face.ids.len()<2 || face.ids.len()>17 { return false }
+    let refs="#"
+    for j in 2..face.ids.len() { refs.push(",#") }
+    let sign=if face.form.ends_with(".T.)") { ".T." } else { ".F." }
+    face.form=="ADVANCED_FACE('',($refs),#,$sign)" || face.form=="FACE_SURFACE('',($refs),#,$sign)"
+}

@@ -1,0 +1,40 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct ThreadDraft {
+    name:str,shell_kind:u32=29,cut:bool=true,pitch:f64=2.0,turns:f64=2.0,thickness:f64=0.9,second:f64=0.25,z:f64=1.0
+}
+
+priv fn thread_draft(s:State) -> str {
+    if s.assembly || !s.has_part || s.preview { return r#"{"error":"Finish a shaft or sleeve in Model first."}"# }
+    let count=1u32
+    for row in s.rows { if row.shell_kind==29 { count+=1 } }
+    std.json.encode(ThreadDraft {name:"Thread $count"})
+}
+
+priv fn thread_editor(s:State,f:Row) -> str {
+    let out="<div class=\"section\">"
+    let choices=option("0","External shaft",f.open_face==0)
+    choices.push(option("1","Internal bore",f.open_face==1))
+    out.push(select_field("open_face",SelectLabel {text:"Thread surface",name:"Thread surface"},choices))
+    out.push("<div class=\"fields\">")
+    out.push(mm(s,"pitch","Pitch"))
+    out.push(field("turns","Turns",Quantity {value:value(s,"turns"),linked:driven(s,"turns"),unit:""}))
+    out.push(mm(s,"thickness","Radial depth"))
+    out.push(mm(s,"second","Root flat"))
+    out.push(mm(s,"z","Starting offset"))
+    out.push("<div class=\"segments\">${segment("forward","Right hand",!f.reverse)}${segment("reverse","Left hand",f.reverse)}</div></div>")
+    out.push("<p>The 60° groove starts at the offset from the base of the shaft. Keep the full cut on one straight wall.</p></div>")
+    out
+}
+
+test "thread uses a single inspector for on-axis bores and shafts" {
+    let f=Row {name:"Thread 1",shell_kind:29,open_face:1,reverse:true,shape:0,
+        cut:true,through:false,intersect:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let state=State {region_name:"body-draft",tool_id:40,has_part:true,rows:[f.clone()]}
+    let draft=std.json.decode<ThreadDraft>(thread_draft(state))?
+    assert draft.name=="Thread 2" && draft.cut && draft.pitch==2.0
+    let panel=thread_editor(state,f)
+    assert shell_tool(f)==40 && panel.contains("Internal bore") && panel.contains("Left hand")
+    assert body_commands(true,true).contains("modify40") && !body_commands(false,true).contains("modify40")
+}

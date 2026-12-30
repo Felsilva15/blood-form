@@ -1,0 +1,286 @@
+namespace workbench
+
+priv fn reference_name(k:u32) -> str {
+    if linked_sheet(k) { return surface_name(k) }
+    match k {
+        3=>"Construction point",4=>"Construction axis",5=>"Coordinate system",6=>"Three-point plane"
+        7=>"Midplane",8=>"Axis through two planes",9=>"Point through three planes",10=>"Average point"
+        11=>"Plane through axis and point",12=>"Plane normal to axis at point"
+        13=>"Axis and plane intersection",14=>"Point through two axes"
+        15=>"Axis through edge",16=>"Point along edge",17=>"Round center point",18=>"Axis of revolution"
+        19=>"Tangent plane",20=>"Plane through two axes",21=>"Planar surface"
+        22=>"Helix",23=>"3D spline",24=>"Bridge curve",25=>"Intersection curve",26=>"Wrap curve",
+        35=>"Point along path",36=>"Plane along path",39=>"Open polyline",40=>"Open arc",41=>"Open spline",52=>"Offset curve",
+        58=>"Tangent arc",59=>"Tangent line",60=>"Common tangent",61=>"Tangent at point",62=>"Equation curve",_=>"Plane"
+    }
+}
+priv fn reference_icon(k:u32) -> str {
+    if linked_sheet(k) { return "layers" }
+    if spatial(k) { return "orbit" }
+    match k { 3 | 9 | 10 | 13 | 14 | 16 | 17 | 35=>"aim",4 | 8 | 15 | 18=>"axis",5=>"move",21=>"layers",_=>"plane" }
+}
+priv fn reference_commands() -> str {
+    let out=""
+    for k in 3..21u32 {
+        out.push(button("construct$k",reference_name(k),Caption {icon:reference_icon(k),help:"Create a sketch reference"}))
+    }
+    out
+}
+
+@derive(std.Json)
+priv struct ReferenceDraft {
+    name:str,datum:u32,reference:u32=0,support:u32=0,reference_b:u32=0,reference_c:u32=0
+    support_b:u32=0,support_c:u32=0,edge:u32=0,face:u32=0
+}
+
+priv fn reference_draft(s:State) -> str {
+    if !s.assembly && !s.preview && (s.tool_id==21 || s.tool_id==31 || s.tool_id==32) { return sheet_draft(s) }
+    if s.tool_id==62 && !s.assembly && !s.preview { return equation_draft(s) }
+    if s.tool_id==60 || s.tool_id==61 { return line_tangent_draft(s,s.tool_id.to_u32()) }
+    if s.tool_id==58 || s.tool_id==59 { return tangent_draft(s,s.tool_id.to_u32()) }
+    if !s.assembly && !s.preview && s.tool_id==52 { return offset_curve_draft(s) }
+    if !s.assembly && !s.preview && ((s.tool_id>=39 && s.tool_id<=41) || s.tool_id==139) { return open_sketch_draft(s) }
+    if !s.assembly && !s.preview && s.tool_id>=22 && s.tool_id<=26 { return curve_draft(s,s.tool_id.to_u32()) }
+    if !s.assembly && !s.preview && (s.tool_id==35 || s.tool_id==36) && selected(s) {
+        let source=s.rows[s.selected.to_u64()].datum
+        if !spatial(source) || source==26 { return "{}" }
+        let k=s.tool_id.to_u32()
+        let count=1u32
+        for row in s.rows { if row.datum==k { count+=1 } }
+        return std.json.encode(ReferenceDraft {name:"${reference_name(k)} $count",datum:k,reference:s.selected.to_u32()+1})
+    }
+    if s.assembly || s.preview || s.tool_id<3 || s.tool_id>20 { return "{}" }
+    let k=s.tool_id.to_u32()
+    let count=1u32
+    let points:Vec<u32>=[]
+    let axes:Vec<u32>=[]
+    let planes:Vec<u32>=[]
+    for i in 0..s.rows.len() {
+        let row:view Row=s.rows[i]
+        if row.datum==k { count+=1 }
+        if row.hidden || row.datum==0 { continue }
+        let icon=reference_icon(row.datum)
+        if icon=="aim" { points.push(i.to_u32()+1) }
+        if icon=="axis" || row.datum==5 { axes.push(i.to_u32()+1) }
+        if icon=="plane" || row.datum==5 { planes.push(i.to_u32()+1) }
+    }
+    let draft=ReferenceDraft {name:"${reference_name(k)} $count",datum:k}
+    if k==15 || k==16 {
+        if !s.has_part { return r#"{"error":"Create a solid with a straight top edge first."}"# }
+        if s.edge_selected && s.edge_code>0 && s.edge_code<=64 {
+            draft.reference=s.edge_source
+            draft.edge=s.edge_code
+        }
+    } else if k>=17 && k<=19 {
+        for j in 0..s.rows.len() {
+            let row:view Row=s.rows[j]
+            if !row.hidden && !row.sketch && row.datum==0 { draft.reference=j.to_u32()+1 }
+        }
+        if k!=19 && selected(s) {
+            let row:view Row=s.rows[s.selected.to_u64()]
+            if row.sketch && row.shape==1 { draft.reference=s.selected.to_u32()+1 }
+        }
+        if draft.reference==0 { return r#"{"error":"Choose a circular sketch or build a round solid first."}"# }
+    } else if k==7 || k==8 || k==9 {
+        if k!=7 { draft.support_b=1 }
+        if k==9 { draft.support_c=2 }
+        for j in 0..planes.len() {
+            let ref=planes[j]
+            if j==0 { draft.reference=ref }
+            if j==1 { draft.reference_b=ref; draft.support_b=0 }
+            if j==2 && k==9 { draft.reference_c=ref; draft.support_c=0 }
+        }
+    } else if k==10 {
+        if points.len()<2 { return r#"{"error":"Create at least two construction points first."}"# }
+        draft.reference=points[0]
+        draft.reference_b=points[1]
+    } else if k>=11 {
+        if axes.is_empty() { return r#"{"error":"Create a construction axis first."}"# }
+        draft.reference=axes[0]
+        if k==14 || k==20 {
+            if axes.len()<2 { return r#"{"error":"Create two construction axes first."}"# }
+            draft.reference_b=axes[1]
+        } else if k!=13 {
+            if points.is_empty() { return r#"{"error":"Create a construction point first."}"# }
+            draft.reference_b=points[points.len()-1]
+        }
+    } else if k==6 {
+        if points.len()<3 { return r#"{"error":"Create three construction points first."}"# }
+        let start=points.len()-3
+        draft.reference=points[start]
+        draft.reference_b=points[start+1]
+        draft.reference_c=points[start+2]
+    } else if s.face_code>0 && s.face_owner>=0 {
+        draft.face=s.face_code
+        draft.reference=s.face_owner.to_u32()+1
+    } else if s.plane && s.sketch_ref>= -3 && s.sketch_ref<0 {
+        draft.support=(-1-s.sketch_ref).to_u32()
+    } else if selected(s) {
+        let source:view Row=s.rows[s.selected.to_u64()]
+        if !source.hidden && !source.cut && source.dress==0 {
+            draft.reference=s.selected.to_u32()+1
+        }
+    }
+    std.json.encode(draft)
+}
+
+priv fn point_list(s:State,key:str,label:str,current:u32,manual:bool) -> str {
+    let items=if manual { option("0","Direction vector",current==0) } else { "" }
+    for j in 0..s.selected.to_u64() {
+        let source:view Row=s.rows[j]
+        if reference_icon(source.datum)=="aim" { items.push(option("${j+1}",source.name,current.to_u64()==j+1)) }
+    }
+    select_field(key,SelectLabel {text:label.clone(),name:label.clone()},items)
+}
+
+priv fn link_field(s:State,f:Row,slot:u32,kind:str,label:str) -> str {
+    let key=match slot { 1=>"base",2=>"reference_b",_=>"reference_c" }
+    let ref=match slot { 1=>f.reference,2=>f.reference_b,_=>f.reference_c }
+    let support=match slot { 1=>f.support,2=>f.support_b,_=>f.support_c }
+    let items=""
+    if kind=="plane" {
+        for j in 0..3u32 {
+            items.push(option("${-j.to_i32()}",plane_name(s,-1-j.to_i32()),ref==0 && support==j))
+        }
+    } else if slot==3 { items.push(option("0","None",ref==0)) }
+    for j in 0..s.selected.to_u64() {
+        let source:view Row=s.rows[j]
+        if source.datum!=0 && (reference_icon(source.datum)==kind || (source.datum==5 && kind!="aim")) {
+            items.push(option("${j+1}",source.name,ref.to_u64()==j+1))
+        }
+    }
+    select_field(key,SelectLabel {text:label.clone(),name:label.clone()},items)
+}
+
+priv fn reference_editor(s:State,f:Row) -> str {
+    if linked_sheet(f.datum) { return surface_editor(s,f) }
+    if f.datum==21 { return sheet_editor(s,f) }
+    if f.datum==62 { return equation_editor(s,f) }
+    if f.datum==60 || f.datum==61 { return line_tangent_editor(s,f) }
+    if f.datum==58 || f.datum==59 { return tangent_editor(s,f) }
+    if f.datum==52 { return offset_curve_editor(s,f) }
+    if open_sketch(f.datum) { return open_editor(s,f) }
+    if spatial(f.datum) { return curve_inputs(s,f) }
+    let out=editor_title(f.name,true)
+    out.push("<div class=\"section\"><div class=\"fields\">")
+    if f.datum==35 || f.datum==36 {
+        let choices=""
+        for i in 0..s.selected.to_u64() {
+            let row:view Row=s.rows[i]
+            let active=f.reference.to_u64()==i+1
+            if spatial(row.datum) && row.datum!=26 && (!row.hidden || active) {
+                choices.push(option("${i+1}",row.name,active))
+            }
+        }
+        out.push(select_field("base",SelectLabel {text:"Guide",name:"Guide curve"},choices))
+        out.push(field("edge_fraction","Fraction",Quantity {value:value(s,"edge_fraction"),unit:"",linked:driven(s,"edge_fraction")}))
+    } else if f.datum==15 || f.datum==16 {
+        let label=if f.edge==0 || f.reference==0 { "Select a straight edge" }
+            else { "${escape(s.rows[f.reference-1].name)} · ${edge_label(f.edge)}" }
+        out.push("<div class=\"reference\">${glyph("axis")}$label</div>")
+        if f.datum==16 { out.push(field("edge_fraction","Fraction",Quantity {value:value(s,"edge_fraction"),unit:""})) }
+    } else if f.datum>=17 && f.datum<=19 {
+        let sources=""
+        let latest=0u64
+        for j in 0..s.selected.to_u64() {
+            let row:view Row=s.rows[j]
+            if !row.sketch && !row.hidden && row.datum==0 { latest=j+1 }
+        }
+        for j in 0..s.selected.to_u64() {
+            let row:view Row=s.rows[j]
+            if j+1==latest || j+1==f.reference.to_u64() || (f.datum!=19 && row.sketch && row.shape==1) {
+                sources.push(option("${j+1}",row.name,j+1==f.reference.to_u64()))
+            }
+        }
+        out.push(select_field("base",SelectLabel {text:"Source",name:"Round source"},sources))
+        if f.datum==19 { out.push(field("angle","Azimuth",Quantity {value:value(s,"angle"),unit:"°"})) }
+    } else if f.datum>=7 && f.datum<=9 {
+        out.push(link_field(s,f,1,"plane","First plane"))
+        out.push(link_field(s,f,2,"plane","Second plane"))
+        if f.datum==9 { out.push(link_field(s,f,3,"plane","Third plane")) }
+    } else if f.datum==10 {
+        out.push(link_field(s,f,1,"aim","First point"))
+        out.push(link_field(s,f,2,"aim","Second point"))
+        out.push(link_field(s,f,3,"aim","Third point"))
+    } else if f.datum>=11 {
+        out.push(link_field(s,f,1,"axis","Reference axis"))
+        if f.datum==13 { out.push(link_field(s,f,2,"plane","Plane")) }
+        else if f.datum==14 || f.datum==20 { out.push(link_field(s,f,2,"axis","Second axis")) }
+        else { out.push(link_field(s,f,2,"aim","Point")) }
+    } else if f.datum==6 {
+        out.push(point_list(s,"base","Origin point",f.reference,false))
+        out.push(point_list(s,"reference_b","X direction point",f.reference_b,false))
+        out.push(point_list(s,"reference_c","XY plane point",f.reference_c,false))
+    } else {
+        out.push(supports(s,f))
+        for axis in ["X","Y","Z"] { out.push(mm(s,axis.lower(),"Origin $axis")) }
+        if f.datum!=3 {
+            out.push(point_list(s,"reference_b","Aim at",f.reference_b,true))
+            if f.reference_b==0 {
+                for axis in ["X","Y","Z"] {
+                    let id="dir_${axis.lower()}"
+                    out.push(field(id,"Direction $axis",Quantity {value:value(s,id),unit:""}))
+                }
+            }
+            out.push(field("angle","Roll",Quantity {value:value(s,"angle"),unit:"°"}))
+        }
+    }
+    if reference_icon(f.datum)!="aim" { out.push("<div class=\"segments\">${segment("flip-plane","Flip normal",f.reverse)}</div>") }
+    let hint=match f.datum {
+        3=>"Offsets follow the reference axes. Sketch here to use the point as the local origin."
+        6=>"The first two points define X. The third lies on the positive Y side of the plane."
+        7=>"Choose two parallel planes at different heights."
+        8=>"Choose two nonparallel planes to find their common line."
+        9=>"Choose three planes that meet at one point."
+        10=>"Find the midpoint of two points or the centroid of three."
+        11=>"The point must lie outside the reference axis."
+        12=>"The new plane passes through the point with its normal along the axis."
+        13=>"The axis must cross the plane at a single point."
+        14=>"The two axes must meet at one point."
+        15=>"Pick a straight top edge. The axis follows the edge as the solid changes."
+        16=>"Choose a straight top edge. Use 0 or 1 for the end vertices and 0.5 for the midpoint."
+        17 | 18=>"Choose a circular sketch or the latest analytic round body."
+        19=>"Set the angle around a sphere, cylinder or cone. The point of tangency is at mid-height."
+        20=>"Choose two distinct axes that intersect or run parallel."
+        35 | 36=>"Measure along the guide from 0 at the start to 1 at the end. The normal follows the tangent."
+        _=>"Set local Z using a direction or an earlier point. Roll rotates the sketch axes around Z."
+    }
+    out.push("</div><p>$hint</p></div>")
+    out
+}
+
+// The host projects the origin and tips of the kernel frame into pixels.
+priv fn reference_mark(s:State) -> str {
+    if s.projected.len()!=5 { return "" }
+    let o=s.projected[0]
+    let out=""
+    let label=o
+    if reference_icon(s.tool_id.to_u32())=="plane" { return "plane" }
+    if reference_icon(s.tool_id.to_u32())=="axis" {
+        let a=s.projected[4]
+        let b=s.projected[3]
+        out.push("<path pointer-events=\"stroke\" stroke-dasharray=\"7 3\" d=\"M${a.x} ${a.y}L${b.x} ${b.y}\"/>")
+        label=b
+    } else if s.tool_id==5 {
+        let names=["X","Y","Z"]
+        for j in 0..3u64 {
+            let p=s.projected[j+1]
+            let axis=names[j]
+            out.push("<path pointer-events=\"stroke\" style=\"stroke:var(--axis-${axis.lower()})\" d=\"M${o.x} ${o.y}L${p.x} ${p.y}\"/>")
+            out.push("<text x=\"${p.x+3.0}\" y=\"${p.y-3.0}\" style=\"fill:var(--axis-${axis.lower()})\">$axis</text>")
+        }
+    }
+    let radius:u32=if s.ready { 5 } else { 3 }
+    out.push("<circle pointer-events=\"all\" cx=\"${o.x}\" cy=\"${o.y}\" r=\"$radius\"/>")
+    out.push("<text x=\"${label.x+7.0}\" y=\"${label.y+14.0}\">${escape(s.name)}</text>")
+    out
+}
+
+test "construction tools share the plane inspector and only appear in model search" {
+    let s=State {region_name:"reference-draft",tool_id:4,plane:true,sketch_ref: -2}
+    let draft=std.json.decode<ReferenceDraft>(panel(s))?
+    assert draft.support==1 && draft.datum==4
+    assert search(s).contains("Construction axis")
+    s.assembly=true
+    assert !search(s).contains("Construction axis") && panel(s)=="{}"
+}

@@ -1,0 +1,178 @@
+namespace bloodform
+
+// Read exactly one drawing primitive. The only compound record is an
+// open POLYLINE, whose VERTEX records must end at a single SEQEND.
+priv struct GuideRecord {
+    a:Point=Point {x:0.0,y:0.0,z:0.0}
+    b:Point=Point {x:0.0,y:0.0,z:0.0}
+    normal:Point=Point {x:0.0,y:0.0,z:1.0}
+    radius:f64=0.0
+    start:f64=0.0
+    end:f64=0.0
+    controls:Vec<Point>=[]
+    knots:Vec<f64>=[]
+    handle:str=""
+}
+
+priv fn dxf_guide_class(name:str,kind:str) -> bool {
+    if name=="AcDbEntity" { return true }
+    match kind {
+        "ARC"=>name=="AcDbCircle" || name=="AcDbArc"
+        "LINE"=>name=="AcDbLine"
+        "POLYLINE"=>name=="AcDb3dPolyline"
+        "VERTEX"=>name=="AcDbVertex" || name=="AcDb3dPolylineVertex"
+        "SPLINE"=>name=="AcDbSpline"
+        _=>false
+    }
+}
+
+priv fn dxf_control(tags:[DxfTag],mut i:u64,scale:f64,mut record:GuideRecord) -> bool {
+    if record.controls.len()>=4 || i>=tags.len() || tags[i].code!=20 { return false }
+    let x=dxf_real(tags[i-1].text) ?? { return false }
+    let y=dxf_real(tags[i].text) ?? { return false }
+    let z=0.0
+    i+=1
+    if i<tags.len() && tags[i].code==30 {
+        z=dxf_real(tags[i].text) ?? { return false }
+        i+=1
+    }
+    record.controls.push(times(vec(x,y,z),scale))
+    true
+}
+
+priv fn dxf_guide_record(tags:[DxfTag],file:DxfContext,owner:str,mut record:GuideRecord) -> bool {
+    let kind:view str=tags[0].text
+    let seen:Set<u64>=Set.new()
+    let markers:Set<str>=Set.new()
+    let i=1u64
+    while i<tags.len() {
+        let t:view DxfTag=tags[i]
+        i+=1
+        if t.code==100 {
+            if !dxf_guide_class(t.text,kind) || !markers.insert(t.text.clone()) { return false }
+            continue
+        }
+        if kind=="SPLINE" {
+            if t.code==10 {
+                if !dxf_control(tags,mut i,file.scale,mut record) { return false }
+                continue
+            }
+            if t.code==40 {
+                let x=dxf_real(t.text) ?? { return false }
+                if record.knots.len()>=8 { return false }
+                record.knots.push(x)
+                continue
+            }
+        }
+        if !seen.insert(t.code) { return false }
+        match t.code {
+            10 | 20 | 30 if kind!="SPLINE" && kind!="SEQEND"=>{
+                let x=dxf_real(t.text) ?? { return false }
+                if kind=="POLYLINE" && x!=0.0 { return false }
+                if t.code==10 { record.a.x=x*file.scale }
+                if t.code==20 { record.a.y=x*file.scale }
+                if t.code==30 { record.a.z=x*file.scale }
+            }
+            11 | 21 | 31 if kind=="LINE"=>{
+                let x=dxf_real(t.text) ?? { return false }
+                if t.code==11 { record.b.x=x*file.scale }
+                if t.code==21 { record.b.y=x*file.scale }
+                if t.code==31 { record.b.z=x*file.scale }
+            }
+            210 | 220 | 230 if kind=="ARC"=>{
+                let x=dxf_real(t.text) ?? { return false }
+                if t.code==210 { record.normal.x=x }
+                if t.code==220 { record.normal.y=x }
+                if t.code==230 { record.normal.z=x }
+            }
+            40 if kind=="ARC"=>{
+                let x=dxf_real(t.text) ?? { return false }
+                record.radius=x*file.scale
+            }
+            50 | 51 if kind=="ARC"=>{
+                let x=dxf_real(t.text) ?? { return false }
+                if x.abs()>360.0 { return false }
+                if t.code==50 { record.start=x } else { record.end=x }
+            }
+            66 if kind=="POLYLINE"=>{ if t.text!="1" { return false } }
+            70=>{
+                let value=dxf_natural(t.text) ?? { return false }
+                let expected=match kind { "POLYLINE"=>8u64,"VERTEX"=>32,"SPLINE"=>0,_=>{ return false } }
+                if value!=expected { return false }
+            }
+            71 | 72 | 73 | 74 if kind=="SPLINE"=>{
+                let value=dxf_natural(t.text) ?? { return false }
+                let expected=match t.code { 71=>3u64,72=>8,73=>4,_=>0 }
+                if value!=expected { return false }
+            }
+            330 if !owner.is_empty() && t.text.upper()==owner=>{}
+            _=>{
+                if !dxf_common_tag(t,file) { return false }
+                if t.code==5 { record.handle=t.text.upper() }
+            }
+        }
+    }
+    if !seen.contains(8) && !(file.layers.lookup("0") ?? file.layers.is_empty()) { return false }
+    let point=seen.contains(10) && seen.contains(20)
+    match kind {
+        "LINE"=>point && seen.contains(11) && seen.contains(21)
+        "ARC"=>point && seen.contains(40) && seen.contains(50) && seen.contains(51) &&
+            seen.contains(210)==seen.contains(220) && seen.contains(220)==seen.contains(230)
+        "VERTEX"=>point && seen.contains(30) && seen.contains(70)
+        "POLYLINE"=>seen.contains(70)
+        "SEQEND"=>true
+        "SPLINE"=>{
+            if !seen.contains(70) || !seen.contains(71) || !seen.contains(72) || !seen.contains(73) ||
+                record.knots.len()!=8 || record.controls.len()!=4 || record.knots[4]<=record.knots[0] { return false }
+            for j in 1..4u64 {
+                if record.knots[j]!=record.knots[0] || record.knots[j+4]!=record.knots[4] { return false }
+            }
+            true
+        }
+        _=>false
+    }
+}
+
+priv fn dxf_guide_arc(r:GuideRecord,mut rows:Vec<Feature>) -> bool {
+    if !query_point(r.a) || !query_point(r.normal) || norm(r.normal)<TOL || r.radius<0.01 || r.radius>10000.0 { return false }
+    let plane=dxf_arc_frame(unit(r.normal))
+    let turn=r.end-r.start
+    if turn<= -360.0 || turn==0.0 || turn>=360.0 { return false }
+    if turn<0.0 { turn+=360.0 }
+    let points:Vec<Point>=[]
+    for t in [0.0f64,0.5,1.0] {
+        let (s,c)=((r.start+t*turn)*PI/180.0).sin_cos()
+        points.push(direction(plane,add(r.a,vec(r.radius*c,r.radius*s,0.0))))
+    }
+    dxf_open(points,40,mut rows)
+}
+
+priv fn dxf_guide(tags:[DxfTag],file:DxfContext,mut rows:Vec<Feature>) -> bool {
+    let head=GuideRecord {}
+    let i=1u64
+    while i<tags.len() && tags[i].code!=0 { i+=1 }
+    if !dxf_guide_record(tags[0..i],file,"",mut head) { return false }
+    if tags[0].text!="POLYLINE" {
+        if i!=tags.len() { return false }
+        match tags[0].text {
+            "LINE"=>{ return dxf_open([head.a,head.b],39,mut rows) }
+            "ARC"=>{ return dxf_guide_arc(head,mut rows) }
+            "SPLINE"=>{ return dxf_open(head.controls,41,mut rows) }
+            _=>{ return false }
+        }
+    }
+    let points:Vec<Point>=[]
+    while i<tags.len() {
+        let start=i
+        let kind:view str=tags[i].text
+        if kind!="VERTEX" && kind!="SEQEND" { return false }
+        i+=1
+        while i<tags.len() && tags[i].code!=0 { i+=1 }
+        let vertex=GuideRecord {}
+        if !dxf_guide_record(tags[start..i],file,head.handle,mut vertex) { return false }
+        if kind=="SEQEND" { return i==tags.len() && dxf_open(points,39,mut rows) }
+        if points.len()>=64 { return false }
+        points.push(vertex.a)
+    }
+    false
+}

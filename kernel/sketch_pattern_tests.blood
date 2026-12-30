@@ -1,0 +1,29 @@
+namespace bloodform
+
+test "grid and radial sketch patterns regenerate editable solid gallery exports" {
+    for id in 0..2u32 {
+        let c=sketch_pattern_cases(id)
+        let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+        assert run.row.status=="pass" && run.row.editable
+        assert !run.step.is_empty() && !run.stl.is_empty()
+        let rows=std.json.decode<Vec<Feature>>(c.input)?
+        let history=History {}
+        assert replay(rows,mut history)==0 && history.count==7
+        assert rows[3].nx==1 && rows[2].sketch_op==4
+        rows[3].nx=2
+        let invalid=History {}
+        assert replay(rows,mut invalid)==481
+    }
+}
+
+test "batch sketch outlines reserve one complete buffer and preserve singleton ABI" {
+    let raw=std.bytes.of_str(r#"{"sketch":true,"width":4,"length":2,"nx":2,"dx":16}"#)
+    let small=[92.0f64,92.0]
+    assert outlines(raw,0.0,mut small)==0 && small[0]==92.0
+    let result:Vec<f64>=[]
+    for _ in 0..25 { result.push(0.0) }
+    assert outlines(raw,5.0,mut result)==25
+    assert result[0]==2.0 && result[1]== -6.0 && result[13]==10.0
+    assert result[3]==5.0 && result[15]==5.0
+    assert outline(raw,5.0,mut result)==12 && result[0]== -6.0
+}

@@ -1,0 +1,132 @@
+namespace bloodform
+
+test "rigid group captures the assembled pose and releases at the new world pose" {
+    let q=RigidRequest {anchor:1,members:[2,3],items:[
+        MateInput {x:0.0,y:0.0,z:0.0,angle:0.0,fixed:true},
+        MateInput {x:10.0,y:15.0,z:4.0,angle:0.0,parent:1,mate:1},
+        MateInput {x:20.0,y:15.0,z:4.0,angle:30.0,component:2},
+        MateInput {x:10.0,y:20.0,z:6.0,angle:0.0,component:3}
+    ]}
+    assert rigid_set(mut q)==0
+    assert q.items[2].parent==2 && q.items[2].mate==15 && q.items[2].component==2
+    assert q.items[2].x==10.0 && q.items[2].y==0.0 && q.items[3].y==5.0
+    q.items[1].spin=90.0
+    q.items[3].suppressed=true
+    let poses:Vec<Instance>=[]
+    assert mate_positions(q.items,mut poses)==0
+    assert (poses[2].x-10.0).abs()<TOL && (poses[2].y-25.0).abs()<TOL
+    assert (poses[2].angle-120.0).abs()<TOL
+    assert (poses[3].x-5.0).abs()<TOL && (poses[3].y-15.0).abs()<TOL
+    q.release=true
+    assert rigid_set(mut q)==0
+    assert q.items[1].spin==90.0 && q.items[1].mate==1
+    assert q.items[2].parent==0 && q.items[2].mate==0 && q.items[2].component==2
+    assert q.items[3].parent==0 && q.items[3].suppressed && q.items[3].component==3
+    assert (q.items[2].angle-120.0).abs()<TOL
+    assert (q.items[3].x-5.0).abs()<TOL && (q.items[3].y-15.0).abs()<TOL
+}
+
+test "rigid group captures a tilted pivot with a linked spin without resetting drives" {
+    let q=RigidRequest {anchor:2,members:[3],items:[
+        MateInput {x:12.0,y:9.0,z:4.0,angle:60.0,angle_y:31.0,fixed:true},
+        MateInput {x:0.0,y:0.0,z:0.0,angle:0.0,parent:1,mate:2,travel:2.0},
+        MateInput {x:5.0,y:10.0,z:0.0,angle:31.0,angle_x:22.0,parent:1,mate:1,driver:2,
+            link_source:2,link_target:1,ratio:2.0,spin:7.0},
+        MateInput {x:80.0,y:4.0,z:2.0,angle:21.0,angle_y:90.0,angle_x:47.0},
+        MateInput {x:7.0,y:10.0,z:0.0,angle:0.0,parent:4,mate:2,travel:4.0}
+    ]}
+    let initial=std.json.encode(q.items[2])
+    assert rigid_set(mut q)==0 && std.json.encode(q.items[2])==initial
+    q.items[1].travel=20.0
+    q.items[2].suppressed=true
+    let moved:Vec<Instance>=[]
+    assert mate_positions(q.items,mut moved)==0
+    assert moved[2].spin==47.0 && (moved[3].x-80.0).abs()>1.0
+    q.release=true
+    assert rigid_set(mut q)==0 && q.items[2].suppressed && q.items[2].link_target==1
+    assert q.items[4].parent==4 && q.items[4].travel==4.0
+    q.items[1].travel=0.0
+    let free:Vec<Instance>=[]
+    assert mate_positions(q.items,mut free)==0
+    for i in 3..5u64 {
+        let a=occurrence_frame(moved[i])
+        let b=occurrence_frame(free[i])
+        assert norm(sub(a.origin,b.origin))<TOL && norm(sub(a.v,b.v))<TOL
+    }
+}
+
+test "rigid group rejects bad indices, existing constraints and mirrors that would change frame" {
+    let q=RigidRequest {anchor:0,members:[1,2],items:[
+        MateInput {x:15.0,y:0.0,z:0.0,angle:0.0,fixed:true},
+        MateInput {x:0.0,y:0.0,z:0.0,angle:0.0},
+        MateInput {x:12.0,y:0.0,z:1.0,angle:0.0,fixed:true},
+        MateInput {x:0.0,y:0.0,z:0.0,angle:0.0,parent:3,mate:9,mirror_axis:1}
+    ]}
+    assert rigid_set(mut q)==109 && q.items[1].parent==0
+    q.items[2].fixed=false
+    q.items[2].suppressed=true
+    assert rigid_set(mut q)==109
+    q.items[2].suppressed=false
+    q.items[2].parent=1
+    assert rigid_set(mut q)==109
+    q.release=true
+    assert rigid_set(mut q)==110
+    q.release=false
+    q.items[2].parent=0
+    let before=std.json.encode(q.items)
+    assert rigid_set(mut q)==111 && std.json.encode(q.items)==before
+    q.members=[1,1]
+    assert rigid_set(mut q)==108
+    q.members=[4]
+    assert rigid_set(mut q)==108
+    q.members=[0]
+    assert rigid_set(mut q)==108
+    q.members=[]
+    assert rigid_set(mut q)==108
+    q.members=[1]
+    q.items[0].suppressed=true
+    assert rigid_set(mut q)==109
+    q.items[0].suppressed=false
+    q.items[0].x=9000.0
+    q.items[1].x= -9000.0
+    assert rigid_set(mut q)==2
+    assert q.items[1].parent==0 && q.items[1].x== -9000.0
+}
+
+test "rigid group ABI remains atomic and rejects mixed drive settings on replay" {
+    let q=RigidRequest {anchor:0,members:[1],items:[
+        MateInput {x:0.0,y:0.0,z:0.0,angle:0.0,fixed:true},
+        MateInput {x:7.0,y:0.0,z:0.0,angle:0.0,component:2}
+    ]}
+    let text=std.json.encode(q)
+    let out=Vec.filled<u8>(8,27)
+    let length=rigid_group(std.bytes.of_str(text),mut out)
+    assert length>8 && out[0]==27 && out[7]==27
+    out=Vec.filled<u8>(length.to_u64(),0)
+    assert rigid_group(std.bytes.of_str(text),mut out)==length
+    let copy=std.json.decode<Vec<MateInput>>(out.to_str()?)?
+    assert copy.len()==1 && copy[0].component==2 && copy[0].mate==15 && copy[0].parent==1
+    q.items[1]=copy[0].clone()
+    q.items[1].spin_min= -90.0
+    let poses:Vec<Instance>=[]
+    assert mate_positions(q.items,mut poses)==67
+    q.items[1].spin_min= -180.0
+    q.items[1].parent=0
+    poses.clear()
+    assert mate_positions(q.items,mut poses)==67
+    assert rigid_group(b"{}",mut out)== -13
+}
+
+test "rigid group gallery exports the complete fixture and supports partial release and recapture" {
+    let c=gallery_rigid_group()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    if run.row.status!="pass" { assert run.row.note=="" }
+    assert run.row.status=="pass" && run.row.editable && !run.stl.is_empty() && !run.step.is_empty()
+    let doc=std.json.decode<Assembly>(gallery_project(c))?
+    let q=RigidRequest {items:doc.instances.clone(),anchor:1,members:[5,6],release:true}
+    assert rigid_set(mut q)==0 && q.items[4].mate==15 && q.items[6].mate==0
+    q.items[1].spin= -60.0
+    q.release=false
+    assert rigid_set(mut q)==0
+    assert (q.items[6].x+17.0).abs()<TOL && (q.items[6].y-14.0).abs()<TOL
+}

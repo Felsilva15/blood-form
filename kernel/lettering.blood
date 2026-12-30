@@ -1,0 +1,117 @@
+namespace bloodform
+
+// A single outer contour for each stencil glyph. Coordinates are pairs on a
+// 5 × 7 cap grid, measured from the bottom left. Bridges in bowls connect
+// counters to the surrounding material, including in a recessed inscription.
+priv fn glyph_outline(ch:u8) -> str {
+    match ch {
+        65=>"00061747565545461614545040431310"
+        66=>"00074756554546161444535140202141431310"
+        67=>"10010617475655454616114142525140"
+        68=>"00073755514020214145361610"
+        69=>"000757561614444313115150"
+        70=>"00075756161444431310"
+        71=>"1001061747565545461611414333345450"
+        72=>"000717144447575040431310"
+        73=>"101121261617474636314140"
+        74=>"021211414626275751401001"
+        75=>"0007171447572450401310"
+        76=>"000717115150"
+        77=>"000717354757504045331510"
+        78=>"00071742475750401510"
+        79=>"10010617475654444616114143535140"
+        80=>"00074756554546161454431310"
+        81=>"100106174756534346161131223250"
+        82=>"0007475655454616145443335040231310"
+        83=>"00014143130406175756161444535140"
+        84=>"0757563630202606"
+        85=>"01071711414757514010"
+        86=>"071714223244475754302004"
+        87=>"071712244247575040221000"
+        88=>"0023071724344757335040322210"
+        89=>"07172434475733302023"
+        90=>"07575611515000014606"
+        48=>"10010617475654444616114143535140"
+        49=>"10112125151404052737315150"
+        50=>"000314444616150506174756544313115150"
+        51=>"0001414323244446060747565140"
+        52=>"0307171434374744545343403033"
+        53=>"0001414303075756161444535140"
+        54=>"0006175756161444535140202141431310"
+        55=>"07575620104606"
+        56=>"000314444616150506174756544313114142525140"
+        57=>"0001414313040617373616144447565140"
+        45=>"13144443"
+        46=>"20213130"
+        47=>"00475710"
+        43=>"030424263634545333312123"
+        _=>""
+    }
+}
+
+priv fn stencil_profile(code:u8,scale:f64,x:f64,f:Feature) -> Feature {
+    let ch=if code>=97 && code<=122 { code-32 } else { code }
+    let contour=glyph_outline(ch)
+    let shape=Feature {shape:4,reference:f.reference,face:f.face}
+    if contour.is_empty() { return shape }
+    let box=empty_box()
+    for i in 0..(contour.len()/2) {
+        let p=vec((contour.byte(i*2)-48).to_f64(),(contour.byte(i*2+1)-48).to_f64(),0.0)
+        grow(mut box,p)
+        shape.path.push(XY {x:p.x,y:p.y})
+    }
+    shape.x=x
+    shape.y=((box.hi.y+box.lo.y)*0.5-3.5)*scale
+    shape.width=(box.hi.x-box.lo.x)*scale
+    shape.length=(box.hi.y-box.lo.y)*scale
+    shape
+}
+
+priv fn apply_lettering(mut history:History,f:Feature,id:u32,fs:[Feature]) -> u32 {
+    if f.lettering.len()>16 || f.lettering.trim().is_empty() || f.length<0.7 || f.reference==0 ||
+        f.face==0 || f.sketch || f.profile!=0 || f.datum!=0 || f.transform!=0 || f.dress!=0 || f.form!=0 ||
+        f.open_face!=0 || f.through || f.reverse || f.intersect || f.thickness!=0.0 || f.nx!=1 ||
+        f.ny!=1 || f.polar || f.shape!=0 || f.radius!=0.0 || f.bevel!=0.0 || f.x!=0.0 ||
+        f.y!=0.0 || f.z!=0.0 || f.axis_x!=0.0 || f.turn_degrees!=360.0 || f.end_scale!=1.0 ||
+        f.edge!=0 || !f.path.is_empty() || !f.profiles.is_empty() { return 88 }
+    for d in [f.offset_x,f.offset_y] { if !d.is_finite() || d.abs()>10000.0 { return 88 } }
+    let edits=treatments(fs,id)
+    if !edits.is_empty() { return (edits[0].feature.to_u32()+1)*100+21 }
+    let scale=f.length/7.0
+    let start= -3.0*(f.lettering.len()-1).to_f64()
+    let glyphs:Vec<Feature>=[]
+    for i in 0..f.lettering.len() {
+        let code=f.lettering.byte(i)
+        if code==32 { continue }
+        let shape=stencil_profile(code,scale,(start+6.0*i.to_f64())*scale,f)
+        if !simple(normalized(shape.path)) { return 88 }
+        glyphs.push(move shape)
+    }
+    if f.hidden || support_suppressed(history,fs,f.reference) {
+        if !f.hidden { history.inactive.push(id) }
+        history.planes.push(history.high)
+        history.frames.push(Frame {error:25})
+        return 0
+    }
+    let r=sketch_support(history.model.faces,f)
+    if r.error!=0 { return 88 }
+    r.origin=world(r,vec(f.offset_x,f.offset_y,0.0))
+    let (s,c)=(f.angle*PI/180.0).sin_cos()
+    r.u=add(times(r.u,c),times(r.v,s))
+    r.v=cross(r.n,r.u)
+    history.count+=glyphs.len()
+    if history.count>512 { return 12 }
+    for i in 0..glyphs.len() {
+        if relief_profile(mut history,glyphs[i],r,f,id,i,fs)!=0 { return 88 }
+    }
+    finish_on_face(mut history,id)
+    0
+}
+
+test "each stencil glyph has one simple closed contour" {
+    let chars="ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-./+"
+    for i in 0..chars.len() {
+        let shape=stencil_profile(chars.byte(i),1.0,0.0,Feature {})
+        assert simple(normalized(shape.path))
+    }
+}

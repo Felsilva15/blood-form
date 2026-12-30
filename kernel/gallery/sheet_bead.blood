@@ -1,0 +1,46 @@
+namespace bloodform
+
+// Two quarter-circle bends use 64 chords each. Each bead has a 3 mm
+// rise on 4 and 6 mm runs and a parallel inner tool at 2 mm gauge.
+priv fn bead_gallery_volume(count:f64) -> f64 {
+    let strip=2.0*(60.0+25.0+18.0)+8.0*128.0*(PI/128.0).sin()
+    let end=2.0*(5.0f64.sqrt()-2.0)
+    100.0*strip+count*3.0*(12.0*34.0-(12.0-4.0/3.0)*(34.0-2.0*end))
+}
+
+priv fn gallery_sheet_bead() -> GalleryCase {
+    GalleryCase {
+        title:"Opposed web beads",group:"Body",
+        check:"Inspect both skins of each diagonal stamp. Select Recess and export the developed DXF to see separate upward and downward forming marks.",
+        input:r#"[{"name":"Channel","shell_kind":22,"width":60,"length":100,"depth":25,"angle":90,"second":18,
+            "draft":90,"thickness":2,"radius":3,"edge_fraction":0.4},
+            {"name":"Crown","shell_kind":48,"reference":1,"width":16,"length":40,"depth":3,
+             "radius":4,"second":6,"thickness":2,"angle":6,"offset_x":-12},
+            {"name":"Recess","shell_kind":48,"reference":1,"width":16,"length":40,"depth":-3,
+             "radius":4,"second":6,"thickness":2,"angle":-6,"offset_x":12}]"#,
+        volume:.Some(bead_gallery_volume(2.0)),euler:.Some(2)
+    }
+}
+
+priv fn gallery_bead_refold() -> GalleryCase {
+    GalleryCase {
+        title:"Refolded stamped rail",group:"Exchange",
+        check:"Suppress Refold to see the flat blank and through opening. Restore the row to reinstate the web bead and bends with the hole clear of both.",
+        input:r#"[{"name":"Channel","shell_kind":22,"width":60,"length":100,"depth":25,"angle":90,"second":18,
+            "draft":90,"thickness":2,"radius":3,"edge_fraction":0.4},
+            {"name":"Raised bead","shell_kind":48,"reference":1,"width":16,"length":40,"depth":3,
+             "radius":4,"second":6,"thickness":2},
+            {"name":"Unfold","shell_kind":31,"reference":1},
+            {"name":"Mount","shape":1,"width":4,"through":true,"cut":true,"x":17},
+            {"name":"Refold","shell_kind":32,"reference":3}]"#,
+        volume:.Some(bead_gallery_volume(1.0)-512.0*(PI/64.0).sin()),euler:.Some(0)
+    }
+}
+
+test "sheet bead gallery rows keep editable forming operations and closed exports" {
+    for c in [gallery_sheet_bead(),gallery_bead_refold()] {
+        let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+        assert run.row.status=="pass" && run.row.editable && !run.step.is_empty() && !run.stl.is_empty()
+        assert gallery_project(c).contains(r#""shell_kind":48"#)
+    }
+}

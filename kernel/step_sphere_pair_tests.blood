@@ -1,0 +1,35 @@
+namespace bloodform
+
+test "STEP sphere pair restores both spherical supports and the material side of each cap" {
+    for id in [22u32,23,24,25,73] {
+        let run=gallery_execute(gallery_case(id),"2026-01-01T00:00:00.000Z")
+        assert run.row.status=="pass" && run.part.stats.len()==26
+        let rows:Vec<Feature>=[]
+        assert step_recover(run.step,mut rows)
+        assert rows[0].shape==7 && rows[1].shape==7
+        assert rows[1].cut==(id==23) && rows[1].intersect==(id==22 || id==25)
+        let part=EvaluatedPart {}
+        assert rebuild(rows,false,[],3,0.0,mut part)==0 && part.stats.len()==26
+        for i in 21..26u64 { assert (part.stats[i]-run.part.stats[i]).abs()<1e-7 }
+        assert part.stats[17]==1.0 && part.stats[18]==0.0 && part.stats[19]==2.0
+    }
+}
+
+test "STEP sphere pair refuses a false common circle, unmatched edges and inverted solids" {
+    let run=gallery_execute(gallery_case(23),"2026-01-01T00:00:00.000Z")
+    let text=run.step.to_str()?
+    let out:Vec<u8>=[81,82]
+    for bad in [
+        text.replace("#31,10.0","#31,10.1"),
+        text.replace("#41,10.0","#41,9.9"),
+        text.replace("10.0,0.0,0.0","10.0,0.0,0.01"),
+        text.replace("#32,.T.","#32,.F."),
+        text.replace("#27,.T.","#27,.F."),
+        text.replace("#33,#34","#33"),
+        text.replace("#37,#47","#37,#37"),
+        text.replace("#27,.T.","#26,.T.")
+    ] {
+        assert text!=bad
+        assert import_step(std.bytes.of_str(bad),mut out)==0 && out[0]==81 && out[1]==82
+    }
+}

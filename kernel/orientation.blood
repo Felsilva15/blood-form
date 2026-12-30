@@ -1,0 +1,84 @@
+namespace bloodform
+
+// The project stores three right-handed angles in degrees. Applying X, then
+// Y, then Z about the reference axes gives the product Rz * Ry * Rx.
+priv fn occurrence_frame(item:Instance) -> Frame {
+    let (sz,cz)=(item.angle*PI/180.0).sin_cos()
+    let origin=vec(item.x,item.y,item.z)
+    if item.angle_x==0.0 && item.angle_y==0.0 {
+        return Frame {origin,u:vec(cz,sz,0.0),v:vec(-sz,cz,0.0)}
+    }
+    let (sx,cx)=(item.angle_x*PI/180.0).sin_cos()
+    let (sy,cy)=(item.angle_y*PI/180.0).sin_cos()
+    let u=vec(cz*cy,sz*cy,-sy)
+    let v=vec(cz*sy*sx-sz*cx,sz*sy*sx+cz*cx,cy*sx)
+    Frame {origin,u,v,n:cross(u,v)}
+}
+
+priv fn in_parent(base:Frame,local:Frame) -> Frame {
+    Frame { origin:world(base,local.origin),u:direction(base,local.u),
+        v:direction(base,local.v),n:direction(base,local.n) }
+}
+
+// Right multiplication spins about the current local Z direction. It leaves
+// the origin and the travel axes of the neutral connector unchanged.
+priv fn spun_connector(r:Frame,spin:f64) -> Frame {
+    let (s,c)=(spin*PI/180.0).sin_cos()
+    Frame {origin:r.origin,n:r.n,
+        u:add(times(r.u,c),times(r.v,s)),v:sub(times(r.v,c),times(r.u,s))}
+}
+
+priv fn principal_degrees(radians:f64) -> f64 {
+    let deg=radians*180.0/PI
+    if deg.abs()<1e-12 { 0.0 } else { deg }
+}
+
+priv fn read_orientation(mut pose:Instance,r:Frame) {
+    let flat=(r.u.x*r.u.x+r.u.y*r.u.y).sqrt()
+    pose.angle_y=principal_degrees((-r.u.z).atan2(flat))
+    if flat<1e-12 {
+        // At +/-90 degrees of pitch only one combination of X and Z is
+        // observable. Take X=0 and recover that combination from the Y axis.
+        pose.angle_x=0.0
+        pose.angle=principal_degrees((-r.v.x).atan2(r.v.y))
+    } else {
+        // Project both remaining basis vectors onto the horizontal side
+        // direction. Using their tiny Z components near a pole loses roll.
+        let side=vec(-r.u.y/flat,r.u.x/flat,0.0)
+        pose.angle_x=principal_degrees((-dot(r.n,side)).atan2(dot(r.v,side)))
+        pose.angle=principal_degrees(r.u.y.atan2(r.u.x))
+    }
+}
+
+priv fn compose_occurrence(mut pose:Instance,parent:Instance) {
+    let r=in_parent(occurrence_frame(parent),occurrence_frame(pose))
+    pose.x=r.origin.x
+    pose.y=r.origin.y
+    pose.z=r.origin.z
+    // Preserve signed full turns when the parent contributes only Z.
+    if parent.angle_x==0.0 && parent.angle_y==0.0 { pose.angle+=parent.angle }
+    else { read_orientation(mut pose,r) }
+}
+
+test "tilted origin frames preserve their basis across both pitch singularities" {
+    for pitch in [-90.0f64,-43.0,0.0,90.0] {
+        let sample=Instance { x:3.0,y:7.0,z:12.0,angle:30.0,angle_x:21.0,angle_y:pitch }
+        let axis=occurrence_frame(sample)
+        assert (dot(cross(axis.u,axis.v),axis.n)-1.0).abs()<1e-10
+        let result=sample
+        read_orientation(mut result,axis)
+        let copy=occurrence_frame(result)
+        assert norm(sub(copy.u,axis.u))<1e-10 && norm(sub(copy.v,axis.v))<1e-10
+    }
+}
+
+test "slider motion and local spin follow a tilted neutral connector" {
+    let root=MateInput {x:0.0,y:0.0,z:0.0,angle:0.0,angle_x:90.0}
+    let second=MateInput {x:0.0,y:0.0,z:0.0,angle:0.0,angle_y:90.0,parent:1,mate:3,spin:90.0,travel:5.0}
+    let poses:Vec<Instance>=[]
+    assert mate_positions([root,second],mut poses)==0
+    let pose=occurrence_frame(poses[1])
+    assert norm(sub(pose.origin,vec(5.0,0.0,0.0)))<1e-8
+    assert norm(sub(pose.u,vec(0.0,0.0,1.0)))<1e-8
+    assert norm(sub(pose.n,vec(1.0,0.0,0.0)))<1e-8
+}

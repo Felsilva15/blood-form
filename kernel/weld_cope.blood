@@ -1,0 +1,56 @@
+namespace bloodform
+
+// A straight member can finish inside the section of an earlier run.
+// Trim the individual blank before union so the saw list, STEP piece and
+// installed member all use precisely the same cut boundary.
+priv fn weld_layout(h:History,fs:[Feature],f:Feature,mut run:WeldRun) -> u32 {
+    let status=weld_blank(h,fs,f,mut run)
+    if status!=0 || f.reference_b==0 { return status }
+    let j=f.reference_b-1
+    if j>=fs.len() || j>=h.frames.len() || run.rows.len()!=2 { return 44 }
+    let post=fs[j].clone()
+    if post.shell_kind!=36 || post.reference_b!=0 { return 44 }
+    if post.hidden || h.frames[j].error!=0 { return 25 }
+    // Do not extend a tie into the bore of a hollow tube.
+    if post.open_face==0 { post.open_face=5 }
+    let target=WeldRun {}
+    if weld_blank(h,fs,post,mut target)!=0 || target.rows.len()!=2 { return 44 }
+    let support=target.rows[1].n
+    let axis=run.rows[1].n
+    if norm(cross(support,axis))<TOL { return 44 }
+    let span=norm(sub(target.rows[1].origin,target.rows[0].origin))
+    for i in run.count..run.points.len() {
+        let along=dot(support,sub(run.points[i],target.rows[0].origin))
+        if along<TOL || along>=span-TOL { return 44 }
+    }
+    let blank=Model {}
+    let id=h.frames.len().to_u32()
+    let tool=weld_piece(run,0,id)
+    let original=volume_of(tool)
+    if apply_solid(mut blank,move tool,0,id)!=0 { return 44 }
+    if apply_solid(mut blank,weld_piece(target,0,id),1,id)!=0 { return 44 }
+    let stats=properties(tessellate(blank.faces),false)
+    if stats.is_empty() || stats[17]!=1.0 || stats[0]>=original-TOL { return 44 }
+    let length=norm(sub(run.rows[1].origin,run.rows[0].origin))
+    // Require complete capture at the far end and an intact square start.
+    // Reject piercing cuts, islands, surviving tips and intervening notches.
+    let start=0u64
+    for face in blank.faces {
+        for point in face.pts {
+            let d=dot(axis,sub(point,run.rows[0].origin))
+            if d>=length-TOL || (d>TOL && d<0.01) { return 44 }
+        }
+    }
+    for i in 0..run.count {
+        let found=false
+        for face in blank.faces {
+            for point in face.pts {
+                if norm(sub(run.points[i],point))<TOL { found=true }
+            }
+        }
+        if found { start+=1 }
+    }
+    if start!=run.count { return 44 }
+    run.coped=move blank.faces
+    0
+}

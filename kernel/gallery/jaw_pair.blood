@@ -1,0 +1,26 @@
+namespace bloodform
+
+priv fn gallery_jaw_pair() -> GalleryCase {
+    GalleryCase {
+        title:"Opposed guide jaws",group:"Fillets",kind:.Assembly,analytic:true,
+        check:"The two jaws share one rounded C profile. Align the extrusion upright, mirror it and scale by 1.25. Each placement keeps six outer rounds and two inside fillets.",
+        input:r#"{"features":[
+            {"name":"C profile","sketch":true,"shape":4,"width":48,"length":32,"path":[
+                {"x":0,"y":0},{"x":48,"y":0},{"x":48,"y":8},{"x":14,"y":8},
+                {"x":14,"y":24},{"x":48,"y":24},{"x":48,"y":32},{"x":0,"y":32}]},
+            {"name":"Guide jaw","profile":1,"depth":8,"corner_radii":[5,2,2,4,4,2,2,5]},
+            {"name":"Stand upright","transform":4,"support_b":1,"z":-4},
+            {"name":"Reverse jaw","transform":2,"dir_x":1,"dir_z":0},
+            {"name":"Enlarge","transform":3,"factor":1.25}],
+            "instances":[{"x":39,"y":0,"z":0,"angle":0,"fixed":true},
+                {"x":-39,"y":0,"z":0,"angle":180}]}"#,
+        volume:.Some(2.0*1.25*1.25*1.25*8.0*(48.0*32.0-34.0*16.0-34.0*(1.0-PI/4.0))),
+        shells:2,euler:.Some(4),last_pose:[-39.0,0.0,0.0,180.0]
+    }
+}
+
+test "transformed and mirrored jaw pair keeps sixteen independent cylindrical walls" {
+    let result=gallery_execute(gallery_jaw_pair(),"2026-01-01T00:00:00.000Z")
+    assert result.row.status=="pass" && result.row.analytic && result.row.editable
+    assert result.step.to_str()?.split("=CYLINDRICAL_SURFACE(").len()==17
+}

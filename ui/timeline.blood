@@ -1,0 +1,130 @@
+namespace workbench
+
+priv fn history_commands(s:State) -> str {
+    let out=""
+    if s.assembly || s.preview { return out }
+    if !s.rows.is_empty() {
+        if named_body(s) {
+            out.push(button("body-mirror","Mirror body copies",Caption {icon:"copy",help:"Reflect a named body into a separate body"}))
+            out.push(button("body-linear","Linear body pattern",Caption {icon:"copy",help:"Create independently editable bodies at a signed pitch"}))
+        }
+        if body_source(s)>=0 {
+            out.push(button("body-targets","Body targets",Caption {icon:"box",help:"Create or edit a body from a sketch, change the target of an existing step or inspect volumes"}))
+        }
+        out.push(button("copy-features","Copy features",Caption {icon:"copy",help:"Copy selected history steps in build order"}))
+        out.push(button("play-history","Play history",Caption {icon:"history",help:"Preview the build one feature at a time"}))
+        out.push(button("history-start","Roll to start",Caption {icon:"undo",help:"Inspect the model before its first step"}))
+        out.push(button("move-features","Move features",Caption {icon:"move",help:"Move a group of features in one step"}))
+    }
+    if s.clipboard_count!=0 {
+        out.push(button("paste-features","Paste features",Caption {icon:"copy",help:"Append the copied steps to this part"}))
+    }
+    out
+}
+
+priv fn history_edit(s:State) -> str {
+    let paste=s.name=="paste-features"
+    let moving=s.name=="move-features"
+    let verb=if paste { "Paste" } else if moving { "Move" } else { "Copy" }
+    let out="<form>${heading("$verb features")}"
+    if paste {
+        out.push("<p>Append ${s.names.len()} steps to ${escape(s.document_name)}. The new steps are independent of their originals.</p><div class=\"links\">")
+        for name in s.names { out.push("<div class=\"ellipsis\">${escape(name)}</div>") }
+        out.push("</div><p>Translate a free sketch or primitive in world coordinates. Use zero for linked geometry.</p><div class=\"fields\">")
+        for label in ["X","Y","Z"] {
+            out.push(field(label.lower(),"Move $label",Quantity {unit:"mm",value:"0"}))
+        }
+    } else {
+        out.push("<p>Include the steps you want to ${verb.lower()}. Their relative order stays the same.</p><div class=\"fields\">")
+        let options=option("0","Start of history",true)
+        for i in 0..s.rows.len() {
+            let row:view Row=s.rows[i]
+            let label="${i+1} · ${row.name}"
+            let selected=s.picks.contains(i.to_i32()) || s.selected==i.to_i32()
+            let pick=option("","Skip",!selected)
+            pick.push(option("${i+1}","Include",selected))
+            out.push(select_field("step",SelectLabel {text:label.clone(),name:"Step ${i+1} · ${row.name}"},pick))
+            if moving { options.push(option("${i+1}",label,false)) }
+        }
+        if moving { out.push(select_field("after",SelectLabel {text:"Place after",name:"Place after"},options)) }
+    }
+    if moving || paste {
+        out.push("<label>Folder${entry("Folder",Entry {attrs:"data-key=\"folder\" maxlength=\"64\"",placeholder:"Keep existing folders"})}</label>")
+    }
+    out.push("</div><div role=\"alert\"></div>${form_actions("Cancel",verb)}</form>")
+    out
+}
+
+test "history commands stay in search and use original step numbers" {
+    let row=Row {name:"<Pin>",shape:1,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let s=State {region_name:"search",rows:[row],selected:0}
+    assert panel(s).contains("Copy features") && !panel(s).contains("Paste features")
+    assert !ribbon(s).contains("Move features")
+    s.clipboard_count=1
+    assert panel(s).contains("Paste features")
+    s.region_name="history-edit"; s.name="move-features"
+    let form=panel(s)
+    assert form.contains("Place after") && form.contains("&lt;Pin&gt;") && form.contains("Include")
+    s.name="paste-features"; s.names=["<Pin>"]
+    assert panel(s).contains("Move X") && !panel(s).contains("Place after")
+    s.assembly=true
+    assert history_commands(s)==""
+}
+
+@derive(Copy,std.Json)
+priv struct HistoryStep { next:i32=0,reset:bool=false,delay:u32=0 }
+
+priv fn history_step(s:State) -> str {
+    if s.assembly || s.rows.is_empty() || (s.preview && s.mode!="Rollback") { return "null" }
+    let end=s.rows.len().to_i32()
+    let reset=s.limit<0 || (s.limit>=end && s.playback!="advance")
+    let current=if reset { 0i32 } else { s.limit }
+    if s.playback=="play" || current>=end { return std.json.encode(HistoryStep {}) }
+    std.json.encode(HistoryStep {next:current+1,reset,delay:800})
+}
+
+test "history playback starts at zero, pauses and waits for replay at the end" {
+    let row=Row {name:"Base",shape:0,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let s=State {region_name:"history-step",rows:[row]}
+    let step=std.json.decode<HistoryStep>(panel(s))?
+    assert step.reset && step.next==1 && step.delay==800
+    s.preview=true; s.mode="Rollback"; s.playback="advance"; s.limit=1
+    assert std.json.decode<HistoryStep>(panel(s))?.delay==0
+    s.playback="pause"
+    assert std.json.decode<HistoryStep>(panel(s))?.reset
+    assert history_panel(s).contains("Replay history")
+    s.playback="play"; s.limit=0
+    assert std.json.decode<HistoryStep>(panel(s))?.delay==0
+    assert history_panel(s).contains("Pause playback")
+}
+
+priv fn compute_command(s:State) -> str {
+    if s.assembly || s.rows.is_empty() || (s.preview && s.mode!="Rollback") { return "" }
+    button("compute-all","Compute all",Caption {icon:"history",help:"Rebuild the current history and check references"})
+}
+
+priv fn compute_report(s:State) -> str {
+    let n=s.rows.len()
+    let count=0u64
+    let failed=0u64
+    let inactive=0u64
+    for i in 0..n {
+        if s.limit>=0 && i>=s.limit.to_u64() { break }
+        if s.rows[i].hidden { continue }
+        count+=1
+        if i<s.issues.len() && s.issues[i]!=0 { failed+=1 }
+        else if s.warnings.contains(i.to_u32()) { inactive+=1 }
+    }
+    "Rebuilt $count of $n steps · $failed errors · $inactive inactive"
+}
+
+test "compute counts suppressed and future features in the total only" {
+    let row=Row {name:"Base",shape:0,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let s=State {region_name:"compute-report",rows:[row.clone(),row.clone(),row.clone(),row],issues:[0,25,24,25],warnings:[0,1],limit:3}
+    s.rows[2].hidden=true
+    assert panel(s)=="Rebuilt 2 of 4 steps · 1 errors · 1 inactive"
+    s.preview=true; s.mode="Rollback"; s.name="compute-all"
+    assert permit(s)=="ok" && compute_command(s).contains("Compute all")
+    s.mode="Sketch"
+    assert permit(s)!="ok" && compute_command(s)==""
+}

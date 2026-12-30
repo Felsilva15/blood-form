@@ -1,0 +1,125 @@
+namespace bloodform
+
+priv fn point_datum(k:u32) -> bool { k==3 || k==9 || k==10 || k==13 || k==14 || k==16 || k==17 || k==35 }
+priv fn axis_datum(k:u32) -> bool { k==4 || k==5 || k==8 || k==15 || k==18 }
+priv fn plane_datum(k:u32) -> bool { k==1 || k==2 || k==5 || k==6 || k==7 || k==11 || k==12 || k==19 || k==20 || k==36 }
+
+// Linked supports may be earlier datums or principal planes. Each reference
+// is range checked by issue before history is indexed.
+priv fn linked_frame(h:History,f:Feature,fs:[Feature],a:Frame) -> Frame {
+    let k=f.datum
+    let p=if f.reference==0 { 1u32 } else { fs[f.reference-1].datum }
+    let q=if f.reference_b==0 { 1u32 } else { fs[f.reference_b-1].datum }
+    let t=if f.reference_c==0 { 1u32 } else { fs[f.reference_c-1].datum }
+    let b=if f.reference_b==0 { principal(f.support_b) } else { h.frames[f.reference_b-1].clone() }
+    let c=if f.reference_c==0 { principal(f.support_c) } else { h.frames[f.reference_c-1].clone() }
+    let bad=Frame {error:70}
+    if b.error!=0 || c.error!=0 { return Frame {error:25} }
+    let r=a.clone()
+    let delta=sub(b.origin,a.origin)
+    let line=cross(a.n,b.n)
+    if k==7 {
+        // Midplane of distinct parallel supports, regardless of normal signs.
+        let d=dot(delta,a.n)
+        if !plane_datum(p) || !plane_datum(q) || norm(line)>TOL || d.abs()<TOL { return bad }
+        r=shifted(a,d/2.0)
+    } else if k==8 || k==9 {
+        if !plane_datum(p) || !plane_datum(q) || norm(line)<TOL { return bad }
+        // In A, step perpendicular to the line until the point also lies in B.
+        let step=cross(line,a.n)
+        r.origin=add(a.origin,times(step,dot(delta,b.n)/dot(line,line)))
+        r.n=unit(line)
+        r.u=a.n
+        r.v=cross(r.n,r.u)
+        if k==9 {
+            let slope=dot(r.n,c.n)
+            if !plane_datum(t) || slope.abs()<TOL { return bad }
+            r=shifted(r,dot(sub(c.origin,r.origin),c.n)/slope)
+        }
+    } else if k==10 {
+        if !point_datum(p) || !point_datum(q) { return bad }
+        r.origin=times(add(a.origin,b.origin),0.5)
+        if f.reference_c!=0 {
+            if !point_datum(t) { return bad }
+            r.origin=times(add(add(a.origin,b.origin),c.origin),1.0/3.0)
+        }
+    } else if k==11 || k==12 {
+        if !axis_datum(p) || !point_datum(q) { return bad }
+        if k==11 {
+            let n=cross(a.n,delta)
+            if norm(n)<TOL { return bad }
+            r.n=unit(n)
+            r.u=a.n
+            r.v=cross(r.n,r.u)
+        } else { r.origin=b.origin }
+    } else if k==13 {
+        let slope=dot(a.n,b.n)
+        if !axis_datum(p) || !plane_datum(q) || slope.abs()<TOL { return bad }
+        r=shifted(a,dot(delta,b.n)/slope)
+    } else if k==20 {
+        if !axis_datum(p) || !axis_datum(q) { return bad }
+        let n=if norm(line)<TOL { cross(a.n,delta) } else { line }
+        if norm(n)<TOL || dot(delta,unit(n)).abs()>TOL { return bad }
+        r.n=unit(n)
+        r.u=a.n
+        r.v=cross(r.n,r.u)
+    } else if k==14 {
+        // Reject skew lines rather than reporting their closest approach.
+        if !axis_datum(p) || !axis_datum(q) || norm(line)<TOL ||
+            dot(delta,unit(line)).abs()>TOL { return bad }
+        r=shifted(a,dot(cross(delta,b.n),line)/dot(line,line))
+    } else { return bad }
+    if !query_point(r.origin) { return bad }
+    r
+}
+
+test "two planes intersect in a right-handed line with an exact point on both supports" {
+    let history=History {}
+    let x=Feature {datum:1,support:2,z:7.0}
+    let y=Feature {datum:1,support:1,z:3.0}
+    let axis=Feature {datum:8,reference:1,reference_b:2}
+    assert replay([x,y,axis],mut history)==0
+    let r=history.frames[2]
+    assert norm(sub(r.origin,vec(7.0,-3.0,0.0)))<TOL
+    assert dot(cross(r.u,r.v),r.n)>0.9999999
+}
+
+// Use the evaluated meridian so transforms and reversals also affect the
+// reference. Only the most recent solid can own the current analytic support.
+priv fn round_reference(h:History,f:Feature,fs:[Feature]) -> Frame {
+    let bad=Frame {error:70}
+    if f.reference==0 { return bad }
+    let i=f.reference-1
+    let src:view Feature=fs[i]
+    if src.hidden || h.frames[i].error!=0 { return Frame {error:25} }
+    if src.sketch {
+        if !circular_profile(src) || f.datum==19 { return bad }
+        let sk=h.frames[i].clone()
+        sk.origin=world(sk,vec(src.x,src.y,0.0))
+        return sk
+    }
+    if src.datum!=0 || !h.turned.available { return bad }
+    for j in f.reference..h.frames.len() {
+        if !fs[j].hidden && !fs[j].sketch && fs[j].datum==0 { return bad }
+    }
+    let body:view Meridian=h.turned
+    let base=body.axis.clone()
+    let radius=body.ball
+    let slope=0.0f64
+    if body.torus_major>0.0 {
+        if f.datum==19 { return bad }
+    } else if body.ball==0.0 {
+        if body.bands.len()!=1 || !body.reliefs.is_empty() { return bad }
+        let band=body.bands[0]
+        if band.high-band.low<TOL { return bad }
+        base=shifted(base,(band.high+band.low)*0.5)
+        radius=(band.outer+band.end)*0.5
+        slope=(band.end-band.outer)/(band.high-band.low)
+    }
+    if f.datum!=19 { return base }
+    let (sin,cos)=(f.angle*PI/180.0).sin_cos()
+    let radial=direction(base,vec(cos,sin,0.0))
+    let n=unit(sub(radial,times(base.n,slope)))
+    let u=unit(cross(base.n,radial))
+    Frame {origin:add(base.origin,times(radial,radius)),u,v:cross(n,u),n}
+}

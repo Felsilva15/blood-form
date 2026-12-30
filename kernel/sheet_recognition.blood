@@ -1,0 +1,202 @@
+namespace bloodform
+
+// Infer a plate from its evaluated boundary. The two skins must be the
+// only faces parallel to them. Every other face must run straight through
+// the thickness. This rules out ledges, blind pockets, bevels and draft.
+priv struct ConvertedSheet {
+    root:u64=0,last:u64=0,developed:bool=false
+    frame:Frame=Frame {}
+    stock:Feature=Feature {}
+}
+
+priv fn stock_normal(faces:[Polygon]) -> Point {
+    let zero=vec(0.0,0.0,0.0)
+    if faces.len()<6 { return zero }
+    // Any eligible axis is parallel or perpendicular to each of two
+    // independent face normals. Only three directions need testing.
+    let a=faces[0].plane.n
+    let b=for face in faces {
+        if norm(cross(a,face.plane.n))>1e-6 { break face.plane.n }
+    } else { return zero }
+    let shortest=1e30
+    let result=zero
+    for n in [a,b,unit(cross(a,b))] {
+        let lo=1e30
+        let hi= -1e30
+        for face in faces {
+            for p in face.pts {
+                let d=dot(n,p)
+                lo=std.num.min(lo,d)
+                hi=std.num.max(hi,d)
+            }
+        }
+        if hi-lo<0.01-TOL || hi-lo>=shortest { continue }
+        let valid=true
+        for face in faces {
+            let side=dot(n,face.plane.n)
+            if side.abs()<1e-10 { continue }
+            if norm(cross(n,face.plane.n))>1e-10 { valid=false; break }
+            let limit=if side>0.0 { hi } else { lo }
+            for p in face.pts {
+                if (dot(n,p)-limit).abs()>TOL { valid=false; break }
+            }
+            if !valid { break }
+        }
+        if !valid { continue }
+        shortest=hi-lo
+        let sign=if n.z.abs()>1e-10 { n.z } else if n.x.abs()>1e-10 { n.x } else { n.y }
+        result=times(n,if sign>0.0 { shortest } else { -shortest })
+    }
+    result
+}
+
+priv fn stock_rectangle(points:[Point]) -> bool {
+    if points.len()!=4 { return false }
+    let a=sub(points[1],points[0])
+    let b=sub(points[3],points[0])
+    norm(a)>TOL && norm(b)>TOL && dot(unit(a),unit(b)).abs()<1e-10 &&
+        norm(sub(add(points[1],b),points[2]))<TOL
+}
+
+// The outside loop fixes the local frame. Choose the edge closest to
+// world X, or world Y when the skin normal is along X. A quarter turn
+// switches between the two pairs of bend edges without moving the plate.
+priv fn recognition_frame(c:SectionContour,r:Frame,t:f64,quarter:bool,mut converted:ConvertedSheet) -> bool {
+    let points:Vec<Point>=[]
+    for p in c.points { points.push(world(r,vec(p.x,p.y,0.0))) }
+    if !stock_rectangle(points) { return false }
+    let a=sub(points[1],points[0])
+    let b=sub(points[3],points[0])
+    let axis=if r.n.x.abs()>1.0-1e-10 { vec(0.0,1.0,0.0) } else { vec(1.0,0.0,0.0) }
+    let primary=dot(unit(a),axis).abs()
+    let other=dot(unit(b),axis).abs()
+    let first=if (primary-other).abs()<=1e-10 { dot(unit(a),axis)*dot(unit(a),cross(r.n,axis))>0.0 } else { primary>other }
+    let width=if first { norm(a) } else { norm(b) }
+    let length=if first { norm(b) } else { norm(a) }
+    if std.num.min(width,length)<=t+TOL || std.num.max(width,length)>10000.0+TOL { return false }
+    let u=unit(if first { a } else { b })
+    if dot(u,axis)<0.0 { u=times(u,-1.0) }
+    if quarter { u=cross(r.n,u); let old=width; width=length; length=old }
+    let center=times(add(points[0],points[2]),0.5)
+    converted.frame=Frame {origin:sub(center,times(r.n,t)),n:r.n,u,v:cross(r.n,u)}
+    converted.stock=Feature {shell_kind:22,width,length,depth:0.0,thickness:t}
+    true
+}
+
+// The native circular profile has 128 edges. Match all its stations,
+// including the seam, so a polygon with merely similar bounds cannot
+// acquire an exact circular opening during conversion.
+priv fn stock_round(points:[Point],center:Point,mut cuts:Vec<FlatCut>) -> bool {
+    let delta=sub(points[0],center)
+    let radius=norm(delta)
+    if radius<=TOL { return false }
+    let u=unit(delta)
+    let v=vec(-u.y,u.x,0.0)
+    for i in 0..128u64 {
+        let (s,c)=(PI*i.to_f64()/64.0).sin_cos()
+        if norm(sub(sub(points[i],center),times(sub(times(u,c),times(v,s)),radius)))>TOL { return false }
+    }
+    cuts.push(FlatCut {center,u,v,a:0.0,b:0.0,r:radius})
+    true
+}
+
+// A capsule has two opposing straight edges and two 64-step semicircles.
+// Verify each point, rather than assuming that the straight edges are
+// the longest edges on a short slot.
+priv fn stock_slot(points:[Point],center:Point,mut cuts:Vec<FlatCut>) -> bool {
+    for k in 0..65u64 {
+        let edge=sub(points[k+1],points[k])
+        let u=unit(edge)
+        let v=vec(-u.y,u.x,0.0)
+        let a=norm(edge)*0.5
+        let r=dot(v,sub(points[k],center))
+        if a<=TOL || r<=TOL { continue }
+        let valid=for i in 0..65u64 {
+            let (s,c)=(PI*i.to_f64()/64.0).sin_cos()
+            let offset=add(times(u,a+r*s),times(v,r*c))
+            if norm(sub(points[k+1+i],add(center,offset)))>TOL ||
+                norm(sub(points[(k+66+i)%130],sub(center,offset)))>TOL { break false }
+        } else { true }
+        if valid { cuts.push(FlatCut {center,u,v,a,b:0.0,r}); return true }
+    }
+    false
+}
+
+priv fn stock_opening(c:SectionContour,r:Frame,converted:ConvertedSheet,mut cuts:Vec<FlatCut>) -> bool {
+    if c.signed_area>=0.0 || cuts.len()>=64 { return false }
+    let points:Vec<Point>=[]
+    let plate:view Feature=converted.stock
+    for p in c.points {
+        let q=unrotate(converted.frame,sub(world(r,vec(p.x,p.y,0.0)),converted.frame.origin))
+        points.push(vec(q.x+0.5*plate.width,q.y+0.5*plate.length,0.0))
+    }
+    let center=times(add(points[0],points[points.len()/2]),0.5)
+    if stock_rectangle(points) {
+        let x=sub(points[1],points[0])
+        let y=sub(points[3],points[0])
+        let u=unit(x)
+        cuts.push(FlatCut {center,u,v:vec(-u.y,u.x,0.0),a:0.5*norm(x),b:0.5*norm(y),r:0.0})
+    } else if points.len()==128 {
+        if !stock_round(points,center,mut cuts) { return false }
+    } else if points.len()==130 {
+        if !stock_slot(points,center,mut cuts) { return false }
+    } else { return false }
+    let last=cuts.len()-1
+    let hole:view FlatCut=cuts[last]
+    let dx=cut_extent(hole,vec(1.0,0.0,0.0))
+    let dy=cut_extent(hole,vec(0.0,1.0,0.0))
+    if center.x<=dx+TOL || center.x+dx+TOL>=plate.width || center.y<=dy+TOL || center.y+dy+TOL>=plate.length { return false }
+    for i in 0..last { if !separate_flat_cuts(cuts[i],hole) { return false } }
+    true
+}
+
+priv struct StockProfile {
+    depth:f64,frame:Frame,loops:Vec<SectionContour>
+}
+
+// A plate and a channel are both straight extrusions. Verify the entire
+// shell before interpreting their end contours as sheet stock.
+priv fn stock_profile(faces:[Polygon]) -> Option<StockProfile> {
+    let axis=stock_normal(faces)
+    let t=norm(axis)
+    if t<0.01-TOL { return .None }
+    let n=unit(axis)
+    let body=tessellate(faces)
+    let stats=properties(body,false)
+    if stats.is_empty() || stats[17]!=1.0 || stats[18]!=0.0 { return .None }
+    let top= -1e30
+    for face in faces { for p in face.pts { top=std.num.max(top,dot(p,n)) } }
+    let r=new_support(Plane {n,h:top}).frame
+    let curves=SectionCurves {origin:r.origin,normal:n,u:r.u,v:r.v}
+    // Use the actual upper skin loops, even when Boolean partitions
+    // split a single patch into many separate boundary polygons.
+    for i in 0..body.owners.len() {
+        let upper=for j in 0..3u64 {
+            let p=at3(body.mesh.vertices,body.mesh.indices[i*3+j])
+            if (dot(n,p)-top).abs()>TOL { break false }
+        } else { true }
+        body.owners[i]=if upper { SPLIT_CAP } else { 0u32 }
+    }
+    if !section_cap_loops(body,r,mut curves) { return .None }
+    let holes=0u64
+    for c in curves.loops { if c.signed_area<0.0 { holes+=1 } }
+    if stats[19]!=2.0-2.0*holes.to_f64() ||
+        (stats[0]-t*curves.area).abs()>TOL*std.num.max(1.0,stats[0]) { return .None }
+    .Some(StockProfile {depth:t,frame:move r,loops:move curves.loops})
+}
+
+priv fn recognize_plate(profile:StockProfile,quarter:bool,mut converted:ConvertedSheet,mut cuts:Vec<FlatCut>) -> bool {
+    let r:view Frame=profile.frame
+    let t=profile.depth
+    let outer=false
+    for c in profile.loops {
+        if c.signed_area<0.0 { continue }
+        if outer || !recognition_frame(c,r,t,quarter,mut converted) { return false }
+        outer=true
+    }
+    if !outer { return false }
+    for c in profile.loops {
+        if c.signed_area<0.0 && !stock_opening(c,r,converted,mut cuts) { return false }
+    }
+    true
+}

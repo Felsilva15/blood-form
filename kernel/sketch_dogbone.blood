@@ -1,0 +1,108 @@
+namespace bloodform
+
+// Use the same first vertex and direction as the rectangle sketch. For a
+// polyline, preserve its authored winding and vertex numbers.
+priv fn dogbone_source(source:Feature) -> Vec<XY> {
+    if source.shape==4 {
+        let points=unit_path(source.path)
+        for p in mut points { p.x*=source.width; p.y*=source.length }
+        return points
+    }
+    if source.shape!=0 || source.radius!=0.0 || !source.path.is_empty() { return [] }
+    let a=source.width*0.5
+    let b=if source.equal { a } else { source.length*0.5 }
+    [XY{x:a,y:b},XY{x:-a,y:b},XY{x:-a,y:-b},XY{x:a,y:-b}]
+}
+
+// Test the entire cutter disk. The exposed relief arc can be clear even
+// when the far side of the same cutter reaches another pocket wall.
+priv fn cutter_clear(points:[XY],i:u64,center:XY,radius:f64) -> bool {
+    for j in 0..points.len() {
+        let k=(j+1)%points.len()
+        if i==j || i==k { continue }
+        let a=points[j]
+        let b=points[k]
+        let dx=b.x-a.x
+        let dy=b.y-a.y
+        let squared=dx*dx+dy*dy
+        if squared<=TOL*TOL { return false }
+        let t=std.num.clamp(((center.x-a.x)*dx+(center.y-a.y)*dy)/squared,0.0,1.0)
+        if line_length(center,XY{x:a.x+t*dx,y:a.y+t*dy})<=radius+TOL { return false }
+    }
+    true
+}
+
+// Unit rays u and v point from each vertex into its two incident edges.
+// A cutter centered R along the interior bisector passes through the
+// vertex. Its other intersections are R*|u+v| along each edge. The
+// signed sagitta through the original corner has magnitude R*(1+u.v).
+priv fn dogbone_profile(points:[XY],corner:u64,radius:f64,mut arcs:ArcSeries) -> Vec<XY> {
+    let n=points.len()
+    if n<3 || n>92 || corner>n || !radius.is_finite() || radius<0.01 || radius>10000.0 ||
+        !simple(unit_path(points)) { return [] }
+    let area=0.0
+    for i in 0..n {
+        let j=(i+1)%n
+        area+=points[i].x*points[j].y-points[j].x*points[i].y
+    }
+    let sign=if area>0.0 { 1.0f64 } else { -1.0f64 }
+    let centers:Vec<XY>=[]
+    let setbacks=Vec.filled<f64>(n,0.0)
+    let seed:Vec<XY>=[]
+    for i in 0..n {
+        let a=points[(i+n-1)%n]
+        let b=points[i]
+        let c=points[(i+1)%n]
+        if corner!=0 && corner!=i+1 { seed.push(b); continue }
+        let incoming=line_length(a,b)
+        let outgoing=line_length(b,c)
+        if incoming<=TOL || outgoing<=TOL { return [] }
+        let u=XY{x:(a.x-b.x)/incoming,y:(a.y-b.y)/incoming}
+        let v=XY{x:(c.x-b.x)/outgoing,y:(c.y-b.y)/outgoing}
+        let cosine=u.x*v.x+u.y*v.y
+        // The exposed arc exceeds 180 degrees at an acute corner.
+        if sign*turn(a,b,c)<=0.0 || cosine>1e-12 {
+            if corner!=0 { return [] }
+            seed.push(b)
+            continue
+        }
+        let h=radius*(1.0+std.num.min(cosine,0.0))
+        if h<1e-6 { return [] }
+        let d=(2.0*radius*h).sqrt()
+        if d<0.01 || n+4*(centers.len()+1)>96 { return [] }
+        let k=radius*radius/d
+        let center=XY{x:b.x+k*(u.x+v.x),y:b.y+k*(u.y+v.y)}
+        if !cutter_clear(points,i,center,radius) { return [] }
+        for prior in centers { if line_length(prior,center)<=2.0*radius+TOL { return [] } }
+        centers.push(center)
+        setbacks[i]=d
+        seed.push(XY{x:b.x+d*u.x,y:b.y+d*u.y})
+        arcs.arc_segments.push(ArcContour {arc_edge:seed.len(),arc_rise: -sign*h})
+        seed.push(XY{x:b.x+d*v.x,y:b.y+d*v.y})
+    }
+    if centers.is_empty() || !simple(unit_path(seed)) { return [] }
+    for i in 0..n {
+        let j=(i+1)%n
+        if setbacks[i]+setbacks[j]>0.0 && line_length(points[i],points[j])-setbacks[i]-setbacks[j]<0.01-TOL {
+            return []
+        }
+    }
+    if centers.len()>1 { return arc_chain_profile(seed,mut arcs) }
+    let mark=arcs.arc_segments[0]
+    let arc=sketch_chord(seed[mark.arc_edge-1],seed[mark.arc_edge],mark.arc_rise) ?? { return [] }
+    let spans=std.num.min(arc_subdivisions(chord_sweep(arc)),2*((96-n)/2))
+    arcs.arc_segments[0].arc_spans=spans
+    arc_profile(seed,mark.arc_edge,mark.arc_rise,spans)
+}
+
+priv fn dogbone_annotations(f:Feature,source:Feature,count:u64) -> Vec<ArcContour> {
+    let series=ArcSeries {}
+    let profile=dogbone_profile(dogbone_source(source),f.guide_edge,f.radius,mut series)
+    if profile.is_empty() || profile.len()!=count { return [] }
+    let added=0u64
+    for arc in mut series.arc_segments {
+        arc.arc_edge+=added
+        added+=arc.arc_spans-1
+    }
+    series.arc_segments
+}

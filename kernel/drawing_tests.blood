@@ -1,0 +1,54 @@
+namespace bloodform
+
+test "orthographic sheet projects a prism into twelve distinct lines without rear edges or diagonals" {
+    let data=std.bytes.of_str(r#"{"features":[{"width":20,"length":8,"depth":5}]}"#)
+    let out:Vec<u8>=[17,19]
+    let size=drawing_dxf(data,mut out)
+    assert size>200 && out[0]==17 && out[1]==19
+    out=Vec.filled<u8>(size.to_u64(),0)
+    assert drawing_dxf(data,mut out)==size
+    let sheet=out.to_str()?
+    let sections=sheet.split("2\nENTITIES\n")
+    assert sections.len()==2
+    let lines=sections[1]
+    assert lines.split("0\nLINE\n").len()==13 && !lines.contains("_HIDDEN")
+    for view in ["FRONT","TOP","RIGHT"] { assert lines.split("8\n${view}_VISIBLE\n").len()==5 }
+}
+
+test "orthographic sheet retains the hidden floor and walls of a blind pocket" {
+    let data=std.bytes.of_str(r#"{"features":[{"width":40,"length":24,"depth":12},
+        {"width":16,"length":8,"z":12,"depth":5,"cut":true}]}"#)
+    let out=Vec.filled<u8>(32768,0)
+    let size=drawing_dxf(data,mut out)
+    assert size>0
+    let sheet=out[0..size.to_u64()].to_str()?
+    let lines=sheet.split("2\nENTITIES\n")[1]
+    assert lines.split("0\nLINE\n").len()==23
+    assert lines.split("8\nFRONT_HIDDEN\n").len()==4 && lines.split("8\nRIGHT_HIDDEN\n").len()==4
+    assert lines.split("8\nTOP_VISIBLE\n").len()==9 && !lines.contains("TOP_HIDDEN")
+}
+
+test "orthographic sheet rejects empty, malformed and unbounded requests without partial writes" {
+    let out:Vec<u8>=[17,19]
+    assert drawing_dxf(b"bad",mut out)== -13
+    assert drawing_dxf(b"{\"features\":[]}",mut out)== -15
+    assert drawing_dxf(b"{\"features\":[{\"sketch\":true}]}",mut out)== -15
+    assert drawing_dxf(b"{\"features\":[{}],\"scale\":0}",mut out)== -13
+    assert drawing_dxf(b"{\"features\":[{}],\"scale\":101}",mut out)== -13
+    let large=Vec.filled<u8>(1048577,0)
+    assert drawing_dxf(large,mut out)== -12 && out[0]==17 && out[1]==19
+}
+
+test "orthographic sheet gallery retains an editable pocket and checked exports" {
+    let c=gallery_drawing()
+    let run=gallery_execute(c,"2026-12-30T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && !gallery_project(c).is_empty()
+}
+
+test "orthographic sheet resolves changes of depth inside the projected triangle" {
+    let face=GapFacet {a:vec(-2.0,0.0,-7.0),b:vec(20.0,0.0,15.0),c:vec(0.0,10.0,-5.0),
+        n:unit(vec(-1.0,0.0,1.0)),bounds:empty_box()}
+    let span=edge_cover(vec(0.0,1.0,0.0),vec(10.0,1.0,0.0),face) ?? CoverSpan {}
+    assert (span.low-0.5).abs()<TOL && span.high==1.0
+    assert edge_cover(face.a,face.b,face) is .None
+}

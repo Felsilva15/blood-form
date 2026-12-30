@@ -1,0 +1,150 @@
+namespace bloodform
+
+// Width increases along u in the unfolded blank, including on the left
+// flange, where it runs from the free edge toward the bend. Y never changes.
+@derive(Copy)
+priv struct FlatWall { center:Point,u:Point,width:f64,flat_x:f64 }
+
+priv fn flat_wall(f:Feature,wall:u32) -> FlatWall {
+    let layout=blank_layout(f)
+    let start=layout.left_start+layout.left
+    if wall==0 {
+        return FlatWall { center:vec(f.x,f.y,f.z+0.5*f.thickness),u:vec(1.0,0.0,0.0),
+            width:f.width,flat_x:start+0.5*f.width }
+    }
+    let b=if wall>2 { hem_fold(f,wall==4) } else { sheet_fold(f,wall==2) }
+    let mid=fold_section(f,b,b.sweep,0.5*b.flange)
+    let p=times(add(mid.top,mid.bottom),0.5)
+    p.y=f.y
+    let (s,c)=(b.heading+b.rise*b.sweep).sin_cos()
+    let x=match wall {
+        1=>layout.right_start+layout.right
+        2=>f.left_hem+layout.left_hem
+        3=>layout.right_hem_start+layout.right_hem
+        _=>0.0
+    }
+    FlatWall {center:p,u:vec(c,0.0,b.side*s),width:b.flange,flat_x:x+0.5*b.flange}
+}
+
+// The sheet cross section is constant over its length. A through cutter
+// normal to one wall must miss every other wall and each complete bend
+// when projected onto the chosen wall's width axis.
+priv fn clear_other_wall(f:Feature,w:FlatWall,axis:Point,x:f64,half:f64) -> bool {
+    let extent=0.5*(w.width*dot(axis,w.u).abs()+f.thickness*cross(axis,w.u).y.abs())
+    (dot(w.center,axis)-x).abs()>extent+half+TOL
+}
+
+priv fn clear_bend(f:Feature,b:Fold,axis:Point,x:f64,half:f64) -> bool {
+    // The projected radius is a*sin(theta)+b*cos(theta). There is at
+    // most one interior extremum for an arc of at most a half turn.
+    let q=bend_coordinates(b,add(b.center,axis))
+    let peak=q.x.atan2(q.y)
+    if peak<0.0 { peak+=PI }
+    let low=1e30
+    let high= -1e30
+    for angle in [0.0f64,b.sweep,std.num.min(peak,b.sweep)] {
+        let edge=fold_section(f,b,angle,0.0)
+        for p in [edge.top,edge.bottom] {
+            let u=dot(p,axis)
+            low=std.num.min(low,u)
+            high=std.num.max(high,u)
+        }
+    }
+    high+TOL<x-half || low-TOL>x+half
+}
+
+// All supported openings are a convex rectangular core plus a disk.
+// A slot's core is a segment, a circle's is a point.
+priv struct FlatCut { center:Point,u:Point,v:Point,a:f64,b:f64,r:f64 }
+
+priv fn cut_extent(c:FlatCut,axis:Point) -> f64 {
+    c.a*dot(c.u,axis).abs()+c.b*dot(c.v,axis).abs()+c.r
+}
+
+priv fn clear_cut_axis(a:FlatCut,b:FlatCut,axis:Point) -> bool {
+    dot(sub(a.center,b.center),axis).abs()>cut_extent(a,axis)+cut_extent(b,axis)+TOL
+}
+
+priv fn core_corners(c:FlatCut) -> Vec<Point> {
+    let u=times(c.u,c.a)
+    let v=times(c.v,c.b)
+    let left=sub(c.center,u)
+    let right=add(c.center,u)
+    if c.a==0.0 { return [c.center] }
+    if c.b==0.0 { return [left,right] }
+    [sub(left,v),add(left,v),add(right,v),sub(right,v)]
+}
+
+priv fn separate_flat_cuts(a:FlatCut,b:FlatCut) -> bool {
+    for axis in [a.u,a.v,b.u,b.v] { if clear_cut_axis(a,b,axis) { return true } }
+    if a.r==0.0 && b.r==0.0 { return false }
+    // With a rounded end, closest points can also be two core vertices.
+    let right=core_corners(b)
+    for p in core_corners(a) {
+        for q in right {
+            let d=sub(p,q)
+            if norm(d)>TOL && clear_cut_axis(a,b,unit(d)) { return true }
+        }
+    }
+    false
+}
+
+priv fn map_flat_cut(fs:[Feature],profile:Feature,frame:Frame,pose:Pose,mut cuts:Vec<FlatCut>) -> bool {
+    let f:view Feature=fs[0]
+    let wall=match profile.face {
+        0 | 1 | 2=>0u32
+        11 | 12=>1u32
+        13 | 14=>2u32
+        20 | 21=>3u32
+        22 | 23=>4u32
+        _=>return false
+    }
+    let w=flat_wall(f,wall)
+    if frame.error!=0 || dot(frame.n,w.u).abs()>TOL || frame.n.y.abs()>TOL { return false }
+    let p=world(frame,vec(pose.x,pose.y,0.0))
+    let (s,c)=pose.angle.sin_cos()
+    let dir=direction(frame,vec(c,s,0.0))
+    let u=vec(dot(dir,w.u),dir.y,0.0)
+    let x=dot(sub(p,w.center),w.u)
+    let y=p.y-f.y
+    let center=vec(w.flat_x+x,0.5*f.length+y,0.0)
+    let length=if profile.shape==1 || profile.equal { profile.width } else { profile.length }
+    let r=if profile.shape==0 { 0.0 } else { 0.5*length }
+    let cut=FlatCut {center,u,v:vec(-u.y,u.x,0.0),a:0.5*profile.width-r,b:0.5*length-r,r}
+    let half=cut_extent(cut,vec(1.0,0.0,0.0))
+    if x.abs()+half+TOL>=0.5*w.width || y.abs()+cut_extent(cut,vec(0.0,1.0,0.0))+TOL>=0.5*f.length { return false }
+    let along=dot(p,w.u)
+    for i in 0..5u32 {
+        if (i==2 && f.second==0.0) || (i==3 && f.right_hem==0.0) || (i==4 && f.left_hem==0.0) { continue }
+        if i!=wall && !clear_other_wall(f,flat_wall(f,i),w.u,along,half) { return false }
+        if i==0 { continue }
+        let bend=if i>2 { hem_fold(f,i==4) } else { sheet_fold(f,i==2) }
+        if !clear_bend(f,bend,w.u,along,half) { return false }
+    }
+    if wall!=0 {
+        for row in fs {
+            if row.shell_kind==48 && !row.hidden && !clear_stamp(f,row,w,cut) { return false }
+        }
+    }
+    for prior in cuts { if !separate_flat_cuts(prior,cut) { return false } }
+    cuts.push(move cut)
+    true
+}
+
+test "developed cut projection includes angular extrema between bend tangencies" {
+    let f=Feature {shell_kind:22,width:60.0,length:100.0,depth:25.0,angle:135.0,radius:3.0,thickness:2.0}
+    let b=sheet_fold(f,false)
+    let axis=vec(1.0,0.0,0.0)
+    assert !clear_bend(f,b,axis,34.9,0.05)
+    assert !clear_bend(f,b,axis,35.1,0.1)
+    assert clear_bend(f,b,axis,35.2,0.1)
+}
+
+test "developed output refuses incomplete histories and stale references without writing bytes" {
+    let sentinel:Vec<u8>=[7,3,4]
+    let doc=r#"[{"shell_kind":22,"width":60,"length":100,"depth":25,"angle":90,"radius":3,"thickness":2},{"cut":true,"through":true,"profile":5}]"#
+    assert developed_dxf(std.bytes.of_str(doc),mut sentinel)==0
+    assert developed_dxf(b"[]",mut sentinel)==0
+    assert developed_dxf(b"invalid",mut sentinel)==0
+    assert sentinel[0]==7 && sentinel[1]==3 && sentinel[2]==4
+}

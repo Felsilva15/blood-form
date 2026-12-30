@@ -1,0 +1,38 @@
+namespace bloodform
+
+priv fn gallery_trim_body() -> GalleryCase {
+    GalleryCase {
+        title:"Diagonal fixture half",group:"Body",
+        check:"A vertical plane along the diagonal splits the plate into matching halves. Each keeps one through opening. Edit Trim body to keep the other side.",
+        input:r#"[{"name":"Fixture","width":32,"length":32,"depth":12},
+            {"name":"First port","x":-7,"y":-7,"width":4,"length":6,"through":true,"cut":true},
+            {"name":"Second port","x":7,"y":7,"width":4,"length":6,"through":true,"cut":true},
+            {"name":"Diagonal","datum":5,"dir_x":1,"dir_y":1,"dir_z":0},
+            {"name":"Trim body","shell_kind":23,"reference":4,"open_face":1}]"#,
+        volume:.Some(5856.0),euler:.Some(0)
+    }
+}
+
+test "diagonal fixture shares a stable cap between edits, with one port on either side" {
+    let c=gallery_trim_body()
+    let rows=std.json.decode<Vec<Feature>>(c.input)?
+    for side in [1u32,2] {
+        rows[4].open_face=side
+        let h=History {}
+        assert replay(rows,mut h)==0
+        let stats=properties(tessellate(h.model.faces),false)
+        assert (stats[0]-5856.0).abs()<TOL && stats[19]==0.0
+        assert if side==1 { stats[8]<0.0 && stats[9]<0.0 } else { stats[8]>0.0 && stats[9]>0.0 }
+        let cap=0.0f64
+        for face in h.model.faces {
+            assert face.owner!=SPLIT_CAP
+            if face.owner!=4 { continue }
+            assert face.support==support_key(4,1)
+            for k in 2..face.pts.len() {
+                let p=face.pts[0]
+                cap+=norm(cross(sub(face.pts[k-1],p),sub(face.pts[k],p)))*0.5
+            }
+        }
+        assert (cap-384.0*2.0f64.sqrt()).abs()<TOL
+    }
+}

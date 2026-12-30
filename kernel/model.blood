@@ -6,10 +6,25 @@ extern service Display {
 }
 
 priv struct History {
+    scopes:Vec<BodyScope>=[]
+    capture_bodies:bool=false
+    capture_exchange:bool=false
+    exchange:Vec<ExportShape>=[]
+    measures:Vec<BodyMeasure>=[]
+    single_stock:bool=false
+    converted:ConvertedSheet=ConvertedSheet {}
+    flat_cuts:Vec<FlatCut>=[]
+    curves:Vec<SpatialCurve>=[]
+    patches:Vec<LinkedSurface>=[]
+    sewn:PatchSolid=PatchSolid {}
+    pattern:Option<GuidePattern> = .None
     turned:Meridian=Meridian {}
     rounded:BallBox=BallBox {}
+    corners:CornerPrism=CornerPrism {}
+    blend:BallBlend=BallBlend {}
     pair:RoundPair=RoundPair {}
     drill:Drilled=Drilled {}
+    sheets:Vec<PlanarSheet>=[]
     frames: Vec<Frame> = []
     sets: Vec<EdgeSet> = []
     model: Model = Model {}
@@ -24,15 +39,31 @@ priv struct History {
 priv fn apply_feature(mut history: History, f: Feature, id: u32,fs:[Feature]) -> u32 {
     let source=if f.reference==0 { principal(f.support) } else { history.frames[f.reference-1].clone() }
     history.sets.push(EdgeSet {})
-    if !f.hidden && (f.shell_kind!=0 || f.keep || (f.transform==0 && f.datum==0 && !f.sketch && f.dress==0)) {
-        history.rounded.r=0.0
+    if f.datum==21 { return apply_sheet(mut history,f,id,fs,source) }
+    if f.shell_kind!=0 {
+        if !f.hidden && f.shell_kind<5 { history.rounded.r=0.0 }
+        return apply_shell(mut history,f,id,fs)
     }
-    if f.shell_kind!=0 { return apply_shell(mut history,f,id,fs) }
     if f.transform!=0 { return place_body(mut history,f,id,fs) }
     if f.datum!=0 || f.sketch || f.dress!=0 {
         let r=source.clone()
-        if f.datum!=0 { r=datum_frame(history,f,fs) }
-        if f.sketch {
+        if surface_datum(f.datum) {
+            r=linked_surface(mut history,f,id,fs,source)
+            if r.error==55 { return r.error }
+        } else if curve_datum(f.datum) {
+            r=make_curve(mut history,f,id,fs,source)
+            if r.error==98 { return r.error }
+        } else if path_reference(f.datum) {
+            r=guide_station(history,fs,f)
+            if r.error==98 && !f.hidden { return 98 }
+        } else if f.datum!=0 {
+            r=datum_frame(history,f,fs)
+            if (r.error==69 || r.error==70) && !f.hidden { return r.error }
+        }
+        if grouped_sketch(f) {
+            let code=region_frame(mut r,f,fs,history.frames)
+            if code!=0 { return code }
+        } else if f.sketch {
             if f.face!=0 { source=sketch_support(history.model.faces,f) }
             r=shifted(source,f.z)
         }
@@ -45,12 +76,30 @@ priv fn apply_feature(mut history: History, f: Feature, id: u32,fs:[Feature]) ->
     // Build in sketch coordinates. Rotate once, before Boolean evaluation.
     let basis=if f.profile!=0 { source.clone() } else { Frame {} }
     let start=if f.profile!=0 { 0.0 } else { history.planes[f.reference] }
+    if f.profile!=0 && f.reference_b!=0 && history.frames[f.reference_b-1].error!=0 { basis.error=25 }
+    if f.form==4 && f.reference_c!=0 && history.frames[f.reference_c-1].error!=0 { basis.error=25 }
+    let stations:Vec<Pose>=[]
+    if f.pattern_guide!=0 {
+        let j=f.pattern_guide-1
+        let open=open_sketch(fs[j].datum)
+        if !fs[j].sketch && !open { return 79 }
+        let frame:view Frame=history.frames[j]
+        if frame.error!=0 { basis.error=25 }
+        else if !f.hidden && basis.error==0 {
+            let ok=if open { open_pattern(history,fs,f,basis,mut stations) }
+                else { pattern_stations(f,basis,fs[j],frame,mut stations) }
+            if !ok { return 79 }
+        }
+    }
     if basis.error!=0 {
         history.planes.push(basis.origin.z)
         history.frames.push(basis)
         if !f.hidden { history.inactive.push(id) }
         return 0
     }
+    // Suppressed profiles, limit planes and guides return above. They do
+    // not replace the rounded solid or its analytic STEP representation.
+    if !f.hidden { history.rounded.r=0.0 }
     if f.form!=0 { return apply_form(mut history,f,id,fs,basis) }
     let low=history.low
     let high=history.high
@@ -79,11 +128,29 @@ priv fn apply_feature(mut history: History, f: Feature, id: u32,fs:[Feature]) ->
     }
     let before = volume_of(history.model.faces)
     let edits = treatments(fs,id)
+    if region_extrude(f,fs) {
+        if !edits.is_empty() { return 83 }
+        return apply_regions(mut history,f,id,fs,h,before)
+    }
+    if !f.corner_radii.is_empty() {
+        if !edits.is_empty() { return 60 }
+        let tool:Vec<Polygon>=[]
+        let corner=CornerPrism {}
+        if !corner_tool(f,placement(f,0),h,basis,id,mut corner,mut tool) { return 61 }
+        history.turned.available=false
+        let op:u32=if f.cut { 1 } else if f.intersect { 2 } else { 0 }
+        let result=apply_solid(mut history.model,move tool,op,id)
+        if result!=0 { return result }
+        if (volume_of(history.model.faces)-before).abs()<1e-9 { history.inactive.push(id) }
+        if op==0 && standalone_corners(fs,id) { history.corners=move corner }
+        else { history.corners=CornerPrism {} }
+        return 0
+    }
     let compound=f.intersect && f.nx*f.ny>1
     let pattern=Model {}
     if compound { history.turned.available=false }
     for n in 0..(f.nx*f.ny) {
-        let pose = placement(f,n)
+        let pose=if stations.is_empty() { placement(f,n) } else { stations[n] }
         let tool = prism(f,pose,h,id)
         if n==0 { history.sets[id] = edge_set(f,tool) }
         history.sets[id].basis=basis.clone()
@@ -103,6 +170,9 @@ priv fn apply_feature(mut history: History, f: Feature, id: u32,fs:[Feature]) ->
             else { apply_solid(mut history.model,move tool,op,id) }
         if code != 0 { return code }
     }
+    if !stations.is_empty() && id.to_u64()+1==fs.len() {
+        history.pattern=.Some(GuidePattern {tool:f.clone(),stations:move stations})
+    }
     if compound {
         let code=intersect_pattern(mut history.model,move pattern)
         if code!=0 { return code }
@@ -111,29 +181,49 @@ priv fn apply_feature(mut history: History, f: Feature, id: u32,fs:[Feature]) ->
     0
 }
 
-priv fn replay(input:[Feature],mut history:History) -> u32 {
+priv fn replay_resolved(input:[Feature],mut history:History) -> u32 {
     if input.len()>128 { return 12 }
     for row in input {
-        if row.constraints.is_empty() { continue }
+        if row.constraints.is_empty() && row.sketch_op==0 { continue }
         let solved:Vec<Feature>=[]
-        for i in 0..input.len() {
-            let f=input[i].clone()
-            let code=solve_profile(mut f)
-            if code!=0 { return (i.to_u32()+1)*100+code }
-            solved.push(move f)
-        }
+        let status=resolve_profiles(input,mut solved,mut history)
+        if status!=0 { return status }
         return replay_solved(solved,mut history)
     }
     replay_solved(input,mut history)
 }
 
-priv fn replay_solved(fs:[Feature],mut history:History) -> u32 {
-    let reason=check_finishes(fs)
-    if reason!=0 { return reason }
-    for i in 0..fs.len() {
+// The frame count is the number of fully evaluated rows. A projected
+// sketch can request a prefix, then replay resumes without rebuilding it.
+priv fn replay_rows(fs:[Feature],end:u64,mut history:History) -> u32 {
+    if history.frames.is_empty() {
+        let reason=check_finishes(fs)
+        if reason!=0 { return reason }
+    }
+    for i in history.frames.len()..end {
         let prefix = (i.to_u32()+1)*100
+        if fs[i].reducer && (fs[i].form!=4 || fs[i].reference_c!=0) { return prefix+44 }
+        if !corner_spec(fs,i) { return prefix+60 }
+        if !seam_spec(fs[i]) { return prefix+66 }
         let f = fs[i].clone()
+        if f.operand.is_some()!=(f.shell_kind==24 || f.shell_kind==42) ||
+            (f.operand_b.is_some() && f.shell_kind!=42) { return prefix+47 }
+        if f.datum==21 && !sheet_parameters(f) { return prefix+93 }
+        if f.dress!=0 && !default_hems(f) { return prefix+43 }
+        if f.dress!=0 && !f.opening_faces.is_empty() { return prefix+62 }
+        if f.dress!=0 && !path_pattern_valid(f,i) { return prefix+79 }
+        if f.transform==4 && !alignment_valid(f,i,fs) { return prefix+46 }
         if f.transform!=0 && transform_issue(f)!=0 { return prefix+46 }
+        let regions=region_extrude(f,fs)
+        if regions && (f.form!=0 || f.bevel!=0.0 || f.draft!=0.0 || f.nx!=1 || f.ny!=1 ||
+            f.polar || f.pattern_guide!=0 || !f.corner_radii.is_empty()) { return prefix+83 }
+        if !grouped_sketch(f) && !regions && !f.profiles.is_empty() && f.shell_kind!=10 && f.shell_kind!=16 && f.shell_kind!=26 && f.shell_kind!=47 && !weld_member(f.shell_kind) && !surface_datum(f.datum) && !open_sketch(f.datum) { return prefix+83 }
+        for key in f.profiles {
+            if key>0 && key<=i && grouped_sketch(fs[key-1]) { return prefix+83 }
+        }
+        for key in [f.reference,f.reference_b,f.reference_c,f.pattern_guide] {
+            if key>0 && key<=i && grouped_sketch(fs[key-1]) && !(regions && key==f.profile) { return prefix+83 }
+        }
         if f.shell_kind!=0 && (f.dress!=0 || f.form!=0 || f.profile!=0) { return prefix+43 }
         if f.dress!=0 && (f.form!=0 || !f.rail.is_empty() || f.thickness!=0.0 || f.open_face!=0 || f.keep) { return prefix+21 }
         if f.equal { f.length=f.width }
@@ -151,6 +241,14 @@ priv fn replay_solved(fs:[Feature],mut history:History) -> u32 {
             f.angle = s.angle
             f.reference = f.profile
             if s.hidden { f.hidden = true }
+            if f.reference_c!=0 {
+                let status=link_sweep(mut f,history,fs)
+                if status!=0 { return prefix+status }
+            }
+            if f.reference_b!=0 {
+                let status=extent_depth(mut f,fs,history.frames)
+                if status!=0 { return prefix+status }
+            }
         }
         if f.form!=0 {
             let failure=form_issue(f)
@@ -158,19 +256,96 @@ priv fn replay_solved(fs:[Feature],mut history:History) -> u32 {
         }
         let code = if f.dress==0 { issue(f,i) } else { 0u32 }
         if code != 0 { return prefix+code }
+        let thickening=f.shell_kind==15
+        if thickening && !resolve_sheet_thickness(mut f,history,fs,i) { return prefix+96 }
+        let scope=select_scope(mut history,f,fs,i)
+        if scope>history.scopes.len() { return prefix+47 }
+        if scope>0 {
+            if f.target_body!=0 && f.body_id==0 && history.scopes[scope-1].model.faces.is_empty() {
+                // Creator suppressed, or its profile is missing. Preserve the
+                // row and the link without substituting the default body.
+                history.planes.push(0.0)
+                history.frames.push(Frame {error:25})
+                history.sets.push(EdgeSet {})
+                if !f.hidden { history.inactive.push(i.to_u32()) }
+                continue
+            }
+            swap_scope(mut history,scope-1)
+        }
+        let before=history.count
         let result = apply_feature(mut history,f,i.to_u32(),fs)
         if result>=100 { return result }
         if result != 0 { return prefix+result }
-    }
-    if !history.turned.available && history.rounded.r==0.0 {
-        history.drill=drilled_section(fs,history.planes)
-        if history.drill.holes.is_empty() { history.pair=round_pair(fs,history.planes) }
+        // A through cut can consume its own cap. The missing support still
+        // disables linked sketches, but the cut changed the solid. Overwrite
+        // any flag inherited by a frame copied from a previous feature.
+        history.frames[i].applied=history.count>before
+        // Once the sewn body is modified, its original surfaces no
+        // longer describe the result. Never export those stale supports.
+        if !history.sewn.stats.is_empty() && f.shell_kind!=16 &&
+            (f.transform==0 || f.keep) && !recognition_skip(f,i,history.frames) {
+            history.sewn=PatchSolid {}
+        }
+        // Wait for support resolution before invalidating an exact Boolean.
+        // A suppressed dependency skips the edit. Combine installs its own
+        // supports and a whole-body move transforms the current ones.
+        if f.shell_kind!=24 && f.dress==0 && (f.transform==0 || f.keep) && !recognition_skip(f,i,history.frames) {
+            if history.pair.d>0.0 { history.pair=RoundPair {} }
+            // Unfold installs the developed blank and exact circular punches.
+            if f.shell_kind!=31 && machined(history.drill) { history.drill=Drilled {} }
+            if history.blend.pair.d>0.0 { history.blend=BallBlend {} }
+            if !history.corners.edges.is_empty() && f.corner_radii.is_empty() { history.corners=CornerPrism {} }
+        }
+        if scope>0 { swap_scope(mut history,scope-1) }
+        if thickening && !f.hidden && history.frames[i].error==0 &&
+            !history.inactive.is_empty() && history.inactive[history.inactive.len()-1]==i.to_u32() { return prefix+96 }
     }
     0
 }
 
+// Keep feature numbering intact for plane lookups. Profile operations,
+// patterns and transforms with unavailable supports returned before the
+// Boolean step. An ordinary active edit must still end recognition.
+priv fn recognition_skip(f:Feature,i:u64,frames:[Frame]) -> bool {
+    if f.hidden || f.sketch || f.datum!=0 || f.shell_kind==33 || f.shell_kind==28 || f.shell_kind==44 { return true }
+    if frames[i].applied || frames[i].error==0 { return false }
+    f.profile!=0 || f.pattern_guide!=0 || f.transform!=0 || f.shell_kind==15 || f.shell_kind==16 || f.shell_kind==23 || (f.shell_kind>=38 && f.shell_kind<=40) || f.shell_kind==43 || f.shell_kind==46 || f.shell_kind==25 || f.shell_kind==26 || f.shell_kind==27 || f.shell_kind==45 || f.shell_kind==47 || weld_member(f.shell_kind)
+}
+
+priv fn replay_solved(fs:[Feature],mut history:History) -> u32 {
+    let status=replay_rows(fs,fs.len(),mut history)
+    if status!=0 { return status }
+    if !history.scopes.is_empty() || history.capture_bodies {
+        let result=collect_bodies(mut history)
+        if result!=0 || !history.scopes.is_empty() { return result }
+    }
+    if history.corners.edges.is_empty() && history.blend.pair.d==0.0 && !history.turned.available &&
+        history.rounded.r==0.0 && history.pair.d==0.0 && !machined(history.drill) {
+        history.drill=drilled_section(fs,history.planes,history.frames)
+        if !machined(history.drill) { history.pair=round_pair(fs,history.planes,history.frames) }
+    }
+    0
+}
+
+priv fn history_measures(history:History,placements:[Instance],assembly:bool,mut stats:Vec<f64>) {
+    if !history.sewn.stats.is_empty() {
+        let p:view Vec<f64>=history.sewn.stats
+        placed_measures(p[0],p[1],vec(p[2],p[3],p[4]),placements,assembly,mut stats)
+    }
+    else if !history.corners.edges.is_empty() { corner_measures(history.corners,placements,assembly,mut stats) }
+    else if history.blend.pair.d>0.0 {
+        let b:view BallBlend=history.blend
+        placed_measures(b.volume,b.area,shifted(b.pair.frame,b.axial).origin,placements,assembly,mut stats)
+    }
+    else if history.rounded.r>0.0 { box_stats(history.rounded,placements,assembly,mut stats) }
+    else if history.pair.d>0.0 { pair_stats(history.pair,placements,assembly,mut stats) }
+    else if machined(history.drill) { drilled_stats(history.drill,placements,assembly,mut stats) }
+    else if assembly { assembly_measures(history.turned,placements,mut stats) }
+    else { analytic_stats(history.turned,mut stats) }
+}
+
 priv fn rebuild(fs: [Feature], assembly: bool, placements: [Instance],axis:u32,percent:f64,mut part:EvaluatedPart) -> u32 {
-    let history=History {}
+    let history=History {single_stock:axis==3 && fs.len()==1 && fs[0].shell_kind==50}
     let status=replay(fs,mut history)
     if status!=0 { return status }
     let frames=pack_frames(history.frames)
@@ -194,13 +369,7 @@ priv fn rebuild(fs: [Feature], assembly: bool, placements: [Instance],axis:u32,p
     let out = if assembly { arrange(body,placements) } else { move body }
     let stats=properties(out,assembly)
     if stats.is_empty() { return 33 }
-    if axis==3 {
-        if history.rounded.r>0.0 { box_stats(history.rounded,placements,assembly,mut stats) }
-        else if history.pair.d>0.0 { pair_stats(history.pair,placements,assembly,mut stats) }
-        else if !history.drill.holes.is_empty() { drilled_stats(history.drill,placements,assembly,mut stats) }
-        else if assembly { assembly_measures(history.turned,placements,mut stats) }
-        else { analytic_stats(history.turned,mut stats) }
-    }
+    if axis==3 { history_measures(history,placements,assembly,mut stats) }
     let edges:Vec<f64> = if assembly || axis<3 { [] } else { selectable(out,history.sets) }
     let face_frames:Vec<f64> = if assembly || axis<3 { [] } else { pack_supports(history.model.faces) }
     if axis<3 { out.supports.clear() }

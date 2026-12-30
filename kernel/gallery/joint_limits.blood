@@ -1,0 +1,31 @@
+namespace bloodform
+
+priv fn gallery_joint_limits() -> GalleryCase {
+    GalleryCase {
+        title:"Swing arm stops",kind:.Assembly,group:"Motion",
+        check:"Run Find joint limits with 24 samples per side. The orbiting roller hits the two fixed posts near −70.812° and 107.682°. Apply the limits and verify the restricted stroke with Joint sweep.",
+        input:r#"{"features":[
+            {"name":"Base plate","width":94,"length":90,"depth":6,"radius":8},
+            {"name":"Bolt pattern","shape":1,"width":6,"cut":true,"through":true,"nx":2,"ny":2,"dx":76,"dy":72}],
+          "components":[
+            {"name":"Arm","material":"Brass","features":[
+              {"name":"Bar","shape":2,"width":38,"length":8,"x":15,"depth":4},
+              {"name":"Pin bores","shape":1,"width":4.5,"cut":true,"through":true,"nx":2,"dx":30,"x":15}]},
+            {"name":"Roller","material":"Steel","features":[
+              {"name":"Axle","shape":1,"width":4,"depth":5},
+              {"name":"Contact wheel","shape":1,"width":12,"depth":6,"z":5}]},
+            {"name":"Stop post","material":"Steel","features":[
+              {"name":"Post","shape":1,"width":8,"depth":15}]},
+            {"name":"Pivot","material":"Steel","features":[
+              {"name":"Shaft","shape":1,"width":4,"depth":7},
+              {"name":"Head","shape":1,"width":9,"depth":2,"z":7}]}],
+          "instances":[
+            {"x":0,"y":0,"z":0,"angle":0,"fixed":true},
+            {"component":1,"x":0,"y":0,"z":7,"angle":0,"parent":1,"mate":1,"spin_min":-170,"spin_max":170},
+            {"component":2,"x":30,"y":0,"z":0,"angle":0,"parent":2},
+            {"component":3,"x":0,"y":-30,"z":6,"angle":0,"parent":1},
+            {"component":3,"x":-18,"y":24,"z":6,"angle":0,"parent":1},
+            {"component":4,"x":0,"y":0,"z":6,"angle":0,"parent":1}]}"#,
+        shells:6,euler:.Some(0),last_pose:[0.0,0.0,6.0,0.0]
+    }
+}

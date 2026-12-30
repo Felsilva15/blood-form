@@ -1,0 +1,200 @@
+namespace bloodform
+
+priv fn corner_fixture() -> PlateJob {
+    PlateJob {doc:Assembly {
+        features:[Feature {width:70.0,length:36.0,depth:4.0}],
+        components:[ComponentPart {name:"Riser", features:[Feature {width:70.0,length:24.0,depth:3.0}]}],
+        instances:[MateInput {x:0.0,y:0.0,z:0.0,angle:0.0,fixed:true},
+            MateInput {component:1,x:0.0,y:21.0,z:12.0,angle:0.0,angle_x:90.0,parent:1}]},
+        settings:PlateOptions {first:0,others:[1],fingers:true,count:2}}
+}
+
+test "plate joinery alternates the full material of two perpendicular boards" {
+    let job=corner_fixture()
+    let result=plate_plan(job)
+    assert result.error.is_empty() && result.edits.len()==2 && result.tabs==2
+    let a=result.edits[0].tools[0].clone()
+    let b=result.edits[1].tools[0].clone()
+    assert !a.cut && b.cut && a.nx==2 && b.nx==2
+    assert (a.width-14.0).abs()<TOL && (a.length-3.0).abs()<TOL && (a.dx-28.0).abs()<TOL
+    assert (a.y-19.5).abs()<TOL && (b.y+10.0).abs()<TOL && (b.length-4.0).abs()<TOL
+}
+
+test "plate joinery T slots fit independently across and along the seam" {
+    let job=corner_fixture()
+    job.doc.instances[1].z=2.0
+    job.settings=PlateOptions {first:0,others:[1],count:3,width:10.0,end_gap:5.0,
+        clearance:0.25,side_gap:0.15,overhang:1.0,chamfer:0.5}
+    let result=plate_plan(job)
+    assert result.error.is_empty() && result.edits.len()==2 && result.tabs==3
+    let a=result.edits[0].tools[0].clone()
+    let b=result.edits[1].tools[0].clone()
+    assert a.shape==4 && a.path.len()==6 && (a.length-4.0).abs()<TOL
+    assert (b.dx-25.0).abs()<TOL && (b.width-10.5).abs()<TOL && (b.length-4.3).abs()<TOL
+}
+
+test "plate joinery rejects a gap, skew or insufficient material" {
+    let j=corner_fixture()
+    j.doc.instances[1].y=21.1
+    assert !plate_plan(j).error.is_empty()
+    j.doc.instances[1].y=21.0
+    j.doc.instances[1].angle_x=80.0
+    assert !plate_plan(j).error.is_empty()
+    j.doc.instances[1].angle_x=90.0
+    j.settings.clearance=14.0
+    assert !plate_plan(j).error.is_empty()
+}
+
+test "plate joinery full laps remove complementary stock in arbitrary parent poses" {
+    let j=corner_fixture()
+    j.doc.instances[0].angle=45.0
+    j.doc.instances[0].angle_y=20.0
+    j.doc.instances[0].angle_x=111.0
+    j.doc.instances[0].x=33.0
+    j.doc.instances[1].y=18.0
+    j.settings.edge_offset=5.0
+    j.settings.clearance=0.2
+    j.settings.inverted=true
+    let q=plate_plan(j)
+    assert q.error=="" && q.tabs==3
+    assert q.edits[0].tools.len()==1 && q.edits[0].tools[0].cut
+    assert (q.edits[0].tools[0].length-3.1).abs()<TOL
+    assert (q.edits[0].tools[0].width-12.2).abs()<TOL
+    assert (q.edits[1].tools[0].width-17.2).abs()<TOL
+    assert (q.edits[1].tools[1].width-12.2).abs()<TOL
+}
+
+test "plate joinery joins both sides and refuses ambiguous sources without partial output" {
+    let j=corner_fixture()
+    j.doc.components.push(j.doc.components[0].clone())
+    j.doc.instances.push(MateInput {component:2,x:0.0,y: -18.0,z:12.0,angle:0.0,angle_x:90.0,parent:1})
+    j.settings.others.push(2)
+    j.settings.clearance=0.2
+    let q=plate_plan(j)
+    assert q.error=="" && q.edits.len()==3 && q.tabs==4
+    j.doc.instances[2].y= -18.1
+    let bad=plate_plan(j)
+    assert bad.edits.is_empty() && !bad.error.is_empty()
+    j.doc.instances[2].component=1
+    assert plate_plan(j).error.contains("independent")
+    j.doc.instances[2].component=2
+    j.linked.push(2)
+    assert plate_plan(j).error.contains("Unlink")
+}
+
+test "plate joinery measures the entire stock before accepting either side" {
+    let j=corner_fixture()
+    j.doc.features.push(Feature {width:1.0,length:3.0,x:24.0,y:18.0,z:3.0,depth:1.0,cut:true})
+    assert !plate_plan(j).error.is_empty()
+    j.doc.features[1].y=0.0
+    assert plate_plan(j).error==""
+    j.doc.components[0].features.push(Feature {width:1.0,length:1.0,x:14.0,y: -10.0,depth:3.0,cut:true,z:3.0})
+    assert !plate_plan(j).error.is_empty()
+}
+
+test "plate joinery spacing centers the row and shares seeded widths on both plates" {
+    let j=corner_fixture()
+    j.settings=PlateOptions {first:0,others:[1],spacing:18.0,end_gap:4.0,width:10.0,jitter:1.5,clearance:0.1}
+    let q=plate_plan(j)
+    assert q.error=="" && q.tabs==3
+    assert std.json.encode(q)==std.json.encode(plate_plan(j))
+    for i in 0u64..3 {
+        let t:view PlateTool=q.edits[0].tools[i]
+        let s:view PlateTool=q.edits[1].tools[i]
+        assert (t.x+18.0-i.to_f64()*18.0).abs()<TOL && (s.x-t.x).abs()<TOL
+        assert (s.width-t.width-0.2).abs()<TOL && (t.width-10.0).abs()<=1.5
+    }
+    j.settings.seed+=1
+    assert std.json.encode(q)!=std.json.encode(plate_plan(j))
+    j.settings.count=2
+    assert !plate_plan(j).error.is_empty()
+}
+
+test "plate joinery router reliefs remove four inside corners and two tab roots" {
+    let j=corner_fixture()
+    j.doc.instances[1].z=2.0
+    j.settings=PlateOptions {first:0,others:[1],count:2,width:12.0,end_gap:10.0,
+        overhang:2.0,chamfer:0.5,clearance:0.25,side_gap:0.15,relief:1,bit:2.0}
+    let p=plate_plan(j)
+    assert p.error=="" && p.edits.len()==2
+    assert p.edits[0].tools.len()==3 && p.edits[1].tools.len()==5
+    for e in p.edits {
+        for i in 1..e.tools.len() {
+            let t:view PlateTool=e.tools[i]
+            assert t.cut && t.shape==1 && t.nx==2 && t.width==2.0
+        }
+    }
+    let d=0.5f64.sqrt()
+    assert ((p.edits[1].tools[1].x).abs()-(6.25-d)).abs()<TOL
+    assert ((p.edits[1].tools[1].y).abs()-(2.15-d)).abs()<TOL
+    j.settings.relief=2
+    j.settings.roots=false
+    let q=plate_plan(j)
+    assert q.error=="" && q.edits[0].tools.len()==1
+    assert (q.edits[1].tools[1].x.abs()-5.25).abs()<TOL
+    assert (q.edits[1].tools[1].y.abs()-2.15).abs()<TOL
+    j.settings.short_side=true
+    let r=plate_plan(j)
+    assert r.error=="" && (r.edits[1].tools[1].x.abs()-6.25).abs()<TOL
+    j.settings.bit=2.2
+    assert !plate_plan(j).error.is_empty()
+    j.settings.relief=1
+    j.settings.bit=4.4
+    assert !plate_plan(j).error.is_empty()
+}
+
+test "plate joinery STL preserves contact between planar fans on tilted assemblies" {
+    let stock=r#"{"features":[{"name":"Tab blank","width":96,"length":48,"depth":6}],
+        "components":[{"name":"Wall","material":"Steel","features":[{"name":"Cut here","width":96,"length":32,"depth":4}]}],
+        "instances":[{"x":-2,"y":52,"z":4.1000000000000005,"angle":451,"angle_x":-287,"angle_y":123,"fixed":true},
+            {"component":1,"parent":1,"x":0,"y":28,"z":3,"angle":0,"angle_x":90}]}"#
+    let doc=joint_example(stock,PlateOptions {first:0,others:[1],count:2,width:10.0,end_gap:6.0,
+        overhang:2.0,chamfer:1.0,clearance:0.1,side_gap:0.15})
+    let part=EvaluatedPart {}
+    assert evaluate_assembly(std.bytes.of_str(doc),mut part)==0
+    let m:view Mesh=part.body.mesh
+    let buffer=Vec.filled<u8>(84+50*(m.indices.len()/3),0)
+    assert encode_stl(m.vertices,m.indices,mut buffer).to_u64()==buffer.len()
+}
+
+test "plate joinery STL still refuses a gap that rounds away between different plate sizes" {
+    let raw=r#"{"features":[{"width":24,"length":24,"depth":6}],
+        "components":[{"features":[{"width":18,"length":18,"depth":3}]}],
+        "instances":[{"x":0,"y":0,"z":0,"angle":0},{"x":0,"y":0,"z":6.0000001,"angle":0,"component":1}]}"#
+    let part=EvaluatedPart {}
+    assert evaluate_assembly(std.bytes.of_str(raw),mut part)==0
+    let m:view Mesh=part.body.mesh
+    let buffer=Vec.filled<u8>(84+50*(m.indices.len()/3),51)
+    assert encode_stl(m.vertices,m.indices,mut buffer)==0 && buffer[0]==51
+}
+
+test "plate joinery butt and lap cuts maintain the same clearance down to a narrow root" {
+    let job=corner_fixture()
+    job.doc.instances[0].x=34.0
+    job.doc.instances[0].y= -16.0
+    job.doc.instances[0].z=17.0
+    job.doc.instances[0].angle=39.0
+    job.doc.instances[0].angle_x=45.0
+    job.doc.instances[0].angle_y=12.0
+    for c in [0.005f64,0.02,0.1,0.5] {
+        job.settings.clearance=c
+        let result=plate_plan(job)
+        assert result.error=="" && result.edits.len()==2
+        let tools=result.edits[0].tools
+        let recess=tools[tools.len()-1].clone()
+        assert recess.cut && (recess.length-3.0-c/2.0).abs()<TOL
+        assert (recess.width-14.0-c).abs()<TOL
+    }
+}
+
+test "plate joinery switches away from T-bone settings without stale cuts" {
+    let j=corner_fixture()
+    j.doc.instances[1].z=2.0
+    j.settings=PlateOptions {first:0,others:[1],count:2,width:12.0,end_gap:10.0,
+        clearance:0.25,side_gap:0.15,relief:1,bit:1.0,short_side:true}
+    let dogbone=plate_plan(j)
+    assert dogbone.error=="" && dogbone.edits[1].tools.len()==5
+    j.settings.relief=0
+    let plain=plate_plan(j)
+    assert plain.error=="" && plain.edits[0].tools.len()==1 && plain.edits[1].tools.len()==1
+}

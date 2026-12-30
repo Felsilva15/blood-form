@@ -1,0 +1,52 @@
+namespace bloodform
+
+priv fn gallery_planar_sheet() -> GalleryCase {
+    GalleryCase {
+        title:"Extended planar surface",group:"Surfaces",kind:.Planar,
+        check:"Offset a 40 × 24 mm L-shaped sheet by 5 mm and extend its perimeter by 2 mm. The open face measures 692 mm².",
+        input:r#"[{"name":"Outline","sketch":true,"shape":4,"width":40,"length":24,
+            "path":[{"x":0,"y":0},{"x":40,"y":0},{"x":40,"y":6},{"x":10,"y":6},{"x":10,"y":24},{"x":0,"y":24}]},
+            {"name":"Planar surface","datum":21,"reference":1},
+            {"name":"Offset surface","datum":21,"reference":2,"z":5},
+            {"name":"Extend surface","datum":21,"reference":3,"offset_x":2}]"#
+    }
+}
+
+priv fn gallery_planar(c:GalleryCase,stamp:str,mut run:GalleryRun) -> str {
+    let h=History {}
+    let imported=c.sheet_operation==21
+    let count=if imported { 1u64 } else { 3u64 }
+    if !sheet_history(std.bytes.of_str(c.input),mut h) || h.sheets.len()!=count || !h.model.faces.is_empty() {
+        return "Unexpected planar surface history."
+    }
+    let s:view PlanarSheet=h.sheets[count-1]
+    if imported {
+        if (s.area-(42.0*26.0-36.0*(4.0-PI))).abs()>TOL || (s.radius-6.0).abs()>TOL ||
+            norm(sub(s.frame.n,vec(0.6,0.0,0.8)))>TOL { return "Incorrect imported cover." }
+    } else {
+        if (s.area-692.0).abs()>1e-7 || s.mesh.indices.len()!=12 { return "Incorrect offset boundary." }
+        for i in 0..(s.mesh.vertices.len()/3) {
+            if (s.mesh.vertices[i*3+2]-5.0).abs()>1e-7 { return "Incorrect sheet elevation." }
+        }
+    }
+    let edges=if imported { 8u64 } else { 6u64 }
+    let file=StepFile {}
+    sheet_step_file(s,stamp,mut file)
+    if !gallery_step_complete(file.text,0) || file.text.split("=EDGE_CURVE(").len()!=edges+1 ||
+        file.text.split("=ADVANCED_FACE(").len()!=2 { return "Invalid planar sheet topology." }
+    run.step=std.slice.to_vec(std.bytes.of_str(file.text))
+    run.part.body.mesh=s.mesh.clone()
+    run.row.sheet=true
+    run.row.editable=true
+    run.row.preview=true
+    run.row.surface=true
+    run.row.status="pass"
+    if imported { "Plane normal, four circular trims and surface area verified." }
+    else { "One open planar STEP face with six straight edges." }
+}
+
+test "planar sheet gallery exports a bounded open shell with no STL" {
+    let run=gallery_execute(gallery_planar_sheet(),"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.sheet && run.row.editable && !gallery_project(gallery_planar_sheet()).is_empty()
+    assert run.stl.is_empty() && !run.step.is_empty()
+}

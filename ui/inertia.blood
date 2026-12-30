@@ -1,0 +1,54 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct InertiaAxis { moment:f64,radius:f64,direction:Vec<f64>,unique:bool }
+
+@derive(std.Json)
+priv struct InertiaReport { grams:f64,center:Vec<f64>,tensor:Vec<f64>,axes:Vec<InertiaAxis> }
+
+priv fn inertia_triplet(v:[f64]) -> str {
+    if v.len()!=3 { return "" }
+    "${coordinate_number(v[0])} · ${coordinate_number(v[1])} · ${coordinate_number(v[2])}"
+}
+
+priv fn inertia_amount(n:f64) -> str {
+    if n>0.0 && n<0.0001 { "&lt;0.0001" } else { coordinate_number(n) }
+}
+
+priv fn has_active_geometry(s:State) -> bool {
+    if !s.assembly { return s.has_part }
+    for row in s.rows { if !row.hidden { return true } }
+    false
+}
+
+priv fn inertia_report(s:State) -> str {
+    let .Some(report)=s.inertia else { return "" }
+    if report.tensor.len()!=6 || report.axes.len()!=3 { return "" }
+    let out=heading("Principal moments of inertia")
+    out.push("<div class=\"stat\">Mass<b>${inertia_amount(report.grams)} g</b></div>")
+    out.push("<div class=\"stat\">Center (mm)<b>${inertia_triplet(report.center)}</b></div>")
+    out.push("<p>Moments about the center of mass in g·mm². Each direction uses world X, Y and Z.</p>")
+    for i in 0..3u64 {
+        let a:view InertiaAxis=report.axes[i]
+        out.push("<div class=\"stat\">Moment ${i+1}<b>${inertia_amount(a.moment)}</b></div>")
+        let axis=if a.unique { inertia_triplet(a.direction) } else { "Not unique" }
+        out.push("<div class=\"stat\">Direction<b>$axis</b></div>")
+        out.push("<div class=\"stat\">Gyration radius<b>${inertia_amount(a.radius)} mm</b></div>")
+    }
+    out.push("<div class=\"stat\">XX · YY · ZZ<b>${inertia_triplet(report.tensor[0..3])}</b></div>")
+    out.push("<div class=\"stat\">XY · XZ · YZ<b>${inertia_triplet(report.tensor[3..6])}</b></div>")
+    out.push("<p>Calculated from faceted solids with the selected material densities. Overlapping members count separately.</p>")
+    out.push(push_button("type=\"button\" id=\"cancel\" class=\"primary\"","Done"))
+    out
+}
+
+test "principal moments are available in both search contexts after feature edits" {
+    let s=State {region_name:"search",has_part:true}
+    s.rows.push(Row {name:"Beam",shape:0,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0})
+    for assembly in [false,true] {
+        s.assembly=assembly
+        assert panel(s).contains("Principal moments of inertia") && !ribbon(s).contains("Principal moments of inertia")
+    }
+    s.preview=true
+    assert !panel(s).contains("Principal moments of inertia")
+}

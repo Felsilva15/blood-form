@@ -1,0 +1,24 @@
+namespace bloodform
+
+priv fn sketch_pattern_cases(id:u32) -> GalleryCase {
+    if id==0 {
+        return GalleryCase {
+            title:"Pin socket",group:"Sketches",kind:.Build,
+            check:"Link one 5 × 3 mm opening to a three-column, two-row sketch and cut all six sockets through the block.",
+            input:r#"[{"name":"Insulator","width":52,"length":32,"depth":8},
+                {"name":"Contact","sketch":true,"width":5,"length":3},
+                {"name":"Contact grid","sketch":true,"sketch_op":4,"reference":2,"nx":3,"ny":2,"dx":14,"dy":12},
+                {"name":"Punch sockets","profile":3,"cut":true,"through":true}]"#,
+            volume:.Some((52.0*32.0-6.0*5.0*3.0)*8.0),euler:.Some(-10)
+        }
+    }
+    GalleryCase {
+        title:"Radial cooling fins",group:"Sketches",kind:.Build,
+        check:"Rotate six rectangular profiles around their sketch center and raise all six fins on a common backing.",
+        input:r#"[{"name":"Backing","width":54,"length":54,"depth":4},
+            {"name":"Fin","sketch":true,"width":14,"length":3,"reference":1},
+            {"name":"Radial layout","sketch":true,"sketch_op":4,"reference":2,"nx":6,"polar":true,"dx":16},
+            {"name":"Raise fins","profile":3,"depth":12}]"#,
+        volume:.Some(54.0*54.0*4.0+6.0*14.0*3.0*12.0),euler:.Some(2)
+    }
+}

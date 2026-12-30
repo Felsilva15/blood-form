@@ -1,0 +1,60 @@
+namespace bloodform
+
+test "bend relief retains both ligaments around the opening and develops the same cut positions" {
+    let raw=gallery_bend_relief().input
+    let fs=std.json.decode<Vec<Feature>>(raw)?
+    let allowance=1.9*PI
+    let flat=History {}
+    assert replay(fs[..4],mut flat)==0
+    // Each end loses half a 12 x 12 rectangle. The central window costs
+    // 12 x 14. Both the neutral arc and the mid-thickness arc run for 54.
+    let blank=(80.0+allowance)*80.0-12.0*26.0
+    assert (volume_of(flat.model.faces)-2.0*blank).abs()<1e-6
+    let folded=History {}
+    assert replay(fs,mut folded)==0
+    let straight=80.0*80.0-(12.0-allowance)*26.0
+    let facets=4.0*64.0*(PI/128.0).sin()
+    assert (volume_of(folded.model.faces)-2.0*(straight+facets*54.0)).abs()<1e-6
+    let stats=properties(tessellate(folded.model.faces),false)
+    assert stats[17]==1.0 && stats[19]==0.0
+    let .Some(net)=stock_report(std.bytes.of_str(raw),4) else { assert false; return }
+    assert (net.blank_area-blank).abs()<1e-6 && net.opening_count==3
+    assert (net.folded_volume-2.0*(straight+2.0*PI*54.0)).abs()<1e-6
+    let out=Vec.filled<u8>(4096,0)
+    let n=developed_dxf(std.bytes.of_str(raw),mut out)
+    assert n>0
+    let dxf=out[..n.to_u64()].to_str()?
+    assert dxf.split("0\nLWPOLYLINE\n").len()==3 && dxf.split("8\nBEND_UP\n").len()==3
+    let page=PlotPage {}
+    assert plot_flat(fs,DrawingFrame {paper:"A4",name:"Carrier"},1.0,mut page)==0
+    let lines=0u32
+    for m in page.marks {
+        if m.layer=="BEND_UP" { lines+=1; assert (m.b.y-m.a.y-27.0).abs()<1e-8 }
+    }
+    assert lines==2
+}
+
+test "bend relief rejects cuts ending inside a bend and leaves ordinary refold strict" {
+    let raw=gallery_bend_relief().input
+    for invalid in [raw.replace(r#""open_face":1"#,r#""open_face":0"#),
+        raw.replace(r#""width":12"#,r#""width":5"#),raw.replace(r#""length":14"#,r#""length":14,"angle":20"#)] {
+        let history=History {}
+        assert replay(std.json.decode<Vec<Feature>>(invalid)?,mut history)==543
+        let out:Vec<u8>=[71]
+        assert developed_dxf(std.bytes.of_str(invalid),mut out)==0 && out[0]==71
+    }
+}
+
+test "bend relief develops identical files after unfolding without restoring the suppressed bend in the document" {
+    let c=gallery_bend_relief()
+    let rows=std.json.decode<Vec<Feature>>(c.input)?
+    let folded=Vec.filled<u8>(4096,0)
+    let n=developed_dxf(std.bytes.of_str(c.input),mut folded)
+    assert n>0
+    rows[4].hidden=true
+    let flat=Vec.filled<u8>(4096,0)
+    assert developed_dxf(std.bytes.of_str(std.json.encode(rows)),mut flat)==n
+    assert folded[..n.to_u64()].to_str()?==flat[..n.to_u64()].to_str()?
+    let h=History {}
+    assert replay(rows,mut h)==0 && h.high==2.0
+}

@@ -3,7 +3,7 @@ namespace bloodform
 @derive(Copy,Eq)
 priv enum GalleryOperation {
     Build, Assembly, Combine, ExtrudeSurface, FilletPrism, OpenShell, Section,
-    Sew, SewSurfaces, Split, Thicken, Patch, Shape, Intersect
+    Sew, SewSurfaces, Split, Thicken, Patch, Shape, Intersect, Planar, LinkedSheet
 }
 
 @derive(Copy,std.Json)
@@ -15,10 +15,28 @@ priv struct GalleryCase {
     azimuth:f64=0.58,elevation:f64=0.58
     axis:u32=0,percent:f64=50.0,positive:bool=false
     volume:Option<f64> = .None,euler:Option<i64> = .None,shells:u64=1
+    occurrence_step:bool=false
+    structured_step:bool=false
+    check_posts:u64=0,check_drills:u64=0,check_rounds:u64=0
+    import_rows:u64=0,check_clearance:bool=false,check_rank:bool=false,last_pose:Vec<f64>=[],overlap:Option<f64> = .None
     analytic:bool=false,probe:Option<GalleryProbe> = .None
     error:u32=0,reason:str=""
+    sheet_operation:u32=0
     midpoint:Point=Point {x:0.0,y:0.0,z:0.0}
+    show_wrap:bool=false
     reject_trim:bool=false,inspect_only:bool=false
+    check_section_curves:bool=false
+    check_points:bool=false
+    check_draft:bool=false
+    check_access:bool=false
+    variants:Option<std.json.Value> = .None
+    drawings:Vec<DrawingSpec>=[]
+    check_inertia:bool=false
+    check_compare:bool=false
+    check_svg:bool=false
+    check_drawing:bool=false
+    check_dimensions:bool=false
+    check_section_drawing:bool=false
 }
 
 priv struct GallerySurface {
@@ -38,7 +56,8 @@ priv struct GalleryRow {
     azimuth:f64,elevation:f64
     status:str="fail",note:str=""
     preview:bool=false,secondary:bool=false,solid:bool=false,sheet:bool=false,surface:bool=false
-    editable:bool=false,analytic:bool=false,spline:bool=false,assembly:bool=false
+    editable:bool=false,analytic:bool=false,spline:bool=false,assembly:bool=false,mixed:bool=false
+    centroid:Vec<f64>=[],voids:u64=0
     volume:f64=0.0,area:f64=0.0,shells:u64=0,euler:i64=0,triangles:u64=0
     lines:Vec<Vec<Point>>=[]
 }

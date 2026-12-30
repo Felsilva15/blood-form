@@ -1,0 +1,78 @@
+namespace bloodform
+
+priv fn gallery_sheet_join(k:u32) -> GalleryCase {
+    let c=GalleryCase {group:"Surfaces",kind:.LinkedSheet,sheet_operation:k}
+    c.input=r#"[{"name":"Crown","datum":23,"rail":[{"x":10,"y":0,"z":8},{"x":20,"y":0,"z":8},{"x":30,"y":0,"z":0}]},
+        {"name":"Apron","datum":27,"profiles":[1],"dir_y":1,"dir_z":0,"depth":12},"#
+    if k==42 {
+        c.title="Raised fairing bridge"
+        c.check="Blend two arches across a 24 mm gap. Both seams share position, tangent and curvature. The crown rises from 6 to 14 mm."
+        c.input.push(r#"{"name":"Upper datum","datum":3,"y":36,"z":8},
+            {"name":"Upper crown","datum":23,"reference":3,"rail":[{"x":10,"y":0,"z":8},{"x":20,"y":0,"z":8},{"x":30,"y":0,"z":0}]},
+            {"name":"Deck","datum":27,"profiles":[4],"dir_y":1,"dir_z":0,"depth":12},
+            {"name":"Blend surface","datum":42,"profiles":[2,5],"continuity":2,"target_continuity":2}]"#)
+        c.midpoint=vec(15.0,24.0,10.0)
+    } else if k==43 {
+        c.title="Reverse camber transition"
+        c.check="Fit the trailing edge to an inverted arch with curvature continuity. Keep the leading edge and verify the 2 mm center height."
+        c.input.push(r#"{"name":"Outlet datum","datum":3,"y":36,"z":4},
+            {"name":"Outlet arch","datum":23,"reference":3,"rail":[{"x":10,"y":0,"z":-8},{"x":20,"y":0,"z":-8},{"x":30,"y":0,"z":0}]},
+            {"name":"Outlet","datum":27,"profiles":[4],"dir_y":1,"dir_z":0,"depth":12},
+            {"name":"Match surface","datum":43,"profiles":[2,5],"continuity":2}]"#)
+        c.midpoint=vec(15.0,18.0,2.0)
+    } else if k==44 {
+        c.title="Half-depth duct skin"
+        c.check="Interpolate the half cylinder and its flat backing. The new skin has a 10 mm crown and a 44 mm span."
+        c.input=r#"[{"name":"Half circle","datum":40,"rail":[{"x":20,"y":0,"z":0},{"x":0,"y":20,"z":0},{"x":-20,"y":0,"z":0}]},
+            {"name":"Barrel","datum":27,"profiles":[1],"depth":10},
+            {"name":"Baseline","datum":39,"rail":[{"x":24,"y":0,"z":0},{"x":-24,"y":0,"z":0}]},
+            {"name":"Backing","datum":27,"profiles":[3],"depth":10},
+            {"name":"Midsurface","datum":44,"profiles":[2,4],"edge_fraction":0.5}]"#
+        c.midpoint=vec(0.0,10.0,5.0)
+    } else {
+        c.title="Extended drip edge"
+        c.check="Continue the crown through half its original range along U. The edge reaches X = 45 mm and drops to Z = −18 mm."
+        c.input.push(r#"{"name":"Extend surface edge","datum":45,"profiles":[2],"sheet_edge":3,"tension":0.5}]"#)
+        c.midpoint=vec(22.5,6.0,4.5)
+    }
+    c
+}
+
+priv fn gallery_check_sheet_join(k:u32,sheets:[LinkedSurface],s:Spline) -> bool {
+    let count=if k==45 { 1u64 } else { 2u64 }
+    if sheets.len()!=count { return false }
+    if k==42 || k==43 {
+        let back=sheet_chart(s,1,false,false)
+        let e=edge_comparison(back,sheets[1].patch) ?? { return false }
+        if e.gap>TOL || e.angle>TOL || e.bend>TOL { return false }
+    }
+    for i in 0..13u64 {
+        let t=i.to_f64()/12.0
+        if k==45 {
+            let u=t*1.5
+            let pt=trim_point(s,XY {x:t,y:0.5}).point
+            if norm(sub(pt,vec(30.0*u,6.0,24.0*u*(1.0-u))))>TOL { return false }
+        } else if k==44 {
+            let p=XY {x:t,y:1.0-t}
+            let mid=times(add(trim_point(sheets[0].patch,p).point,trim_point(sheets[1].patch,p).point),0.5)
+            if norm(sub(mid,trim_point(s,p).point))>TOL { return false }
+        } else {
+            for j in 0..2u64 {
+                let v=if k==42 && j==0 { 1.0 } else { 0.0 }
+                let edge=trim_point(sheets[j].patch,XY {x:t,y:v})
+                let p=trim_point(s,XY {x:t,y:j.to_f64()})
+                if norm(sub(edge.point,p.point))>TOL || norm(sub(p.du,edge.du))>TOL ||
+                    norm(sub(p.dv,edge.dv))>TOL { return false }
+            }
+        }
+    }
+    true
+}
+
+test "linked sheet gallery builds four editable histories with an exact STEP face" {
+    for k in 42..46u32 {
+        let c=gallery_sheet_join(k)
+        let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+        assert run.row.status=="pass" && run.row.sheet && run.row.editable && !gallery_project(c).is_empty()
+    }
+}

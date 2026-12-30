@@ -1,0 +1,78 @@
+namespace workbench
+
+test "slider-crank search is opt-in on the same grounded drives as four-bar" {
+    let row=Row {name:"Arm",shape:9,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let s=State {region_name:"search",assembly:true,rows:[row.clone(),row],selected:1}
+    s.rows[1].mate=1; s.rows[1].parent=1
+    assert !search(s).contains("Slider-crank linkage")
+    s.rows[0].fixed=true
+    assert search(s).contains("Slider-crank linkage") && !ribbon(s).contains("Slider-crank linkage")
+    s.rows[1].hidden=true
+    assert !search(s).contains("Slider-crank linkage")
+}
+
+@derive(std.Json)
+priv struct ConnectingDraft {
+    @std.Json(omit_empty) component:Option<u32> = .None
+    parent:u32,mate:u32=12,x:f64=0.0,y:f64=0.0,z:f64=5.0,angle:f64=0.0
+    crank_radius:f64=12.0,coupler_length:f64=41.0
+    slide_angle:f64=0.0,slide_offset:f64=0.0,branch:u32=1
+}
+
+@derive(Copy,std.Json)
+priv struct CarriageDraft {
+    @std.Json(omit_empty) component:Option<u32> = .None
+    parent:u32,mate:u32=13,x:f64=0.0,y:f64=0.0,z:f64=0.0,angle:f64=0.0
+    // Leave the full modeling range available until the user sets stops.
+    travel_min:f64= -10000.0,travel_max:f64=10000.0
+}
+
+priv fn slider_crank_draft(s:State,row:Row) -> str {
+    let rod=ConnectingDraft {parent:s.selected.to_u32()+1}
+    let carriage=CarriageDraft {parent:s.rows.len().to_u32()+1}
+    if row.component!=0 {
+        rod.component=.Some(row.component)
+        carriage.component=.Some(row.component)
+    }
+    "[${std.json.encode(rod)},${std.json.encode(carriage)}]"
+}
+
+priv fn slider_crank_editor(s:State,row:Row) -> str {
+    if row.mate==13 {
+        let out=motion_field(s,"travel_min","Min travel",Quantity {unit:"mm",value:"-100.00"})
+        out.push(motion_field(s,"travel_max","Max travel",Quantity {unit:"mm",value:"100.00"}))
+        out.push(mm(s,"z","Carriage offset"))
+        out.push("<p>Travel starts at the point on the guide nearest the fixed pivot. Edit Connecting rod · ${row.parent} for the guide angle and offset.</p>")
+        return out
+    }
+    let options=option("1","Forward",row.branch==1)
+    options.push(option("2","Backward",row.branch==2))
+    let out=select_field("branch",SelectLabel {text:"Branch",name:"Linkage branch"},options)
+    out.push(mm(s,"crank_radius","Crank radius"))
+    out.push(mm(s,"coupler_length","Rod length"))
+    out.push(motion_field(s,"slide_angle","Guide angle",Quantity {unit:"°",value:"0.00"}))
+    out.push(motion_field(s,"slide_offset","Guide offset",Quantity {unit:"mm",value:"0.00"}))
+    out.push(mm(s,"z","Rod offset"))
+    out.push("<p>Measure the guide angle from the crank at zero spin. Positive offsets move the guide left. ${linkage_drive_hint(s,row)}</p>")
+    out.push("<p>Use Replace component after accepting to choose the rod and carriage solids.</p>")
+    out
+}
+
+test "slider-crank drafts and passive editors keep the same source and expose only their joint inputs" {
+    let row=Row {name:"Crank",shape:9,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let s=State {region_name:"linkage-plan",name:"slider-crank",assembly:true,rows:[row.clone(),row.clone()],selected:1}
+    s.rows[0].fixed=true
+    s.rows[1].mate=1; s.rows[1].parent=1; s.rows[1].component=3
+    let draft=linkage_plan(s)
+    assert draft.contains(r#""slide_angle":0"#) && draft.contains(r#""component":3"#)
+    s.rows.push(row.clone()); s.rows.push(row)
+    s.rows[2].mate=12; s.rows[3].mate=13
+    s.selected=2
+    let rod=instance_editor(s)
+    assert rod.contains("Guide angle") && rod.contains("Guide offset") && !rod.contains("Min travel")
+    s.selected=3
+    let slider=instance_editor(s)
+    assert slider.contains("Min travel") && !slider.contains("Guide angle") && !slider.contains("Rotation Z")
+    assert search(s).contains("Dissolve slider-crank linkage")
+    assert linkage_plan(s)=="[2,3]"
+}

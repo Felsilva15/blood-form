@@ -1,0 +1,78 @@
+namespace bloodform
+
+test "dimensioned links drive a ramp from a projected offset and a signed angle" {
+    let rows=std.json.decode<Vec<Feature>>(gallery_dimensioned_ramp().input)?
+    for row in mut rows { row.parameters="" }
+    let h=History {}
+    assert replay(rows,mut h)==0
+    let rise=20.0/3.0f64.sqrt()
+    assert (volume_of(h.model.faces)-20.0*(12.0+0.5*rise)*6.35).abs()<1e-6
+    rows[1].y=9.0
+    rows[2].sketch_offset= -2.0
+    rows[3].angle= -15.0
+    let shifted=History {}
+    assert replay(rows,mut shifted)==0
+    assert (volume_of(shifted.model.faces)-20.0*(12.0-10.0*(2.0-3.0f64.sqrt()))*6.35).abs()<1e-6
+    rows[0].constraints.push(SketchConstraint {kind:1,a:2,b:3})
+    let conflict=History {}
+    assert replay(rows,mut conflict)==437
+}
+
+test "dimensioned links solve circle tangency on either side and reject contact off the segment" {
+    let rows=std.json.decode<Vec<Feature>>(gallery_dimensioned_ramp().input)?
+    for row in mut rows { row.parameters="" }
+    rows[0].constraints.push(SketchConstraint {kind:1,a:2,b:3})
+    rows[1]=Feature {sketch:true,shape:1,width:8.0,z:4.0}
+    rows[2]=Feature {sketch:true,shape:4,sketch_op:15,reference:1,reference_b:2,guide_edge:3,sketch_link:11}
+    rows[3]=Feature {profile:3,depth:5.0}
+    let above=History {}
+    assert replay(rows[..4],mut above)==0 && (volume_of(above.model.faces)-1000.0).abs()<1e-6
+    rows[2].sketch_link=12
+    let below=History {}
+    assert replay(rows[..4],mut below)==0 && (volume_of(below.model.faces)-200.0).abs()<1e-6
+    rows[1].x=11.0
+    let miss=History {}
+    assert replay(rows[..4],mut miss)!=0
+}
+
+test "dimensioned links convert explicit lengths and angles before solving and reject unit conflicts" {
+    let rows=std.json.decode<Vec<Feature>>(gallery_dimensioned_ramp().input)?
+    for row in mut rows { row.parameters="" }
+    rows[1].parameters="let foot = 1 ft\nlet rise = 0.1cm\nwidth = foot / 12"
+    rows[2].parameters="sketch_offset = rise"
+    rows[3].parameters="angle = 1rad * pi / 6"
+    rows[4].parameters="depth = 0.25 in"
+    let h=History {}
+    assert replay(rows,mut h)==0
+    assert (volume_of(h.model.faces)-20.0*(12.0+10.0/3.0f64.sqrt())*6.35).abs()<1e-6
+    for code in ["depth = 3deg","depth = 3mm * 2mm","depth = rise + 90deg","depth = sqrt(1mm)","let a = b\nlet b = a"] {
+        rows[4].parameters=code.clone()
+        let failed=History {}
+        assert replay(rows,mut failed)!=0 && failed.model.faces.is_empty()
+    }
+    assert (volume_of(h.model.faces)-20.0*(12.0+10.0/3.0f64.sqrt())*6.35).abs()<1e-6
+}
+
+test "dimensioned links check products, square roots, angle arguments and dimensionless counts" {
+    let f=Feature {parameters:"let edge = sqrt(1 cm * 4 cm)\nlet ratio = 1 ft / 6 in\nlet a = pi * 1rad / 6\nwidth = edge + 0.1m\ndepth = 1inch * sin(a)\nlength = max(12, edge / 2)\nnx = ratio\ndx = 200mm"}
+    let h=History {}
+    assert replay([f],mut h)==0
+    assert (volume_of(h.model.faces)-2.0*120.0*12.0*12.7).abs()<1e-6
+    for code in ["width = 1 parsec","width = 1in + 1deg","length = min(1cm,1rad)","width = 1mm / 2mm",
+        "width = 1mm + sin(2mm)","let d = 3in\nwidth = d*d","let d = 2cm\nnx = d"] {
+        let row:Vec<Feature>=[Feature {parameters:code.clone()}]
+        let input=std.bytes.of_str(std.json.encode(row))
+        let buffer:Vec<u8>=[17,55]
+        assert dimensions(input,mut buffer)== -176 && buffer[0]==17 && buffer[1]==55
+    }
+}
+
+test "dimensioned links accept parenthesized fractions and refuse malformed unit suffixes" {
+    let f=Feature {parameters:"let a = (pi / 6) rad\nwidth = (1 / 4) in\nlength = 1cm\ndepth = 2mm * sin(a)"}
+    let h=History {}
+    assert replay([f],mut h)==0 && (volume_of(h.model.faces)-63.5).abs()<1e-6
+    for code in ["width = 2 abcdefghijklmnopqrstuvwxyzabcdefghi", "width = (5mm) cm", "depth = 1 inch inch"] {
+        let bad=History {}
+        assert replay([Feature {parameters:code.clone()}],mut bad)==176
+    }
+}

@@ -1,0 +1,136 @@
+namespace bloodform
+
+// Intersect adjacent shifted lines by moving the common endpoint along
+// their angle bisector. Endpoints have only one normal, so keep them square.
+priv fn shifted_chain(points:[Point],n:Point,d:f64,mut result:Vec<Point>) -> bool {
+    let a=unit(sub(points[1],points[0]))
+    result.push(add(points[0],times(cross(n,a),d)))
+    for i in 1..points.len() {
+        let b=if i+1<points.len() { unit(sub(points[i+1],points[i])) } else { a }
+        let k=1.0+dot(a,b)
+        if k<=TOL { return false }
+        let shift=times(cross(n,add(a,b)),d/k)
+        if norm(shift)>10000.0 { return false }
+        let q=add(points[i],shift)
+        // Two miters can eat a whole leg, or leave it going backwards.
+        if dot(sub(q,result[i-1]),a)<0.01 { return false }
+        result.push(q)
+        a=b
+    }
+    true
+}
+
+priv fn guide_xy(p:Point,frame:Frame) -> XY {
+    let v=sub(p,frame.origin)
+    XY {x:dot(frame.n,v),y:dot(frame.v,v)}
+}
+
+priv fn chain_clear(source:[Point],points:[XY],frame:Frame) -> bool {
+    for i in 1..source.len() {
+        let a=guide_xy(source[i-1],frame)
+        let b=guide_xy(source[i],frame)
+        for j in 1..points.len() {
+            let c=points[j-1]
+            let d=points[j]
+            if separated(a.x,b.x,c.x,d.x) || separated(a.y,b.y,c.y,d.y) { continue }
+            if !same_side(a,b,c,d) && !same_side(c,d,a,b) { return false }
+        }
+    }
+    true
+}
+
+// A cubic's offset is generally not a cubic. Bound the entire normal
+// offset on each interval using the convex hull of its derivative controls.
+// For chord unit direction u, q' = (1-d*kappa)p'. Positive projection
+// onto u and positive 1-d*kappa make the chord projection one-to-one.
+// Thus a strip bound is also a two-sided distance bound, even at inflections.
+priv fn fits_offset(p:[Point],n:Point,d:f64,start:Point,end:Point) -> bool {
+    let u=unit(sub(end,start))
+    let side=cross(n,u)
+    let v=[times(sub(p[1],p[0]),3.0),times(sub(p[2],p[1]),3.0),times(sub(p[3],p[2]),3.0)]
+    let acc=[times(sub(v[1],v[0]),2.0),times(sub(v[2],v[1]),2.0)]
+    let speed=1e30
+    let cosine=1.0f64
+    let bend=0.0f64
+    for t in v {
+        let along=dot(t,u)
+        if along<=EPS { return false }
+        speed=std.num.min(speed,along)
+        cosine=std.num.min(cosine,along/norm(t))
+        // Both p' and p'' are convex combinations. Bound the signed
+        // numerator of d*kappa above, and the speed cubed below.
+        for a in acc { bend=std.num.max(bend,d*dot(n,cross(t,a))) }
+    }
+    if bend>=(1.0-TOL)*speed*speed*speed { return false }
+    // The side projection of n × unit(p') is in [cosine,1].
+    let tol=std.num.min(0.05,0.5*d.abs())
+    for q in p {
+        let y=dot(sub(q,start),side)
+        if (y+d*cosine).abs()>tol || (y+d).abs()>tol { return false }
+    }
+    true
+}
+
+priv fn fit_offset(p:[Point],n:Point,d:f64,depth:u32,mut points:Vec<Point>) -> bool {
+    if points.len()>=64 { return false }
+    let end=add(p[3],times(cross(n,unit(sub(p[3],p[2]))),d))
+    let start=points[points.len()-1]
+    if fits_offset(p,n,d,start,end) {
+        points.push(end)
+        return true
+    }
+    if depth==20 { return false }
+    let a=times(add(p[0],p[1]),0.5)
+    let b=times(add(p[1],p[2]),0.5)
+    let c=times(add(p[2],p[3]),0.5)
+    let e=times(add(a,b),0.5)
+    let f=times(add(b,c),0.5)
+    let mid=times(add(e,f),0.5)
+    if !fit_offset([p[0],a,e,mid],n,d,depth+1,mut points) { return false }
+    fit_offset([mid,f,c,p[3]],n,d,depth+1,mut points)
+}
+
+priv fn offset_guide(mut h:History,f:Feature,id:u32,fs:[Feature],frame:Frame) -> Frame {
+    let bad=Frame {error:98}
+    if f.reference==0 || f.reference>id.to_u64() { return bad }
+    let index=f.reference-1
+    if !open_sketch(fs[index].datum) { return bad }
+    if f.hidden || frame.error!=0 { return Frame {error:25} }
+    let path=for c in h.curves { if c.index==index { break c.clone() } } else { return bad }
+    let curve=SpatialCurve {index:id.to_u64()}
+    let d=if f.reverse { -f.z } else { f.z }
+    let n=frame.u
+    let tangent=frame.n
+    if path.arc is .Some(arc) {
+        let r=norm(arc.arm)
+        let radius=if dot(arc.axis,n)>0.0 { r-d } else { r+d }
+        if radius<0.01 || radius>10000.0 { return bad }
+        let shifted=OpenArc {center:arc.center,arm:times(arc.arm,radius/r),axis:arc.axis,sweep:arc.sweep}
+        sample_open_arc(shifted,mut curve.points)
+        curve.arc=.Some(move shifted)
+    } else if path.controls.is_empty() {
+        if !shifted_chain(path.points,n,d,mut curve.points) { return bad }
+    } else {
+        // Subdivide relative to the start to avoid amplification of
+        // world-coordinate roundoff in nearly coincident controls.
+        let origin=path.controls[0]
+        let controls:Vec<Point>=[]
+        for p in path.controls { controls.push(sub(p,origin)) }
+        curve.points.push(times(cross(n,tangent),d))
+        if !fit_offset(controls,n,d,0,mut curve.points) { return bad }
+        tangent=unit(sub(curve.points[1],curve.points[0]))
+        for i in 0..curve.points.len() { curve.points[i]=add(origin,curve.points[i]) }
+    }
+    let local:Vec<XY>=[]
+    for i in 0..curve.points.len() {
+        let q=curve.points[i]
+        if !query_point(q) || (i>0 && norm(sub(q,curve.points[i-1]))<0.01) { return bad }
+        local.push(guide_xy(q,frame))
+    }
+    if norm(sub(curve.points[0],curve.points[curve.points.len()-1]))<0.01 || !open_chain(local) { return bad }
+    if path.arc is .None && path.controls.is_empty() && !chain_clear(path.points,local,frame) { return bad }
+    curve.line=curve.points.len()==2 && curve.arc is .None
+    let origin=curve.points[0]
+    h.curves.push(move curve)
+    Frame {origin,u:n,v:cross(tangent,n),n:tangent}
+}

@@ -1,0 +1,112 @@
+namespace bloodform
+
+// Densities in g/cm³. Use each source's own material for the weight, but
+// retain the volume centroid and unit-density tensor for geometry and STEP.
+priv fn component_density(name:str) -> f64 {
+    match name {
+        "Aluminum"=>2.7
+        "Steel"=>7.85
+        "Brass"=>8.5
+        "Graphite"=>1.8
+        _=>0.0
+    }
+}
+
+priv struct AssemblyTotals {
+    volume:f64=0.0
+    area:f64=0.0
+    moment:Point=vec(0.0,0.0,0.0)
+    grams:f64=0.0
+    weighted:Point=vec(0.0,0.0,0.0)
+    exact:bool=false
+    faceted:bool=false
+}
+
+priv fn add_occurrence(p:EvaluatedPart,pose:Instance,density:f64,mut sum:AssemblyTotals) {
+    let s=p.stats[..]
+    let analytic=s.len()==26
+    let v=if analytic { s[21] } else { s[0] }
+    let i=if analytic { 23u64 } else { 8u64 }
+    let center=world(occurrence_frame(pose),vec(s[i],s[i+1],s[i+2]))
+    sum.exact=sum.exact || analytic
+    sum.faceted=sum.faceted || !analytic
+    sum.area+=if analytic { s[22] } else { s[1] }
+    sum.volume+=v
+    sum.moment=add(sum.moment,times(center,v))
+    let grams=mass_grams(v,density)
+    sum.grams+=grams
+    sum.weighted=add(sum.weighted,times(center,grams))
+}
+
+// Rebuild each visible source once. Traverse placements in document order
+// to keep picks, visibility and mate links stable, even with skipped IDs.
+priv fn rebuild_occurrences(doc:Assembly,poses:[Instance],mut part:EvaluatedPart) -> u32 {
+    if !component_links(doc) || poses.len()!=doc.instances.len() { return 13 }
+    if doc.components.is_empty() { return rebuild(doc.features,true,poses,3,0.0,mut part) }
+    if !has_nested(doc.components) { return rebuild_flat(doc,poses,[],mut part) }
+    let plan=NestedPlan {}
+    let code=nested_plan(doc,mut plan)
+    if code!=0 { return code }
+    let placed=nested_poses(plan,poses)
+    rebuild_flat(plan.flat,placed,plan.owners,mut part)
+}
+
+priv fn occurrence_sources(doc:Assembly,poses:[Instance],mut cache:Vec<EvaluatedPart>,mut count:u64) -> u32 {
+    count=0
+    for id in 0..(doc.components.len()+1) {
+        let copies=0u64
+        for i in 0..poses.len() {
+            if !poses[i].suppressed && doc.instances[i].component==id { copies+=1 }
+        }
+        let source=EvaluatedPart {}
+        if copies!=0 {
+            let status=if id==0 { rebuild(doc.features,false,[],3,0.0,mut source) }
+                else { rebuild(doc.components[id-1].features,false,[],3,0.0,mut source) }
+            if status!=0 { return status%100 }
+            if source.stats.is_empty() { return 15 }
+            count+=copies*source.body.mesh.indices.len()
+            if count>3000000 { return 12 }
+        }
+        cache.push(move source)
+    }
+    0
+}
+
+priv fn rebuild_flat(doc:Assembly,poses:[Instance],owners:[u32],mut part:EvaluatedPart) -> u32 {
+    let cache:Vec<EvaluatedPart>=[]
+    let count=0u64
+    let code=occurrence_sources(doc,poses,mut cache,mut count)
+    if code!=0 { return code }
+    if count==0 { part=EvaluatedPart { assembly:true }; return 0 }
+    let out=Output {box:empty_box()}
+    let sum=AssemblyTotals {}
+    for i in 0..poses.len() {
+        if poses[i].suppressed { continue }
+        let id=doc.instances[i].component
+        let density=if id==0 { component_density(doc.material) } else { component_density(doc.components[id-1].material) }
+        if density==0.0 { return 13 }
+        let owner=if owners.is_empty() { i.to_u32() } else { owners[i] }
+        append_occurrence(cache[id].body,poses[i],owner,mut out)
+        add_occurrence(cache[id],poses[i],density,mut sum)
+    }
+    let stats=properties(out,true)
+    if stats.is_empty() || sum.grams<=0.0 { return 33 }
+    if sum.exact {
+        let c=times(sum.moment,1.0/sum.volume)
+        for n in [sum.volume,sum.area,c.x,c.y,c.z] { stats.push(n) }
+    }
+    let center=times(sum.weighted,1.0/sum.grams)
+    let mixed=if sum.exact && sum.faceted { 1.0 } else { 0.0 }
+    let weighed:Vec<f64>=[sum.grams,center.x,center.y,center.z,sum.grams*1000.0/sum.volume,mixed]
+    part=EvaluatedPart {assembly:true,body:move out,stats:move stats,weighed:move weighed}
+    0
+}
+
+test "assembly instances retain their distinct sources even at coincident datums" {
+    let data=r#"{"features":[],"components":[{"features":[{"width":2,"length":3,"depth":4}]},{"features":[{"width":4,"length":3,"depth":2}],"material":"Brass"}],"instances":[{"component":1,"x":0,"y":0,"z":0,"angle":0},{"component":2,"x":0,"y":0,"z":0,"angle":0}]}"#
+    let p=EvaluatedPart {}
+    assert evaluate_assembly(std.bytes.of_str(data),mut p)==0
+    assert (p.stats[0]-48.0).abs()<1e-8 && p.stats[17]==2.0
+    assert (p.weighed[0]-24.0*11.2/1000.0).abs()<1e-8
+    assert (p.weighed[3]-13.9/11.2).abs()<1e-8
+}

@@ -1,0 +1,103 @@
+namespace workbench
+
+// Use earlier anchors so every saved group is a normal acyclic placement
+// tree. A suppressed member still has a frame and can safely be released.
+priv fn rigid_candidate(s:State,anchor:u64,index:u64,release:bool) -> bool {
+    if anchor>=index || index>=s.rows.len() { return false }
+    let row:view Row=s.rows[index]
+    if release { return row.mate==15 && row.parent.to_u64()==anchor+1 }
+    !s.rows[anchor].hidden && !row.hidden && !row.fixed && row.parent==0 && row.mate==0
+}
+
+priv fn rigid_members(s:State,anchor:u64) -> str {
+    let release=s.name=="release-rigid-group"
+    let picked=false
+    let count=0u32
+    for i in 0..s.rows.len() {
+        if !rigid_candidate(s,anchor,i,release) { continue }
+        count+=1
+        if s.picks.contains(i.to_i32()) || s.selected==i.to_i32() { picked=true }
+    }
+    let out=""
+    for i in 0..s.rows.len() {
+        if !rigid_candidate(s,anchor,i,release) { continue }
+        let row:view Row=s.rows[i]
+        let label=if row.hidden { "${row.name} · Suppressed" } else { row.name.clone() }
+        let include=if picked { s.picks.contains(i.to_i32()) || s.selected==i.to_i32() }
+            else { release || count==1 }
+        let options=option("",if release { "Keep grouped" } else { "Skip" },!include)
+        options.push(option("$i",if release { "Release" } else { "Group" },include))
+        out.push(select_field("member-$i",SelectLabel {text:label,name:"Member ${i+1}"},options))
+    }
+    out
+}
+
+priv fn rigid_dialog(s:State) -> str {
+    let release=s.name=="release-rigid-group"
+    let title=if release { "Release rigid group" } else { "Rigid group" }
+    let out=heading(title)
+    let anchors:Vec<u64>=[]
+    for i in 0..s.rows.len() {
+        for j in (i+1)..s.rows.len() {
+            if rigid_candidate(s,i,j,release) { anchors.push(i); break }
+        }
+    }
+    if anchors.is_empty() {
+        if release { out.push("<p>This assembly has no rigid groups.</p>") }
+        else { out.push("<p>Use an active anchor and a later free instance. Unfix, detach or unsuppress a member first.</p>") }
+        out.push(push_button("type=\"button\" id=\"cancel\" class=\"primary\"","Done"))
+        return out
+    }
+    let chosen=anchors[0]
+    for i in anchors {
+        if s.picks.contains(i.to_i32()) { chosen=i; break }
+    }
+    if selected(s) {
+        let i=s.selected.to_u64()
+        if release && s.rows[i].mate==15 && s.rows[i].parent>0 { chosen=s.rows[i].parent.to_u64()-1 }
+        else if anchors.contains(i) && s.picks.len()<=1 { chosen=i }
+    }
+    let options=""
+    for i in anchors {
+        let row:view Row=s.rows[i]
+        let label=if row.hidden { "${row.name} · Suppressed" } else { row.name.clone() }
+        options.push(option("$i",label,i==chosen))
+    }
+    out.push("<form><div class=\"fields\">")
+    out.push(select_field("anchor",SelectLabel {text:"Anchor",name:"Anchor"},options))
+    out.push("</div>")
+    if release { out.push("<p>Release members at their current world positions and orientations. The anchor and other mates stay in place.</p>") }
+    else { out.push("<p>Capture the current offsets from the anchor. Only later free instances are eligible. The anchor keeps its existing motion.</p>") }
+    out.push("<div class=\"fields\" id=\"rigid-members\">${rigid_members(s,chosen)}</div>")
+    let submit=if release { "Release members" } else { "Group members" }
+    out.push("<div role=\"alert\"></div>${form_actions("Cancel",submit)}</form>")
+    out
+}
+
+priv fn rigid_editor(s:State) -> str {
+    let row:view Row=s.rows[s.selected.to_u64()]
+    "<p>Rigid member of instance ${row.parent}. Move the anchor to move the group. Use Release rigid group in Search to free this member at its current position.</p>"
+}
+
+test "rigid group is assembly search only and keeps ordinary mates out of release" {
+    let s=State {region_name:"search"}
+    assert !search(s).contains("Rigid group")
+    s.assembly=true
+    assert search(s).contains("Rigid group") && search(s).contains("Release rigid group") && !ribbon(s).contains("Rigid group")
+    let row=Row {name:"Base",shape:9,fixed:true,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    s.rows.push(row.clone())
+    row.parent=1; row.fixed=false; row.name="Plain mate"
+    s.rows.push(row.clone())
+    row.parent=0; row.name="Free <3>"
+    s.rows.push(row.clone())
+    row.parent=1; row.mate=15; row.hidden=true; row.name="Hidden"
+    s.rows.push(row)
+    let panel=rigid_dialog(s)
+    assert panel.contains("Free &lt;3&gt;") && !panel.contains("Hidden")
+    s.name="release-rigid-group"
+    panel=rigid_dialog(s)
+    assert panel.contains("Hidden · Suppressed") && !panel.contains("Plain mate") && !panel.contains("Free")
+    assert mate_name(15)=="Rigid group"
+    s.preview=true
+    assert !search(s).contains("Rigid group")
+}

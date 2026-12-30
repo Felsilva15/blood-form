@@ -1,0 +1,36 @@
+namespace bloodform
+
+priv fn gallery_extent(point:bool) -> GalleryCase {
+    if point {
+        return GalleryCase {
+            title:"Oblique locating pin",group:"History",
+            check:"The point at (10, 80, 10) projects to 14 mm on the (3, 0, 4) axis. From a 2 mm start, the pin extends 12 mm.",
+            input:r#"[{"name":"Guide axis frame","datum":5,"dir_x":3,"dir_z":4},
+                {"name":"Stop","datum":3,"x":10,"y":80,"z":10},
+                {"name":"Pin","sketch":true,"shape":1,"width":8,"reference":1},
+                {"name":"Extrude to reference","profile":3,"reference_b":2,"z":2}]"#,
+            volume:.Some(192.0*PI),euler:.Some(2)
+        }
+    }
+    GalleryCase {
+        title:"Adjustable seat",group:"History",
+        check:"The base height drives the seat floor. The full plate and pocket track their own end planes even with opposite plane normals.",
+        input:r#"[{"name":"Footprint","sketch":true,"width":50,"length":30},
+            {"name":"Stock height","datum":1,"parameters":"let stock = 16\nz = stock"},
+            {"name":"Extrude to reference","profile":1,"reference_b":2},
+            {"name":"Floor","datum":1,"reverse":true,"parameters":"z = stock / 4"},
+            {"name":"Seat","sketch":true,"width":36,"length":20,"reference":3,"face":1},
+            {"name":"Pocket to reference","profile":5,"reference_b":4,"cut":true}]"#,
+        volume:.Some(50.0*30.0*16.0-36.0*20.0*12.0),euler:.Some(2)
+    }
+}
+
+test "linked ends survive project generation and export" {
+    for point in [false,true] {
+        let c=gallery_extent(point)
+        let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+        assert run.row.status=="pass" && run.row.editable && run.row.analytic==point
+        assert !run.step.is_empty() && !run.stl.is_empty()
+        assert gallery_project(c).contains("reference_b")
+    }
+}

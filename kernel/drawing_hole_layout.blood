@@ -1,0 +1,205 @@
+namespace bloodform
+
+// Coordinates and depths remain model measurements. Rounding affects
+// only the printed values and never orders or groups the holes.
+priv fn hole_number(value:f64,inches:bool) -> str {
+    let x=if inches { value/25.4 } else { value }
+    let digits=if inches { 1e7 } else { 1e5 }
+    let shown=(x*digits).round()/digits
+    let sign=if shown<0.0 { "-" } else { "" }
+    "$sign${dimension_label(shown.abs())}"
+}
+
+priv fn table_cells(o:DrawingHoleTable,mut table:HoleSchedule) {
+    let inches=o.units=="in"
+    table.heading="${o.view} holes   ${o.units}   Zero ${o.datum}"
+    table.widths=[13.0,16.0,16.0,16.0,18.0,16.0]
+    for i in 0..table.rows.len() {
+        let h:view ScheduledHole=table.rows[i]
+        let label=if i<9 { "H0${i+1}" } else { "H${i+1}" }
+        let depth=if h.through { "THRU" } else { hole_number(h.depth,inches) }
+        let seat="-"
+        if h.seat>0.0 {
+            let side=if h.back { "BACK " } else { "" }
+            let kind=if h.sink { "CS" } else { "CB" }
+            let arg=if h.sink { "${hole_number(h.argument,false)} DEG" } else { hole_number(h.argument,inches) }
+            seat="$side$kind ${hole_number(h.seat,inches)} x $arg"
+        }
+        let cells:Vec<str>=[label,hole_number(h.position.x,inches),hole_number(h.position.y,inches),
+            hole_number(h.diameter,inches),depth,seat]
+        for j in 0..cells.len() {
+            let width=3.0+2.1*cells[j].len().to_f64()
+            table.widths[j]=std.num.max(table.widths[j],width)
+        }
+        table.rows[i].cells=move cells
+    }
+    for w in table.widths { table.size.x+=w }
+    table.size.y=7.0*(2+table.rows.len()).to_f64()
+}
+
+priv fn crosses_label(box:Bounds,a:Point,b:Point) -> bool {
+    let span=CoverSpan {}
+    clip_cover(mut span,a.x-box.lo.x,b.x-box.lo.x,TOL) &&
+        clip_cover(mut span,box.hi.x-a.x,box.hi.x-b.x,TOL) &&
+        clip_cover(mut span,a.y-box.lo.y,b.y-box.lo.y,TOL) &&
+        clip_cover(mut span,box.hi.y-a.y,box.hi.y-b.y,TOL)
+}
+
+priv fn crosses_section_mark(route:Bounds,text:Bounds,a:Point,b:Point,c:Point,cut:DrawingCut) -> bool {
+    if crosses_label(route,cut.start,cut.end) { return true }
+    // Section arrows and their letters sit beyond the part outline.
+    // Leaders on narrow parts can land there even if they miss the trace.
+    for tip in [cut.start,cut.end] {
+        let letter=sub(tip,times(cut.toward,8.0))
+        let r=vec(3.0,3.0,0.0)
+        let box=Bounds {lo:sub(letter,r),hi:add(letter,r)}
+        let shaft=Bounds {lo:tip,hi:tip}
+        grow(mut shaft,letter)
+        let pad=vec(0.85,0.85,0.0)
+        for mark in [box,shaft] {
+            if !disjoint(text,mark) { return true }
+            let expanded=Bounds {lo:sub(mark.lo,pad),hi:add(mark.hi,pad)}
+            if crosses_label(expanded,a,b) || crosses_label(expanded,b,c) { return true }
+        }
+    }
+    false
+}
+
+priv fn clear_label(table:HoleSchedule,scale:f64,i:u64,route:Bounds,text:Bounds) -> bool {
+    for j in 0..table.rows.len() {
+        let other:view ScheduledHole=table.rows[j]
+        let point=times(other.center,scale)
+        let r=other.clearance*scale+0.65
+        let box=if j==i { text } else { route }
+        if bounds_distance(box,Bounds {lo:point,hi:point})<r*r { return false }
+        if other.leader is .Some(used) && !disjoint(used.occupied,route) { return false }
+    }
+    for blind in table.hidden {
+        let point=vec(blind.x*scale,blind.y*scale,0.0)
+        let r=blind.z*scale+0.65
+        if bounds_distance(route,Bounds {lo:point,hi:point})<r*r { return false }
+    }
+    let n=table.outline.len()
+    for j in 0..n {
+        if crosses_label(text,table.outline[j],table.outline[(j+1)%n]) { return false }
+    }
+    true
+}
+
+// Choose short leaders first. Try inside the outline before allowing a
+// label outside. Reserve each printed label and arrow as one footprint.
+priv fn hole_leader(q:DrawingRequest,table:HoleSchedule,i:u64,size:Point,cut:DrawingCut,scale:f64) -> Option<HoleLeader> {
+    let h:view ScheduledHole=table.rows[i]
+    let p=times(h.center,scale)
+    let r=h.mouth*scale
+    if r<0.25 { return .None }
+    let horizontal:f64=if p.x>0.5*size.x { -1.0 } else { 1.0 }
+    let vertical:f64=if p.y>0.5*size.y { -1.0 } else { 1.0 }
+    let axis=table.axis
+    let dimension=if q.annotation is .Some(a) { a.axis<3 && witness_view(a.axis)==axis } else { q.dimensions }
+    let trace=q.section.is_some() && section_parent(cut.axis)==axis
+    for outside in [false,true] {
+        for length in [4.5f64,8.0,13.0] {
+            for dy in [vertical,-vertical,2.5*vertical,-2.5*vertical,0.0,0.18*vertical,-0.18*vertical] {
+                for dx in [horizontal,-horizontal] {
+                    let dir=unit(vec(dx,dy,0.0))
+                    let tip=add(p,times(dir,r))
+                    let elbow=add(tip,times(dir,length))
+                    let label=add(elbow,vec(7.0*dx,0.0,0.0))
+                    let pad=vec(5.0,2.8,0.0)
+                    let text=Bounds {lo:sub(label,pad),hi:add(label,pad)}
+                    let route=text
+                    for vertex in [tip,elbow] {
+                        grow(mut route,sub(vertex,vec(0.8,0.8,0.0)))
+                        grow(mut route,add(vertex,vec(0.8,0.8,0.0)))
+                    }
+                    if !outside && (route.lo.x<0.0 || route.lo.y<0.0 || route.hi.x>size.x || route.hi.y>size.y) { continue }
+                    if dimension && ((axis==0 && route.hi.y>size.y) || (axis==1 && route.lo.x<0.0) ||
+                        (axis==2 && route.lo.y<0.0)) { continue }
+                    if trace && crosses_section_mark(route,text,tip,elbow,label,cut) { continue }
+                    if clear_label(table,scale,i,route,text) {
+                        return .Some(HoleLeader {tip,elbow,label,occupied:route})
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn label_holes(q:DrawingRequest,mut table:HoleSchedule,mut parent:ViewInk,cut:DrawingCut,
+    detail:DetailLayout,annotations:[SheetDimension]) -> bool {
+    // A detail leader or a point-based dimension may pass through the
+    // same hole. Keep those annotations on a different projection.
+    if detail.axis==table.axis { return false }
+    for d in annotations {
+        if dimension_view(d)==table.axis && (d.circular.is_some() || d.origin_a.is_some() || d.origin_b.is_some()) { return false }
+    }
+    let scale=view_scale(q,table.axis)
+    for p in mut table.outline { p=times(p,scale) }
+    for i in 0..table.rows.len() {
+        let mark=hole_leader(q,table,i,parent.size,cut,scale) ?? { return false }
+        grow(mut parent.box,mark.occupied.lo)
+        grow(mut parent.box,mark.occupied.hi)
+        table.rows[i].leader=.Some(mark)
+    }
+    true
+}
+
+priv fn table_space(q:DrawingRequest,views:[ViewInk],at:Point,size:Point) -> u32 {
+    let rect=Bounds {lo:at,hi:add(at,size)}
+    for j in 0..views.len() {
+        if view_active(q,j.to_u32()) && bounds_distance(rect,views[j].box)<=4.0 { return VIEW_CONFLICT }
+    }
+    if q.frame is .Some(f) {
+        let page=paper_span(f.paper) ?? { return 13 }
+        if at.x<15.0-TOL || at.y<31.0-TOL || rect.hi.x>page.x-15.0+TOL || rect.hi.y>page.y-15.0+TOL {
+            return SHEET_TOO_SMALL
+        }
+    }
+    0
+}
+
+priv fn place_hole_table(q:DrawingRequest,views:[ViewInk],mut box:Bounds,mut table:HoleSchedule) -> u32 {
+    let .Some(o)=q.hole_table else { return 0 }
+    if o.x is .Some(x) && o.y is .Some(y) {
+        table.anchor=vec(x,y,0.0)
+        let issue=table_space(q,views,table.anchor,table.size)
+        if issue!=0 { return issue }
+    } else {
+        let xs:Vec<f64>=[box.hi.x+8.0]
+        let ys:Vec<f64>=[box.lo.y]
+        for j in 0..views.len() {
+            if !view_active(q,j.to_u32()) { continue }
+            let ink=views[j].box
+            xs.push(ink.hi.x+5.0)
+            xs.push(ink.lo.x)
+            xs.push(ink.lo.x-table.size.x-5.0)
+            ys.push(ink.hi.y+5.0)
+            ys.push(ink.lo.y)
+            ys.push(ink.lo.y-table.size.y-5.0)
+        }
+        if q.frame is .Some(f) {
+            let page=paper_span(f.paper) ?? { return 13 }
+            xs.push(15.0)
+            ys.push(31.0)
+            xs.push(page.x-15.0-table.size.x)
+            ys.push(page.y-15.0-table.size.y)
+        }
+        let found=false
+        for x in xs {
+            for y in ys {
+                let candidate=vec(x,y,0.0)
+                if table_space(q,views,candidate,table.size)!=0 { continue }
+                table.anchor=candidate
+                found=true
+                break
+            }
+            if found { break }
+        }
+        if !found { return SHEET_TOO_SMALL }
+    }
+    grow(mut box,table.anchor)
+    grow(mut box,add(table.anchor,table.size))
+    0
+}

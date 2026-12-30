@@ -1,0 +1,142 @@
+namespace bloodform
+
+priv fn open_sketch(k:u32) -> bool { (k>=39 && k<=41) || k==52 || (k>=58 && k<=61) }
+
+// One sketch owns either local XY coordinates or a point list, never
+// both. Links are checked even on a hidden feature.
+priv fn open_sketch_issue(f:Feature,index:u64) -> u32 {
+    if f.datum==60 || f.datum==61 { return line_tangent_issue(f) }
+    if f.datum==58 || f.datum==59 { return if tangent_spec(f) { 0 } else { 98 } }
+    if f.reference_b!=0 || f.pitch!=0.0 || f.turns!=0.0 ||
+        (!f.profiles.is_empty() && !f.rail.is_empty()) { return 98 }
+    if f.datum==52 {
+        if f.reference==0 || !f.rail.is_empty() || !f.profiles.is_empty() ||
+            !f.z.is_finite() || f.z.abs()<0.01 || f.z.abs()>10000.0 { return 98 }
+        return 0
+    }
+    let count=f.rail.len()+f.profiles.len()
+    if count<2 || count>64 || (f.datum==40 && count!=3) || (f.datum==41 && count!=4) { return 98 }
+    let seen:Set<u64>=Set.new()
+    for p in f.profiles {
+        if p==0 || p>index || !seen.insert(p) { return 98 }
+    }
+    for p in f.rail {
+        if p.scale!=1.0 || p.angle!=0.0 || p.z!=0.0 || !p.x.is_finite() || !p.y.is_finite() ||
+            p.x.abs()>10000.0 || p.y.abs()>10000.0 { return 98 }
+    }
+    0
+}
+
+priv fn open_chain(p:[XY]) -> bool {
+    for i in 1..p.len() {
+        let a=p[i-1]
+        let b=p[i]
+        if i>=2 {
+            let c=p[i-2]
+            if turn(c,a,b).abs()<=EPS && (b.x-a.x)*(a.x-c.x)+(b.y-a.y)*(a.y-c.y)<=0.0 { return false }
+        }
+        for j in i+2..p.len() {
+            let c=p[j-1]
+            let d=p[j]
+            if separated(a.x,b.x,c.x,d.x) || separated(a.y,b.y,c.y,d.y) { continue }
+            if !same_side(a,b,c,d) && !same_side(c,d,a,b) { return false }
+        }
+    }
+    true
+}
+
+// For B(t)=a t^3+b t^2+c t+d, a double point with t!=s must satisfy
+// a(t^2+ts+s^2)+b(t+s)+c=0. Eliminate the symmetric sums and reject
+// two parameters in [0,1]. The derivative check handles a cusp or a
+// collinear reversal independently.
+priv fn cubic_returns(p:[Point],n:Point) -> bool {
+    let first=sub(p[1],p[0])
+    let next=sub(p[2],p[1])
+    let a=add(sub(p[3],p[2]),sub(first,times(next,2.0)))
+    let b=times(sub(next,first),3.0)
+    let c=times(first,3.0)
+    let det=dot(n,cross(a,b))
+    if det==0.0 { return false }
+    let sum=dot(n,cross(c,a))/det
+    if sum<0.0 || sum>2.0 { return false }
+    let q=dot(n,cross(b,c))/det
+    let disc=4.0*q-3.0*sum*sum
+    disc>0.0 && sum>=disc.sqrt()-1e-10 && sum+disc.sqrt()<=2.0+1e-10
+}
+
+priv fn planar_guide(mut h:History,f:Feature,id:u32,fs:[Feature],plane:Frame) -> Frame {
+    let bad=Frame {error:98}
+    if f.reference!=0 && !plane_datum(fs[f.reference-1].datum) { return bad }
+    let inactive=f.hidden || plane.error!=0
+    for p in f.profiles {
+        if !point_datum(fs[p-1].datum) { return bad }
+        if h.frames[p-1].error!=0 { inactive=true }
+    }
+    if inactive { return Frame {error:25} }
+    let local:Vec<XY>=[]
+    for p in f.rail { local.push(XY {x:p.x,y:p.y}) }
+    for p in f.profiles {
+        let q=unrotate(plane,sub(h.frames[p-1].origin,plane.origin))
+        if q.z.abs()>TOL || q.x.abs()>10000.0 || q.y.abs()>10000.0 { return bad }
+        local.push(XY {x:q.x,y:q.y})
+    }
+    if f.reverse { local.reverse() }
+    let points:Vec<Point>=[]
+    for p in local {
+        let q=world(plane,vec(p.x,p.y,0.0))
+        if !query_point(q) { return bad }
+        points.push(q)
+    }
+    let curve=SpatialCurve {index:id.to_u64()}
+    let n=plane.n
+    if f.datum==39 {
+        if !open_chain(local) { return bad }
+        n=unit(sub(points[1],points[0]))
+        curve.line=points.len()==2
+        curve.points=move points
+    } else if f.datum==40 {
+        let arc=through_arc(points) ?? { return bad }
+        n=unit(cross(arc.axis,arc.arm))
+        sample_open_arc(arc,mut curve.points)
+        curve.arc=.Some(move arc)
+    } else {
+        if cubic_returns(points,plane.n) { return bad }
+        curve.controls=move points
+        if !sample_spatial_cubic(mut curve) { return bad }
+        n=unit(sub(curve.controls[1],curve.controls[0]))
+    }
+    for i in 1..curve.points.len() {
+        if norm(sub(curve.points[i],curve.points[i-1]))<0.01 { return bad }
+    }
+    // Keep the section X axis perpendicular to this planar path. It
+    // remains fixed during parallel transport along the entire curve.
+    let origin=curve.points[0]
+    h.curves.push(move curve)
+    Frame {origin,u:plane.n,v:cross(n,plane.n),n}
+}
+
+priv fn chain_section(points:[Point]) -> Spline {
+    let knots:Vec<f64>=[0.0]
+    let length=0.0f64
+    for i in 1..points.len() {
+        knots.push(length)
+        length+=norm(sub(points[i],points[i-1]))
+    }
+    for i in 0..knots.len() { knots[i]/=length }
+    knots.push(1.0)
+    knots.push(1.0)
+    Spline {u:KnotAxis {degree:1,knots:move knots},points:std.slice.to_vec(points)}
+}
+
+priv fn planar_station(path:SpatialCurve,fraction:f64,mut frame:Frame) {
+    if path.arc is .Some(arc) {
+        let arm=arc_direction(arc,fraction*arc.sweep)
+        frame.origin=add(arc.center,arm)
+        frame.n=unit(cross(arc.axis,arm))
+        return
+    }
+    let line=chain_section(path.points)
+    let p=curve_sample(line,fraction)
+    frame.origin=p.point
+    frame.n=unit(p.du)
+}

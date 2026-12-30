@@ -1,0 +1,116 @@
+namespace bloodform
+
+priv const BAD_DETAIL:u32=90006
+priv const EMPTY_DETAIL:u32=90007
+priv const DETAIL_GUTTER:u32=90008
+
+// These fractions follow the rebuilt view, including any assembly occurrences.
+// The diameter is always specified in model millimeters.
+@derive(std.Json)
+priv struct DrawingDetail {
+    view:str,u:f64,v:f64,diameter:f64,magnification:f64
+}
+
+priv struct DetailLayout {
+    axis:u32=3
+    center:Point=vec(0.0,0.0,0.0),radius:f64=0.0
+    parent:Point=vec(0.0,0.0,0.0),parent_radius:f64=0.0
+    tag:Point=vec(0.0,0.0,0.0)
+    target:Point=vec(0.0,0.0,0.0),scale:f64=1.0
+    title:str="",caption_y:f64=3.0
+    lines:Vec<DrawingStroke>=[]
+}
+
+priv fn detail_parent(d:DrawingDetail,size:Point,scale:f64,mut plan:DetailLayout,mut box:Bounds,custom:bool) -> u32 {
+    if !d.u.is_finite() || !d.v.is_finite() || d.u<0.0 || d.u>100.0 || d.v<0.0 || d.v>100.0 ||
+        !d.diameter.is_finite() || d.diameter<0.01 || d.diameter>10000.0 ||
+        !d.magnification.is_finite() || d.magnification<=1.0 || d.magnification>100.0 { return BAD_DETAIL }
+    let axis=match d.view { "Top"=>0u32,"Front"=>1u32,"Right"=>2u32,_=>{return BAD_DETAIL} }
+    let w=if axis==2 { size.y } else { size.x }
+    let h=if axis==0 { size.y } else { size.z }
+    let width=size.x*scale
+    let front=size.z*scale
+    let offset=vec(if axis==2 { width+20.0 } else { 0.0 },if axis==0 { front+20.0 } else { 0.0 },0.0)
+    plan.axis=axis
+    plan.center=vec(w*d.u/100.0,h*d.v/100.0,0.0)
+    plan.radius=d.diameter*0.5
+    plan.parent=add(offset,times(plan.center,scale))
+    plan.parent_radius=plan.radius*scale
+    plan.scale=scale*d.magnification
+    plan.title="DETAIL B   ${d.view}   SCALE ${dimension_label(plan.scale)}x"
+
+    if custom {
+        plan.parent=times(plan.center,scale)
+        let side=if d.u>50.0 { -1.0 } else { 1.0 }
+        let y=if axis==0 { std.num.min(-7.0,plan.parent.y-plan.parent_radius-5.0) }
+            else { std.num.max(h*scale+7.0,plan.parent.y+plan.parent_radius+5.0) }
+        plan.tag=vec(plan.parent.x+side*6.0,y,0.0)
+        return 0
+    }
+
+    // Keep both existing gutters fixed. The tag sits in the open band
+    // between the front and top views, or directly over the right view.
+    let p=plan.parent
+    let r=plan.parent_radius
+    let low=front+6.0
+    let high=front+14.0
+    if (axis==0 && p.y-r<low) || (axis==1 && (p.y+r>high || p.x+r>width+18.0)) ||
+        (axis==2 && p.x-r<width+2.0) { return DETAIL_GUTTER }
+    let side=if d.u>50.0 { -1.0 } else { 1.0 }
+    let y=if axis==0 { std.num.min(front+10.0,p.y-r-5.0) }
+        else { std.num.max(front+10.0,p.y+r+5.0) }
+    // A crop on the view edge can leave as little as 6 mm of clear
+    // space. Keep a 3 mm half-height for the B tag on both sides.
+    if axis!=2 { y=std.num.clamp(y,front+3.0,front+17.0) }
+    plan.tag=vec(p.x+side*6.0,y,0.0)
+    grow(mut box,sub(p,vec(r,r,0.0)))
+    grow(mut box,add(p,vec(r,r,0.0)))
+    grow(mut box,sub(plan.tag,vec(3.0,3.0,0.0)))
+    grow(mut box,add(plan.tag,vec(3.0,3.0,0.0)))
+    0
+}
+
+// Include the caption and magnified boundary in the same ink bounds as
+// the other views before testing paper fit or centering the frame.
+priv fn detail_layout(mut plan:DetailLayout,mut box:Bounds) {
+    let radius=plan.radius*plan.scale
+    let half=std.num.max(radius,plan.title.len().to_f64()*1.6)
+    let x=box.hi.x+20.0+half
+    plan.target=vec(x,10.0+radius,0.0)
+    grow(mut box,vec(x+half,10.0+2.0*radius,0.0))
+}
+
+// Project onto the line's unit axis to avoid subtracting nearly equal
+// squared lengths in a quadratic discriminant. The half chord is exact
+// for the circular crop. Tangencies contain no drawable interval.
+priv fn detail_clip(stroke:DrawingStroke,center:Point,r:f64) -> Option<DrawingStroke> {
+    let p=sub(stroke.a,center)
+    p.z=0.0
+    let delta=sub(stroke.b,stroke.a)
+    delta.z=0.0
+    let length=norm(delta)
+    if length<=TOL { return .None }
+    let axis=times(delta,1.0/length)
+    let normal=cross(p,axis).z.abs()
+    if normal>=r-TOL { return .None }
+    let half=((r-normal)*(r+normal)).sqrt()
+    let station= -dot(p,axis)
+    let low=std.num.max(0.0,station-half)
+    let high=std.num.min(length,station+half)
+    if high-low<=TOL { return .None }
+    .Some(DrawingStroke {a:add(p,times(axis,low)),b:add(p,times(axis,high)),hidden:stroke.hidden})
+}
+
+// Sample only the parent's completed visible and hidden intervals. No
+// second projection can reintroduce edges behind an occluding component.
+priv fn detail_capture(mut plan:DetailLayout,origin:Point,strokes:[DrawingStroke],mut work:u64) -> u32 {
+    let center=add(origin,plan.center)
+    for line in strokes {
+        work+=1
+        if work>20000000 { return 12 }
+        if detail_clip(line,center,plan.radius) is .Some(segment) {
+            if norm(sub(segment.a,segment.b))*plan.scale>TOL { plan.lines.push(segment) }
+        }
+    }
+    if plan.lines.is_empty() { EMPTY_DETAIL } else { 0 }
+}

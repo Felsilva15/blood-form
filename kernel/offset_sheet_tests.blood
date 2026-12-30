@@ -1,0 +1,102 @@
+namespace bloodform
+
+priv fn offset_arch() -> Vec<Feature> {
+    [Feature {datum:23,rail:[RailSection{x:10.0,y:0.0,z:15.0},RailSection{x:20.0,y:0.0,z:15.0},RailSection{x:30.0,y:0.0,z:0.0}]},
+        Feature {datum:27,profiles:[1],dir_y:1.0,dir_z:0.0,depth:18.0}]
+}
+
+test "offset sheet follows a changing normal and reverse preserves the source" {
+    let fs=offset_arch()
+    fs.push(Feature {datum:37,profiles:[2],z:3.0})
+    fs.push(Feature {datum:38,profiles:[2]})
+    fs.push(Feature {datum:37,profiles:[4],z:3.0})
+    let h=History {}
+    assert replay(fs,mut h)==0
+    assert h.patches.len()==4 && h.model.faces.is_empty()
+    assert norm(add(h.frames[1].n,h.frames[3].n))<1e-10
+    for i in 0..102u64 {
+        let t=i.to_f64()/101.0
+        let p=vec(30.0*t,9.0,45.0*t*(1.0-t))
+        let n=unit(vec(3.0*t-1.5,0.0,1.0))
+        let high=trim_point(h.patches[1].patch,XY {x:t,y:0.5})
+        let base=trim_point(h.patches[2].patch,XY {x:0.5,y:t})
+        let low=trim_point(h.patches[3].patch,XY {x:0.5,y:t})
+        assert norm(sub(high.point,add(p,times(n,3.0))))<0.005
+        assert norm(sub(base.point,p))<1e-10
+        assert norm(sub(low.point,sub(p,times(n,3.0))))<0.005
+        assert dot(n,unit(cross(high.du,high.dv)))>0.9999 && dot(n,unit(cross(low.du,low.dv)))< -0.9999
+    }
+}
+
+test "offset sheet refuses a collapsed focal line and preserves trimmed charts" {
+    let fs=offset_arch()
+    fs.push(Feature {datum:37,profiles:[2],z: -10.0})
+    let bad=History {}
+    assert replay(fs,mut bad)==355
+    fs[2]=Feature {datum:1,support:2,z:10.0}
+    fs.push(Feature {datum:34,profiles:[2],reference:3})
+    fs.push(Feature {datum:38,profiles:[4]})
+    fs.push(Feature {datum:37,profiles:[5],z:2.0})
+    let h=History {}
+    assert replay(fs,mut h)==0 && h.patches.len()==4
+    let domain=h.patches[3].domain ?? { assert false; return }
+    assert (domain.area-2.0/3.0).abs()<TOL
+    for p in domain.wires[0] { assert p.y>1.0/3.0-TOL }
+    assert norm(sub(h.frames[3].origin,h.frames[4].origin))<TOL
+    assert norm(add(h.frames[3].n,h.frames[4].n))<TOL
+}
+
+test "offset sheet supports guide-built patches including rational revolutions" {
+    for k in 27..34u32 {
+        let fs=std.json.decode<Vec<Feature>>(gallery_linked_sheet(k).input)?
+        let source=fs.len()
+        fs.push(Feature {datum:37,profiles:[source],z:0.5})
+        let h=History {}
+        assert replay(fs,mut h)==0 && h.patches.len()==2
+        let uv=XY {x:0.37,y:0.71}
+        let p=trim_point(h.patches[0].patch,uv)
+        let q=trim_point(h.patches[1].patch,uv)
+        let n=unit(cross(p.du,p.dv))
+        assert norm(sub(q.point,add(p.point,times(n,0.5))))<0.005
+    }
+}
+
+test "offset sheet detects separated spans meeting before any local focal point" {
+    // A horseshoe ends with a 2 mm gap. Its two end normals both point
+    // inward, so a 1.3 mm offset causes a non-local overlap.
+    let fs:Vec<Feature>=[Feature {datum:23,rail:[RailSection {x: -9.0,y:20.0,z:0.0},
+        RailSection {x:11.0,y:20.0,z:0.0},RailSection {x:2.0,y:0.0,z:0.0}]},
+        Feature {datum:27,profiles:[1],depth:12.0}]
+    let h=History {}
+    assert replay(fs,mut h)==0
+    for i in 0..101u64 {
+        assert regular_normal(offset_sample(h.patches[0].patch,i.to_f64()/100.0,0.5,1.3))
+    }
+    let envelope=Output {box:empty_box()}
+    let request=ThickenRequest {surface:h.patches[0].patch.clone(),thickness:1.3}
+    assert sheet_rectangle(request,Span {low:0.0,high:1.3},mut envelope)==54
+    fs.push(Feature {datum:37,profiles:[2],z:1.3})
+    let bad=History {}
+    assert replay(fs,mut bad)==355
+}
+
+test "offset sheet keeps rational arc spans on either axis of a turned sheet" {
+    let fs:Vec<Feature>=[Feature {datum:3,x:50.0},
+        Feature {datum:23,reference:1,rail:[RailSection {x:0.0,y:0.0,z:5.0},
+            RailSection {x:0.0,y:0.0,z:10.0},RailSection {x:0.0,y:0.0,z:15.0}]},
+        Feature {datum:4},Feature {datum:30,profiles:[2],reference:3,turn_degrees:270.0},
+        Feature {datum:37,profiles:[4],z:2.0},Feature {datum:38,profiles:[4]},
+        Feature {datum:37,profiles:[6],z:2.0}]
+    let h=History {}
+    assert replay(fs,mut h)==0
+    for i in [1u64,3] {
+        let sheet:view Spline=h.patches[i].patch
+        assert !sheet.weights.is_empty()
+        let radius=if i==1 { 48.0 } else { 52.0 }
+        for j in 0..104u64 {
+            let t=j.to_f64()/103.0
+            let p=trim_point(sheet,transpose_chart(XY {x:0.45,y:t},i==3)).point
+            assert ((p.x*p.x+p.y*p.y).sqrt()-radius).abs()<1e-9
+        }
+    }
+}

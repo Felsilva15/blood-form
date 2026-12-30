@@ -1,0 +1,75 @@
+namespace bloodform
+
+priv fn gallery_thicken_sheet() -> GalleryCase {
+    GalleryCase {
+        title:"Thickened sheet spacer",group:"Body",
+        check:"Extend the disk by 2 mm, thicken it 8 mm downward and remove a 20 mm coaxial bore using a second sheet.",
+        input:r#"[{"name":"Disk outline","sketch":true,"shape":1,"width":36},
+            {"name":"Outer sheet","datum":21,"reference":1,"z":8,"offset_x":2},
+            {"name":"Thicken surface 1","shell_kind":15,"reference":2,"thickness":-8},
+            {"name":"Bore outline","sketch":true,"shape":1,"width":20},
+            {"name":"Bore sheet","datum":21,"reference":4,"z":8},
+            {"name":"Thicken surface 2","shell_kind":15,"reference":5,"thickness":-8,"cut":true}]"#,
+        volume:.Some(2400.0*PI),euler:.Some(0),analytic:true
+    }
+}
+
+test "linked sheet thicken gallery retains analytic walls and both editable surfaces" {
+    let c=gallery_thicken_sheet()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.analytic && run.row.editable
+    assert (run.row.area-1080.0*PI).abs()<1e-7
+    let file=run.step.to_str() ?? ""
+    assert file.contains("CYLINDRICAL_SURFACE") && !file.contains("OPEN_SHELL")
+    let project=gallery_project(c)
+    assert project.split(r#""shell_kind":15"#).len()==3 && project.split(r#""datum":21"#).len()==3
+}
+
+// The arch is the parabola z=45t(1-t), x=30t. Compute the material
+// between the sampled parabola and its parallel curve from trapezoids
+// independently of triangulation, normals and the solid evaluator.
+priv fn arch_wall_area(thickness:f64) -> f64 {
+    let total=0.0f64
+    for offset in [0.0f64,thickness] {
+        let x=0.0f64
+        let z=0.0f64
+        let area=0.0f64
+        for i in 0..25u64 {
+            let t=i.to_f64()/24.0
+            let slope=1.5-3.0*t
+            let rise=offset/(1.0+slope*slope).sqrt()
+            let next_x=30.0*t-slope*rise
+            let next_z=45.0*t*(1.0-t)+rise
+            area+=0.5*(x*next_z-z*next_x)
+            x=next_x
+            z=next_z
+        }
+        // The right end closes back to (30,0). The left reaches (0,0).
+        total+=if offset==0.0 { area } else { 15.0*z-area }
+    }
+    total
+}
+
+priv fn gallery_curve_wall() -> GalleryCase {
+    GalleryCase {
+        title:"Arched drive guard",group:"Body",
+        check:"Form a 1.5 mm wall along the normals of an extruded cubic. The crown rises from 11.25 to 12.75 mm. The ends flare beyond the original 30 mm span.",
+        input:r#"[{"name":"Arch","datum":23,"rail":[{"x":10,"y":0,"z":15},{"x":20,"y":0,"z":15},{"x":30,"y":0,"z":0}]},
+            {"name":"Guard surface","datum":27,"profiles":[1],"dir_y":1,"dir_z":0,"depth":18},
+            {"name":"Guard wall","shell_kind":15,"reference":2,"thickness":1.5}]"#,
+        volume:.Some(18.0*arch_wall_area(1.5)),euler:.Some(2)
+    }
+}
+
+test "thickened linked arch retains the open sheet and a closed wall" {
+    let c=gallery_curve_wall()
+    let rows=std.json.decode<Vec<Feature>>(c.input)?
+    let h=History {}
+    assert replay(rows,mut h)==0 && h.patches.len()==1 && h.model.log.len()==1
+    assert (h.high-12.75).abs()<TOL && h.planes.len()==4 && !h.turned.available
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && run.row.solid
+    rows[2].thickness= -11.0
+    let bad=History {}
+    assert replay(rows,mut bad)!=0 && bad.model.faces.is_empty()
+}

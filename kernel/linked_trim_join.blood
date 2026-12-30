@@ -1,0 +1,40 @@
+namespace bloodform
+
+// A joined panel keeps a single exact supporting net. The common seams
+// vanish in UV, so split contacts and holes need no control-point fitting.
+// Sewing, in contrast, retains a separate support per face of the solid.
+priv fn join_trimmed_surface(mut h:History,f:Feature,id:u32,fs:[Feature]) -> Frame {
+    let bad=Frame {error:55}
+    let ids:Vec<u64>=[]
+    for ref in f.profiles {
+        if !surface_datum(fs[ref-1].datum) { return bad }
+        if f.hidden || h.frames[ref-1].error!=0 { return Frame {error:25} }
+        let i=for j in 0..h.patches.len() {
+            if h.patches[j].index.to_u64()+1==ref { break j }
+        } else { return bad }
+        ids.push(i)
+    }
+    let a:view LinkedSurface=h.patches[ids[0]]
+    let b:view LinkedSurface=h.patches[ids[1]]
+    let .Some(first)=a.domain else { return bad }
+    let .Some(second)=b.domain else { return bad }
+    let s:view Spline=a.patch
+    if !translated_net(s,b.patch,vec(0.0,0.0,0.0)) { return bad }
+    let mid=trim_point(s,XY {x:0.5,y:0.5})
+    if !prism_projection(s,cross(mid.du,mid.dv)) { return bad }
+    // A connected union alone could accept duplicate or overlapping
+    // panels. A true edge contact leaves no intersection boundary.
+    let graph=SliceGraph {nodes:[],width:first.extent.x,height:first.extent.y}
+    if !clip_region(s,first,second,true,"intersection",mut graph) ||
+        !clip_region(s,second,first,false,"intersection",mut graph) || !graph.nodes.is_empty() { return bad }
+    let rings:Vec<Vec<XY>>=[]
+    let regions:Vec<TrimRegion>=[]
+    if !clip_region(s,first,second,true,"union",mut graph) ||
+        !clip_region(s,second,first,false,"union",mut graph) ||
+        !section_cycles(s,mut graph,mut rings) || !retained_domains(s,rings,mut regions) ||
+        regions.len()!=1 || (regions[0].area-first.area-second.area).abs()>1e-10 { return bad }
+    let wires:Vec<Vec<TrimUV>>=[]
+    for ring in regions[0].wires { wires.push(section_uv_ring(s,ring)) }
+    let support=s.to_owned()
+    record_wire_trim(mut h,id,move support,wires,false)
+}

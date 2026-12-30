@@ -1,0 +1,76 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct MirrorDraft {
+    @std.Json(omit_empty) appearance:str=""
+    @std.Json(omit_empty) component:Option<u32> = .None
+    parent:u32, mate:u32=9, x:f64=0.0, y:f64=0.0, z:f64=0.0, angle:f64=0.0
+    mirror_axis:u32=1, mirror_heading:u32=1, mirror_offset:f64=25.0
+}
+
+priv fn mirror_source(s:State) -> u32 {
+    if !s.assembly || s.preview || s.rows.len()>=32 { return 0 }
+    if selected(s) && !s.rows[s.selected.to_u64()].hidden { return s.selected.to_u32()+1 }
+    for i in 0..s.rows.len() { if !s.rows[i].hidden { return i.to_u32()+1 } }
+    0
+}
+
+priv fn mirror_instance_command(s:State) -> str {
+    if mirror_source(s)==0 { return "" }
+    button("mirror-instance","Mirror instance",Caption { icon:"cad-mirror",help:"Reflect an instance placement about a local plane" })
+}
+
+priv fn mirror_instance_draft(s:State) -> str {
+    let parent=mirror_source(s)
+    if parent==0 { return "null" }
+    let draft=MirrorDraft {parent,appearance:s.rows[parent.to_u64()-1].appearance.clone()}
+    let part=s.rows[parent.to_u64()-1].component
+    if part!=0 { draft.component=.Some(part) }
+    std.json.encode(draft)
+}
+
+priv fn mirror_editor(s:State) -> str {
+    let i=s.selected.to_u64()
+    let f:view Row=s.rows[i]
+    let options=option("0","Free placement",false)
+    for j in 0..i {
+        options.push(option("${j+1}",s.rows[j].name,j+1==f.parent.to_u64()))
+    }
+    let out=select_field("parent",SelectLabel {text:"Source",name:"Mirror source"},options)
+    let planes=option("1","YZ · X offset",f.mirror_axis==1)
+    planes.push(option("2","XZ · Y offset",f.mirror_axis==2))
+    planes.push(option("3","XY · Z offset",f.mirror_axis==3))
+    out.push(select_field("mirror_axis",SelectLabel {text:"Plane",name:"Mirror plane"},planes))
+    out.push(mm(s,"mirror_offset","Plane offset"))
+    if f.mirror_axis!=3 {
+        let orientations=option("1","Reflect heading",f.mirror_heading==1)
+        orientations.push(option("0","Keep heading",f.mirror_heading==0))
+        out.push(select_field("mirror_heading",SelectLabel {text:"Orientation",name:"Orientation"},orientations))
+    }
+    out.push("<p>The plane uses the source’s parent axes, or world axes for an unlinked source. The part keeps its handedness. Choose Free placement to detach.</p>")
+    out
+}
+
+test "instance mirror uses the selected source and stays in assembly search" {
+    let row=Row { name:"Part",shape:9,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0 }
+    let s=State {region_name:"search",rows:[row.clone(),row],selected:1}
+    assert !search(s).contains("Mirror instance")
+    s.assembly=true
+    let draft=std.json.decode<MirrorDraft>(mirror_instance_draft(s))?
+    assert draft.parent==2 && draft.mate==9
+    assert search(s).contains("Mirror instance") && !ribbon(s).contains("Mirror instance")
+    s.rows[1].hidden=true
+    assert mirror_source(s)==1
+    s.preview=true
+    assert mirror_source(s)==0
+}
+
+test "mirrored placements keep the source part and omit an implicit root component" {
+    let row=Row {name:"Pin",shape:9,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let s=State {region_name:"mirror-instance-draft",assembly:true,rows:[row.clone(),row],selected:1}
+    assert !mirror_instance_draft(s).contains("component")
+    s.rows[1].component=7
+    assert mirror_instance_draft(s).contains(r#""component":7"#)
+    s.rows[1].hidden=true
+    assert !mirror_instance_draft(s).contains("component")
+}

@@ -1,0 +1,65 @@
+namespace bloodform
+
+// A 3MF model must provide a directed, manifold triangle index. Reject a
+// source with missing faces, crossed shells or inconsistent winding rather
+// than making format-dependent repairs during the conversion.
+priv fn mf_closed(v:[f64],ids:[u32]) -> bool {
+    let index=Incidence {}
+    if !index_shells(v,ids,mut index) || index.vertices!=v.len()/3 { return false }
+    let out=Output {box:empty_box()}
+    for j in 0..(v.len()/3) {
+        let p=at3(v,j.to_u32())
+        if !query_point(p) { return false }
+        append_vertex(mut out,p)
+    }
+    for id in ids { out.mesh.indices.push(id) }
+    for k in 0..(ids.len()/3) { out.owners.push(k.to_u32()) }
+    let groups=SewGroups {}
+    if !orient_groups(mut out.mesh,mut groups,true) { return false }
+    for k in 0..ids.len() { if ids[k]!=out.mesh.indices[k] { return false } }
+    sewn_clear_groups(out,groups)
+}
+
+priv fn mf_package(v:[f64],ids:[u32]) -> MfPackage {
+    let objects="<object id=\"1\" type=\"model\">"
+    mf_write_mesh(mut objects,v,ids)
+    objects.push("</object>")
+    mf_archive(objects,1)
+}
+
+priv fn mf_write_mesh(mut model:str,v:[f64],ids:[u32]) {
+    model.push("<mesh><vertices>\n")
+    for i in 0..(v.len()/3) {
+        let p=at3(v,i.to_u32())
+        model.push("<vertex x=\"${p.x}\" y=\"${p.y}\" z=\"${p.z}\"/>\n")
+    }
+    model.push("</vertices><triangles>\n")
+    for i in 0..(ids.len()/3) {
+        model.push("<triangle v1=\"${ids[i*3]}\" v2=\"${ids[i*3+1]}\" v3=\"${ids[i*3+2]}\"/>\n")
+    }
+    model.push("</triangles></mesh>")
+}
+
+priv fn mf_archive(objects:str,root:u64) -> MfPackage {
+    let decl="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+    let types="$decl<Types xmlns=\"${mf_types_ns()}\">\n"
+    types.push("<Default Extension=\"rels\" ContentType=\"${mf_rels_mime()}\"/>\n")
+    types.push("<Default Extension=\"model\" ContentType=\"${mf_model_mime()}\"/>\n</Types>\n")
+    let rels="$decl<Relationships xmlns=\"${mf_rels_ns()}\">\n"
+    rels.push("<Relationship Id=\"rId1\" Type=\"${mf_rel_type()}\" Target=\"/3D/3dmodel.model\"/>\n</Relationships>\n")
+    let model="$decl<model unit=\"millimeter\" xml:lang=\"en-US\" xmlns=\"${mf_namespace()}\">\n"
+    model.push("<resources>$objects</resources>\n<build><item objectid=\"$root\"/></build>\n</model>\n")
+    MfPackage {types:move types,rels:move rels,path:"3D/3dmodel.model",model:move model}
+}
+
+@export("cad_3mf")
+pub fn export_3mf(v:[f64],ids:[u32],mut out:[u8]) -> u32 {
+    encode_3mf(v,ids,mut out)
+}
+
+priv fn encode_3mf(v:[f64],ids:[u32],mut out:[u8]) -> u32 {
+    if v.len()>300000 || ids.len()>300000 || !mf_closed(v,ids) { return 0 }
+    let data=mf_zip(mf_package(v,ids))
+    if data.len()<=out.len() { let _=std.slice.copy_from(mut out,data) }
+    data.len().to_u32()
+}

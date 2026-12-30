@@ -1,0 +1,83 @@
+namespace bloodform
+
+// glTF column vectors use M = T * R * S. A matrix and TRS on the same
+// node would give two conflicting local transforms. For a matrix the
+// three linear columns must be orthogonal before parent composition.
+priv fn glb_local(node:GlbNode) -> Option<Frame> {
+    let r=Frame {}
+    if node.matrix is .Some(m) {
+        if m.len()!=16 || node.translation.is_some() || node.rotation.is_some() || node.scale.is_some() ||
+            m[3]!=0.0 || m[7]!=0.0 || m[11]!=0.0 || m[15]!=1.0 { return .None }
+        r.origin=vec(m[12],m[13],m[14])
+        r.u=vec(m[0],m[1],m[2])
+        r.v=vec(m[4],m[5],m[6])
+        r.n=vec(m[8],m[9],m[10])
+        let a=unit(r.u)
+        let b=unit(r.v)
+        let c=unit(r.n)
+        if dot(a,b).abs()>1e-6 || dot(a,c).abs()>1e-6 || dot(b,c).abs()>1e-6 { return .None }
+    } else {
+        if node.translation is .Some(t) {
+            if t.len()!=3 { return .None }
+            r.origin=vec(t[0],t[1],t[2])
+        }
+        if node.rotation is .Some(q) {
+            if q.len()!=4 { return .None }
+            let x=q[0]
+            let y=q[1]
+            let z=q[2]
+            let w=q[3]
+            let m=x*x+y*y+z*z+w*w
+            if !m.is_finite() || (m-1.0).abs()>1e-5 { return .None }
+            let k=2.0/m
+            r.u=vec(1.0-k*(y*y+z*z),k*(x*y+z*w),k*(x*z-y*w))
+            r.v=vec(k*(x*y-z*w),1.0-k*(x*x+z*z),k*(y*z+x*w))
+            r.n=vec(k*(x*z+y*w),k*(y*z-x*w),1.0-k*(x*x+y*y))
+        }
+        if node.scale is .Some(s) {
+            if s.len()!=3 { return .None }
+            r.u=times(r.u,s[0])
+            r.v=times(r.v,s[1])
+            r.n=times(r.n,s[2])
+        }
+    }
+    .Some(r)
+}
+
+priv struct GlbJob { id:u64,parent:Frame }
+
+// Iterative traversal keeps cycles, multiple parents and unreferenced
+// meshes from being mistaken for complete components.
+priv fn glb_scene(doc:GlbRoot,data:[u8],mut req:SewInput) -> bool {
+    let jobs:Vec<GlbJob>=[]
+    let seen:Set<u64>=Set.new()
+    let meshes:Set<u64>=Set.new()
+    let work=0u64
+    for id in doc.scenes[0].nodes {
+        if id>=doc.nodes.len() || !seen.insert(id) { return false }
+        jobs.push(GlbJob {id,parent:Frame {}})
+    }
+    while jobs.try_pop() is .Some(job) {
+        let node:view GlbNode=doc.nodes[job.id]
+        let local=glb_local(node) ?? { return false }
+        let pose=in_parent(job.parent,local)
+        if !query_point(pose.origin) || !query_point(pose.u) || !query_point(pose.v) || !query_point(pose.n) { return false }
+        let sign=dot(cross(unit(pose.u),unit(pose.v)),unit(pose.n))
+        if sign.abs()<=1e-10 { return false }
+        if node.mesh is .Some(id) {
+            if id>=doc.meshes.len() || doc.meshes[id].primitives.is_empty() { return false }
+            meshes.insert(id)
+            for prim in doc.meshes[id].primitives {
+                if !glb_triangles(doc,data,prim,pose,sign<0.0,mut work,mut req) { return false }
+            }
+        }
+        if node.children is .Some(children) {
+            if children.is_empty() { return false }
+            for id in children {
+                if id>=doc.nodes.len() || !seen.insert(id) { return false }
+                jobs.push(GlbJob {id,parent:pose.clone()})
+            }
+        }
+    }
+    seen.len()==doc.nodes.len() && meshes.len()==doc.meshes.len() && req.faces.len()>=4
+}

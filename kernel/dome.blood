@@ -1,0 +1,164 @@
+namespace bloodform
+
+// Walk only the exterior of the selected support. The triangulation can
+// include internal diagonals and more than one connected component.
+priv fn dome_rim(faces:[Polygon],key:u32,r:Frame) -> Vec<Point> {
+    let skin=tessellate(faces)
+    let v=skin.mesh.vertices[..]
+    let ids=skin.mesh.indices[..]
+    let mesh=Incidence {}
+    if !index_shells(v,ids,mut mesh) { return [] }
+    let next:Map<u32,u32>=Map.new()
+    let start=0u32
+    let count=0u64
+    for k in 0..ids.len() {
+        if skin.supports[k/3]!=key || skin.supports[mesh.twin[k]/3]==key { continue }
+        if count>=2048 || next.lookup(ids[k]).is_some() { return [] }
+        start=ids[k]
+        next.insert(start,ids[next_use(k)])
+        count+=1
+    }
+    if count<3 { return [] }
+    // A second loop would imply an opening or a split cap. Drop collinear
+    // points inserted by neighboring Boolean splits, retaining the corners.
+    let points:Vec<Point>=[]
+    let cursor=start
+    for i in 0..count {
+        if i>0 && cursor==start { return [] }
+        points.push(at3(v,cursor))
+        cursor=next.lookup(cursor) ?? { return [] }
+    }
+    if cursor!=start { return [] }
+    let rim:Vec<Point>=[]
+    for i in 0..count {
+        let a=points[(i+count-1)%count]
+        let p=points[i]
+        let b=points[(i+1)%count]
+        let turn=dot(cross(sub(p,a),sub(b,p)),r.n)
+        if turn.abs()<=TOL*norm(sub(b,a)) && dot(sub(p,a),sub(b,p))>0.0 { continue }
+        if turn<=0.0 || rim.len()>=256 { return [] }
+        rim.push(p)
+    }
+    rim
+}
+
+priv fn dome_center(rim:[Point],n:Point) -> Option<Point> {
+    let a=rim[0]
+    let total=0.0
+    let moment=vec(0.0,0.0,0.0)
+    for i in 2..rim.len() {
+        let u=sub(rim[i-1],a)
+        let v=sub(rim[i],a)
+        let weight=dot(n,cross(u,v))
+        if weight<=0.0 { return .None }
+        total+=weight
+        moment=add(moment,times(add(u,v),weight))
+    }
+    let center=add(a,times(moment,1.0/(3.0*total)))
+    // Check every supporting line, including the closing edge. Local
+    // turns alone are insufficient for a winding or self-crossing loop.
+    for i in 0..rim.len() {
+        let p=rim[i]
+        let inward=unit(cross(n,sub(rim[(i+1)%rim.len()],p)))
+        if dot(inward,sub(center,p))<=TOL { return .None }
+        for q in rim { if dot(inward,sub(q,p))< -TOL { return .None } }
+    }
+    .Some(center)
+}
+
+priv fn dome_skin(rim:[Point],center:Point,n:Point,f:Feature,id:u32,mut skin:Vec<Polygon>) -> bool {
+    let height=f.thickness
+    let spherical=f.open_face==1
+    let sweep=PI*0.5
+    if spherical {
+        // A complete circular support is sampled at four equal quarters.
+        // Equal radius alone would accept a square or a clipped circle.
+        if rim.len()!=4*QUARTER { return false }
+        let radius=norm(sub(rim[0],center))
+        let chord=2.0*radius*(PI/rim.len().to_f64()).sin()
+        for i in 0..rim.len() {
+            if (norm(sub(rim[i],center))-radius).abs()>TOL ||
+                (norm(sub(rim[(i+1)%rim.len()],rim[i]))-chord).abs()>TOL { return false }
+        }
+        sweep=2.0*height.atan2(radius)
+    }
+    let steps=if sweep>PI*0.5+TOL { 2*QUARTER } else { QUARTER }
+    let prior:Vec<Point>=[]
+    for p in rim { prior.push(p) }
+    for j in 1..(steps+1) {
+        let t=sweep*(steps-j).to_f64()/steps.to_f64()
+        let scale=t.sin()/sweep.sin()
+        // h = R (1 - cos(sweep)). Evaluate the ratio with half-angles
+        // to keep shallow spherical caps accurate near the pole.
+        let u=(0.5*t).sin()/(0.5*sweep).sin()
+        let rise=if spherical { height*(1.0-u*u) } else { height*t.cos() }
+        let station=add(center,times(n,rise))
+        let ring:Vec<Point>=[]
+        for p in rim {
+            let q=add(station,times(sub(p,center),scale))
+            if !query_point(q) { return false }
+            ring.push(q)
+        }
+        let before=skin.len()
+        for i in 0..rim.len() {
+            let k=(i+1)%rim.len()
+            if j==steps { poly(mut skin,[prior[i],prior[k],station],id) }
+            else { poly(mut skin,[prior[i],prior[k],ring[k],ring[i]],id) }
+        }
+        if skin.len()!=before+rim.len() { return false }
+        prior=move ring
+    }
+    true
+}
+
+// Every station is a positive homothety of a convex loop. Both meridian
+// laws are concave in height. The added volume is therefore a convex
+// cell, with one plane per strip and a closing plane at the consumed cap.
+// Install it in the CSG log for later cuts without splitting the old skin.
+priv fn dome_cell(skin:[Polygon],center:Point,n:Point) -> Partition {
+    let nodes:Vec<Branch>=[Branch {divider:Plane {n:times(n,-1.0),h: -dot(n,center)}}]
+    let box=empty_box()
+    for patch in skin {
+        for p in patch.pts { grow(mut box,p) }
+        let i=nodes.len()
+        nodes[i-1].back=i+1
+        nodes.push(Branch {divider:patch.plane})
+    }
+    Partition {nodes:move nodes,box,convex:true}
+}
+
+// Walls behind the rim cannot interfere. For taller neighbors require a
+// separating box or plane. Reject uncertain contact instead of silently
+// clipping the new crown or joining a disconnected component to it.
+priv fn dome_clear(faces:[Polygon],cell:Partition,center:Point,n:Point) -> bool {
+    let budget=20000000u64
+    for face in faces {
+        let above=false
+        let box=empty_box()
+        for p in face.pts {
+            if dot(sub(p,center),n)>TOL { above=true }
+            grow(mut box,p)
+        }
+        if !above || disjoint(cell.box,box) { continue }
+        let cost=face.pts.len()*cell.nodes.len()
+        if cost>budget || !separate3(face,cell.nodes) { return false }
+        budget-=cost
+    }
+    true
+}
+
+priv fn apply_dome(mut h:History,f:Feature,id:u32,r:Frame,key:u32) -> u32 {
+    let rim=dome_rim(h.model.faces,key,r)
+    if rim.len()<3 { return 86 }
+    let center=dome_center(rim,r.n) ?? { return 86 }
+    let skin:Vec<Polygon>=[]
+    if !dome_skin(rim,center,r.n,f,id,mut skin) { return 86 }
+    if h.model.faces.len()+skin.len()>100000 { return 12 }
+    let cell=dome_cell(skin,center,r.n)
+    if !dome_clear(h.model.faces,cell,center,r.n) { return 86 }
+    let old=std.mem.take(mut h.model.faces)
+    for face in move old { if face.support!=key { h.model.faces.push(move face) } }
+    h.model.faces.append_move(move skin)
+    h.model.log.push(Operand {cells:[move cell],op:0})
+    0
+}

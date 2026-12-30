@@ -1,0 +1,24 @@
+namespace bloodform
+
+priv fn gallery_drawing() -> GalleryCase {
+    GalleryCase {
+        title:"Pocket drawing views",group:"Inspection",check_drawing:true,
+        check:"In the top view, the pocket is visible. Front and right views each show two hidden walls and a hidden floor 7 mm above the base.",
+        input:r#"[{"name":"Fixture","width":40,"length":24,"depth":12},
+            {"name":"Seat","width":16,"length":8,"z":12,"depth":5,"cut":true}]"#,
+        volume:.Some(10880.0),euler:.Some(2)
+    }
+}
+
+priv fn gallery_drawing_check(c:GalleryCase) -> bool {
+    let fs=std.json.decode<Vec<Feature>>(c.input) ?? { return false }
+    let sheet=""
+    if drawing_sheet(DrawingRequest {features:move fs},mut sheet)!=0 { return false }
+    let sections=sheet.split("2\nENTITIES\n")
+    if sections.len()!=2 || !sheet.ends_with("0\nENDSEC\n0\nEOF\n") { return false }
+    let lines=sections[1]
+    for view in ["FRONT","RIGHT"] {
+        if lines.split("8\n${view}_HIDDEN\n").len()!=4 || lines.split("8\n${view}_VISIBLE\n").len()!=5 { return false }
+    }
+    lines.split("8\nTOP_VISIBLE\n").len()==9 && !lines.contains("TOP_HIDDEN")
+}

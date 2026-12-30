@@ -1,0 +1,72 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct LoftDraft { name:str,shell_kind:u32=26,profiles:Vec<u32>=[] }
+
+priv fn loft_input(s:State,i:u64) -> bool {
+    let f:view Row=s.rows[i]
+    f.sketch && f.profiles.is_empty() && !f.hidden && f.nx==1 && f.ny==1 && !f.polar &&
+        (i>=s.issues.len() || s.issues[i]==0)
+}
+
+priv fn loft_draft(s:State) -> str {
+    if s.assembly || s.preview { return "{}" }
+    let count=1u32
+    for row in s.rows { if row.shell_kind==26 { count+=1 } }
+    let draft=LoftDraft {name:"Loft through sketches $count"}
+    let error=r#"{"error":"Choose 2 to 16 active closed sketches on parallel planes, in section order."}"#
+    if s.picks.len()>=2 {
+        for pick in s.picks {
+            if pick<0 || pick.to_u64()>=s.rows.len() || !loft_input(s,pick.to_u64()) { return error }
+            draft.profiles.push(pick.to_u32()+1)
+        }
+    } else {
+        for i in 0..s.rows.len() {
+            if loft_input(s,i) { draft.profiles.push(i.to_u32()+1) }
+        }
+    }
+    if draft.profiles.len()<2 || draft.profiles.len()>16 { return error }
+    std.json.encode(draft)
+}
+
+priv fn loft_editor(s:State,f:Row) -> str {
+    let out="<div class=\"section\">"
+    let body=f.cut || f.intersect
+    for j in 0..s.selected.to_u64() {
+        let row:view Row=s.rows[j]
+        if !row.sketch && !row.hidden && row.datum==0 && row.dress==0 { body=true }
+    }
+    if body {
+        out.push("<div class=\"segments\">")
+        out.push(segment("join","Join",!f.cut && !f.intersect))
+        out.push(segment("cut","Cut",f.cut))
+        out.push(segment("intersect","Intersect",f.intersect))
+        out.push("</div>")
+    }
+    out.push("<div class=\"fields\">")
+    for j in 0..f.profiles.len() {
+        let choices=""
+        for i in 0..s.selected.to_u64() {
+            let current=f.profiles[j].to_u64()==i+1
+            if current || loft_input(s,i) { choices.push(option("${i+1}",s.rows[i].name,current)) }
+        }
+        let label="Section ${j+1}"
+        out.push(select_field("surface.$j",SelectLabel {text:label.clone(),name:label.clone()},choices))
+    }
+    out.push("</div><p>Order the parallel sections in one direction, at least 0.01 mm apart. For concave profiles, match each edge to a parallel edge in the next sketch.</p></div>")
+    out
+}
+
+test "loft through sketches follows pick order and accepts unpatterned closed sections" {
+    let s=State {region_name:"body-draft",tool_id:30}
+    assert body_commands(true,false).contains("Loft through sketches") && !body_commands(false,true).contains("Loft through sketches")
+    let row=Row {name:"Section",sketch:true,shape:0,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    for _ in 0..3u32 { s.rows.push(row.clone()) }
+    let all=std.json.decode<LoftDraft>(panel(s))?
+    assert all.profiles.len()==3
+    s.picks=[2,0]
+    let subset=std.json.decode<LoftDraft>(panel(s))?
+    assert subset.profiles.len()==2 && subset.profiles[0]==3 && subset.profiles[1]==1
+    s.rows[2].nx=2
+    assert panel(s).contains("2 to 16")
+}

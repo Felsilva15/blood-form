@@ -1,0 +1,26 @@
+namespace bloodform
+
+priv fn gallery_corner_radii() -> GalleryCase {
+    GalleryCase {
+        title:"Relieved angle stop",group:"Fillets",analytic:true,
+        check:"Edit Corner radii on Angle stop. The 6 mm inside fillet adds material. Three outside fillets remove it. Corners 3 and 6 stay sharp.",
+        input:r#"[{"name":"Shoulder","shape":4,"sketch":true,"width":40,"length":36,"path":[
+            {"x":0,"y":0},{"x":40,"y":0},{"x":40,"y":16},
+            {"x":16,"y":16},{"x":16,"y":36},{"x":0,"y":36}]},
+            {"name":"Angle stop","profile":1,"shape":4,"depth":12,"corner_radii":[2,4,0,6,2,0]}]"#,
+        volume:.Some(12.0*(960.0+12.0*(1.0-PI/4.0))),euler:.Some(2)
+    }
+}
+
+test "editable angle stop preserves four cylindrical walls and one radius per source corner" {
+    let c=gallery_corner_radii()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.analytic && run.row.editable
+    let step=run.step.to_str()?
+    assert step.split("=CYLINDRICAL_SURFACE(").len()==5 && step.split("=CIRCLE(").len()==9
+    let project=gallery_project(c)
+    assert project.split("\"corner_radii\"").len()==2
+    let doc=std.json.decode<Assembly>(project)?
+    assert doc.features.len()==2 && doc.features[1].corner_radii.len()==6
+    assert doc.features[1].corner_radii[3]==6.0
+}

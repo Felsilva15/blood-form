@@ -1,0 +1,141 @@
+namespace workbench
+
+priv fn selected_member(s:State) -> bool {
+    if !selected(s) || s.preview { return false }
+    let i=s.selected.to_u64()
+    member_row(s.rows[i]) && !s.rows[i].hidden && (i>=s.issues.len() || s.issues[i]==0)
+}
+
+priv fn weld_commands(s:State) -> str {
+    let out=button("modify44","Structural member",Caption {icon:"layers",help:"Weldment on a polyline, selected points or XYZ stations"})
+    out.push(button("modify45","Closed structural member",Caption {icon:"layers",help:"Mitered frame on a polygonal sketch, selected points or XYZ stations"}))
+    if selected_member(s) {
+        out.push(button("weld-cut-list","Weldment cut list",Caption {icon:"cad-measure",help:"Miter angles, stock lengths and individual STEP pieces"}))
+        out.push(button("weld-csv","Export cut list CSV",Caption {icon:"download",help:"Download weldment stock lengths and compound cuts"}))
+    }
+    out
+}
+
+@derive(std.Json)
+priv struct WeldDraft {
+    name:str,shell_kind:u32=36,width:f64=12.0,length:f64=8.0,thickness:f64=1.0
+    reference:u32=0,rail:Vec<Station>=[]
+    @std.Json(omit_empty) profiles:Vec<u32>=[]
+}
+
+priv fn weld_draft(s:State) -> str {
+    if s.assembly || s.preview { return r#"{"error":"Finish editing and switch to Model first."}"# }
+    if s.tool_id==45 || (selected(s) && s.rows[s.selected.to_u64()].sketch) {
+        return closed_member_draft(s)
+    }
+    let n=1u32
+    for row in s.rows { if row.shell_kind==36 { n+=1 } }
+    let draft=WeldDraft {name:"Structural member $n"}
+    let points=sketch_points(s)
+    for pick in s.picks {
+        if pick<0 || pick.to_u64()>=s.rows.len() { continue }
+        let id=pick.to_u32()+1
+        let row:view Row=s.rows[pick.to_u64()]
+        if spatial(row.datum) && row.datum!=39 {
+            return r#"{"error":"Use a straight open line or polyline, or select construction points."}"#
+        }
+        if (row.datum==39 || reference_icon(row.datum)=="aim") &&
+            (row.hidden || (pick.to_u64()<s.issues.len() && s.issues[pick.to_u64()]!=0)) {
+            return r#"{"error":"Restore the path or its points before creating a structural member."}"#
+        }
+        if points.contains(id) { draft.profiles.push(id) }
+        if row.datum==39 {
+            if draft.reference!=0 { return r#"{"error":"Select just one open polyline."}"# }
+            draft.reference=id
+        }
+    }
+    if selected(s) && s.rows[s.selected.to_u64()].datum==39 { draft.reference=s.selected.to_u32()+1 }
+    if !draft.profiles.is_empty() {
+        if draft.reference!=0 || draft.profiles.len()<2 || draft.profiles.len()>64 {
+            return r#"{"error":"Select one open polyline or 2–64 points in order. Clear the selection for XYZ stations."}"#
+        }
+    } else if draft.reference==0 {
+        draft.rail=[Station {},Station {z:60.0},Station {x:80.0,z:60.0}]
+    }
+    std.json.encode(draft)
+}
+
+priv fn weld_editor(s:State,f:Row) -> str {
+    let out="<div class=\"section\">"
+    let choices=""
+    let n=0u32
+    for section in ["Rectangular tube","Channel","Angle","I beam","T bar","Solid bar"] {
+        choices.push(option("$n",section,f.open_face==n))
+        n+=1
+    }
+    out.push(select_field("open_face",SelectLabel {text:"Section",name:"Member section"},choices))
+    out.push("<div class=\"fields\">")
+    out.push(mm(s,"width","Width"))
+    out.push(mm(s,"length","Height"))
+    if f.open_face!=5 { out.push(mm(s,"thickness","Wall")) }
+    out.push(field("angle","Roll",Quantity {unit:"°",value:value(s,"angle"),linked:driven(s,"angle")}))
+    if f.shell_kind==36 {
+        let targets=option("0","None",f.reference_b==0)
+        let eligible=false
+        for i in 0..s.selected.to_u64() {
+            let post:view Row=s.rows[i]
+            if post.shell_kind==36 && post.reference_b==0 && (!post.hidden || f.reference_b.to_u64()==i+1) {
+                targets.push(option("${i+1}",post.name,f.reference_b.to_u64()==i+1))
+                eligible=true
+            }
+        }
+        if eligible { out.push(select_field("extent",SelectLabel {text:"End cope",name:"Cope end to"},targets)) }
+    }
+    if f.reference>0 && f.reference.to_u64()<=s.rows.len() {
+        let paths=""
+        for i in 0..s.selected.to_u64() {
+            let row:view Row=s.rows[i]
+            let eligible=if f.shell_kind==37 { polygon_route(row) } else { row.datum==39 }
+            if eligible && (!row.hidden || f.reference.to_u64()==i+1) {
+                paths.push(option("${i+1}",row.name,f.reference.to_u64()==i+1))
+            }
+        }
+        out.push(select_field("base",SelectLabel {text:"Path",name:"Member path"},paths))
+    }
+    for i in 0..f.profiles.len() {
+        out.push(point_list(s,"surface.$i","Station ${i+1}",f.profiles[i],false))
+    }
+    if !f.rail.is_empty() { out.push(rail_inputs(f)) }
+    if f.shell_kind==37 {
+        out.push("</div><p>The last leg returns to the first station. Leave out the repeated endpoint.</p></div>")
+    } else { out.push("</div><p>Each leg follows the section center. Corners are mitered automatically.</p></div>") }
+    out
+}
+
+@derive(Copy,std.Json)
+priv struct WeldPart {length:f64,stock:f64,start_angle:f64,end_angle:f64,mass:f64}
+
+@derive(std.Json)
+priv struct WeldInfo {
+    cope:u32=0,section:str,material:str,area:f64,length:f64,stock:f64,mass:f64,rows:Vec<WeldPart>
+}
+
+priv fn weld_report(s:State) -> str {
+    let w=s.weld_info ?? { return "" }
+    let out=heading("Weldment cut list")
+    out.push("<p>${escape(w.section)} · ${escape(w.material)} · Before machining, without kerf</p>")
+    out.push(section_stat("Section area",w.area,"mm²"))
+    out.push(section_stat("Total path",w.length,"mm"))
+    out.push(section_stat("Total stock",w.stock,"mm"))
+    out.push(section_stat("Cut mass",w.mass,"g"))
+    for i in 0..w.rows.len() {
+        let p=w.rows[i]
+        out.push("<p>Piece ${i+1}</p>")
+        out.push(section_stat("Center length",p.length,"mm"))
+        out.push(section_stat("Stock length",p.stock,"mm"))
+        out.push(section_stat("Start from square",p.start_angle,"°"))
+        if w.cope!=0 {
+            out.push("<p>End coped to feature ${w.cope}. Use the piece STEP for the end profile.</p>")
+        } else { out.push(section_stat("End from square",p.end_angle,"°")) }
+        out.push(section_stat("Cut mass",p.mass,"g"))
+        out.push(push_button("data-piece=\"${i+1}\"","Export piece ${i+1} STEP"))
+    }
+    let done=push_button("class=\"primary\"","Done")
+    out.push("<div class=\"group\">$done</div>")
+    out
+}

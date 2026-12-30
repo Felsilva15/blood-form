@@ -1,0 +1,153 @@
+namespace bloodform
+
+// The authored stations are virtual sharps in a local section, measured
+// outward from the edge and up from the stock. The converted copy keeps
+// the actual straight runs and signed turns for all later developments.
+priv fn path_flange_issue(f:Feature,index:u64) -> u32 {
+    if f.reference==0 || f.reference>index || f.reference_b>index || f.reference_c!=0 ||
+        f.open_face>2 || f.profile!=0 || !f.profiles.is_empty() || f.dress!=0 || f.form!=0 ||
+        f.edge_fraction!=0.5 || f.angle!=0.0 || f.radius!=0.0 || f.pattern_guide!=0 ||
+        f.support_b!=0 || f.support_c!=0 || (f.reference_b==0)==f.rail.is_empty() ||
+        f.rail.len()>16 { return 43 }
+    let base=f.clone()
+    base.shell_kind=34
+    base.angle=90.0
+    base.reference_b=0
+    base.rail.clear()
+    if conversion_issue(base,index)!=0 { return 43 }
+    for p in f.rail {
+        if !p.x.is_finite() || !p.y.is_finite() || p.x.abs()>10000.0 || p.y.abs()>10000.0 ||
+            p.z!=0.0 || p.scale!=1.0 || p.angle!=0.0 { return 43 }
+    }
+    0
+}
+
+priv fn flange_points(h:History,fs:[Feature],f:Feature,mut points:Vec<RailSection>) -> bool {
+    if f.reference_b==0 { points=f.rail.clone(); return true }
+    let guide=f.reference_b-1
+    if h.frames[guide].error!=0 { return false }
+    let source:view Feature=fs[guide]
+    let plane=if source.reference==0 { principal(source.support) } else { h.frames[source.reference-1].clone() }
+    for curve in h.curves {
+        if curve.index!=guide { continue }
+        if curve.points.len()<2 || curve.points.len()>17 { return false }
+        for i in 1..curve.points.len() {
+            let p=unrotate(plane,sub(curve.points[i],curve.points[0]))
+            if p.z.abs()>TOL { return false }
+            points.push(RailSection {x:p.x,y:p.y,z:0.0})
+        }
+        return true
+    }
+    false
+}
+
+// At a bend of magnitude a the outside tangent ends (R+t)tan(a/2)
+// before the sharp. The next bend also shortens the intervening leg.
+priv fn flange_stock(mut sheet:ConvertedSheet,mut cuts:Vec<FlatCut>,side:u32,points:[RailSection]) -> bool {
+    let stock=sheet.stock.clone()
+    if points.is_empty() || stock.shell_kind!=22 || stock.depth!=0.0 || stock.second!=0.0 { return false }
+    let from=vec(0.0,0.0,0.0)
+    let incoming=vec(1.0,0.0,0.0)
+    let first=0.0
+    for i in 0..points.len() {
+        let to=vec(points[i].x,points[i].y,0.0)
+        let leg=sub(to,from)
+        if !query_point(to) || norm(leg)<0.01-TOL { return false }
+        let dir=unit(leg)
+        let a=cross(incoming,dir).z.atan2(dot(incoming,dir))
+        let deg=a*180.0/PI
+        if deg.abs()<1.0-TOL || deg.abs()>170.0+TOL { return false }
+        let (s,c)=(0.5*a.abs()).sin_cos()
+        let trim=(stock.radius+stock.thickness)*s/c
+        if i==0 { first=trim }
+        else {
+            stock.rail[i-1].x-=trim
+            if stock.rail[i-1].x<0.01-TOL { return false }
+        }
+        let straight=norm(leg)-trim
+        if straight<0.01-TOL { return false }
+        stock.rail.push(RailSection {x:straight,y:deg,z:0.0})
+        incoming=dir
+        from=to
+    }
+    stock.shell_kind=41
+    stock.open_face=side
+    if side!=1 { stock.width-=first; stock.x-=0.5*first }
+    if side!=0 { stock.width-=first; stock.x+=0.5*first }
+    let layout=blank_layout(stock)
+    if stock.width<0.01-TOL || layout.width>10000.0 { return false }
+    for cut in mut cuts {
+        if side!=0 { cut.center.x+=layout.left_start-first }
+        let x=cut.center.x-layout.left_start
+        if std.num.min(x,stock.width-x)<=cut_extent(cut,vec(1.0,0.0,0.0))+TOL { return false }
+    }
+    sheet.stock=move stock
+    true
+}
+
+priv fn flange_run(f:Feature,left:bool) -> Vec<Fold> {
+    let bends:Vec<Fold>=[]
+    if (left && f.open_face==0) || (!left && f.open_face==1) { return bends }
+    let side=if left { -1.0f64 } else { 1.0f64 }
+    let end=fold_section(f,sheet_fold(f,left),0.0,0.0)
+    let heading=0.0f64
+    for leg in f.rail {
+        let rise=if leg.y>0.0 { 1.0f64 } else { -1.0f64 }
+        let (s,c)=heading.sin_cos()
+        let wall=if rise>0.0 { end.top } else { end.bottom }
+        let center=add(wall,times(vec(-side*s,0.0,c),rise*f.radius))
+        let b=Fold {center,side,rise,heading,sweep:leg.y.abs()*PI/180.0,flange:leg.x}
+        bends.push(b)
+        end=fold_section(f,b,b.sweep,leg.x)
+        heading+=b.rise*b.sweep
+    }
+    bends
+}
+
+priv fn flange_clear(f:Feature,left:[Fold],right:[Fold]) -> bool {
+    let a=fold_section(f,sheet_fold(f,true),0.0,0.0)
+    let b=fold_section(f,sheet_fold(f,false),0.0,0.0)
+    let runs:Vec<Fold>=[]
+    for fold in left { runs.push(fold) }
+    for fold in right { runs.push(fold) }
+    for i in 0..runs.len() {
+        if i!=0 && i!=left.len() && strip_hits_bend(f,a,b,runs[i]) { return false }
+        for j in 0..i {
+            if bend_contact(f,runs[i],runs[j]) || flange_hits_bend(f,runs[i],runs[j]) { return false }
+            if (j+1!=i || i==left.len()) && flange_hits_bend(f,runs[j],runs[i]) { return false }
+        }
+    }
+    true
+}
+
+priv fn flange_path(f:Feature,mut path:Vec<FoldSection>) -> u64 {
+    let left=flange_run(f,true)
+    let right=flange_run(f,false)
+    if !flange_clear(f,left,right) { return 0 }
+    path.push(fold_section(f,sheet_fold(f,true),0.0,0.0))
+    for b in left { append_bend(f,b,mut path) }
+    path.reverse()
+    let web=path.len()
+    path.push(fold_section(f,sheet_fold(f,false),0.0,0.0))
+    for b in right { append_bend(f,b,mut path) }
+    for p in path { if !query_point(p.bottom) || !query_point(p.top) { return 0 } }
+    web
+}
+
+priv fn flange_walls(f:Feature,mut walls:Vec<FlatWall>) {
+    let layout=blank_layout(f)
+    walls.push(flat_wall(f,0))
+    for left in [true,false] {
+        let x=if left { layout.left_start } else { layout.right_start }
+        for b in flange_run(f,left) {
+            let mid=fold_section(f,b,b.sweep,0.5*b.flange)
+            let p=times(add(mid.top,mid.bottom),0.5)
+            p.y=f.y
+            let (s,c)=(b.heading+b.rise*b.sweep).sin_cos()
+            let arc=(f.radius+f.edge_fraction*f.thickness)*b.sweep
+            let center=x+b.side*(arc+0.5*b.flange)
+            walls.push(FlatWall {center:p,u:vec(c,0.0,b.side*s),width:b.flange,flat_x:center})
+            x+=b.side*(arc+b.flange)
+        }
+    }
+}

@@ -1,13 +1,55 @@
 namespace workbench
 
+// Search IDs 5–8 already belong to transforms and Round block.
+priv fn shell_tool(f:Row) -> u32 {
+    let k=f.shell_kind
+    if k==50 { return 60 }
+    if k==49 { return 58 }
+    if k>=38 && k<=48 { return k+8 }
+    if member_row(f) { return k+8 }
+    if k==29 { return 40 }
+    if k==28 { return 37 }
+    if k==27 { return if f.open_face==5 { 62 } else { 32+f.open_face } }
+    if k==26 { return 30 }
+    if k==25 { return 27+f.open_face }
+    if k>=33 && k<=35 { return k+8 }
+    if k==32 { return if f.open_face==1 { 61 } else { 39 } }
+    if k==31 { return 38 }
+    if k==30 { return 31 }
+    if k==22 || k==23 || k==24 { return k }
+    if k==10 && f.cut { 15 } else if k>=11 { k+5 } else if k>=5 { k+4 } else { k }
+}
+
 priv fn body_label(k:u32) -> str {
+    if k>=32 && k<=37 { return molding_name(k-32) }
+    if k==30 { return "Loft through sketches" }
+    if k>=27 && k<=29 { return face_drill_name(k-27) }
     match k {
+        62=>molding_name(6)
+        61=>"Refold with bend reliefs"
+        60=>"Imported solid"
+        57=>"Scale by axis"
+        52=>"Split face",54=>"Draft faces"
+        50=>"Boundary fill"
+        47=>"Press Pull",48=>"Transform face",49=>"Path flange",51=>"Dome"
+        46=>"Cell Grid"
+        53=>"Pipe",55=>"Web"
+        44=>"Structural member",45=>"Closed structural member"
+        40=>"Thread"
+        41=>"Convert to sheet metal",42=>"Edge flange",43=>"Sheet bend"
+        39=>"Refold sheet"
+        38=>"Unfold sheet"
+        58=>"Sheet tab"
+        56=>"Sheet bead"
+        31=>"Sheet perforation"
         1=>"Offset body",2=>"Shell",3=>"Thicken face",4=>"Hollow body",
-        5=>"Move body",6=>"Mirror body",7=>"Scale body",_=>"Round block"
+        5=>"Move body",6=>"Mirror body",7=>"Scale body",8=>"Round block",
+        9=>"Bounding box",10=>"Bounding cylinder X",11=>"Bounding cylinder Y",12=>"Bounding cylinder Z",
+        13=>"Rib",14=>"Emboss",15=>"Deboss",16=>"Move face",17=>"Replace face",18=>"Text",19=>"Delete face",20=>"Thicken surface",21=>"Sew sheets",23=>"Trim body",24=>"Combine parts",_=>"Sheet metal channel"
     }
 }
 priv fn body_icon(k:u32) -> str {
-    match k { 3=>"extrude",5=>"move",6=>"plane",7=>"box",8=>"radius",_=>"layers" }
+    match k { 51=>"radius",52|54=>"plane",47=>"extrude",48=>"move",46=>"array",27|28|29=>"hole",3=>"extrude",5=>"move",6=>"plane",7=>"box",8=>"radius",9=>"box",10|11|12=>"cylinder",13|14|18|20=>"extrude",15=>"pocket",16=>"move",17=>"plane",19=>"trash",_=>"layers" }
 }
 
 priv fn body_commands(searching:bool,ready:bool) -> str {
@@ -17,11 +59,36 @@ priv fn body_commands(searching:bool,ready:bool) -> str {
             Control {kind:.Item,lead:glyph("layers"),tail:glyph("next"),disabled:!ready}))
         out.push("<div class=\"floating submenu\" id=\"body-options\" role=\"group\" aria-label=\"Body tools\" hidden>")
     }
-    for i in 1..9u32 {
+    let end=if searching { 23u32 } else { 9u32 }
+    for i in 1..end {
         let label=body_label(i)
         let icon=body_icon(i)
-        if searching { out.push(button("modify$i",label,Caption {icon,help:"Edit the current solid"})) }
+        if i==22 { out.push(button("modify$i",label,Caption {icon,help:"Bend one or two flanges from a flat web"})) }
+        else if i==21 { out.push(button("modify$i",label,Caption {icon,help:"Close planar sheets into a solid"})) }
+        else if i==20 { out.push(button("modify$i",label,Caption {icon,help:"Thicken a planar or curved sheet into a solid"})) }
+        else if searching { out.push(button("modify$i",label,Caption {icon,help:"Edit the current solid"})) }
         else { out.push(item("modify$i",label,icon)) }
+    }
+    if searching {
+        out.push(molding_commands(ready))
+        out.push(button("modify30",body_label(30),Caption {icon:"layers",help:"Connect independent closed sketches on parallel planes"}))
+    }
+    if searching && ready {
+        out.push(button("modify59","Extract midsurface",Caption {icon:"layers",help:"Place a sheet halfway between parallel faces of a constant-thickness solid"}))
+        out.push(button("modify55",body_label(55),Caption {icon:"extrude",help:"Grow reinforcing walls normal to open sketch lines"}))
+        out.push(button("modify40","Thread",Caption {icon:"cylinder",help:"Cut a helical groove on a shaft or inside a bore"}))
+        out.push(button("modify47",body_label(47),Caption {icon:"extrude",help:"Raise or lower a planar face, or fillet selected edges (Q)"}))
+        out.push(button("modify51",body_label(51),Caption {icon:"radius",help:"Raise an elliptic or spherical crown from one exposed planar face"}))
+        out.push(button("modify48",body_label(48),Caption {icon:"move",help:"Rotate or shift the rim of a planar face"}))
+        out.push(button("modify46",body_label(46),Caption {icon:"array",help:"Cut honeycomb, square or triangular cells on one planar face"}))
+        for k in 27..30u32 {
+            out.push(button("modify$k",body_label(k),Caption {icon:"hole",help:"Drill inward from the selected planar face"}))
+        }
+        out.push(button("modify54",body_label(54),Caption {icon:"plane",help:"Taper planar walls around a neutral plane"}))
+        out.push(button("modify52",body_label(52),Caption {icon:"plane",help:"Divide selected faces with a plane, sketch, guide or another face"}))
+        out.push(button("modify57",body_label(57),Caption {icon:"box",help:"Apply nonuniform scale factors about one pivot"}))
+        out.push(button("modify26","Align body",Caption {icon:"move",help:"Map the part from one plane or coordinate system to another"}))
+        out.push(button("modify25","Multi-face shell",Caption { icon:"layers",help:"Hollow a convex solid through two or more faces" }))
     }
     if !searching { out.push("</div>") }
     out
@@ -30,23 +97,82 @@ priv fn body_commands(searching:bool,ready:bool) -> str {
 @derive(std.Json)
 priv struct BodyDraft {
     name:str, shell_kind:u32=0, thickness:f64=0.0, open_face:u32=0
-    transform:u32=0, factor:f64=1.0, dir_x:f64=0.0,dir_z:f64=1.0, x:f64=0.0
+    transform:u32=0, factor:f64=1.0, dir_x:f64=0.0,dir_y:f64=0.0,dir_z:f64=1.0, x:f64=0.0
     dress:u32=0,edge:u32=0,reference:u32=0,radius:f64=0.0
 }
 
+// Face codes are feature-local. The Opening and Face lists use world axes.
+// Keep the default opening for a missing or oblique pick.
+priv fn selected_opening(s:State) -> u32 {
+    let n=s.face_normal
+    if n.len()!=3 { return 1 }
+    if n[1].abs()<1e-10 && n[2].abs()<1e-10 { return if n[0]>0.0 { 3 } else { 4 } }
+    if n[0].abs()<1e-10 && n[2].abs()<1e-10 { return if n[1]>0.0 { 5 } else { 6 } }
+    if n[0].abs()<1e-10 && n[1].abs()<1e-10 && n[2]<0.0 { return 2 }
+    1
+}
+
+@derive(std.Json)
+priv struct AlignDraft { name:str,transform:u32=4,reference_b:u32,support_b:u32 }
+
 priv fn body_draft(s:State) -> str {
-    if s.tool_id<1 || s.tool_id>8 || !s.has_part || s.assembly { return "{}" }
+    if s.tool_id==57 {
+        if !s.has_part || s.assembly || s.preview { return r#"{"error":"Select a solid in Model first."}"# }
+        let count=1u32
+        for row in s.rows { if row.transform==5 { count+=1 } }
+        return std.json.encode(BodyDraft {name:"Scale by axis $count",transform:5,dir_x:1.25,dir_y:1.0})
+    }
+    if s.tool_id==59 { return mid_skin_draft(s) }
+    if s.tool_id==53 { return pipe_draft(s) }
+    if s.tool_id==44 || s.tool_id==45 { return weld_draft(s) }
+    if s.tool_id==40 { return thread_draft(s) }
+    if (s.tool_id>=32 && s.tool_id<=37) || s.tool_id==62 { return molding_draft(s) }
+    if s.tool_id==30 { return loft_draft(s) }
+    if s.tool_id==47 || s.tool_id==48 || s.tool_id==51 { return face_edit_draft(s) }
+    if s.tool_id==49 { return path_draft(s) }
+    if s.tool_id==46 { return cell_draft(s) }
+    if s.tool_id>=27 && s.tool_id<=29 { return face_drill_draft(s) }
+    if s.tool_id==52 || s.tool_id==54 { return selected_planes_draft(s) }
+    if s.tool_id==26 {
+        if s.assembly || !s.has_part { return r#"{"error":"Create a solid in Part Studio first."}"# }
+        let count=1u32
+        for row in s.rows { if row.transform==4 { count+=1 } }
+        let target=if selected(s) && direct_plane(s.rows[s.selected.to_u64()]) { s.selected.to_u32()+1 } else { 0u32 }
+        let support=if target==0 { 1u32 } else { 0u32 }
+        return std.json.encode(AlignDraft {name:"Align body $count",reference_b:target,support_b:support})
+    }
+    if s.tool_id==25 { return opening_draft(s) }
+    if s.tool_id==55 { return web_draft(s) }
+    if s.tool_id==50 { return fill_draft(s) }
+    if s.tool_id==24 { return combine_draft(s) }
+    if s.tool_id==23 { return body_trim_draft(s) }
+    if s.tool_id==22 { return folded_channel(s) }
+    if s.tool_id==58 { return tab_draft(s) }
+    if s.tool_id==56 { return bead_draft(s) }
+    if s.tool_id==31 { return perforation_draft(s) }
+    if s.tool_id>=41 && s.tool_id<=43 { return conversion_draft(s) }
+    if s.tool_id==39 || s.tool_id==61 { return refold_draft(s) }
+    if s.tool_id==38 { return unfold_draft(s) }
+    if s.tool_id<1 || s.tool_id>21 { return "{}" }
+    if s.assembly || (!s.has_part && s.tool_id<20) { return r#"{"error":"Create a solid in Part Studio first."}"# }
     let k=s.tool_id.to_u32()
     let count=1u32
     for row in s.rows {
-        if (k<=4 && row.shell_kind==k) || (k>4 && row.transform+4==k) ||
+        if shell_tool(row)==k || (k>4 && k<=7 && row.transform+4==k) ||
             (k==8 && row.dress==1 && row.edge==300) { count+=1 }
     }
     let draft=BodyDraft {name:"${body_label(k)} $count"}
-    if k<=4 {
+    if k==21 { return sew_draft(s,draft.name) }
+    if k==20 { return thicken_sheet_draft(s,draft.name) }
+    if k==18 { return letter_draft(s,draft.name) }
+    if k==13 { return rib_draft(s,draft.name) }
+    if k==14 || k==15 { return relief_draft(s,draft.name,k==15) }
+    if k==16 || k==17 || k==19 { return direct_draft(s,draft.name,k-5) }
+    if k>=9 { draft.shell_kind=k-4 }
+    else if k<=4 {
         draft.shell_kind=k
         draft.thickness=1.0
-        if k==2 || k==3 { draft.open_face=1 }
+        if k==2 || k==3 { draft.open_face=selected_opening(s) }
     } else if k==8 {
         if !selected(s) { return "{}" }
         draft.dress=1
@@ -64,7 +190,56 @@ priv fn body_draft(s:State) -> str {
 
 priv fn shell_editor(s:State,f:Row) -> str {
     let k=f.shell_kind
+    if k==44 || k==46 { return selected_planes_editor(s,f) }
+    if k==2 && !f.opening_faces.is_empty() { return opening_editor(s,f) }
+    if k==27 || k==28 { return molding_editor(s,f) }
+    if k==45 { return pipe_editor(s,f) }
+    if member_row(f) { return weld_editor(s,f) }
+    if k==29 { return thread_editor(s,f) }
+    if k==26 { return loft_editor(s,f) }
+    if k==38 { return cell_editor(s,f) }
+    if k==25 { return face_drill_editor(s,f) }
+    if k==47 { return web_editor(s,f) }
+    if k==42 { return fill_editor(s,f) }
+    if k==24 { return combine_editor(s,f) }
+    if k==23 { return body_trim_editor(s,f) }
+    if k==22 { return sheet_metal_editor(s) }
+    if k==50 {
+        let fields=mm(s,"width","Width")
+        fields.push(mm(s,"length","Length"))
+        fields.push(mm(s,"depth","Depth"))
+        fields.push(mm(s,"x","Center X"))
+        fields.push(mm(s,"y","Center Y"))
+        fields.push(mm(s,"z","Center Z"))
+        return "<div class=\"section\"><div class=\"fields\">$fields</div><p>Resize the original faces along each axis about the center of the bounding box.</p></div>"
+    }
+    if k==49 { return tab_editor(s,f) }
+    if k==48 { return bead_editor(s) }
+    if k==30 { return perforation_editor(s,f) }
+    if k==41 || (k>=33 && k<=35) { return conversion_editor(s,f) }
+    if k==32 && f.open_face==1 {
+        return "<div class=\"section\"><p>Carry rectangular through cuts across a bend. Each cut must span both tangents and stop on the adjoining straight walls. Extend a cut through a stock end for an open relief.</p><p>Edit the cuts on the unfolded rail. Select this feature and search for Unfold sheet to inspect the blank.</p></div>"
+    }
+    if k==32 {
+        return "<div class=\"section\"><p>Carry flat through cuts onto the folded walls. Each circle, rectangle or slot must clear bend tangents, edges and other openings.</p><p>Edit the source cuts to change the result. Select Refold and search for Unfold sheet to return to the cut blank.</p></div>"
+    }
+    if k==31 {
+        return "<div class=\"section\"><p>Keep the web in place and flatten all bends using the channel K-factor. Perforations stay linked to their walls.</p><p>To restore the bends, select this feature and search for Refold sheet.</p></div>"
+    }
+    if k==16 { return sew_editor(s,f) }
+    if k==15 { return thicken_sheet_editor(s,f) }
+    if k==13 { return letter_editor(s,f) }
+    if k==9 { return rib_editor(s,f) }
+    if k==10 { return relief_editor(s,f) }
+    if k==11 || k==12 || k==14 || k==39 || k==40 || k==43 { return direct_editor(s,f) }
     let out="<div class=\"section\"><div class=\"fields\">"
+    if k>=5 {
+        out.push(mm(s,"thickness","Clearance"))
+        let hint=if k==5 { "Expand each side of the world-aligned box." }
+            else { "Add radial clearance and extend both ends by the same amount." }
+        out.push("</div><p>Replace the body with its bounding solid. $hint</p></div>")
+        return out
+    }
     if k==2 || k==3 {
         let choices=""
         let names=["Top (+Z)","Bottom (−Z)","Right (+X)","Left (−X)","Back (+Y)","Front (−Y)"]
@@ -95,13 +270,44 @@ priv fn transform_editor(s:State,f:Row) -> str {
         out.push("<div class=\"segments\">${segment("join","Join",!f.cut&&!f.intersect)}${segment("cut","Cut",f.cut)}${segment("intersect","Intersect",f.intersect)}</div>")
     }
     out.push("<div class=\"fields\">")
+    if k==4 {
+        out.push(link_field(s,f,1,"plane","From frame"))
+        out.push(link_field(s,f,2,"plane","To frame"))
+        out.push(mm(s,"x","Target X"))
+        out.push(mm(s,"y","Target Y"))
+        out.push(mm(s,"z","Target Z"))
+        out.push(field("angle","Twist",Quantity {value:value(s,"angle"),linked:driven(s,"angle"),unit:"°"}))
+        out.push("</div><p>Align the origins and axes of two different frames. Offsets follow the target axes. Twist turns around target Z.</p></div>")
+        return out
+    }
     if k==1 {
         out.push(mm(s,"x","Move X"))
         out.push(mm(s,"y","Move Y"))
         out.push(mm(s,"z","Move Z"))
-        out.push(field("angle","Rotation",Quantity { value:value(s,"angle"),unit:"°" }))
-    } else if k==3 { out.push(field("factor","Scale factor",Quantity {value:value(s,"factor"),unit:"×"})) }
-    if k!=3 {
+        out.push(field("angle","Rotation",Quantity { value:value(s,"angle"),linked:driven(s,"angle"),unit:"°" }))
+    } else if k==5 {
+        for axis in ["X","Y","Z"] {
+            let key="dir_${axis.lower()}"
+            out.push(field(key,"Scale $axis",Quantity {value:value(s,key),linked:driven(s,key),unit:"×"}))
+        }
+    } else if k==3 { out.push(field("factor","Scale factor",Quantity {value:value(s,"factor"),linked:driven(s,"factor"),unit:"×"})) }
+    let sources=""
+    for j in 0..s.selected.to_u64() {
+        let row:view Row=s.rows[j]
+        if row.datum!=0 { sources.push(option("${j+1}",row.name,f.reference.to_u64()==j+1)) }
+    }
+    if !sources.is_empty() {
+        let list=option("0","Manual",f.reference==0)
+        list.push(sources)
+        let label=match k { 1=>"Rotation axis",2=>"Mirror plane",_=>"Scale center" }
+        out.push(select_field("reference",SelectLabel {text:label.clone(),name:label.clone()},list))
+    }
+    if f.reference!=0 {
+        if k==5 { out.push("</div><p>The reference fixes the pivot. Scale factors follow the world axes.</p></div>") }
+        else { out.push("</div><p>The reference supplies the pivot and its local Z axis.</p></div>") }
+        return out
+    }
+    if k!=3 && k!=5 {
         let label=if k==1 { "Axis" } else { "Normal" }
         for key in ["X","Y","Z"] {
             let id="dir_${key.lower()}"
@@ -123,4 +329,54 @@ test "body tools produce declarative drafts with editable dimensions" {
     assert mirror.transform==2 && mirror.dir_x==1.0 && mirror.dir_z==0.0
     assert body_commands(false,true).contains("Hollow body")
     assert body_commands(true,true).contains("Thicken face")
+}
+
+test "shell and thicken follow the picked world normal independently of local face numbering" {
+    let s=State {region_name:"body-draft",tool_id:2,has_part:true,face_normal:[1.0,0.0,0.0]}
+    assert selected_opening(s)==3
+    s.face_normal=[-1.0,0.0,0.0]
+    assert selected_opening(s)==4
+    s.face_normal=[0.0,1.0,0.0]
+    assert selected_opening(s)==5
+    s.face_normal=[0.0,-1.0,0.0]
+    assert selected_opening(s)==6
+    s.tool_id=3
+    s.face_normal=[0.0,0.0,-1.0]
+    let thicken=std.json.decode<BodyDraft>(body_draft(s))?
+    assert thicken.open_face==2
+    s.face_normal=[0.6,0.8,0.0]
+    assert selected_opening(s)==1
+}
+
+test "stock solids are search-only body commands distinct from transforms" {
+    let s=State {region_name:"body-draft",tool_id:9,has_part:true}
+    for id in 9..13u32 {
+        s.tool_id=id.to_i32()
+        let draft=std.json.decode<BodyDraft>(body_draft(s))?
+        assert draft.thickness==0.0 && draft.shell_kind==id-4 && draft.transform==0
+        assert body_commands(true,true).contains(body_label(id))
+        assert !body_commands(false,true).contains(body_label(id))
+    }
+}
+
+test "axis scaling keeps the uniform tool available and uses a dedicated search result" {
+    let s=State {region_name:"body-draft",has_part:true,tool_id:57}
+    let draft=std.json.decode<BodyDraft>(body_draft(s))?
+    assert draft.transform==5 && draft.dir_x==1.25 && draft.dir_y==1.0 && draft.dir_z==1.0
+    assert draft.name=="Scale by axis 1"
+    assert !ribbon(s).contains("Scale by axis") && body_commands(true,true).contains("Scale by axis")
+    s.tool_id=7
+    let uniform=std.json.decode<BodyDraft>(body_draft(s))?
+    assert uniform.transform==3 && uniform.factor==1.25
+}
+test "imported solid edits use the existing inspector and parameter controls" {
+    let s=State {region_name:"inspector",selected:0,has_part:true}
+    let f=Row {name:"Imported solid",shell_kind:50,shape:0,reference:0,cut:false,through:false,
+        intersect:false,hidden:false,nx:1,ny:1,polar:false}
+    s.rows.push(f.clone())
+    assert body_label(shell_tool(f))==f.name
+    let fields=shell_editor(s,f)
+    for name in ["Width","Length","Depth","Center X","Center Y","Center Z"] { assert fields.contains(name) }
+    assert config_fields(s,f)=="width length depth x y z"
+    assert !ribbon(s).contains("modify60")
 }

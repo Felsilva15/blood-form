@@ -1,0 +1,174 @@
+namespace workbench
+
+@derive(Copy,std.Json)
+priv struct BodyVolume { id:u32,source:u64,volume:f64 }
+
+@derive(std.Json)
+priv struct BodyExtrusion {
+    name:str,profile:u32,shape:u32,depth:f64,z:f64
+    cut:bool,through:bool,intersect:bool
+}
+
+@derive(std.Json)
+priv struct BodyEdit {
+    error:str="",index:u64=0
+    body_id:Option<u32>=.None,target_body:Option<u32>=.None
+    append:Option<BodyExtrusion>=.None
+}
+
+priv fn body_eligible(row:Row) -> bool {
+    !row.hidden && !(row.body_id!=0 && row.target_body!=0) && row.datum==0 && (row.shell_kind==0 || row.shell_kind==24 || row.shell_kind==50) && row.dress==0
+}
+
+priv fn body_source(s:State) -> i32 {
+    if s.assembly || s.preview { return -1 }
+    let first= -1i32
+    for i in 0..s.rows.len() {
+        if !body_eligible(s.rows[i]) { continue }
+        if i.to_i32()==s.selected { return s.selected }
+        if first<0 { first=i.to_i32() }
+    }
+    first
+}
+
+priv fn body_volume_label(s:State,m:BodyVolume) -> str {
+    if m.source==0 || m.source>s.rows.len() { return "Default body" }
+    "Body ${m.id} · ${s.rows[m.source-1].name}"
+}
+
+priv fn body_creator(row:Row) -> bool {
+    !row.cut && !row.intersect && row.transform==0 && (row.shell_kind==0 || row.shell_kind==50)
+}
+
+priv fn body_targets(s:State) -> str {
+    let choice=body_source(s)
+    if choice<0 { return "" }
+    let source=choice.to_u64()
+    let row:view Row=s.rows[source]
+    let out="<form>${heading("Body targets")}"
+    for m in s.body_measures { out.push(comparison_value(escape(body_volume_label(s,m)),m.volume)) }
+    if !s.body_measures.is_empty() { out.push("<p>Faceted volumes in the current part.</p>") }
+    out.push("<p>Choose a sketch to append an extrusion or an existing step to change its target.</p><div class=\"fields\">")
+    let sources=""
+    for i in 0..s.rows.len() {
+        if body_eligible(s.rows[i]) { sources.push(option("$i","${i+1} · ${s.rows[i].name}",i==source)) }
+    }
+    out.push(select_field("source",SelectLabel {text:"Source",name:"Source"},sources))
+    let index=if row.sketch { s.rows.len() } else { source }
+    if row.sketch {
+        let ops=option("add","Add material",true)
+        ops.push(option("cut","Cut",false))
+        ops.push(option("through","Through cut",false))
+        ops.push(option("intersect","Intersect",false))
+        out.push(select_field("operation",SelectLabel {text:"Operation",name:"Operation"},ops))
+        out.push(field("depth","Depth",Quantity {value:"6",unit:"mm"}))
+        out.push(field("z","Start offset",Quantity {value:"0",unit:"mm"}))
+    }
+    let targets=""
+    if body_creator(row) {
+        let label=if row.body_id!=0 { "New body · ${row.body_id}" } else { "New body" }
+        targets.push(option("new",label,row.sketch || row.body_id!=0))
+    }
+    targets.push(option("0","Default body",!row.sketch && row.body_id==0 && row.target_body==0))
+    let missing=row.target_body!=0
+    for m in s.body_measures {
+        if m.id!=0 && m.source<=index {
+            if m.id==row.target_body { missing=false }
+            targets.push(option("${m.id}",body_volume_label(s,m),m.id==row.target_body))
+        }
+    }
+    if missing { targets.push(option("${row.target_body}","Body ${row.target_body} · inactive",true)) }
+    out.push(select_field("target",SelectLabel {text:"Target",name:"Target body"},targets))
+    out.push("</div><div role=\"alert\"></div>${form_actions("Cancel","Apply")}</form>")
+    out
+}
+
+priv fn body_target_change(s:State) -> BodyEdit {
+    if s.selected<0 || body_source(s)!=s.selected { return BodyEdit {error:"Select a sketch or solid step."} }
+    let source=s.selected.to_u64()
+    let row:view Row=s.rows[source]
+    let target=value(s,"target")
+    let edit=BodyEdit {index:source}
+    if row.sketch {
+        let op=value(s,"operation")
+        let cut=op=="cut" || op=="through"
+        if op!="add" && !cut && op!="intersect" { return BodyEdit {error:"Choose an extrusion operation."} }
+        if op!="add" && target=="new" { return BodyEdit {error:"Choose an existing body for this operation."} }
+        let depth=std.num.parse_f64(value(s,"depth")) ?? 0.0
+        let z=std.num.parse_f64(value(s,"z")) ?? { return BodyEdit {error:"Enter a start offset."} }
+        if depth<=0.0 { return BodyEdit {error:"Enter a positive depth."} }
+        edit.index=s.rows.len()
+        let label=if cut { "Cut" } else if op=="intersect" { "Intersect" } else { "Extrude" }
+        edit.append=.Some(BodyExtrusion {
+            name:"$label ${edit.index+1}",profile:source.to_u32()+1,shape:row.shape,
+            depth,z,cut,through:op=="through",intersect:op=="intersect"
+        })
+    }
+    if target=="new" && body_creator(row) {
+        let id=row.body_id
+        if id==0 {
+            let taken:Set<u32>=Set.new()
+            for f in s.rows { taken.insert(f.body_id) }
+            id=1
+            while taken.contains(id) { id+=1 }
+        }
+        edit.body_id=.Some(id)
+        return edit
+    }
+    if row.body_id!=0 {
+        for f in s.rows {
+            if f.target_body==row.body_id { return BodyEdit {error:"Change the features targeting this body first."} }
+        }
+    }
+    if target=="0" { return edit }
+    if row.target_body!=0 && target=="${row.target_body}" {
+        edit.target_body=.Some(row.target_body)
+        return edit
+    }
+    for m in s.body_measures {
+        if m.id!=0 && m.source<=edit.index && target=="${m.id}" {
+            edit.target_body=.Some(m.id)
+            return edit
+        }
+    }
+    BodyEdit {error:"Select a body created before this step."}
+}
+
+test "body targeting from search assigns fresh IDs and only offers earlier bodies" {
+    let row=Row {name:"<Plate>",shape:0,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let s=State {region_name:"search",rows:[row.clone(),row.clone(),row.clone()],selected:0}
+    s.rows[0].sketch=true
+    s.rows[1].body_id=1
+    s.rows[2].target_body=1
+    s.body_measures=[BodyVolume {id:1,source:2,volume:4800.0}]
+    assert panel(s).contains("Body targets") && ribbon(s).contains("data-act=\"body-targets\"")
+    s.region_name="body-targets"
+    assert panel(s).contains("Body 1 · &lt;Plate&gt;") && panel(s).contains("Start offset")
+    s.region_name="body-target-change"
+    s.values.insert("operation","add"); s.values.insert("depth","6"); s.values.insert("z","10")
+    s.values.insert("target","new")
+    let edit=std.json.decode<BodyEdit>(panel(s))?
+    assert edit.error=="" && edit.body_id==.Some(2) && edit.index==3
+    if edit.append is .Some(f) { assert f.profile==1 && f.z==10.0 } else { assert false }
+    s.values.insert("operation","through")
+    assert body_target_change(s).error!=""
+    s.values.insert("target","1")
+    let cut=body_target_change(s)
+    if cut.append is .Some(f) { assert cut.target_body==.Some(1) && f.through } else { assert false }
+    s.selected=1
+    assert body_target_change(s).error!=""
+    s.preview=true
+    assert body_source(s)<0
+    s.preview=false; s.assembly=true
+    assert body_source(s)<0
+}
+
+test "body targeting never falls back to the default when an active step targets a suppressed body" {
+    let row=Row {name:"Plate",shape:0,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let s=State {region_name:"body-targets",rows:[row.clone(),row],selected:1}
+    s.rows[0].body_id=7; s.rows[0].hidden=true
+    s.rows[1].target_body=7; s.rows[1].cut=true
+    assert panel(s).contains("Body 7 · inactive")
+    s.values.insert("target","7")
+    assert body_target_change(s).target_body==.Some(7)
+}

@@ -1,0 +1,128 @@
+namespace bloodform
+
+priv fn tangent_input(x:f64,y:f64) -> RailSection { RailSection {x,y,z:0.0} }
+
+test "tangent guide continues the last leg of a polyline to an editable target and uses an exact circular section" {
+    let rows=[Feature {datum:39,rail:[tangent_input(0.0,0.0),tangent_input(20.0,0.0),tangent_input(20.0,10.0)]},
+        Feature {datum:3,x:8.0,y:22.0},Feature {datum:58,reference:1,reference_b:2},
+        Feature {datum:35,reference:3,edge_fraction:1.0},Feature {datum:27,profiles:[3],depth:4.0}]
+    let h=History {}
+    assert replay(rows,mut h)==0
+    let arc=h.curves[1].arc ?? { assert false; return }
+    assert norm(sub(arc.center,vec(8.0,10.0,0.0)))<TOL && (arc.sweep-PI/2.0).abs()<TOL
+    assert norm(sub(h.frames[2].n,vec(0.0,1.0,0.0)))<TOL
+    assert norm(sub(h.frames[3].origin,vec(8.0,22.0,0.0)))<TOL
+    assert norm(sub(h.frames[3].n,vec(-1.0,0.0,0.0)))<TOL
+    assert !h.patches[0].patch.weights.is_empty()
+    for i in 0..31u64 {
+        let p=trim_point(h.patches[0].patch,XY{x:i.to_f64()/30.0,y:0.5}).point
+        assert ((p.x-8.0)*(p.x-8.0)+(p.y-10.0)*(p.y-10.0)-144.0).abs()<TOL
+    }
+    rows[1].y= -2.0
+    let major=History {}
+    assert replay(rows,mut major)==0
+    let longer=major.curves[1].arc ?? { assert false; return }
+    assert (longer.sweep-1.5*PI).abs()<TOL
+    rows[1].hidden=true
+    let hidden=History {}
+    assert replay(rows,mut hidden)==0 && hidden.frames[2].error!=0 && hidden.frames[3].error!=0
+}
+
+test "tangent guide starts from a cubic derivative and can extend its other end on Front" {
+    let rows=[Feature {datum:41,support:1,rail:[tangent_input(0.0,0.0),tangent_input(5.0,10.0),
+            tangent_input(15.0,10.0),tangent_input(20.0,0.0)]},
+        Feature {datum:58,reference:1,rail:[tangent_input(10.0,-10.0)]},
+        Feature {datum:58,reference:2,rail:[tangent_input(10.0,10.0)]},
+        Feature {datum:52,reference:3,z:2.0}]
+    for reverse in [false,true] {
+        rows[1].reverse=reverse
+        let h=History {}
+        assert replay(rows,mut h)==0
+        let dir=if reverse { -1.0 } else { 1.0 }
+        assert norm(sub(h.frames[1].n,unit(vec(dir,0.0,-2.0))))<TOL
+        assert norm(sub(h.frames[2].n,unit(vec(-2.0,0.0,-dir))))<TOL
+        let next=h.curves[3].arc ?? { assert false; return }
+        assert (norm(next.arm)-8.0).abs()<TOL
+        assert spatial_output(h.curves[1]).contains("0\nARC\n")
+    }
+}
+
+test "tangent guide chooses two exterior tangencies to a translated circle and constrains contact to the arc sweep" {
+    let rows=[Feature {sketch:true,shape:1,width:12.0,x:5.0,y:4.0},Feature {datum:3,x:15.0,y:4.0},
+        Feature {datum:59,reference:1,reference_b:2}]
+    for reverse in [false,true] {
+        rows[2].reverse=reverse
+        let h=History {}
+        assert replay(rows,mut h)==0
+        let p=h.curves[0].points[0]
+        let sign=if reverse { 1.0 } else { -1.0 }
+        assert norm(sub(p,vec(8.6,4.0+sign*4.8,0.0)))<TOL
+        assert norm(sub(h.curves[0].points[1],vec(15.0,4.0,0.0)))<TOL
+        assert dot(sub(p,vec(5.0,4.0,0.0)),h.frames[2].n).abs()<TOL
+        assert spatial_output(h.curves[0]).contains("0\nLINE\n")
+    }
+    rows[0]=Feature {datum:40,rail:[tangent_input(11.0,4.0),tangent_input(5.0,10.0),tangent_input(-1.0,4.0)]}
+    let inside=History {}
+    assert replay(rows,mut inside)==0
+    rows[2].reverse=false
+    let outside=History {}
+    assert replay(rows,mut outside)==398
+}
+
+test "tangent guide rejects impossible or malformed links even on a suppressed feature" {
+    let base=Feature {datum:39,rail:[tangent_input(0.0,0.0),tangent_input(20.0,0.0)]}
+    let point=Feature {datum:3,x:25.0,y:5.0}
+    for invalid in [Feature {datum:58,reference:1,rail:[tangent_input(5.0,0.0)]},
+        Feature {datum:58,reference:1,rail:[tangent_input(0.0,0.0)]},
+        Feature {datum:58,reference:1,rail:[tangent_input(500.0,0.01)]},
+        Feature {datum:58,reference:1,reference_b:2,rail:[tangent_input(1.0,1.0)]},
+        Feature {datum:58,reference:1,reference_b:3},Feature {datum:58,reference:2,reference_b:1,hidden:true},
+        Feature {datum:59,reference:1,reference_b:2,hidden:true},Feature {datum:58,reference:1,hidden:true}] {
+        let h=History {}
+        assert replay([base.clone(),point.clone(),invalid.clone()],mut h)==398
+    }
+    point.z=1.0
+    let skew=History {}
+    assert replay([base,point,Feature {datum:58,reference:1,reference_b:2}],mut skew)==398
+    for x in [0.0f64,3.0,6.0] {
+        let h=History {}
+        assert replay([Feature {sketch:true,shape:1,width:12.0},Feature {datum:3,x},
+            Feature {datum:59,reference:1,reference_b:2}],mut h)==398
+    }
+}
+
+test "tangent guide uses the true center of a three point circle on an inclined plane" {
+    let rows=[Feature {datum:3},Feature {datum:3,x:6.0},Feature {datum:3,y:4.8,z:6.4},
+        Feature {sketch:true,shape:1,sketch_op:10,reference:1,reference_b:2,reference_c:3},
+        Feature {datum:3,x:13.0,y:2.4,z:3.2},Feature {datum:59,reference:4,reference_b:5}]
+    for flip in [false,true] {
+        rows[5].reverse=flip
+        let h=History {}
+        assert replay(rows,mut h)==0
+        let arm=sub(h.frames[5].origin,vec(3.0,2.4,3.2))
+        assert (norm(arm)-5.0).abs()<TOL
+        assert dot(arm,h.frames[5].n).abs()<TOL && dot(arm,vec(0.0,-0.8,0.6)).abs()<TOL
+        assert norm(sub(h.curves[0].points[1],vec(13.0,2.4,3.2)))<TOL
+    }
+    rows[1].hidden=true
+    let h=History {}
+    assert replay(rows,mut h)==0 && h.curves.is_empty() && h.frames[5].error!=0
+}
+
+test "tangent guide preserves an arc continuation across a reversal and the original source seam" {
+    let rows=[Feature {datum:40,rail:[tangent_input(10.0,0.0),tangent_input(0.0,10.0),tangent_input(-10.0,0.0)]},
+        Feature {datum:58,reference:1,rail:[tangent_input(10.0,10.0)]},
+        Feature {datum:59,reference:2,rail:[tangent_input(15.0,0.0)]}]
+    let h=History {}
+    assert replay(rows,mut h)==0
+    assert norm(sub(h.frames[1].origin,vec(-10.0,0.0,0.0)))<TOL
+    assert norm(sub(h.frames[2].origin,h.frames[1].origin))<TOL
+    assert norm(sub(h.frames[2].n,h.frames[1].n))<TOL
+    rows[0].reverse=true
+    rows[1].reverse=true
+    let g=History {}
+    assert replay(rows,mut g)==0
+    for i in 0..h.curves[1].points.len() {
+        assert norm(sub(h.curves[1].points[i],g.curves[1].points[i]))<TOL
+    }
+}

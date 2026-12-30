@@ -15,21 +15,29 @@ pub struct SketchConstraint {
 @derive(std.Json)
 priv struct SketchSystem { path: Vec<XY>, constraints: Vec<SketchConstraint> }
 
+priv fn paired_relation(kind:u32) -> bool {
+    (kind>=7 && kind<=9) || (kind>=13 && kind<=15) || kind==17
+}
+
 priv fn valid_relation(r: SketchConstraint, n: u64) -> bool {
-    if r.kind<1 || r.kind>12 || r.a>=n { return false }
+    if r.kind<1 || r.kind>17 || r.a>=n { return false }
     if r.kind==5 { return true }
     if r.b>=n || r.a==r.b { return false }
-    if r.kind==12 { return r.c<n && r.c!=r.a && r.c!=r.b }
-    if r.kind>=7 && r.kind<=9 {
+    if r.kind==12 || r.kind==16 {
+        if r.c>=n || r.c==r.a || r.c==r.b { return false }
+    }
+    if paired_relation(r.kind) {
         let same=(r.a==r.c && r.b==r.d) || (r.a==r.d && r.b==r.c)
-        return r.c<n && r.d<n && r.c!=r.d && !same
+        if r.c>=n || r.d>=n || r.c==r.d || same { return false }
+        if r.kind==15 && (r.a==r.c || r.a==r.d || r.b==r.c || r.b==r.d) { return false }
     }
-    if r.kind==3 || r.kind==4 || r.kind==10 || r.kind==11 {
-        if !r.value.is_finite() || r.value.abs()>40000.0 { return false }
-        if r.kind==3 && r.value<0.000001 { return false }
-        if r.kind==4 && r.value.abs()>360.0 { return false }
+    match r.kind {
+        3 => r.value>=1e-6 && r.value<=40000.0
+        4 | 13 => r.value.abs()<=360.0
+        10 | 11 | 16 => r.value.abs()<=40000.0
+        17 => r.value>=1e-6 && r.value<=1e6
+        _ => true
     }
-    true
 }
 
 // Keep derivatives sparse until one equation's contribution is assembled.
@@ -45,11 +53,23 @@ priv struct NormalSystem {
     rhs: Vec<f64> = []
     cost: f64 = 0.0
     worst: f64 = 0.0
+    // Only the optional rank query retains the uneliminated Jacobian.
+    capture: u64 = 0
+    rows: Vec<Vec<f64>> = []
 }
 
 priv fn add_residual(mut sys: NormalSystem, value: f64, grads: [PartialXY]) {
     sys.cost += value*value
     sys.worst = std.num.max(sys.worst,value.abs())
+    if sys.capture>0 {
+        let row=Vec.filled<f64>(sys.capture,0.0)
+        for p in grads {
+            row[2*p.id]+=p.x
+            row[2*p.id+1]+=p.y
+        }
+        sys.rows.push(move row)
+        return
+    }
     let n = sys.rhs.len()
     if n==0 { return }
     for p in grads {
@@ -74,14 +94,43 @@ priv fn line_length(p: XY,q: XY) -> f64 {
     (x*x+y*y).sqrt()
 }
 
+// Signed normal distance from the midpoint of AB to the line CD.
+// A=B gives a point, and the projection parameter is deliberately unbounded.
+// The endpoint gradients include the change of the unit normal as CD rotates.
+priv fn line_offset(mut sys:NormalSystem, points:[XY], a:u64, b:u64, c:u64, d:u64, target:f64) -> bool {
+    let length=line_length(points[c],points[d])
+    if length<1e-7 { return false }
+    let nx=(points[c].y-points[d].y)/length
+    let ny=(points[d].x-points[c].x)/length
+    let x=0.5*(points[a].x+points[b].x)-points[c].x
+    let y=0.5*(points[a].y+points[b].y)-points[c].y
+    let t=(x*ny-y*nx)/length
+    add_residual(mut sys,x*nx+y*ny-target,[
+        partial_xy(a,0.5*nx,0.5*ny),partial_xy(b,0.5*nx,0.5*ny),
+        partial_xy(c,(t-1.0)*nx,(t-1.0)*ny),partial_xy(d,-t*nx,-t*ny)])
+    true
+}
+
 // Angles use a fixed initial lever arm in mm to balance angular and linear
 // residuals. The gradient of atan2(y,x) is (-y,x) / (x*x+y*y).
-priv fn sketch_residuals(points: [XY], seed: [XY], rules: [SketchConstraint], mut sys: NormalSystem) -> bool {
+priv fn sketch_residuals(points: [XY], seed: [XY], rules: [SketchConstraint], joins:[CurveJoin], mut sys: NormalSystem) -> bool {
     for p in points {
         if !p.x.is_finite() || !p.y.is_finite() || p.x.abs()>20000.0 || p.y.abs()>20000.0 { return false }
     }
     for r in rules {
         if r.kind==5 { continue }
+        if r.kind==23 {
+            if r.a>=joins.len() || !curvature_residual(points,joins[r.a],mut sys) { return false }
+            continue
+        }
+        if r.kind==22 {
+            if r.a>=joins.len() || !join_residual(points,joins[r.a],mut sys) { return false }
+            continue
+        }
+        if r.kind>=18 {
+            if !arc_residual(points,seed,r,mut sys) { return false }
+            continue
+        }
         let a=points[r.a]
         let b=points[r.b]
         let x=b.x-a.x
@@ -94,8 +143,12 @@ priv fn sketch_residuals(points: [XY], seed: [XY], rules: [SketchConstraint], mu
                 partial_xy(r.a,0.0,1.0),partial_xy(r.b,0.0,-0.5),partial_xy(r.c,0.0,-0.5)])
             continue
         }
+        if r.kind==16 {
+            if !line_offset(mut sys,points,r.a,r.a,r.b,r.c,r.value) { return false }
+            continue
+        }
         let l=line_length(a,b)
-        if l<1e-7 && r.kind!=6 && r.kind<10 { return false }
+        if l<1e-7 && r.kind!=6 && r.kind!=10 && r.kind!=11 { return false }
         if r.kind==1 || r.kind==6 || r.kind==11 {
             let dy=if r.kind==11 { r.value } else { 0.0 }
             add_residual(mut sys,y-dy,[partial_xy(r.a,0.0,-1.0),partial_xy(r.b,0.0,1.0)])
@@ -114,23 +167,33 @@ priv fn sketch_residuals(points: [XY], seed: [XY], rules: [SketchConstraint], mu
             let k=arm/(l*l)
             add_residual(mut sys,arm*delta,[partial_xy(r.a,k*y,-k*x),partial_xy(r.b,-k*y,k*x)])
         }
-        if r.kind>=7 && r.kind<=9 {
+        if paired_relation(r.kind) {
             let c=points[r.c]
             let d=points[r.d]
             let u=d.x-c.x
             let v=d.y-c.y
             let t=line_length(c,d)
             if t<1e-7 { return false }
-            if r.kind==9 {
-                add_residual(mut sys,l-t,[partial_xy(r.a,-x/l,-y/l),partial_xy(r.b,x/l,y/l),
-                    partial_xy(r.c,u/t,v/t),partial_xy(r.d,-u/t,-v/t)])
+            if r.kind==9 || r.kind==17 {
+                // Normalize by the larger coefficient for reciprocal ratios.
+                let ratio=if r.kind==9 { 1.0 } else { r.value }
+                let p=1.0/std.num.max(1.0,ratio)
+                let q=p*ratio
+                add_residual(mut sys,p*l-q*t,[partial_xy(r.a,-p*x/l,-p*y/l),partial_xy(r.b,p*x/l,p*y/l),
+                    partial_xy(r.c,q*u/t,q*v/t),partial_xy(r.d,-q*u/t,-q*v/t)])
                 continue
             }
-            // Both orientations satisfy parallel and perpendicular relations.
+            // Collinearity adds a common line to parallelism. Reflection
+            // requires CD to bisect AB as well as be perpendicular to it.
+            if r.kind==14 || r.kind==15 {
+                if !line_offset(mut sys,points,r.a,r.b,r.c,r.d,0.0) { return false }
+            }
             let arm=std.num.max(1.0,std.num.min(line_length(seed[r.a],seed[r.b]),line_length(seed[r.c],seed[r.d])))
-            let target=if r.kind==7 { 0.0 } else { PI*0.5 }
+            let target=match r.kind { 13=>r.value*PI/180.0,8 | 15=>PI*0.5,_=>0.0 }
+            // An explicit turn distinguishes opposite directions.
+            let period=if r.kind==13 { 2.0*PI } else { PI }
             let angle=(x*v-y*u).atan2(x*u+y*v)-target
-            let delta=angle-PI*(angle/PI).round()
+            let delta=angle-period*(angle/period).round()
             let k=arm/(l*l)
             let h=arm/(t*t)
             add_residual(mut sys,arm*delta,[partial_xy(r.a,-k*y,k*x),partial_xy(r.b,k*y,-k*x),
@@ -169,11 +232,35 @@ priv fn solve_step(mut matrix: [f64], mut rhs: [f64], damping: f64) -> bool {
 }
 
 priv fn solve_path(mut path: Vec<XY>, rules: [SketchConstraint]) -> u32 {
+    let count=path.len()
+    solve_system(mut path,rules,count,[])
+}
+
+// Additional solver slots hold one scaled angle per driven arc or
+// constrained spline endpoint. Their unused Y columns have no Jacobian entries.
+priv fn solve_system(mut path:Vec<XY>,rules:[SketchConstraint],vertices:u64,joins:[CurveJoin]) -> u32 {
+    solve_anchored(mut path,rules,vertices,joins,0)
+}
+
+// Up to 24 projected entities contribute at most two fixed points each.
+// These points share the existing 48-slot budget with solver variables.
+priv fn solve_anchored(mut path:Vec<XY>,rules:[SketchConstraint],vertices:u64,joins:[CurveJoin],anchors:u64) -> u32 {
     let n=path.len()
-    if n==0 || n>96 || rules.len()>192 { return 35 }
+    if anchors>48 || vertices<=anchors || vertices-anchors>96 || n<vertices ||
+        n>vertices-anchors+48 || rules.len()>192 { return 35 }
     let fixed=Vec.filled<bool>(n,false)
+    for i in (vertices-anchors)..vertices { fixed[i]=true }
     for r in rules {
-        if !valid_relation(r,n) { return 35 }
+        if r.kind==22 || r.kind==23 {
+            if r.a>=joins.len() { return 35 }
+            continue
+        }
+        if r.kind>=18 {
+            // These equations are legal only with an internal angle slot.
+            // The public solver has vertices==n and always rejects them.
+            if r.kind>21 || r.a>=vertices || r.b>=vertices || r.c<vertices || r.c>=n ||
+                ((r.kind==19 || r.kind==20) && r.d>=vertices) { return 35 }
+        } else if !valid_relation(r,vertices) { return 35 }
         if r.kind==5 { fixed[r.a]=true }
     }
     for p in path {
@@ -183,7 +270,7 @@ priv fn solve_path(mut path: Vec<XY>, rules: [SketchConstraint]) -> u32 {
     let damping=1e-5
     for _ in 0..48u64 {
         let sys=NormalSystem { fixed:fixed.clone(),matrix:Vec.filled<f64>(4*n*n,0.0),rhs:Vec.filled<f64>(2*n,0.0) }
-        if !sketch_residuals(current,path,rules,mut sys) { return 36 }
+        if !sketch_residuals(current,path,rules,joins,mut sys) { return 36 }
         if sys.worst<=1e-10 {
             path=move current
             return 0
@@ -195,7 +282,7 @@ priv fn solve_path(mut path: Vec<XY>, rules: [SketchConstraint]) -> u32 {
                 trial[i].x+=sys.rhs[2*i]
                 trial[i].y+=sys.rhs[2*i+1]
             }
-            if sketch_residuals(trial,path,rules,mut check) && check.cost<sys.cost {
+            if sketch_residuals(trial,path,rules,joins,mut check) && check.cost<sys.cost {
                 current=move trial
                 damping=std.num.max(1e-12,damping*0.2)
                 continue

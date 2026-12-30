@@ -1,0 +1,105 @@
+namespace bloodform
+
+// Linear dimensions use point references, with zero for an extent.
+// For a diameter or radius, from names the source feature and to is zero.
+// Rim numbers are one-based within that feature and default to one.
+@derive(Copy,std.Json)
+priv struct DimensionPattern { column:u32,row:u32,polar:bool }
+
+@derive(Copy,std.Json)
+priv struct DrawingAnnotation {
+    axis:u32,from:u64,to:u64,upper:f64,lower:f64
+    @std.Json(omit_empty) rim:Option<u32> = .None
+    @std.Json(omit_empty) pattern:Option<DimensionPattern> = .None
+}
+
+priv const BAD_WITNESS:u32=90002
+priv const BAD_TOLERANCE:u32=90003
+
+@derive(Copy)
+priv struct DimensionWitness {
+    value:f64
+    base:Point
+    source:Option<Point> = .None
+}
+
+// A witness point uses the same projection as the measured view. Preserve
+// its actual projected coordinate for the DXF extension origin, and its
+// projection onto the view border for the outside dimension line.
+priv fn dimension_witness(request:DrawingRequest,h:History,box:Bounds,axis:u32,id:u64,base:Point,
+    bound:f64) -> Option<DimensionWitness> {
+    if id==0 { return .Some(DimensionWitness {value:bound,base}) }
+    if request.instances.is_some() || id>request.features.len() || id>h.frames.len() { return .None }
+    let row:view Feature=request.features[id-1]
+    let frame:view Frame=h.frames[id-1]
+    if row.hidden || !point_datum(row.datum) || frame.error!=0 || !query_point(frame.origin) { return .None }
+    let p=sub(frame.origin,box.lo)
+    let size=sub(box.hi,box.lo)
+    let x=if axis==1 { p.y } else { p.x }
+    let y=if axis==0 { p.y } else { p.z }
+    let width=if axis==1 { size.y } else { size.x }
+    let height=if axis==0 { size.y } else { size.z }
+    if x< -TOL || x>width+TOL || y< -TOL || y>height+TOL { return .None }
+    let scale=view_scale(request,witness_view(axis))
+    let u=if axis==1 { 20.0+size.x*scale } else { 0.0 }
+    let v=if axis==0 { 20.0+size.z*scale } else { 0.0 }
+    let source=vec(u+x*scale,v+y*scale,0.0)
+    let vertical=axis==2
+    let end=if vertical { vec(base.x,source.y,0.0) } else { vec(source.x,base.y,0.0) }
+    .Some(DimensionWitness {value:if vertical { y } else { x },base:end,source:.Some(source)})
+}
+
+priv fn linear_annotation(request:DrawingRequest,h:History,box:Bounds,mut annotations:Vec<SheetDimension>) -> u32 {
+    let .Some(spec)=request.annotation else { return 0 }
+    if spec.axis>=3 { return BAD_DRAWING_CIRCLE }
+    if !request.dimensions || spec.rim.is_some() || spec.pattern.is_some() { return BAD_WITNESS }
+    let scale=view_scale(request,witness_view(spec.axis))
+    let overall=overall_dimensions(sub(box.hi,box.lo),scale)
+    let d=overall[spec.axis].clone()
+    let a=dimension_witness(request,h,box,spec.axis,spec.from,d.first,0.0) ?? { return BAD_WITNESS }
+    let b=dimension_witness(request,h,box,spec.axis,spec.to,d.last,d.value) ?? { return BAD_WITNESS }
+    d.value=(a.value-b.value).abs()
+    if d.value<=TOL || d.value*scale<=TOL { return BAD_WITNESS }
+    if a.value>b.value { std.mem.swap(mut a,mut b) }
+    d.first=a.base
+    d.last=b.base
+    d.origin_a=a.source
+    d.origin_b=b.source
+    let code=dimension_tolerance(spec,d.value)
+    if code!=0 { return code }
+    d.upper=spec.upper
+    d.lower=spec.lower
+    annotations.push(move d)
+    0
+}
+
+priv fn dimension_tolerance(spec:DrawingAnnotation,nominal:f64) -> u32 {
+    // DIMTDEC and the explicit text block both support eight decimal
+    // places. Reject precision loss instead of displaying a rounded limit.
+    for value in [spec.upper,spec.lower] {
+        if !value.is_finite() || value<0.0 || value>10000.0 ||
+            ((value*1e8).round()-value*1e8).abs()>0.0002 || (value>0.0 && value<1e-8) { return BAD_TOLERANCE }
+    }
+    if spec.lower>nominal { return BAD_TOLERANCE }
+    0
+}
+
+priv fn dimension_caption(d:SheetDimension) -> str {
+    let text=dimension_label(d.value)
+    if d.circular is .Some(c) {
+        text=if c.diameter { "%%c$text" } else { "R$text" }
+    }
+    if d.upper==d.lower {
+        if d.upper>0.0 { text.push(" %%p${dimension_label(d.upper)}") }
+    } else { text.push(" +${dimension_label(d.upper)}/-${dimension_label(d.lower)}") }
+    text
+}
+
+// Handles 88–91 are reserved for the two optional point markers. A single
+// annotation uses one of the three view styles, never all three together.
+priv fn witness_mark(mut file:str,mut ink:PlotPage,id:u32,owner:u32,p:Point,r:f64) {
+    let u=vec(r,0.0,0.0)
+    let v=vec(0.0,r,0.0)
+    dimension_line(mut file,mut ink,id,owner,sub(p,u),add(p,u))
+    dimension_line(mut file,mut ink,id+1,owner,sub(p,v),add(p,v))
+}

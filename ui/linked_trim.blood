@@ -1,0 +1,77 @@
+namespace workbench
+
+// An offset or reversal inherits the source trim. Another plane must not
+// silently replace it and expose the part previously cut away.
+priv fn trimmable(s:State,i:u64) -> bool {
+    let index=i
+    while index<s.rows.len() {
+        let row:view Row=s.rows[index]
+        if row.datum==54 { return row.trim_wires.is_empty() }
+        if row.datum==63 {
+            // The plate outline can gain or lose trim loops on rebuild.
+            for grid in s.patch_grids { if grid.index.to_u64()==index { return !grid.trimmed } }
+            return false
+        }
+        if row.datum!=37 && row.datum!=38 { return linked_sheet(row.datum) && row.datum!=34 && row.datum!=48 && row.datum!=64 }
+        if row.profiles.len()!=1 || row.profiles[0]==0 || row.profiles[0].to_u64()>index { return false }
+        index=row.profiles[0].to_u64()-1
+    }
+    false
+}
+priv fn trim_plane(row:Row) -> bool { row.datum!=0 && (row.datum==5 || reference_icon(row.datum)=="plane") }
+
+priv fn trim_draft(s:State) -> str {
+    let count=1u32
+    let plane=0u32
+    let sheet=0u32
+    for i in 0..s.rows.len() {
+        let row:view Row=s.rows[i]
+        if row.datum==34 { count+=1 }
+        if row.hidden { continue }
+        if trimmable(s,i) { sheet=i.to_u32()+1 }
+        if trim_plane(row) { plane=i.to_u32()+1 }
+    }
+    for i in s.picks {
+        if i<0 || i.to_u64()>=s.rows.len() { continue }
+        let row:view Row=s.rows[i.to_u64()]
+        if row.hidden { continue }
+        if trimmable(s,i.to_u64()) { sheet=i.to_u32()+1 }
+        else if linked_sheet(row.datum) { return r#"{"error":"This sheet is already trimmed. Edit its original trim instead."}"# }
+        if trim_plane(row) { plane=i.to_u32()+1 }
+    }
+    if sheet==0 { return r#"{"error":"Create a surface from open guides first."}"# }
+    std.json.encode(SurfaceDraft {name:"Trim sheet $count",datum:34,profiles:[sheet],reference:plane})
+}
+
+priv fn trim_editor(s:State,f:Row) -> str {
+    let out=editor_title(f.name,true)
+    out.push("<div class=\"section\"><div class=\"fields\">")
+    let options=""
+    for i in 0..s.selected.to_u64() {
+        let row:view Row=s.rows[i]
+        if trimmable(s,i) { options.push(option("${i+1}",row.name,!f.profiles.is_empty() && f.profiles[0].to_u64()==i+1)) }
+    }
+    out.push(select_field("surface.0",SelectLabel {text:"Sheet",name:"Source sheet"},options))
+    if !f.trim_wires.is_empty() {
+        out.push("</div><p>Select this feature and run Trim UV boundary to edit its loops.</p></div>")
+        return out
+    }
+    out.push(link_field(s,f,1,"plane","Cutting plane"))
+    out.push("<div class=\"segments\">${segment("flip-plane","Reverse",f.reverse)}</div></div>")
+    let side=if f.reverse { "negative" } else { "positive" }
+    out.push("<p>Keep the $side side of the plane. The cut must leave one connected sheet.</p></div>")
+    out
+}
+
+test "trim accepts a guide-built patch and prefers a selected plane" {
+    let s=State {region_name:"surface-draft",tool_id:34}
+    assert panel(s).contains("Create a surface")
+    let row=Row {name:"Sheet",datum:27,shape:0,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    s.rows.push(row.clone())
+    row.datum=1
+    s.rows.push(row.clone())
+    s.rows.push(row)
+    s.picks=[1]
+    let f=std.json.decode<SurfaceDraft>(panel(s))?
+    assert f.datum==34 && f.profiles[0]==1 && f.reference==2
+}

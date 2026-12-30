@@ -1,0 +1,76 @@
+namespace bloodform
+
+// 1 = unwrapped local spin, 2 = primary travel, 3 = planar cross travel.
+// Passive spins defined only up to a full turn cannot drive a continuous link.
+priv fn motion_axis(kind:u32,axis:u32) -> bool {
+    if axis==1 { return kind==1 || (kind>=3 && kind<=7) }
+    if axis==2 { return kind==2 || kind==3 || kind==5 || kind==6 || kind==8 || kind==13 || kind==14 }
+    axis==3 && kind==5
+}
+
+priv fn motion_value(pose:Instance,axis:u32) -> f64 {
+    if axis==1 { pose.spin } else if axis==2 { pose.travel } else { pose.cross_travel }
+}
+
+priv fn valid_motion_link(items:[MateInput],target:u64,driver:u64,source:u32,output:u32) -> bool {
+    driver>0 && driver<=target && target<items.len() && items[target].mate<=6 &&
+        motion_axis(items[target].mate,output) && motion_axis(items[driver-1].mate,source)
+}
+
+// Apply the signed transmission before parent composition. Drivers may
+// themselves be linked. Neither the parent rotation nor a world translation
+// changes the input. The authored output coordinate is its value at drive_zero.
+priv fn transmit_motion(p:MateInput,items:[MateInput],resolved:[Instance],mut pose:Instance) -> bool {
+    if !valid_motion_link(items,resolved.len(),p.driver,p.link_source,p.link_target) || p.ratio==0.0 { return false }
+    let input=motion_value(resolved[p.driver-1],p.link_source)
+    let offset=(input-p.drive_zero)*p.ratio
+    let value=motion_value(pose,p.link_target)+offset
+    let low=if p.link_target==1 { p.spin_min } else if p.link_target==2 { p.travel_min } else { p.cross_min }
+    let high=if p.link_target==1 { p.spin_max } else if p.link_target==2 { p.travel_max } else { p.cross_max }
+    let epsilon=1e-13*std.num.max(1.0,value.abs()+offset.abs())
+    if (value-low).abs()<=epsilon { value=low }
+    if (value-high).abs()<=epsilon { value=high }
+    if p.link_target==1 { pose.spin=value }
+    else if p.link_target==2 { pose.travel=value }
+    else { pose.cross_travel=value }
+    true
+}
+
+// Capture the solved coordinates before connecting, changing source or
+// releasing the link. A zero selection toggles between the first eligible
+// source and a free joint coordinate. The original v1 row retains its limits.
+@export("cad_motion_link")
+pub fn motion_link(data:[u8],index:u32,driver:u32,source:u32,target:u32,mut out:[f64]) -> u32 {
+    let raw=data.to_str() ?? { return 13 }
+    let rows=std.json.decode<Vec<MateInput>>(raw) ?? { return 13 }
+    let i=index.to_u64()
+    if i>=rows.len() || out.len()!=8 || rows[i].mate==0 || rows[i].mate>6 { return 72 }
+    let poses:Vec<Instance>=[]
+    let error=mate_positions(rows,mut poses)
+    if error!=0 { return error }
+    let id=driver.to_u64()
+    let input=source
+    let output=target
+    let linked=rows[i].link_target!=0
+    if id==0 && input==0 && output==0 && !linked {
+        for j in 0..i {
+            let kind=rows[j].mate
+            if rows[j].suppressed || (!motion_axis(kind,1) && !motion_axis(kind,2)) { continue }
+            id=j+1
+            input=if motion_axis(kind,1) { 1 } else { 2 }
+            output=if motion_axis(rows[i].mate,1) { 1 } else { 2 }
+            break
+        }
+    }
+    let releasing=linked && id==0 && input==0 && output==0
+    if !releasing && !valid_motion_link(rows,i,id,input,output) { return 72 }
+    out[0]=id.to_f64()
+    out[1]=input.to_f64()
+    out[2]=output.to_f64()
+    out[3]=if linked { rows[i].ratio } else { 1.0 }
+    out[4]=if releasing { 0.0 } else { motion_value(poses[id-1],input) }
+    out[5]=poses[i].spin
+    out[6]=poses[i].travel
+    out[7]=poses[i].cross_travel
+    0
+}

@@ -1,0 +1,152 @@
+namespace bloodform
+
+// The linked Sew row consumes outward-oriented source nets. Preserve
+// their exact supports for volume, area, centroid and BREP exchange.
+priv struct PatchSolid {
+    surfaces:Vec<Spline>=[]
+    domain:Option<TrimRegion> = .None
+    regions:Vec<TrimRegion>=[]
+    delta:Point=vec(0.0,0.0,0.0)
+    reflected:bool=false
+    stats:Vec<f64>=[]
+}
+
+priv fn sew_patch_solid(links:[u64],patches:[LinkedSurface],mut solid:PatchSolid,mut out:Output) -> u32 {
+    if links.len()>32 { return 55 }
+    let caps:Vec<u64>=[]
+    for id in links {
+        let i=for j in 0..patches.len() {
+            if patches[j].index.to_u64()+1==id { break j }
+        } else { return 55 }
+        if patches[i].domain.is_some() { caps.push(i) }
+        else { solid.surfaces.push(patches[i].patch.clone()) }
+    }
+    if !caps.is_empty() {
+        if caps.len()==2 && sew_trimmed_skins(patches[caps[0]],patches[caps[1]],mut solid,mut out)==0 { return 0 }
+        solid=PatchSolid {}
+        return sew_wire_shell(links,patches,mut solid,mut out)
+    }
+    let shell=SheetShell {}
+    let input=SheetSet {surfaces:move solid.surfaces}
+    let code=make_patch_shell(input,mut shell)
+    solid.surfaces=move input.surfaces
+    if code!=0 { return code }
+    for reversed in shell.reversed { if reversed { return 56 } }
+    for i in 21..26u64 { solid.stats.push(shell.stats[i]) }
+    out=move shell.grid
+    0
+}
+
+priv fn translated_net(a:Spline,b:Spline,delta:Point) -> bool {
+    if !sheet_same_axis(a.u,b.u) || !sheet_same_axis(a.v,b.v) { return false }
+    let ratio=spline_weight(a,0)/spline_weight(b,0)
+    for i in 0..a.points.len() {
+        if norm(sub(add(a.points[i],delta),b.points[i]))>TOL ||
+            (ratio*spline_weight(b,i)/spline_weight(a,i)-1.0).abs()>1e-10 { return false }
+    }
+    true
+}
+
+// Reversing the upper chart reflects U and reverses the order around
+// every wire. Start vertices and hole ordering may differ.
+priv fn opposite_skin_wires(a:TrimRegion,b:TrimRegion) -> bool {
+    if a.wires.len()!=b.wires.len() { return false }
+    let matched:Set<u64>=Set.new()
+    for ring in a.wires {
+        let n=ring.len()
+        let index=for j in 0..b.wires.len() {
+            let other:view Vec<XY>=b.wires[j]
+            if n!=other.len() || matched.contains(j) { continue }
+            let common=for k in 0..n {
+                if (ring[0].x+other[k].x-1.0).abs()>1e-9 || (ring[0].y-other[k].y).abs()>1e-9 { continue }
+                let ok=for i in 1..n {
+                    let q=other[(k+n-i)%n]
+                    if (ring[i].x+q.x-1.0).abs()>1e-9 || (ring[i].y-q.y).abs()>1e-9 { break false }
+                } else { true }
+                if ok { break true }
+            } else { false }
+            if common { break j }
+        } else { return false }
+        matched.insert(index)
+    }
+    true
+}
+
+// A trim can be sewn here only when both entire skins match under one
+// translation and each lifted UV span has exactly its corresponding
+// ruled wall. Moving one control point cannot silently change the solid.
+priv fn sew_trimmed_skins(a:LinkedSurface,b:LinkedSurface,mut solid:PatchSolid,mut out:Output) -> u32 {
+    let .Some(lower)=a.domain else { return 56 }
+    let .Some(upper)=b.domain else { return 56 }
+    if !opposite_skin_wires(lower,upper) { return 56 }
+    let aligned=reverse_rows(b.patch)
+    let delta=sub(aligned.points[0],a.patch.points[0])
+    if !translated_net(a.patch,aligned,delta) { return 56 }
+    let zero=vec(0.0,0.0,0.0)
+    let rail=Spline {u:unit_segment(),points:[zero,delta]}
+    let used:Set<u64>=Set.new()
+    for wire in lower.wires {
+        for i in 0..wire.len() {
+            let lifted=lift_trim(a.patch,wire[i],wire[(i+1)%wire.len()])
+            let curve=lifted.pop() ?? { return 56 }
+            let ruled=translation_patch(curve,rail)
+            let wall=ruled.pop() ?? { return 56 }
+            // Depending on which skin came first, the wall parameters
+            // run toward or away from that skin.
+            let along=reverse_rows(wall)
+            let back=transpose_net(reverse_rows(transpose_net(wall)))
+            let owner=for j in 0..solid.surfaces.len() {
+                if used.contains(j) { continue }
+                let side:view Spline=solid.surfaces[j]
+                if translated_net(along,side,zero) || translated_net(back,side,zero) { break j }
+            } else { return 56 }
+            used.insert(owner)
+        }
+    }
+    if used.len()!=solid.surfaces.len() { return 56 }
+    let data=TrimPrism {surface:a.patch.clone(),vector:delta,loops:[]}
+    let result=PrismResult {}
+    let status=build_prism(data,lower,mut result)
+    if status!=0 { return status }
+    if result.positive { return 56 }
+    solid.surfaces=[move data.surface]
+    solid.domain=.Some(lower.clone())
+    solid.delta=delta
+    for i in 21..26u64 { solid.stats.push(result.stats[i]) }
+    out=move result.body
+    0
+}
+
+// A whole-body transform maps every pole, not just the tessellation.
+// Reintegrate on the mapped surfaces, including unequal axis scales.
+priv fn move_patch_solid(mut solid:PatchSolid,m:BodyMap,box:Bounds) -> bool {
+    for support in mut solid.surfaces {
+        for p in mut support.points {
+            p=map_point(m,p)
+            if !query_point(p) { return false }
+        }
+    }
+    if m.reflect { solid.reflected=!solid.reflected }
+    solid.stats.clear()
+    if solid.domain is .Some(domain) {
+        solid.delta=sub(map_point(m,solid.delta),m.basis.origin)
+        return prism_integral(solid.surfaces[0],domain,solid.delta,box,mut solid.stats)
+    }
+    let flip=Vec.filled<bool>(solid.surfaces.len(),solid.reflected)
+    bounded_integral(solid.surfaces,flip,solid.regions,box,mut solid.stats)
+}
+
+priv fn placed_patch_solid(mut file:StepFile,solid:PatchSolid,frame:Frame) -> u64 {
+    let surfaces=solid.surfaces.clone()
+    for surface in mut surfaces {
+        for p in mut surface.points { p=world(frame,p) }
+    }
+    if solid.domain is .Some(domain) {
+        return prism_step(mut file,surfaces[0],domain,direction(frame,solid.delta),solid.reflected)
+    }
+    if !solid.regions.is_empty() { return wire_shell_step(mut file,surfaces,solid.regions,solid.reflected) }
+    let input=SheetSet {surfaces:move surfaces}
+    let shell=SheetShell {}
+    if make_patch_shell(input,mut shell)!=0 { return 0 }
+    sheet_step(mut file,input.surfaces,shell)
+}

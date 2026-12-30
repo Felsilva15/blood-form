@@ -1,0 +1,77 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct CurveView { index:u64,vertices:Vec<f64>=[] }
+
+// The curve and solid previews use the same resolved station list. In
+// particular a suppressed construction reference produces no selectable path.
+priv fn spatial_output(path:SpatialCurve) -> str {
+    let out=dxf_header()
+    if path.arc is .Some(arc) { out.push(open_arc_dxf(arc)) }
+    else if path.line {
+        let a=path.points[0]
+        let b=path.points[1]
+        out.push("0\nLINE\n100\nAcDbEntity\n8\n0\n100\nAcDbLine\n")
+        out.push("10\n${a.x}\n20\n${a.y}\n30\n${a.z}\n11\n${b.x}\n21\n${b.y}\n31\n${b.z}\n")
+    } else if path.controls.is_empty() {
+        let flag=if path.closed { 9u32 } else { 8u32 }
+        out.push("0\nPOLYLINE\n100\nAcDbEntity\n8\n0\n100\nAcDb3dPolyline\n66\n1\n10\n0\n20\n0\n30\n0\n70\n$flag\n")
+        let n=if path.closed { path.points.len()-1 } else { path.points.len() }
+        for p in path.points[0..n] {
+            out.push("0\nVERTEX\n100\nAcDbEntity\n8\n0\n100\nAcDbVertex\n100\nAcDb3dPolylineVertex\n")
+            out.push("10\n${p.x}\n20\n${p.y}\n30\n${p.z}\n70\n32\n")
+        }
+        out.push("0\nSEQEND\n100\nAcDbEntity\n8\n0\n")
+    } else {
+        out.push("0\nSPLINE\n100\nAcDbEntity\n8\n0\n100\nAcDbSpline\n70\n0\n71\n3\n72\n8\n73\n4\n74\n0\n")
+        for k in 0..8u64 { out.push(if k<4 { "40\n0.0\n" } else { "40\n1.0\n" }) }
+        for p in path.controls { out.push("10\n${p.x}\n20\n${p.y}\n30\n${p.z}\n") }
+    }
+    out.push("0\nENDSEC\n0\nEOF\n")
+    out
+}
+
+@export("cad_curve_paths")
+pub fn curve_paths(data:[u8],export_row:u32,mut out:[u8]) -> i32 {
+    let text=data.to_str() ?? { return -13 }
+    let fs=std.json.decode<Vec<Feature>>(text) ?? { return -13 }
+    if fs.len()>128 || export_row.to_u64()>fs.len() { return -98 }
+    let history=History {}
+    let status=replay(fs,mut history)
+    if status!=0 { return -status.to_i32() }
+    let paths:Vec<CurveView>=[]
+    let result=""
+    for path in history.curves {
+        if export_row!=0 {
+            if path.index+1==export_row.to_u64() { result=spatial_output(path) }
+            continue
+        }
+        let c=CurveView {index:path.index}
+        for p in path.points {
+            c.vertices.push(p.x)
+            c.vertices.push(p.y)
+            c.vertices.push(p.z)
+        }
+        paths.push(move c)
+    }
+    if export_row==0 { result=std.json.encode(paths) }
+    if result.is_empty() { return -98 }
+    if result.len()>out.len() { return result.len().to_i32() }
+    std.slice.copy_from(mut out,std.bytes.of_str(result)).to_i32()
+}
+
+test "spatial guides share samples with a linked sweep and reject stationary cubic tangents" {
+    let f=Feature {datum:22,width:20.0,pitch:12.0,turns:1.0}
+    let fs:Vec<Feature>=[f,Feature {sketch:true,width:2.0,length:3.0},Feature {form:4,profile:2,reference_c:1}]
+    let history=History {}
+    assert replay(fs,mut history)==0 && history.curves.len()==1
+    let chord=20.0*(PI/32.0).sin()
+    let length=32.0*(chord*chord+0.375*0.375).sqrt()
+    assert (volume_of(history.model.faces)-6.0*length).abs()<TOL
+    let a=vec(0.0,0.0,0.0)
+    let b=vec(1.0,0.0,0.0)
+    assert !regular_cubic([a,b,a,b])
+    let data=std.json.encode(fs)
+    let small:Vec<u8>=[1]
+    assert curve_paths(std.bytes.of_str(data),1,mut small)>1 && small[0]==1
+}

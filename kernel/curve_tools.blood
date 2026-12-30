@@ -1,0 +1,157 @@
+namespace bloodform
+
+// Clip the common line of two planes against each actual sheet boundary.
+// Use the ellipse equation for conics. For polygons, pair signed crossings
+// with a half-open convention at vertices, retaining all disjoint runs.
+priv fn sheet_intervals(s:PlanarSheet,o:Point,d:Point) -> Vec<Span> {
+    if s.ellipse {
+        let rel=sub(o,s.frame.origin)
+        let u=times(s.frame.u,2.0/s.width)
+        let v=times(s.frame.v,2.0/s.length)
+        let a=vec(dot(d,u),dot(d,v),0.0)
+        let b=vec(dot(rel,u),dot(rel,v),0.0)
+        let t= -dot(a,b)/dot(a,a)
+        let foot=add(b,times(a,t))
+        let inside=1.0-dot(foot,foot)
+        if inside<=0.0 { return [] }
+        let radius=(inside/dot(a,a)).sqrt()
+        return [Span {low:t-radius,high:t+radius}]
+    }
+    if s.radius>0.0 { return [] }
+    let side=cross(s.frame.n,d)
+    let hits:Vec<f64>=[]
+    let n=(s.mesh.vertices.len()/3).to_u32()
+    for i in 0..n {
+        let a=sub(at3(s.mesh.vertices,i),o)
+        let b=sub(at3(s.mesh.vertices,(i+1)%n),o)
+        let p=dot(a,side)
+        let q=dot(b,side)
+        if p.abs()<=TOL { p=0.0 }
+        if q.abs()<=TOL { q=0.0 }
+        if p==0.0 && q==0.0 { return [] }
+        if (p>0.0)==(q>0.0) { continue }
+        hits.push(dot(add(a,times(sub(b,a),p/(p-q))),d))
+    }
+    if hits.len()%2!=0 { return [] }
+    hits.sort_by_key { t => (t/TOL).round().to_i64() }
+    let runs:Vec<Span>=[]
+    for j in 0..(hits.len()/2) {
+        let low=hits[2*j]
+        let high=hits[2*j+1]
+        if high-low<=TOL { continue }
+        let count=runs.len()
+        if count>0 && low-runs[count-1].high<=TOL { runs[count-1].high=high }
+        else { runs.push(Span {low,high}) }
+    }
+    runs
+}
+
+priv fn bounded_intersection(a:PlanarSheet,b:PlanarSheet,reverse:bool) -> Vec<Point> {
+    let line=cross(a.frame.n,b.frame.n)
+    let sine=norm(line)
+    if sine<TOL { return [] }
+    let h=dot(a.frame.n,sub(a.frame.origin,b.frame.origin))
+    let o=add(b.frame.origin,times(cross(b.frame.n,line),h/(sine*sine)))
+    let d=unit(line)
+    let first=sheet_intervals(a,o,d)
+    let second=sheet_intervals(b,o,d)
+    let points:Vec<Point>=[]
+    for r in first {
+        for s in second {
+            let lo=std.num.max(r.low,s.low)
+            let hi=std.num.min(r.high,s.high)
+            if hi-lo<=TOL { continue }
+            if !points.is_empty() || hi-lo<0.01 { return [] }
+            points.push(add(o,times(d,if reverse { hi } else { lo })))
+            points.push(add(o,times(d,if reverse { lo } else { hi })))
+        }
+    }
+    points
+}
+
+priv fn trace_sheets(h:History,f:Feature) -> Vec<Point> {
+    for s in h.sheets {
+        if s.index.to_u64()+1!=f.reference { continue }
+        for t in h.sheets {
+            if t.index.to_u64()+1==f.reference_b { return bounded_intersection(s,t,f.reverse) }
+        }
+    }
+    []
+}
+
+// Develop local X as arc length about the stock axis. Bound angular steps
+// on straight edges too, so a long line follows the wall across its seam.
+priv fn wrap_profile(body:Meridian,s:Feature,f:Feature) -> Vec<Point> {
+    if !body.available || body.cavity || body.bands.len()!=1 || !body.reliefs.is_empty() ||
+        body.ball!=0.0 || body.torus_major!=0.0 || s.nx!=1 || s.ny!=1 || s.polar { return [] }
+    let band=body.bands[0]
+    if band.outer!=band.end || band.outer<=TOL { return [] }
+    let outline=Mesh {}
+    let profile=s.clone()
+    if s.equal { profile.length=s.width }
+    ring(mut outline,profile,placement(s,0),0.0,0.0)
+    let n=(outline.vertices.len()/3).to_u32()
+    let low=1e30
+    let high= -1e30
+    let points:Vec<Point>=[]
+    let r=band.outer
+    let z=(band.low+band.high)*0.5+f.offset_y
+    let sign=if f.reverse { -1.0 } else { 1.0 }
+    for i in 0..n {
+        let p=at3(outline.vertices,i)
+        let q=at3(outline.vertices,(i+1)%n)
+        low=std.num.min(low,p.x)
+        high=std.num.max(high,p.x)
+        if p.y+z<band.low-TOL || p.y+z>band.high+TOL || high-low>=2.0*PI*r-TOL { return [] }
+        let steps=std.num.max(1u64,((q.x-p.x).abs()*64.0/(PI*r)).ceil().to_u64())
+        if points.len()+steps>2048 { return [] }
+        for j in 0..steps {
+            let v=add(p,times(sub(q,p),j.to_f64()/steps.to_f64()))
+            let (sn,cs)=(f.angle*PI/180.0+sign*v.x/r).sin_cos()
+            points.push(world(body.axis,vec(r*cs,r*sn,z+v.y)))
+        }
+    }
+    if points.len()<3 { return [] }
+    let start=points[0]
+    points.push(start)
+    points
+}
+
+priv fn derived_path(mut h:History,f:Feature,id:u32,fs:[Feature]) -> Frame {
+    let a=f.reference-1
+    let b=f.reference_b-1
+    let bad=Frame {error:98}
+    if f.datum==25 {
+        if fs[a].datum!=21 || fs[b].datum!=21 { return bad }
+    } else {
+        if !fs[a].sketch || fs[b].sketch || fs[b].datum!=0 || fs[b].dress!=0 { return bad }
+        for i in b+1..id.to_u64() {
+            if fs[i].datum==0 && !fs[i].sketch && !fs[i].hidden { return bad }
+        }
+    }
+    if f.hidden || h.frames[a].error!=0 || h.frames[b].error!=0 || fs[a].hidden || fs[b].hidden { return Frame {error:25} }
+    let points=if f.datum==25 { trace_sheets(h,f) } else { wrap_profile(h.turned,fs[a],f) }
+    if points.len()<2 { return bad }
+    let origin=points[0]
+    let n=unit(sub(points[1],origin))
+    if norm(n)<0.99 { return bad }
+    let helper=if n.z.abs()<0.8 { vec(0.0,0.0,1.0) } else { vec(0.0,1.0,0.0) }
+    let u=unit(cross(helper,n))
+    h.curves.push(SpatialCurve {index:id.to_u64(),points:move points,closed:f.datum==26})
+    Frame {origin,n,u,v:cross(n,u)}
+}
+
+test "bounded crossing drives a closed strut and excludes a double cut through a concavity" {
+    let fs:Vec<Feature>=[Feature {sketch:true,width:30.0,length:10.0},
+        Feature {sketch:true,width:24.0,length:20.0,support:1,x:6.0},
+        Feature {datum:21,reference:1},Feature {datum:21,reference:2},
+        Feature {datum:25,reference:3,reference_b:4}]
+    let h=History {}
+    assert replay(fs,mut h)==0 && h.curves.len()==1
+    assert (h.curves[0].points[0].x+6.0).abs()<TOL && (h.curves[0].points[1].x-15.0).abs()<TOL
+    fs[0].shape=4
+    fs[0].path=[XY{x:0.0,y:0.0},XY{x:30.0,y:0.0},XY{x:30.0,y:10.0},XY{x:21.0,y:10.0},
+        XY{x:21.0,y:3.0},XY{x:12.0,y:3.0},XY{x:12.0,y:10.0},XY{x:0.0,y:10.0}]
+    let invalid=History {}
+    assert replay(fs,mut invalid)==598
+}

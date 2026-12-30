@@ -1,0 +1,177 @@
+namespace bloodform
+
+// All coordinates in this file measure paper millimeters. Each footprint
+// already includes the witness lines, labels, notes, section and detail
+// pointers and hole leaders from the shared layout calculation.
+@derive(Copy)
+priv struct SheetAnchor { axis:u32,at:Point }
+priv struct SheetBlock { size:Point,marks:Vec<SheetAnchor> }
+priv struct PackingOptions { blocks:Vec<SheetBlock>=[] }
+
+priv fn sheet_block(axis:u32,box:Bounds) -> SheetBlock {
+    SheetBlock {size:sub(box.hi,box.lo),marks:[SheetAnchor {axis,at:times(box.lo,-1.0)}]}
+}
+
+// Keep the Top and Front datums aligned horizontally, and the Front
+// and Right datums vertically, even when their captions are wider than
+// the outline. The free packing pass only runs if this block cannot fit.
+priv fn principal_block(views:[ViewInk],gap:f64) -> SheetBlock {
+    let top=views[0].box
+    let front=views[1].box
+    let side=views[2].box
+    let x= -std.num.min(top.lo.x,front.lo.x)
+    let y= -std.num.min(side.lo.y,front.lo.y)
+    let u=x+std.num.max(front.hi.x,top.hi.x)+gap-side.lo.x
+    let v=y+front.hi.y+gap-top.lo.y
+    SheetBlock {size:vec(u+side.hi.x,std.num.max(v+top.hi.y,y+side.hi.y),0.0),
+        marks:[SheetAnchor {axis:0,at:vec(x,v,0.0)},SheetAnchor {axis:1,at:vec(x,y,0.0)},SheetAnchor {axis:2,at:vec(u,y,0.0)}]}
+}
+
+// Cut a rectangular group into two rows or columns. Their order has no
+// effect on the outer dimensions. Put the earlier group below or left.
+priv fn combine_blocks(a:SheetBlock,b:SheetBlock,gap:f64,limit:Point,mut options:PackingOptions) {
+    for side in [true,false] {
+        let size=if side { vec(a.size.x+gap+b.size.x,std.num.max(a.size.y,b.size.y),0.0) }
+            else { vec(std.num.max(a.size.x,b.size.x),a.size.y+gap+b.size.y,0.0) }
+        if size.x>limit.x+TOL || size.y>limit.y+TOL { continue }
+        // A block no smaller in either direction cannot make a later
+        // group fit better. Keep the first layout for equivalent sizes.
+        let dominated=for block in options.blocks {
+            if block.size.x<=size.x+TOL && block.size.y<=size.y+TOL { break true }
+        } else { false }
+        if dominated { continue }
+        let k=options.blocks.len()
+        while k>0 {
+            k-=1
+            let old=options.blocks[k].size
+            if size.x<=old.x+TOL && size.y<=old.y+TOL { let _=options.blocks.remove(k) ?? { return } }
+        }
+        let first=if side { vec(0.0,0.5*(size.y-a.size.y),0.0) } else { vec(0.5*(size.x-a.size.x),0.0,0.0) }
+        let second=if side { vec(a.size.x+gap,0.5*(size.y-b.size.y),0.0) } else { vec(0.5*(size.x-b.size.x),a.size.y+gap,0.0) }
+        let marks:Vec<SheetAnchor>=[]
+        for m in a.marks { marks.push(SheetAnchor {axis:m.axis,at:add(first,m.at)}) }
+        for m in b.marks { marks.push(SheetAnchor {axis:m.axis,at:add(second,m.at)}) }
+        options.blocks.push(SheetBlock {size,marks:move marks})
+    }
+}
+
+// At most six items including the table. Enumerate the slicing layouts
+// by subset. This bounded search never rotates, shrinks or clips a view.
+priv fn packed_group(parts:[SheetBlock],gap:f64,limit:Point) -> Option<SheetBlock> {
+    let count=1u64<<parts.len()
+    let groups:Vec<PackingOptions>=[PackingOptions {}]
+    for mask in 1..count {
+        let variants=PackingOptions {}
+        if (mask & (mask-1))==0 {
+            for i in 0..parts.len() {
+                if (1u64<<i)!=mask { continue }
+                if parts[i].size.x>limit.x+TOL || parts[i].size.y>limit.y+TOL { return .None }
+                variants.blocks.push(parts[i].clone())
+            }
+        } else {
+            let first=mask^(mask & (mask-1))
+            for left in 1..mask {
+                if (left & mask)!=left || (left & first)==0 { continue }
+                let right=mask^left
+                for a in groups[left].blocks {
+                    for b in groups[right].blocks { combine_blocks(a,b,gap,limit,mut variants) }
+                }
+            }
+            if variants.blocks.is_empty() { return .None }
+        }
+        groups.push(move variants)
+    }
+    let best=0u64
+    let score=1e30f64
+    for k in 0..groups[count-1].blocks.len() {
+        let size=groups[count-1].blocks[k].size
+        let ratio=std.num.max(size.x/limit.x,size.y/limit.y)
+        if ratio<score { score=ratio; best=k }
+    }
+    .Some(groups[count-1].blocks[best].clone())
+}
+
+priv fn pack_views(q:DrawingRequest,views:[ViewInk],holes:HoleSchedule,limit:Point) -> Option<SheetBlock> {
+    for aligned in [true,false] {
+        for gap in [10.0f64,5.0,2.5] {
+            let blocks:Vec<SheetBlock>=[]
+            if aligned { blocks.push(principal_block(views,gap)) }
+            else {
+                for i in [1u32,0,2] { blocks.push(sheet_block(i,views[i].box)) }
+            }
+            for i in [3u32,4] { if view_active(q,i) { blocks.push(sheet_block(i,views[i].box)) } }
+            if !holes.rows.is_empty() {
+                blocks.push(sheet_block(5,Bounds {lo:vec(0.0,0.0,0.0),hi:holes.size}))
+            }
+            if packed_group(blocks,gap,limit) is .Some(packed) { return .Some(packed) }
+        }
+    }
+    .None
+}
+
+// Preserve every link and local override. Only the optional explicit
+// positions are replaced. A second ordinary regeneration validates all
+// view edges, section loops and rim visibility before any bytes escape.
+priv fn arrange_spec(mut r:DrawingRequest,mut spec:DrawingSpec) -> u32 {
+    if !drawing_spec(mut r,spec) || !r.scale.is_finite() || r.scale<0.001 || r.scale>100.0 { return 13 }
+    let size=paper_span(spec.paper) ?? { return 13 }
+    if !view_settings(r) { return BAD_LAYOUT }
+    if r.hole_table is .Some(o) && !hole_options(r,o) { return BAD_HOLE_OPTIONS }
+    let body=Output {box:empty_box()}
+    let mesh=Incidence {}
+    let cut=DrawingCut {}
+    let annotations:Vec<SheetDimension>=[]
+    let holes=HoleSchedule {}
+    let work=0u64
+    let status=drawing_mesh(r,mut body,mut work,mut cut,mut annotations,mut holes,mut mesh)
+    if status!=0 { return status }
+    let span=sub(body.box.hi,body.box.lo)
+    if r.dimensions && annotations.is_empty() {
+        for i in 0..3u32 {
+            let all=overall_dimensions(span,view_scale(r,witness_view(i)))
+            annotations.push(all[i].clone())
+        }
+    }
+    let detail=DetailLayout {}
+    let views:Vec<ViewInk>=[]
+    let box=empty_box()
+    let issue=measure_view_ink(r,span,mut annotations,mut cut,mut detail,mut views,mut box,mut holes)
+    if issue!=0 { return issue }
+    let limit=vec(size.x-30.0,size.y-46.0,0.0)
+    let block=pack_views(r,views,holes,limit) ?? { return SHEET_TOO_SMALL }
+    let origin=add(vec(15.0,31.0,0.0),times(sub(limit,block.size),0.5))
+    let labels=["Top","Front","Right","Section","Detail"]
+    spec.views=[]
+    for mark in block.marks {
+        let p=add(mark.at,origin)
+        if mark.axis==5 {
+            let table=spec.hole_table.clone() ?? { return BAD_HOLE_OPTIONS }
+            table.x=.Some(p.x)
+            table.y=.Some(p.y)
+            spec.hole_table=.Some(move table)
+        } else {
+            let entry=DrawingView {view:labels[mark.axis].clone(),x:.Some(p.x),y:.Some(p.y)}
+            for previous in r.views {
+                if previous.view==entry.view { entry.note=previous.note.clone(); entry.scale=previous.scale }
+            }
+            spec.views.push(move entry)
+        }
+    }
+    if !drawing_spec(mut r,spec) { return 13 }
+    let file=""
+    drawing_sheet(r,mut file)
+}
+
+@export("cad_arrange_drawing")
+pub fn arrange_drawing(data:[u8],mut out:[u8]) -> i32 {
+    if data.len()>1048576 { return -12 }
+    let raw=data.to_str() ?? { return -13 }
+    let q=std.json.decode<DrawingSet>(raw) ?? { return -13 }
+    if q.sheets.len()!=1 || q.layout!="standard" { return -13 }
+    let r=DrawingRequest {features:move q.features,instances:move q.instances,components:move q.components}
+    let code=arrange_spec(mut r,mut q.sheets[0])
+    if code!=0 { return -code.to_i32() }
+    let result=std.json.encode(q.sheets[0])
+    if result.len()>out.len() { return result.len().to_i32() }
+    std.slice.copy_from(mut out,std.bytes.of_str(result)).to_i32()
+}

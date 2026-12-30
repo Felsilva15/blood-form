@@ -1,0 +1,45 @@
+namespace bloodform
+
+priv fn rim_bounds(mut box:Bounds,d:SheetDimension,c:CircularDimension) {
+    let half=dimension_caption(d).len().to_f64()*1.6+1.0
+    let pad=vec(half,3.0,0.0)
+    grow(mut box,sub(c.label,pad))
+    grow(mut box,add(c.label,pad))
+    for p in [d.first,d.last,c.center,c.elbow,c.landing] {
+        grow(mut box,sub(p,vec(3.0,3.0,0.0)))
+        grow(mut box,add(p,vec(3.0,3.0,0.0)))
+    }
+}
+
+priv fn circular_block(mut file:str,mut ink:PlotPage,d:SheetDimension,c:CircularDimension) {
+    if ink.width==0.0 { dimension_begin(mut file,50,43,"*D1",1) }
+    let r=norm(sub(d.last,c.center))
+    witness_mark(mut file,mut ink,88,43,c.center,std.num.min(1.25,0.3*r))
+    let n=d.outward
+    let length=std.num.min(2.5,0.72*r)
+    let across=vec(-n.y*length*0.2,n.x*length*0.2,0.0)
+    dimension_line(mut file,mut ink,51,43,d.first,d.last)
+    dimension_arrow(mut file,mut ink,52,43,d.last,sub(d.last,times(n,length)),across)
+    if c.diameter { dimension_arrow(mut file,mut ink,53,43,d.first,add(d.first,times(n,length)),across) }
+    let at=if dot(n,sub(c.elbow,c.center))<0.0 { c.center } else { d.last }
+    dimension_line(mut file,mut ink,54,43,at,c.elbow)
+    dimension_line(mut file,mut ink,55,43,c.elbow,c.landing)
+    let t=c.label
+    let side=if t.x>c.landing.x { 1.0 } else { -1.0 }
+    dimension_line(mut file,mut ink,56,43,c.landing,add(c.landing,vec(side*2.0,0.0,0.0)))
+    if ink.width>0.0 { plot_size(mut ink,d,t,false); return }
+    file.push("0\nTEXT\n5\n57\n330\n43\n100\nAcDbEntity\n8\n0\n100\nAcDbText\n")
+    file.push("10\n${t.x}\n20\n${t.y}\n30\n0\n40\n2.5\n1\n${dimension_caption(d)}\n50\n0\n7\nSTANDARD\n72\n1\n11\n${t.x}\n21\n${t.y}\n31\n0\n100\nAcDbText\n73\n2\n")
+    dimension_end(mut file,58,43)
+}
+
+priv fn circular_entity(mut file:str,d:SheetDimension,c:CircularDimension) {
+    let kind=if c.diameter { "AcDbDiametricDimension" } else { "AcDbRadialDimension" }
+    let code=if c.diameter { 163u32 } else { 164u32 }
+    let a=d.first
+    let b=d.last
+    let t=c.label
+    file.push("0\nDIMENSION\n5\n80\n330\n41\n100\nAcDbEntity\n8\nDIMENSIONS\n100\nAcDbDimension\n2\n*D1\n")
+    file.push("10\n${a.x}\n20\n${a.y}\n30\n0\n11\n${t.x}\n21\n${t.y}\n31\n0\n70\n$code\n71\n5\n1\n<>\n3\n${view_style(d)}\n100\n$kind\n")
+    file.push("15\n${b.x}\n25\n${b.y}\n35\n0\n40\n${norm(sub(c.elbow,c.landing))+6.0}\n")
+}

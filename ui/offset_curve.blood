@@ -1,0 +1,38 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct OffsetCurveDraft { name:str,datum:u32=52,reference:u32,z:f64=2.0 }
+
+priv fn offset_curve_draft(s:State) -> str {
+    if !selected(s) { return "{}" }
+    let source:view Row=s.rows[s.selected.to_u64()]
+    if source.hidden || !open_sketch(source.datum) { return "{}" }
+    let count=1u32
+    for row in s.rows { if row.datum==52 { count+=1 } }
+    std.json.encode(OffsetCurveDraft {name:"Offset curve $count",reference:s.selected.to_u32()+1})
+}
+
+priv fn offset_curve_editor(s:State,f:Row) -> str {
+    let choices=""
+    let source=0u32
+    for i in 0..s.selected.to_u64() {
+        let row:view Row=s.rows[i]
+        let active=f.reference.to_u64()==i+1
+        if open_sketch(row.datum) && (!row.hidden || active) {
+            choices.push(option("${i+1}",row.name,active))
+            if active { source=row.datum }
+        }
+    }
+    let out=editor_title(f.name,true)
+    out.push("<div class=\"section\"><div class=\"fields\">")
+    out.push(select_field("base",SelectLabel {text:"Guide",name:"Guide curve"},choices))
+    out.push(mm(s,"z","Distance"))
+    out.push("<div class=\"segments\">${segment("flip-plane","Flip side",f.reverse)}</div></div>")
+    let note=if source==41 { "The spline offset uses up to 64 vertices with a maximum deviation of 0.05 mm." }
+        else if source==52 { "The new offset follows the previous arc or chain of straight segments." }
+        else if source>=59 && source<=61 { "The new line stays parallel to the tangent." }
+        else if source==40 || source==58 { "The new arc keeps the source center and sweep." }
+        else { "Straight segments meet at miters. Leave room for the corners." }
+    out.push("<p>Positive distance moves left along the guide on its sketch plane. $note</p></div>")
+    out
+}

@@ -1,0 +1,57 @@
+namespace workbench
+
+priv fn regions_form(s:State) -> str {
+    let editing=s.tool_id>=0 && s.tool_id.to_u64()<s.rows.len()
+    let end=if editing { s.tool_id.to_u64() } else { s.rows.len() }
+    let title=if editing { s.rows[end].name.clone() } else { "Region sketch ${end+1}" }
+    let out="<form id=\"regions-form\">${heading("Sketch regions")}<p>Include 2 to 16 closed sketches on the same plane. Nested loops alternate between openings and material. Leave space between boundaries.</p>"
+    out.push(entry("Sketch name",Entry {attrs:"id=\"region-name\" maxlength=\"64\" required",value:title}))
+    out.push("<div class=\"fields\">")
+    let count=0u64
+    for i in 0..end {
+        let row:view Row=s.rows[i]
+        if !row.sketch || !row.profiles.is_empty() || row.nx!=1 || row.ny!=1 || row.polar { continue }
+        let chosen=if editing { s.rows[end].profiles.contains(i.to_u32()+1) } else { s.picks.contains(i.to_i32()) }
+        if row.hidden && !chosen { continue }
+        let items=option("0","Skip",!chosen)
+        items.push(option("${i+1}","Include",chosen))
+        out.push(select_field("loop$i",SelectLabel {text:row.name.clone(),name:"Include ${row.name}"},items))
+        count+=1
+    }
+    out.push("</div>")
+    if count<2 { out.push("<p>Finish two separate sketches first.</p>") }
+    let action=if editing { "Update" } else { "Create" }
+    out.push("<div role=\"alert\"></div>${form_actions("Cancel",action)}</form>")
+    out
+}
+
+priv fn region_selector(s:State,f:Row) -> str {
+    let items=option("","All regions",f.profiles.is_empty())
+    for key in s.region_keys {
+        if key==0 || key.to_u64()>s.rows.len() { continue }
+        items.push(option("$key",s.rows[key.to_u64()-1].name,f.profiles.len()==1 && f.profiles[0]==key))
+    }
+    if f.profiles.len()>1 { items.push(option("subset","${f.profiles.len()} selected",true)) }
+    select_field("material-region",SelectLabel {text:"Region",name:"Extrude region"},items)
+}
+
+test "sketch regions pick earlier contours and offer only filled profiles for extrusion" {
+    let row=Row { name:"Rim",sketch:true,shape:0,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0 }
+    let s=State { region_name:"properties",selected:3,mode:"Extrude",region_keys:[1] }
+    s.rows.push(row.clone())
+    row.name="Bore"
+    s.rows.push(row.clone())
+    row.name="Ring"
+    row.profiles=[1,2]
+    s.rows.push(row.clone())
+    row.name="Extrude"
+    row.sketch=false
+    row.profile=3
+    row.profiles=[]
+    s.rows.push(row.clone())
+    let form=regions_form(s)
+    assert form.contains("Include Rim") && form.contains("Include Bore") && !form.contains("Include Ring")
+    let panel=inspector(s)
+    assert panel.contains("Extrude region") && panel.contains("Rim") && !panel.contains("Bore")
+    assert !panel.contains("Draft angle")
+}

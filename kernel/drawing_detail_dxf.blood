@@ -1,0 +1,41 @@
+namespace bloodform
+
+priv fn detail_circle(mut file:str,mut ink:PlotPage,id:u32,layer:str,style:str,p:Point,r:f64) {
+    if ink.width>0.0 {
+        ink.marks.push(PlotMark {kind:2,layer:layer.clone(),a:p,radius:r,hidden:style=="HIDDEN"})
+        return
+    }
+    file.push("0\nCIRCLE\n5\n$id\n330\n41\n100\nAcDbEntity\n8\n$layer\n6\n$style\n100\nAcDbCircle\n")
+    file.push("10\n${p.x}\n20\n${p.y}\n30\n0\n40\n$r\n")
+}
+
+priv fn detail_caption(mut file:str,mut ink:PlotPage,id:u32,p:Point,title:str) {
+    if ink.width>0.0 {
+        ink.marks.push(PlotMark {kind:3,layer:"DETAIL_TEXT",a:p,text:title.clone(),align:1,middle:true})
+        return
+    }
+    file.push("0\nTEXT\n5\n$id\n330\n41\n100\nAcDbEntity\n8\nDETAIL_TEXT\n100\nAcDbText\n")
+    file.push("10\n${p.x}\n20\n${p.y}\n30\n0\n40\n2.5\n1\n$title\n7\nSTANDARD\n72\n1\n")
+    file.push("11\n${p.x}\n21\n${p.y}\n31\n0\n100\nAcDbText\n73\n2\n")
+}
+
+priv fn draw_detail(mut file:str,mut ink:PlotPage,plan:DetailLayout,mut id:u32) -> bool {
+    let direction=unit(sub(plan.tag,plan.parent))
+    let start=add(plan.parent,times(direction,plan.parent_radius))
+    let end=sub(plan.tag,times(direction,2.5))
+    detail_circle(mut file,mut ink,id,"DETAIL_REFERENCE","HIDDEN",plan.parent,plan.parent_radius)
+    cut_line(mut file,mut ink,id+1,"DETAIL_REFERENCE","CONTINUOUS",start,end)
+    detail_caption(mut file,mut ink,id+2,plan.tag,"B")
+    detail_circle(mut file,mut ink,id+3,"DETAIL_OUTLINE","CONTINUOUS",plan.target,plan.radius*plan.scale)
+    detail_caption(mut file,mut ink,id+4,vec(plan.target.x,plan.caption_y,0.0),plan.title)
+    id+=5
+    for stroke in plan.lines {
+        let a=add(plan.target,times(stroke.a,plan.scale))
+        let b=add(plan.target,times(stroke.b,plan.scale))
+        if stroke.hidden { cut_line(mut file,mut ink,id,"DETAIL_HIDDEN","HIDDEN",a,b) }
+        else { cut_line(mut file,mut ink,id,"DETAIL_VISIBLE","CONTINUOUS",a,b) }
+        if file.len()>4194280 { return false }
+        id+=1
+    }
+    true
+}

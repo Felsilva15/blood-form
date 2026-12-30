@@ -1,0 +1,100 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct CurvatureReport {
+    surface:bool,signed:bool,u:f64,v:f64,point:Witness,axis:Witness,k1:f64,k2:f64
+    radius1:Option<f64> = .None
+    radius2:Option<f64> = .None
+    direction1:Option<Witness> = .None
+    direction2:Option<Witness> = .None
+    mean:f64,gaussian:f64
+}
+
+priv fn curvature_available(s:State) -> bool {
+    if s.preview || s.assembly || !selected(s) { return false }
+    let i=s.selected.to_u64()
+    let f:view Row=s.rows[i]
+    if f.hidden || (i<s.issues.len() && s.issues[i]!=0) { return false }
+    linked_sheet(f.datum) || (spatial(f.datum) && f.datum!=26)
+}
+
+priv fn fitted_surface(s:State) -> bool {
+    let index=s.selected.to_u64()
+    while index<s.rows.len() {
+        let row:view Row=s.rows[index]
+        if row.datum==37 { return true }
+        if (row.datum!=34 && row.datum!=38) || row.profiles.len()!=1 { return false }
+        let source=row.profiles[0].to_u64()
+        if source==0 || source>index { return false }
+        index=source-1
+    }
+    false
+}
+
+priv fn curvature_field(name:str) -> str {
+    let e=entry(name,Entry {attrs:"type=\"number\" min=\"0\" max=\"1\" step=\"any\" required",value:"0.5"})
+    "<label>${label_text(name)}<span class=\"field\">$e</span></label>"
+}
+
+priv fn curvature_dialog(s:State) -> str {
+    if !curvature_available(s) { return "" }
+    let f:view Row=s.rows[s.selected.to_u64()]
+    let note=if linked_sheet(f.datum) { "Enter U and V from 0 to 1 on the underlying surface." }
+        else { "Enter a curve parameter from 0 to 1. Equal steps can span different lengths." }
+    if fitted_surface(s) { note.push(" Results describe the fitted offset surface.") }
+    let out=heading("Curvature analysis")
+    out.push("<p><b>${escape(f.name)}</b> · $note</p><form><div class=\"fields\">")
+    out.push(curvature_field("U parameter"))
+    if linked_sheet(f.datum) { out.push(curvature_field("V parameter")) }
+    out.push("</div><div id=\"curvature-values\" aria-live=\"polite\"></div>${form_actions("Done","Measure")}</form>")
+    out
+}
+
+priv fn curvature_xyz(label:str,w:Witness) -> str {
+    let vector="${coordinate_number(w.x)}, ${coordinate_number(w.y)}, ${coordinate_number(w.z)}"
+    "<div class=\"stat\">$label<b>$vector</b></div>"
+}
+
+priv fn curvature_stat(label:str,k:f64,suffix:str) -> str {
+    let display=if k!=0.0 && k.abs()<0.00005 { "$k" } else {
+        let sign=if k<0.0 { "−" } else if k>0.0 { "+" } else { "" }
+        let x=(k.abs()*1000000.0).round()
+        if x>=1e17 { "$k" } else {
+            let n=x.to_u64()
+            let digits="${1000000+n%1000000}"
+            "$sign${n/1000000}.${digits[1..7]}"
+        }
+    }
+    "<div class=\"stat\">$label<b>$display $suffix</b></div>"
+}
+
+priv fn radius_stat(label:str,r:Option<f64>) -> str {
+    let radius=r ?? { return "<div class=\"stat\">$label<b>∞</b></div>" }
+    section_stat(label,radius,"mm")
+}
+
+priv fn curvature_summary(s:State) -> str {
+    let hit=s.curvature ?? { return "" }
+    let out=curvature_xyz("Point (mm)",hit.point)
+    if hit.surface {
+        out.push(curvature_xyz("Normal",hit.axis))
+        out.push(curvature_stat("Principal k₁",hit.k1,"mm⁻¹"))
+        out.push(radius_stat("Radius R₁",hit.radius1))
+        if hit.direction1 is .Some(first) { out.push(curvature_xyz("Direction 1",first)) }
+        out.push(curvature_stat("Principal k₂",hit.k2,"mm⁻¹"))
+        out.push(radius_stat("Radius R₂",hit.radius2))
+        if hit.direction2 is .Some(second) { out.push(curvature_xyz("Direction 2",second)) }
+        if hit.direction1 is .None { out.push("<p>Equal curvatures. Every tangent direction is principal.</p>") }
+        out.push(curvature_stat("Mean",hit.mean,"mm⁻¹"))
+        out.push(curvature_stat("Gaussian",hit.gaussian,"mm⁻²"))
+        out.push("<p>Positive curvature bends toward the surface normal. Vectors use world X, Y, Z.</p>")
+    } else {
+        out.push(curvature_xyz("Tangent",hit.axis))
+        out.push(curvature_stat(if hit.signed { "Signed curvature" } else { "Curvature" },hit.k1,"mm⁻¹"))
+        out.push(radius_stat("Radius",hit.radius1))
+        if hit.direction1 is .Some(first) { out.push(curvature_xyz("Bend direction",first)) }
+        if hit.signed { out.push("<p>Positive bends turn left in local sketch XY. Vectors use world X, Y, Z.</p>") }
+        else { out.push("<p>Spatial curve curvature is unsigned. Vectors use world X, Y, Z.</p>") }
+    }
+    out
+}

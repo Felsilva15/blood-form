@@ -654,20 +654,31 @@ section.section {
 #cube text {
   fill: var(--muted);
 }
+#coords {
+  position: absolute;
+  bottom: 12px;
+  right: 14px;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--bg) 90%, transparent);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 4px 8px;
+  font:
+    11px/16px ui-monospace,
+    Menlo,
+    monospace;
+  white-space: pre;
+}
 .reopen {
   display: none;
   position: absolute;
-  top: 18px;
-  padding: 9px;
-  border-radius: 8px;
+  top: 10px;
+  left: 14px;
+  padding: 6px;
+  border-radius: 6px;
 }
 .no-left .reopen[data-act='left'] {
   display: flex;
-  left: 14px;
-}
-.no-right .reopen[data-act='right'] {
-  display: flex;
-  right: 14px;
 }
 #loading {
   position: absolute;
@@ -720,13 +731,6 @@ footer button.on svg:first-child {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-}
-#coords {
-  font:
-    11px ui-monospace,
-    Menlo,
-    monospace;
-  white-space: pre;
 }
 #menu,
 #menu .submenu {
@@ -855,15 +859,9 @@ dialog .stat {
   }
 }
 @media (max-width: 560px) {
-  .reopen {
-    top: 13px;
-    padding: 8px;
-  }
-  .no-left .reopen[data-act='left'] {
-    left: 6px;
-  }
-  .no-right .reopen[data-act='right'] {
-    right: 6px;
+  #coords {
+    padding-inline: 5px;
+    font-size: clamp(10px, 3vw, 11px);
   }
   .primary {
     padding: 8px;

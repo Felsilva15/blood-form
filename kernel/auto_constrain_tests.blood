@@ -1,0 +1,138 @@
+namespace bloodform
+
+priv fn manual_contour() -> Feature {
+    Feature {sketch:true,shape:4,width:40.0,length:20.0,path:[
+        XY {x:0.0,y:0.0},XY {x:39.9,y:0.1},XY {x:40.0,y:20.0},XY {x:0.1,y:19.9}]}
+}
+
+priv fn run_inference(req:AutoRequest) -> Option<AutoResult> {
+    let input=std.json.encode(req)
+    let bytes=Vec.filled<u8>(32768,0)
+    let n=auto_response(std.bytes.of_str(input),mut bytes)
+    if n<=0 || n.to_u64()>bytes.len() { return .None }
+    let response=bytes[0..n.to_u64()].to_str() ?? { return .None }
+    let result=std.json.decode<AutoResult>(response) ?? { return .None }
+    .Some(move result)
+}
+
+test "auto constrain rectifies all four edges once and drives a solid" {
+    let req=AutoRequest {index:0,features:[manual_contour(),Feature {profile:1,depth:6.0}]}
+    let result=(run_inference(req) ?? { assert false; return })
+    assert result.additions.len()==4 && !result.limited
+    assert result.report.rank==4 && result.report.degrees==4 && result.report.internal==2
+    assert result.max_shift>0.05 && result.max_shift<0.1
+    assert result.additions[3].kind==2 && result.additions[3].b==0
+    req.features[0].path=move result.path
+    for r in result.additions { req.features[0].constraints.push(SketchConstraint {kind:r.kind,a:r.a,b:r.b}) }
+    let h=History {}
+    assert replay(req.features,mut h)==0
+    assert (volume_of(h.model.faces)-39.9*19.9*6.0).abs()<1e-6
+    let again=(run_inference(req) ?? { assert false; return })
+    assert again.additions.is_empty() && again.max_shift==0.0
+}
+
+test "auto constrain honors angular and motion limits in displayed millimeters" {
+    let req=AutoRequest {index:0,features:[manual_contour()],groups:1,distance:0.01}
+    assert (run_inference(req) ?? { assert false; return }).additions.is_empty()
+    req.distance=0.5
+    req.angle=0.05
+    assert (run_inference(req) ?? { assert false; return }).additions.is_empty()
+    req.angle=2.0
+    req.features[0].width=80.0
+    req.features[0].path.reverse()
+    let result=(run_inference(req) ?? { assert false; return })
+    assert result.additions.len()==4
+    assert (result.path[0].x+39.8).abs()<TOL && (result.path[0].y-9.9).abs()<TOL
+}
+
+test "auto constrain finds rotated relations and excludes dependent equations" {
+    let f=manual_contour()
+    f.width=24.0
+    f.length=24.0
+    f.path=[XY{x:0.0,y:0.0},XY{x:16.0,y:8.0},XY{x:8.0,y:24.0},XY{x: -8.0,y:16.0}]
+    let req=AutoRequest {index:0,features:[f],angle:0.0,distance:0.0}
+    let result=(run_inference(req) ?? { assert false; return })
+    assert result.additions.len()==4 && result.report.internal==1
+    assert result.report.partial.is_empty() && result.report.redundant.is_empty()
+    let equal=0u64
+    let perpendicular=0u64
+    for r in result.additions {
+        if r.kind==9 { equal+=1 }
+        if r.kind==8 { perpendicular+=1 }
+    }
+    assert equal==1 && perpendicular>0
+    req.groups=2
+    assert (run_inference(req) ?? { assert false; return }).additions.len()==3
+    req.groups=1
+    assert (run_inference(req) ?? { assert false; return }).additions.is_empty()
+}
+
+test "auto constrain respects pinned coordinates and incompatible authored dimensions" {
+    let f=manual_contour()
+    f.constraints=[SketchConstraint {kind:5,a:0},SketchConstraint {kind:5,a:1}]
+    let req=AutoRequest {index:0,features:[f],groups:1}
+    let result=(run_inference(req) ?? { assert false; return })
+    assert result.additions.len()==3
+    assert result.path[0].x==0.0 && result.path[1].y==0.1
+    for r in result.additions { assert r.a!=0 }
+    req.features[0].constraints=[SketchConstraint {kind:4,a:0,b:1,value:0.1}]
+    let angled=(run_inference(req) ?? { assert false; return })
+    for r in angled.additions { assert r.a!=0 }
+}
+
+test "auto constrain rejects malformed data without writing any partial results" {
+    let req=AutoRequest {index:0,features:[manual_contour()]}
+    let buf:Vec<u8>=[99]
+    let valid=std.json.encode(req)
+    assert auto_constrain(std.bytes.of_str(valid),mut buf)>1 && buf[0]==99
+    assert auto_constrain(b"{}",mut buf)<0 && buf[0]==99
+    req.features[0].path=[XY{x:0.0,y:0.0},XY{x:4.0,y:4.0},XY{x:0.0,y:4.0},XY{x:4.0,y:0.0}]
+    assert run_inference(req) is .None
+    req.features[0].path[2]=req.features[0].path[1]
+    assert run_inference(req) is .None
+    req.features[0]=manual_contour()
+    req.angle=11.0
+    assert run_inference(req) is .None
+    req.angle=2.0
+    req.distance= -1.0
+    assert run_inference(req) is .None
+    req.distance=0.01
+    req.features[0].sketch_op=1
+    assert run_inference(req) is .None
+}
+
+test "auto constrain preserves named driving dimensions and rejects linked width" {
+    let f=manual_contour()
+    f.parameters="width = 20"
+    let req=AutoRequest {index:0,features:[f]}
+    let result=AutoResult {}
+    assert infer_constraints(req,mut result)==77
+    req.features[0].parameters="let rise = 0.1\ndy_1_2 = rise"
+    req.features[0].constraints=[SketchConstraint {kind:11,a:0,b:1,value:0.0}]
+    assert infer_constraints(req,mut result)==0
+    assert result.additions.len()==3
+    for r in result.additions { assert r.a!=0 }
+}
+
+test "auto constrain produces an editable angle stop with inferred relations" {
+    let c=gallery_auto_constrain()
+    let rows=std.json.decode<Vec<Feature>>(c.input)?
+    assert rows[0].constraints.len()==6
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && !run.step.is_empty() && !run.stl.is_empty()
+    assert gallery_project(c).contains("constraints")
+}
+
+test "auto constrain refuses cumulative displacement beyond the cap and full constraint lists" {
+    let req=AutoRequest {index:0,features:[manual_contour()],distance:0.06,groups:1}
+    // Each coordinate only needs to move 0.05. Together they exceed the
+    // cap, and moving just one side re-centers the other side by 0.025.
+    let result=run_inference(req) ?? { assert false; return }
+    assert result.additions.is_empty() && result.max_shift==0.0
+    req.features[0].constraints=Vec.filled<SketchConstraint>(192,SketchConstraint {kind:5,a:0})
+    req.distance=0.25
+    let full=run_inference(req) ?? { assert false; return }
+    assert full.limited && full.additions.is_empty()
+    req.features[0].constraints.push(SketchConstraint {kind:5,a:1})
+    assert run_inference(req) is .None
+}

@@ -1,0 +1,44 @@
+namespace bloodform
+
+test "editable multi-shell replays both openings and follows the input size" {
+    let rows=std.json.decode<Vec<Feature>>(r#"[{"width":40,"length":30,"depth":20},
+        {"shell_kind":2,"thickness":2,"opening_faces":[{"reference":1,"face":1},{"reference":1,"face":2}]}]"#)?
+    let part=EvaluatedPart {}
+    assert rebuild(rows,false,[],3,0.0,mut part)==0
+    assert (part.stats[0]-5280.0).abs()<TOL && part.stats[19]==0.0 && part.stats[17]==1.0
+    rows[0].depth=10.0
+    rows[1].thickness=3.0
+    assert rebuild(rows,false,[],3,0.0,mut part)==0
+    assert (part.stats[0]-(40.0*30.0-34.0*24.0)*10.0).abs()<TOL
+    rows[1].hidden=true
+    assert rebuild(rows,false,[],3,0.0,mut part)==0 && (part.stats[0]-12000.0).abs()<TOL
+}
+
+test "editable multi-shell rejects incompatible feature data even on suppressed rows" {
+    let rows=std.json.decode<Vec<Feature>>(r#"[{"width":40,"length":30,"depth":20},
+        {"shell_kind":2,"open_face":1,"hidden":true,"thickness":2,
+            "opening_faces":[{"reference":0,"face":1},{"reference":0,"face":2}]}]"#)?
+    let history=History {}
+    assert replay(rows,mut history)==262
+}
+
+test "editable multi-shell keeps the cavity for later cuts and validates the selected planes" {
+    let stock=Feature {width:40.0,length:30.0,depth:20.0}
+    let top=OpeningFace {reference:0,face:1}
+    let bottom=OpeningFace {reference:0,face:2}
+    let shell=Feature {shell_kind:2,thickness:2.0,opening_faces:[top,bottom]}
+    let slot=Feature {cut:true,through:true,width:4.0,length:6.0,x:19.0}
+    let part=EvaluatedPart {}
+    assert rebuild([stock.clone(),shell.clone(),slot],false,[],3,0.0,mut part)==0
+    assert (part.stats[0]-5040.0).abs()<TOL
+    shell.opening_faces=[top,OpeningFace {reference:1,face:1}]
+    assert rebuild([stock.clone(),shell.clone()],false,[],3,0.0,mut part)==262
+    shell.opening_faces=[top,OpeningFace {reference:1,face:777}]
+    assert rebuild([stock.clone(),shell.clone()],false,[],3,0.0,mut part)==263
+    shell.opening_faces=[top,bottom,OpeningFace {reference:0,face:3},OpeningFace {reference:0,face:4}]
+    assert rebuild([stock.clone(),shell.clone()],false,[],3,0.0,mut part)==264
+    shell.opening_faces=[top,bottom]
+    shell.hidden=true
+    shell.shell_kind=1
+    assert rebuild([stock,shell],false,[],3,0.0,mut part)==262
+}

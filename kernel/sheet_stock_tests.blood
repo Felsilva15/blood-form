@@ -1,0 +1,66 @@
+namespace bloodform
+
+test "bend table CSV gives both signed bends of the Offset Z bracket without partial writes" {
+    let sample=gallery_sheet_metal()
+    let data=std.bytes.of_str(sample.input)
+    let out:Vec<u8>=[17,19]
+    let size=bend_csv(data,0,mut out)
+    assert size>200 && out[0]==17 && out[1]==19
+    out=Vec.filled<u8>(size.to_u64(),0)
+    assert bend_csv(data,0,mut out)==size
+    let text=out.to_str()?
+    let records=text.split("\r\n")
+    assert records.len()==4 && records[3].is_empty()
+    assert records[0].starts_with("Side,Angle deg,")
+    let left=records[1].split(",")
+    let right=records[2].split(",")
+    assert left.len()==records[0].split(",").len() && left.len()==right.len()
+    assert left[0]=="Left" && right[0]=="Right"
+    assert std.num.parse_f64(left[1])?== -75.0 && std.num.parse_f64(right[1])?==90.0
+}
+
+test "bend table refuses invalid channels and malformed input" {
+    let out:Vec<u8>=[5,7]
+    assert bend_csv(b"invalid",0,mut out)==0
+    assert sheet_stock(b"[]",0,mut out)==0
+    assert sheet_stock(b"[{}]",0,mut out)==0
+    assert bend_csv(std.bytes.of_str(gallery_sheet_metal().input),1,mut out)==0
+    assert out[0]==5 && out[1]==7
+}
+
+test "bend table stock area and volume distinguish K development from mid-thickness fold" {
+    let data=std.bytes.of_str(gallery_sheet_metal().input)
+    let out=Vec.filled<u8>(4096,0)
+    let size=sheet_stock(data,0,mut out)
+    assert size>0 && size.to_u64()<=out.len()
+    let report=std.json.decode<SheetStock>(out[0..size.to_u64()].to_str()?)?
+    let sweep=165.0*PI/180.0
+    let blank=103.0+3.8*sweep
+    let folded=103.0+4.0*sweep
+    assert report.bends.len()==2 && report.k_factor==0.4
+    assert (report.blank_width-blank).abs()<1e-8 && report.blank_length==100.0
+    assert (report.blank_area-100.0*blank).abs()<1e-8
+    assert (report.blank_volume-200.0*blank).abs()<1e-8
+    assert (report.folded_length-folded).abs()<1e-8
+    assert (report.folded_volume-200.0*folded).abs()<1e-8
+    assert (report.folded_area-(204.0*folded+400.0)).abs()<1e-8
+    assert (report.bends[0].flat_center-(18.0+3.8*75.0*PI/360.0)).abs()<1e-8
+    assert (report.bends[1].flat_center-(blank-25.0-3.8*PI/4.0)).abs()<1e-8
+}
+
+test "bend table handles a negative single flange and a named dimension on a prior sketch" {
+    let doc=r#"[{"sketch":true,"parameters":"let stock = 2"},{"shell_kind":22,
+        "width":60,"length":100,"depth":25,"angle":-90,"radius":3,"parameters":"thickness = stock",
+        "edge_fraction":0,"x":3,"y":5,"z":-4},{"shape":1,"cut":true,"through":true}]"#
+    let out=Vec.filled<u8>(4096,0)
+    let size=sheet_stock(std.bytes.of_str(doc),1,mut out)
+    assert size>0
+    let report=std.json.decode<SheetStock>(out[0..size.to_u64()].to_str()?)?
+    assert report.bends.len()==1 && report.thickness==2.0
+    let b:view SheetBend=report.bends[0]
+    assert b.side=="Right" && b.angle== -90.0 && b.flat_start==60.0
+    let diagonal=3.0*0.5f64.sqrt()
+    assert (b.mid_x-(33.0+diagonal)).abs()<1e-8 && b.mid_y==5.0
+    assert (b.mid_z-(-7.0+diagonal)).abs()<1e-8
+    assert (report.blank_volume-200.0*(85.0+1.5*PI)).abs()<1e-8
+}

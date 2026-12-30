@@ -1,0 +1,142 @@
+namespace bloodform
+
+// A cut-free sheet has two straight tips. Starting at a tip, corresponding
+// stations on the two skins are separated by the gauge, even at each bend.
+priv fn folded_direction(strip:[FoldSection],i:u64) -> Point {
+    sub(strip[i+1].bottom,strip[i].bottom)
+}
+
+// Preserve dimensions exactly on a limit when projection or trigonometry
+// moves their last few bits outside the admissible interval.
+priv fn stock_dimension(d:f64) -> f64 {
+    if (d-0.01).abs()<1e-10 { return 0.01 }
+    if (d-10000.0).abs()<1e-10 { return 10000.0 }
+    d
+}
+
+// For equal lengths prefer the straight closest to X, then Y, then the
+// tip earlier in world coordinates. This choice must survive a moved seam.
+priv fn prefer_last_wall(strip:[FoldSection]) -> bool {
+    let first=folded_direction(strip,0)
+    let last=folded_direction(strip,strip.len()-2)
+    let distance=norm(first)-norm(last)
+    if distance.abs()>TOL { return distance<0.0 }
+    let a=unit(first)
+    let b=unit(last)
+    let end=strip[strip.len()-1]
+    let delta=sub(add(end.top,end.bottom),add(strip[0].top,strip[0].bottom))
+    for score in [a.x.abs()-b.x.abs(),a.y.abs()-b.y.abs(),delta.x,delta.y,delta.z] {
+        if score.abs()>TOL { return score<0.0 }
+    }
+    false
+}
+
+priv fn stock_angle(leg:Point,z:Point,x:Point) -> f64 {
+    let angle=dot(leg,z).atan2(dot(leg,x))*180.0/PI
+    // Avoid adding one chord to an exact subdivision after a file round trip.
+    let step=(angle*128.0/180.0).round()*180.0/128.0
+    if (angle-step).abs()<1e-8 { return step }
+    if (angle.abs()-170.0).abs()<1e-8 { return if angle<0.0 { -170.0 } else { 170.0 } }
+    if (angle.abs()-1.0).abs()<1e-8 { return if angle<0.0 { -1.0 } else { 1.0 } }
+    angle
+}
+
+priv fn match_strip(points:[Point],tip:u64,length:f64,mut converted:ConvertedSheet) -> bool {
+    let size=points.len()
+    let count=size/2
+    let gauge=norm(sub(points[tip],points[tip+1]))
+    if gauge<0.01-TOL || gauge>=length-TOL { return false }
+    let strip:Vec<FoldSection>=[]
+    let flats:Vec<u64>=[]
+    let chords=0.0
+    let turns=0.0
+    let prior=vec(0.0,0.0,0.0)
+    for i in 0..count {
+        let wall=FoldSection {bottom:points[tip+1+i],top:points[(tip+size-i)%size]}
+        let d=sub(wall.top,wall.bottom)
+        if (norm(d)-gauge).abs()>TOL { return false }
+        if i>0 {
+            let a=sub(wall.top,strip[i-1].top)
+            let b=sub(wall.bottom,strip[i-1].bottom)
+            let delta=norm(sub(d,prior))/gauge
+            if delta<1e-8 {
+                if dot(unit(d),unit(a)).abs()>1e-8 || flats.len()>=3 { return false }
+                flats.push(i-1)
+            } else {
+                // For a sector of angle theta, |change in unit gauge|
+                // equals 2 sin(theta/2). Divide the inner chord by this
+                // quantity to recover the inside radius without a circle fit.
+                chords+=std.num.min(norm(a),norm(b))
+                turns+=delta
+            }
+        }
+        prior=d
+        strip.push(wall)
+    }
+    if flats.len()<2 || flats[0]!=0 || flats[flats.len()-1]!=count-2 || turns<1e-8 { return false }
+    let both=flats.len()==3
+    let web=if both { flats[1] } else { 0u64 }
+    // The longer leg is the web when a single bend leaves two choices.
+    // With two bends, direct the middle straight along positive X first.
+    let leg=unit(folded_direction(strip,web))
+    let sense=if leg.x.abs()>TOL { leg.x } else if leg.y.abs()>TOL { leg.y } else { leg.z }
+    if (!both && prefer_last_wall(strip)) || (both && sense<0.0) {
+        strip.reverse()
+        if both { web=count-2-web }
+    }
+    let z=unit(sub(strip[web].top,strip[web].bottom))
+    let up=if z.z.abs()>TOL { z.z } else if z.x.abs()>TOL { z.x } else { z.y }
+    if up<0.0 {
+        z=times(z,-1.0)
+        for station in mut strip {
+            let lower=station.bottom
+            station.bottom=station.top
+            station.top=lower
+        }
+    }
+    let x=unit(folded_direction(strip,web))
+    let y=unit(cross(z,x))
+    z=cross(x,y)
+    let origin=times(add(strip[web].bottom,strip[web+1].bottom),0.5)
+    let frame=Frame {origin,u:x,v:y,n:z}
+    let right=folded_direction(strip,count-2)
+    let stock=Feature {shell_kind:22,width:stock_dimension(norm(folded_direction(strip,web))),length:stock_dimension(length),
+        thickness:stock_dimension(gauge),radius:stock_dimension(chords/turns),depth:stock_dimension(norm(right)),
+        angle:stock_angle(right,z,x),edge_fraction:0.5}
+    if both {
+        let left=times(folded_direction(strip,0),-1.0)
+        stock.second=stock_dimension(norm(left))
+        stock.draft=stock_angle(left,z,times(x,-1.0))
+    }
+    if sheet_metal_issue(stock)!=0 || blank_layout(stock).width>10000.0+TOL { return false }
+    // Rebuild both skins and check every tangent and arc station. This
+    // rejects varying radii, unequal sweeps, folds with returns and bevels.
+    let fitted:Vec<FoldSection>=[]
+    if folded_path(stock,mut fitted)!=web+1 || fitted.len()!=count { return false }
+    for i in 0..count {
+        let bottom=fitted[i].bottom
+        let top=fitted[i].top
+        if norm(sub(world(frame,vec(bottom.x,0.0,bottom.z)),strip[i].bottom))>TOL ||
+            norm(sub(world(frame,vec(top.x,0.0,top.z)),strip[i].top))>TOL { return false }
+    }
+    converted.frame=move frame
+    converted.stock=move stock
+    true
+}
+
+priv fn recognize_folded(profile:StockProfile,mut converted:ConvertedSheet) -> bool {
+    if profile.loops.len()!=1 || profile.loops[0].signed_area<=0.0 { return false }
+    let count=profile.loops[0].points.len()
+    // At most 121 chords per 170 degree bend, three straights and two tips.
+    if count<8 || count>492 || count%2!=0 { return false }
+    let mid=shifted(profile.frame,-0.5*profile.depth)
+    let points:Vec<Point>=[]
+    for p in profile.loops[0].points { points.push(world(mid,vec(p.x,p.y,0.0))) }
+    for i in 0..(count/2) {
+        let edge=unit(sub(points[i+1],points[i]))
+        if dot(edge,unit(sub(points[i],points[(i+count-1)%count]))).abs()>1e-8 ||
+            dot(edge,unit(sub(points[i+2],points[i+1]))).abs()>1e-8 { continue }
+        if match_strip(points,i,profile.depth,mut converted) { return true }
+    }
+    false
+}

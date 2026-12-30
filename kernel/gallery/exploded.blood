@@ -1,0 +1,32 @@
+namespace bloodform
+
+priv fn gallery_exploded() -> GalleryCase {
+    GalleryCase {
+        title:"Tilted spacer stack",group:"Motion",kind:.Assembly,
+        check:"Three nested spacers share a tilted axis. In Exploded view, 20 mm radial separation moves the end spacers apart by 40 mm.",
+        input:r#"{"features":[
+            {"name":"Spacer","width":28,"length":22,"depth":4},
+            {"name":"Center opening","width":14,"length":10,"cut":true,"through":true},
+            {"name":"Dowel slot","x":-10,"width":3,"length":6,"cut":true,"through":true},
+            {"name":"Opposite slot","x":10,"width":3,"length":6,"cut":true,"through":true}],
+            "instances":[
+            {"x":0,"y":0,"z":0,"angle":0,"angle_x":30,"fixed":true},
+            {"x":0,"y":0,"z":6,"angle":0,"parent":1},
+            {"x":0,"y":0,"z":6,"angle":0,"parent":2}]}"#,
+        volume:.Some((28.0*22.0-14.0*10.0-2.0*3.0*6.0)*4.0*3.0),
+        shells:3,euler:.Some(-12)
+    }
+}
+
+test "spacer stack remains editable and closed after a temporary radial preview" {
+    let c=gallery_exploded()
+    let base=EvaluatedPart {}
+    let preview=EvaluatedPart {}
+    let data=std.bytes.of_str(c.input)
+    assert evaluate_assembly(data,mut base)==0
+    assert evaluate_exploded(data,0,20.0,mut preview)==0
+    assert (preview.body.box.hi.y-base.body.box.hi.y-10.0).abs()<1e-7
+    assert (preview.body.box.hi.z-base.body.box.hi.z-10.0*3.0f64.sqrt()).abs()<1e-7
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && !run.step.is_empty() && !run.stl.is_empty()
+}

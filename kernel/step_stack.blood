@@ -1,0 +1,136 @@
+namespace bloodform
+
+// A boss ends at an outer contour, a connecting post at another inner
+// contour. The same two cases, pointing into the stock, are a pocket
+// and a bore. Preserve polygon vertices even for near-circular sections.
+@derive(Copy)
+priv struct StepSpan {
+    face:u64, ring:u64, end:u64, other:u64, delta:Point, cut:bool
+}
+
+// Match contours along the oriented support normal. Never bridge over a
+// nearer parallel copy of the same section. This is only a proposal; all
+// walls of every span must survive the final boundary comparison.
+priv fn step_span(patches:[StepPatch],a:u64,j:u64) -> Option<StepSpan> {
+    let ring:view Vec<Point>=patches[a].rings[j]
+    let axis=unit(polygon_area_vector(patches[a].rings[0]))
+    let best=0.0f64
+    let end=0u64
+    let other=0u64
+    for b in 0..patches.len() {
+        if a==b { continue }
+        for k in 0..patches[b].rings.len() {
+            if j==0 && k!=0 { continue }
+            let target:view Vec<Point>=patches[b].rings[k]
+            if target.len()!=ring.len() { continue }
+            let d=dot(sub(target[0],ring[0]),axis)
+            if d.abs()<=TOL || (j==0 && d>0.0) || (best!=0.0 && d.abs()>=best.abs()) { continue }
+            if !step_ring_match(ring[..],target[..],times(axis,d)) { continue }
+            let n=unit(polygon_area_vector(patches[b].rings[0]))
+            if (dot(n,axis)<0.0)!=((j==0)==(k==0)) { continue }
+            best=d
+            end=b
+            other=k
+        }
+    }
+    if best==0.0 { return .None }
+    .Some(StepSpan {face:a,ring:j,end,other,delta:times(axis,best),cut:j!=0 && best<0.0})
+}
+
+// The flat lands on opposite sides of rounded stock may have identical
+// outlines. They span the stock only if every edge has a connecting wall.
+// An opening in a wall is fine, since its cut is reconstructed separately.
+priv fn step_span_walls(patches:[StepPatch],span:StepSpan) -> bool {
+    let ring:view Vec<Point>=patches[span.face].rings[0]
+    for i in 0..ring.len() {
+        let a=ring[i]
+        let b=ring[(i+1)%ring.len()]
+        let found=for patch in patches {
+            let wall:view Vec<Point>=patch.rings[0]
+            if wall.len()==4 && step_has_vertex(wall[..],a) && step_has_vertex(wall[..],b) &&
+                step_has_vertex(wall[..],add(a,span.delta)) && step_has_vertex(wall[..],add(b,span.delta)) { break true }
+        } else { false }
+        if !found { return false }
+    }
+    true
+}
+
+// A rectangular post can have an opening on its side as well as a seat
+// in the base. Two perpendicular section choices describe the same prism.
+priv fn step_same_span(patches:[StepPatch],a:StepSpan,b:StepSpan) -> bool {
+    let first:view Vec<Point>=patches[a.face].rings[a.ring]
+    let second:view Vec<Point>=patches[b.face].rings[b.ring]
+    if first.len()!=second.len() { return false }
+    for p in first {
+        for q in [p,add(p,a.delta)] {
+            if !step_has_vertex(second[..],q) && !step_has_vertex(second[..],sub(q,b.delta)) { return false }
+        }
+    }
+    true
+}
+
+priv struct StepEnd { frame:Frame, id:u64 }
+
+priv fn step_span_rows(patches:[StepPatch],span:StepSpan,mut caps:Vec<StepEnd>,mut rows:Vec<Feature>) -> bool {
+    let ring:view Vec<Point>=patches[span.face].rings[span.ring]
+    let depth=norm(span.delta)
+    let n=times(span.delta,if span.cut { -1.0/depth } else { 1.0/depth })
+    let p=ring[0]
+    let reference=0u64
+    let frame=Frame {}
+    // When two runs share a cap, reference its sketch plane directly.
+    // The next section then follows a depth edit to the supporting run.
+    for cap in caps {
+        if norm(sub(n,cap.frame.n))>1e-12 || dot(n,sub(p,cap.frame.origin)).abs()>TOL { continue }
+        reference=cap.id
+        frame=cap.frame.clone()
+        break
+    }
+    if reference==0 {
+        let support=Feature {datum:5,x:p.x,y:p.y,z:p.z,dir_x:n.x,dir_y:n.y,dir_z:n.z}
+        frame=construction_frame(History {},support,[],Frame {})
+        if frame.error!=0 { return false }
+        rows.push(move support)
+        reference=rows.len()
+    }
+    let sketch=step_profile(ring[..],frame,reference)
+    sketch.z=0.0
+    rows.push(move sketch)
+    rows.push(Feature {profile:rows.len(),depth,cut:span.cut})
+    if !span.cut { caps.push(StepEnd {frame:shifted(frame,depth),id:rows.len()}) }
+    rows.len()<=64
+}
+
+priv fn step_stack(patches:[StepPatch],mut rows:Vec<Feature>) -> bool {
+    let runs:Vec<StepSpan>=[]
+    let cuts:Vec<StepSpan>=[]
+    for i in 0..patches.len() {
+        for j in 1..patches[i].rings.len() {
+            let .Some(span)=step_span(patches,i,j) else { return false }
+            if span.other!=0 && span.end<i { continue }
+            if span.cut { cuts.push(span) } else { runs.push(span) }
+            if runs.len()+cuts.len()>24 { return false }
+        }
+    }
+    let roots:Vec<StepSpan>=[]
+    for i in 0..patches.len() {
+        if patches[i].rings.len()<2 { continue }
+        let .Some(span)=step_span(patches,i,0) else { continue }
+        let duplicate=for s in runs { if step_same_span(patches,span,s) { break true } } else { false }
+        if duplicate { continue }
+        let same=for s in roots { if step_same_span(patches,span,s) { break true } } else { false }
+        if same || !step_span_walls(patches,span) { continue }
+        if roots.len()>=16 { return false }
+        if span.delta.z<0.0 {
+            roots.push(StepSpan {face:span.end,ring:0,end:i,other:0,delta:times(span.delta,-1.0),cut:false})
+        } else { roots.push(span) }
+    }
+    if roots.is_empty() { return false }
+    let caps:Vec<StepEnd>=[]
+    for s in roots { if !step_span_rows(patches,s,mut caps,mut rows) { return false } }
+    for s in runs { if !step_span_rows(patches,s,mut caps,mut rows) { return false } }
+    for s in cuts { if !step_span_rows(patches,s,mut caps,mut rows) { return false } }
+    let part=EvaluatedPart {}
+    if rebuild(rows,false,[],3,0.0,mut part)!=0 || part.stats.is_empty() || !part.inactive.is_empty() { return false }
+    step_boundary_match(patches,part)
+}

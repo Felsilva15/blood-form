@@ -1,0 +1,270 @@
+namespace bloodform
+
+priv fn selected_planes_issue(f:Feature,index:u64) -> u32 {
+    if f.opening_faces.is_empty() || f.opening_faces.len()>64 || f.reference>index ||
+        f.face>=64000 || (f.face!=0 && f.reference==0) || f.support!=0 ||
+        f.reference_b!=0 || f.reference_c!=0 || f.support_b!=0 || f.support_c!=0 ||
+        f.shape!=0 || f.transform!=0 || f.sketch || f.datum!=0 || f.profile!=0 || f.form!=0 ||
+        f.dress!=0 || f.cut || f.through || f.intersect || f.symmetric || f.reverse || f.second!=0.0 ||
+        f.polar || f.nx!=1 || f.ny!=1 || f.radius!=0.0 || f.bevel!=0.0 || f.draft!=0.0 ||
+        f.edge!=0 || f.open_face!=0 || f.edge_fraction!=0.5 || f.offset_x!=0.0 || f.offset_y!=0.0 ||
+        f.axis_x!=0.0 || f.turn_degrees!=360.0 || f.end_scale!=1.0 || !f.path.is_empty() ||
+        !f.constraints.is_empty() || f.keep || f.factor!=1.0 || f.equal || !default_hems(f) ||
+        !f.rail.is_empty() || f.pitch!=0.0 || f.turns!=0.0 || f.x!=0.0 || f.y!=0.0 || f.z!=0.0 { return 87 }
+    if f.shell_kind==44 && (f.angle!=0.0 || f.pivot_x!=0.0 || f.pivot_y!=0.0 || f.pivot_z!=0.0) { return 87 }
+    if f.shell_kind==46 && f.angle.abs()>=90.0 { return 87 }
+    for v in [f.thickness,f.dir_x,f.dir_y,f.dir_z,f.angle,f.pivot_x,f.pivot_y,f.pivot_z] {
+        if !v.is_finite() || v.abs()>10000.0 { return 2 }
+    }
+    if norm(vec(f.dir_x,f.dir_y,f.dir_z))<TOL { return 87 }
+    let seen:Set<u32>=Set.new()
+    for p in f.opening_faces {
+        if p.reference==0 || p.reference.to_u64()>index || p.face==0 || p.face>=64000 ||
+            !seen.insert(support_key(p.reference-1,p.face)) { return 87 }
+    }
+    0
+}
+
+// A divider can be a single plane, or the walls of a projected sketch.
+// Only the selected support is partitioned. The material classifier and
+// analytic measures still describe the original solid.
+priv struct Imprint {
+    plane:Plane
+    walls:Option<Partition> = .None
+}
+
+priv fn imprint_tool(h:History,f:Feature,fs:[Feature],mut tool:Imprint) -> bool {
+    if f.reference==0 { return true }
+    let j=f.reference-1
+    let s:view Feature=fs[j]
+    let r=h.frames[j].clone()
+    if f.face!=0 { r=sketch_support(h.model.faces,f) }
+    if r.error!=0 { return false }
+    if f.face!=0 || plane_datum(s.datum) {
+        tool.plane=Plane {n:r.n,h:dot(r.origin,r.n)+f.thickness}
+        return true
+    }
+    if f.thickness!=0.0 { return false }
+    if curve_datum(s.datum) {
+        let axis=if open_sketch(s.datum) { r.u } else { tool.plane.n }
+        for path in h.curves { if path.index==j { return imprint_guide(path,axis,h.model.faces,mut tool) } }
+        return false
+    }
+    if !s.sketch || s.nx!=1 || s.ny!=1 || s.shape>5 || !s.corner_radii.is_empty() { return false }
+    let span=Span {low:0.0,high:0.0}
+    for face in h.model.faces {
+        for p in face.pts {
+            let z=dot(sub(p,r.origin),r.n)
+            span.low=std.num.min(z-1.0,span.low)
+            span.high=std.num.max(z+1.0,span.high)
+        }
+    }
+    let profile=fs[j].clone()
+    if s.equal { profile.length=profile.width }
+    let wall=prism(profile,placement(profile,0),span,0)
+    if wall.is_empty() { return false }
+    orient_tool(mut wall,r)
+    tool.plane.n=r.n
+    let cell=build_partition(wall)
+    if cell.nodes.is_empty() { return false }
+    tool.walls=.Some(move cell)
+    true
+}
+
+priv fn imprint_regions(move input:Vec<Polygon>,tool:Imprint) -> Sides {
+    if tool.walls is .Some(cell) {
+        let clipped=split_cell(move input,cell,1)
+        // Region one is the interior for a profile, the positive side for a plane.
+        return Sides {front:move clipped.back,back:move clipped.front}
+    }
+    partition(move input,tool.plane,1)
+}
+
+// Fragments on either side of a preexisting gap are not a split. Require
+// a shared seam and a connected selection on each side of every divider.
+priv fn imprint_connected(faces:[Polygon],id:u32,count:u64) -> bool {
+    let skin=tessellate(faces)
+    let mesh=Incidence {}
+    if !index_shells(skin.mesh.vertices,skin.mesh.indices,mut mesh) { return false }
+    let base=support_key(id,1)
+    let seen:Set<u32>=Set.new()
+    let seams:Set<u32>=Set.new()
+    let queue:Vec<u64>=[]
+    for i in 0..skin.supports.len() {
+        let key=skin.supports[i]
+        if key<base || mesh.groups[i]!=0 { continue }
+        if !seen.insert(key) { return false }
+        queue.push(i)
+        while queue.try_pop() is .Some(t) {
+            if mesh.groups[t]!=0 { continue }
+            mesh.groups[t]=1
+            for k in (3*t)..(3*t+3) {
+                let other=mesh.twin[k]/3
+                let adj=skin.supports[other]
+                if adj==key { queue.push(other) }
+                else if adj>=base && (adj-base)/2==(key-base)/2 { seams.insert(key) }
+            }
+        }
+    }
+    seen.len()==2*count && seams.len()==2*count
+}
+
+priv fn edit_selected_planes(mut h:History,f:Feature,id:u32,fs:[Feature]) -> u32 {
+    let edits=treatments(fs,id)
+    if !edits.is_empty() { return (edits[0].feature.to_u32()+1)*100+21 }
+    let inactive=f.hidden || (f.reference!=0 && support_suppressed(h,fs,f.reference))
+    for pick in f.opening_faces {
+        if support_suppressed(h,fs,pick.reference.to_u64()) { inactive=true }
+    }
+    if inactive {
+        if !f.hidden { h.inactive.push(id) }
+        h.frames.push(Frame {error:25})
+        h.planes.push(h.high)
+        return 0
+    }
+    let n=unit(vec(f.dir_x,f.dir_y,f.dir_z))
+    let tool=Imprint {plane:Plane {n,h:f.thickness}}
+    if f.shell_kind==46 && f.reference!=0 && f.face==0 && !plane_datum(fs[f.reference-1].datum) { return 87 }
+    if !imprint_tool(h,f,fs,mut tool) { return 87 }
+    if f.shell_kind==46 { return neutral_draft(mut h,f,id,tool.plane) }
+    let result:Vec<Polygon>=[]
+    let keys:Set<u32>=Set.new()
+    for i in 0..f.opening_faces.len() {
+        let pick=f.opening_faces[i]
+        let key=support_key(pick.reference-1,pick.face)
+        keys.insert(key)
+        let r=sketch_support(h.model.faces,Feature {reference:pick.reference.to_u64(),face:pick.face})
+        if r.error!=0 { return 87 }
+        if tool.walls.is_some() {
+            if dot(tool.plane.n,r.n).abs()<TOL { return 87 }
+        } else if norm(cross(tool.plane.n,r.n))<TOL { return 87 }
+        let patches:Vec<Polygon>=[]
+        for face in h.model.faces { if face.support==key { patches.push(face.clone()) } }
+        let sides=imprint_regions(move patches,tool)
+        let a=support_area(sides.front,key)
+        let b=support_area(sides.back,key)
+        let area=support_area(h.model.faces,key)
+        if a<=TOL || b<=TOL || (a+b-area).abs()>TOL*std.num.max(1.0,area.sqrt()) { return 87 }
+        let first=1+2*i.to_u32()
+        for face in mut sides.front { face.support=support_key(id,first) }
+        for face in mut sides.back { face.support=support_key(id,first+1) }
+        result.append_move(move sides.front)
+        result.append_move(move sides.back)
+        if result.len()>30000 { return 12 }
+    }
+    for face in h.model.faces { if !keys.contains(face.support) { result.push(face.clone()) } }
+    if !imprint_connected(result,id,f.opening_faces.len()) { return 87 }
+    let first=sketch_support(result,Feature {reference:id.to_u64()+1,face:1})
+    if first.error!=0 { return 87 }
+    h.model.faces=move result
+    h.planes.push(first.origin.z)
+    h.frames.push(first)
+    0
+}
+
+// Project a guide along its sketch normal, or along a user vector for
+// spatial guides. Close the two end rays outside the whole part. Walking
+// the surrounding square counterclockwise keeps the left side inside.
+priv fn imprint_ray(a:XY,b:XY,size:f64,mut hit:XY) -> f64 {
+    let dx=a.x-b.x
+    let dy=a.y-b.y
+    let tx=if dx.abs()<EPS { 1e30 } else { ((if dx>0.0 { size } else { -size })-a.x)/dx }
+    let ty=if dy.abs()<EPS { 1e30 } else { ((if dy>0.0 { size } else { -size })-a.y)/dy }
+    let t=std.num.min(tx,ty)
+    hit=XY {x:a.x+t*dx,y:a.y+t*dy}
+    if tx<ty { return if dx>0.0 { 3.0+hit.y/size } else { 7.0-hit.y/size } }
+    if dy>0.0 { 5.0-hit.x/size } else { 1.0+hit.x/size }
+}
+
+priv fn imprint_extend(path:SpatialCurve,r:Frame,size:f64,mut pts:Vec<XY>) -> bool {
+    let last=pts.len()-1
+    let next=pts[1]
+    let prev=pts[last-1]
+    let start=vec(0.0,0.0,0.0)
+    let end=start
+    if path.arc is .Some(arc) {
+        start=unit(cross(arc.axis,arc.arm))
+        end=unit(cross(arc.axis,arc_direction(arc,arc.sweep)))
+    } else if path.controls.len()==4 {
+        start=unit(sub(path.controls[1],path.controls[0]))
+        end=unit(sub(path.controls[3],path.controls[2]))
+    }
+    let tangent=norm(start)>TOL
+    if tangent {
+        start=unrotate(r,start)
+        end=unrotate(r,end)
+        if start.x.abs()+start.y.abs()<TOL || end.x.abs()+end.y.abs()<TOL { return false }
+        next=XY {x:pts[0].x+start.x,y:pts[0].y+start.y}
+        prev=XY {x:pts[last].x-end.x,y:pts[last].y-end.y}
+    }
+    let a=pts[0]
+    let b=pts[last]
+    let finish=imprint_ray(pts[0],next,size,mut a)
+    let initial=imprint_ray(pts[last],prev,size,mut b)
+    if finish<=initial { finish+=8.0 }
+    if finish-initial<EPS || finish-initial>8.0-EPS { return false }
+    if tangent { pts.push(b) } else { pts[last]=b; pts[0]=a }
+    let corners=[XY {x: -size,y: -size},XY {x:size,y: -size},XY {x:size,y:size},XY {x: -size,y:size}]
+    for i in 1..9u64 {
+        let position=2.0*i.to_f64()
+        if position>initial+EPS && position<finish-EPS { pts.push(corners[i%4]) }
+    }
+    if tangent { pts.push(a) }
+    true
+}
+
+priv fn imprint_guide(path:SpatialCurve,n:Point,faces:[Polygon],mut tool:Imprint) -> bool {
+    if path.points.len()<2 || path.points.len()>512 { return false }
+    let r=new_support(Plane {n,h:0.0}).frame
+    let size=1.0
+    for face in faces {
+        for p in face.pts { size=std.num.max(size,norm(p)+1.0) }
+    }
+    let pts:Vec<XY>=[]
+    for p in path.points {
+        let q=unrotate(r,p)
+        size=std.num.max(size,norm(p)+1.0)
+        if !pts.is_empty() {
+            let prev=pts[pts.len()-1]
+            if (q.x-prev.x).abs()+(q.y-prev.y).abs()<TOL { return false }
+        }
+        pts.push(XY {x:q.x,y:q.y})
+    }
+    if path.closed {
+        let last=pts[pts.len()-1]
+        if (last.x-pts[0].x).abs()+(last.y-pts[0].y).abs()<TOL { let _=pts.try_pop() }
+    } else if !imprint_extend(path,r,size,mut pts) { return false }
+    // A sampled cubic may have two exactly collinear chords at an
+    // inflection. Keep reversals invalid and discard only the middle
+    // station of a straight run before validating the closed contour.
+    let corners:Vec<XY>=[]
+    for i in 0..pts.len() {
+        let a=pts[(i+pts.len()-1)%pts.len()]
+        let b=pts[i]
+        let c=pts[(i+1)%pts.len()]
+        if turn(a,b,c).abs()<=EPS {
+            if (b.x-a.x)*(c.x-b.x)+(b.y-a.y)*(c.y-b.y)<=0.0 { return false }
+            continue
+        }
+        corners.push(b)
+    }
+    pts=move corners
+    if !simple(pts) { return false }
+    let area=0.0
+    for i in 2..pts.len() { area+=turn(pts[0],pts[i-1],pts[i]) }
+    if area.abs()<TOL { return false }
+    if area<0.0 { pts.reverse() }
+    let wall:Vec<Polygon>=[]
+    for i in 0..pts.len() {
+        let a=pts[i]
+        let b=pts[(i+1)%pts.len()]
+        poly(mut wall,[world(r,vec(a.x,a.y,-size)),world(r,vec(b.x,b.y,-size)),
+            world(r,vec(b.x,b.y,size)),world(r,vec(a.x,a.y,size))],0)
+    }
+    if wall.len()!=pts.len() { return false }
+    let cell=build_partition(wall)
+    if cell.nodes.is_empty() { return false }
+    tool.plane.n=n
+    tool.walls=.Some(move cell)
+    true
+}

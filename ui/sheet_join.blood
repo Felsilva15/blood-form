@@ -1,0 +1,134 @@
+namespace workbench
+
+priv fn joining_sheet(k:u32) -> bool { (k>=42 && k<=51) || k==55 }
+
+@derive(std.Json)
+priv struct SheetJoinDraft {
+    name:str,datum:u32,profiles:Vec<u32>=[]
+    sheet_edge:u32=1,target_edge:u32=0,continuity:u32=1,target_continuity:u32=1
+    tension:f64=1.0,target_tension:f64=1.0
+}
+
+priv fn sheet_join_fields(f:Row) -> str {
+    if f.datum==55 { return "x y z tension" }
+    if f.datum==51 { return "offset_x offset_y x y z tension" }
+    if f.datum==50 { return "tension" }
+    if f.datum>=48 { return "" }
+    if f.datum==47 { return "width length" }
+    if f.datum==46 { return "radius" }
+    if f.datum==44 { return "edge_fraction" }
+    if f.datum==45 { return "tension" }
+    let a=f.continuity>0
+    if f.datum==42 && f.target_continuity>0 {
+        return if a { "tension target_tension" } else { "target_tension" }
+    }
+    if a { "tension" } else { "" }
+}
+
+priv fn sheet_join_draft(s:State,k:u32) -> str {
+    if k==48 || k==49 { return boundary_draft(s,k) }
+    let needed=if k==45 || k>=50 { 1u64 } else { 2u64 }
+    let count=1u32
+    let refs:Vec<u32>=[]
+    for i in 0..s.rows.len() {
+        let row:view Row=s.rows[i]
+        if row.datum==k { count+=1 }
+        if seam_candidate(s,i) { refs.push(i.to_u32()+1) }
+    }
+    if refs.len()<needed {
+        return if needed==1 { r#"{"error":"Create an untrimmed spline sheet first."}"# }
+            else { r#"{"error":"Create two untrimmed spline sheets first."}"# }
+    }
+    let draft=SheetJoinDraft {name:"${surface_name(k)} $count",datum:k}
+    for i in s.picks {
+        if i<0 || i.to_u64()>=s.rows.len() { continue }
+        let id=i.to_u32()+1
+        if refs.contains(id) && !draft.profiles.contains(id) { draft.profiles.push(id) }
+        else if linked_sheet(s.rows[id-1].datum) { return r#"{"error":"Select active sheets without trim boundaries."}"# }
+    }
+    if draft.profiles.len()>needed { return r#"{"error":"Select only the sheets for this operation."}"# }
+    let i=refs.len()
+    while draft.profiles.len()<needed {
+        i-=1
+        if !draft.profiles.contains(refs[i]) { draft.profiles.push(refs[i]) }
+    }
+    if s.picks.is_empty() && needed==2 { draft.profiles.reverse() }
+    if k==55 { return std.json.encode(PoleDraft {name:draft.name.clone(),profiles:draft.profiles.clone()}) }
+    if k==51 { return std.json.encode(MorphDraft {name:draft.name.clone(),profiles:draft.profiles.clone()}) }
+    if k==46 || k==47 {
+        return std.json.encode(CornerDraft {name:draft.name.clone(),datum:k,profiles:draft.profiles.clone(),
+            radius:if k==46 { 2.0 } else { 0.0 }})
+    }
+    std.json.encode(draft)
+}
+
+priv fn sheet_picker(s:State,f:Row,j:u64,label:str) -> str {
+    let choices=""
+    for i in 0..s.selected.to_u64() {
+        let row:view Row=s.rows[i]
+        let current=j<f.profiles.len() && f.profiles[j].to_u64()==i+1
+        if current || seam_candidate(s,i) { choices.push(option("${i+1}",row.name,current)) }
+    }
+    select_field("surface.$j",SelectLabel {text:label.clone(),name:label.clone()},choices)
+}
+
+priv fn sheet_choice(key:str,label:str,picked:u32,items:[str]) -> str {
+    let choices=""
+    for i in 0..items.len() { choices.push(option("$i",items[i],i==picked.to_u64())) }
+    select_field(key,SelectLabel {text:label.clone(),name:label.clone()},choices)
+}
+
+priv fn sheet_ratio(s:State,key:str,label:str) -> str {
+    let x=s.values.lookup(key) ?? "1.00"
+    field(key,label,Quantity {value:x,unit:"",linked:driven(s,key)})
+}
+
+priv fn sheet_join_editor(s:State,f:Row) -> str {
+    if f.datum>=50 { return fair_editor(s,f) }
+    if f.datum>=48 { return boundary_editor(s,f) }
+    if f.datum>=46 { return corner_editor(s,f) }
+    let k=f.datum
+    let out=editor_title(f.name,true)
+    let edges=["V start","V end","U start","U end"]
+    let order=["Position (G0)","Tangent (G1)","Curvature (G2)"]
+    out.push("<div class=\"section\"><div class=\"fields\">")
+    out.push(sheet_picker(s,f,0,if k==43 { "Moving sheet" } else { "First sheet" }))
+    if k!=44 { out.push(sheet_choice("sheet_edge","First edge",f.sheet_edge,edges)) }
+    if k!=45 {
+        out.push(sheet_picker(s,f,1,if k==43 { "Fixed sheet" } else { "Second sheet" }))
+        out.push(sheet_choice("target_edge",if k==44 { "Map V start to" } else { "Second edge" },f.target_edge,edges))
+        out.push("<div class=\"segments\">${segment("flip-plane","Reverse second edge",f.reverse)}</div>")
+    }
+    if k==45 { out.push(sheet_ratio(s,"tension","Extension ratio")) }
+    else if k==44 { out.push(sheet_ratio(s,"edge_fraction","Fraction")) }
+    else {
+        out.push(sheet_choice("continuity",if k==42 { "First continuity" } else { "Continuity" },f.continuity,order))
+        if f.continuity>0 { out.push(sheet_ratio(s,"tension",if k==42 { "First tension" } else { "Tension" })) }
+        if k==42 {
+            out.push(sheet_choice("target_continuity","Second continuity",f.target_continuity,order))
+            if f.target_continuity>0 { out.push(sheet_ratio(s,"target_tension","Second tension")) }
+        }
+    }
+    let note=match k {
+        42=>"Join two open edges. Tension scales the tangent across each edge."
+        43=>"Match the first edge to the second. The opposite edge of the moving sheet stays in place."
+        44=>"Use 0.5 for the midpoint between corresponding sheet positions. The fraction must be between 0 and 1."
+        _=>"Continue the boundary span. A ratio of 0.25 adds a quarter of the original parameter range."
+    }
+    out.push("</div><p>$note</p></div>")
+    out
+}
+
+test "surface tools retain ordered sheet picks and use the existing command search" {
+    let row=Row {name:"Skin",datum:27,shape:0,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let s=State {region_name:"surface-draft",tool_id:42,rows:[row.clone(),row.clone()]}
+    s.picks=[1,0]
+    let draft=std.json.decode<SheetJoinDraft>(panel(s))?
+    assert draft.profiles[0]==2 && draft.profiles[1]==1 && draft.name=="Blend surface 1"
+    assert surface_commands().contains("Midsurface") && surface_commands().contains("Extend surface edge")
+    s.issues=[0,25]
+    assert panel(s).contains("untrimmed")
+    s.issues=[]
+    s.rows[0].datum=34
+    assert panel(s).contains("untrimmed")
+}

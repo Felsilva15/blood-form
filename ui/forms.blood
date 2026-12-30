@@ -25,6 +25,7 @@ priv fn form_commands(buttons:bool) -> str {
 priv struct FormDraft {
     name:str
     form:u32
+    @std.Json(omit_empty) reducer:Option<bool>=.None
     profile:u32
     shape:u32
     depth:f64=20.0
@@ -36,10 +37,10 @@ priv struct FormDraft {
 }
 
 priv fn form_draft(s:State) -> str {
-    if !selected(s) || s.tool_id<1 || s.tool_id>6 { return "{}" }
+    if !selected(s) || s.tool_id<1 || s.tool_id>7 { return "{}" }
     let form=s.tool_id.to_u32()
     let n=1u32
-    for row in s.rows { if row.form==form { n+=1 } }
+    for row in s.rows { if (row.form==form && !row.reducer) || (form==7 && row.reducer) { n+=1 } }
     let profile=s.selected.to_u32()+1
     let shape=s.rows[profile-1].shape
     let draft=FormDraft { name:"${form_label(form)} $n",form,profile,shape }
@@ -47,26 +48,33 @@ priv fn form_draft(s:State) -> str {
     if form==3 { draft.end_scale=0.5 }
     if form==4 { draft.rail=[Station{z:40.0},Station{x:50.0,z:40.0}] }
     if form==5 { draft.rail=[Station{x:6.0,z:16.0,scale:0.65,angle:15.0},Station{x:8.0,y:6.0,z:32.0,angle:30.0}] }
+    if form==7 {
+        draft.form=4
+        draft.reducer=.Some(true)
+        draft.name="Reducer sweep $n"
+        draft.rail=[Station{z:40.0,scale:0.5},Station{x:50.0,z:40.0,scale:1.5}]
+    }
     if form==6 { draft.pitch=30.0; draft.turns=2.0 }
     std.json.encode(draft)
 }
 
 priv fn form_editor(s:State,f:Row) -> str {
+    if f.form==4 && f.reference_c!=0 { return guide_editor(s,f) }
     let out="<div class=\"fields\">"
     if f.form==4 || f.form==5 { out.push(rail_inputs(f)) }
     else if f.form==6 {
         out.push(mm(s,"axis_x","Axis X"))
         out.push(mm(s,"pitch","Pitch"))
-        out.push(field("turns","Turns",Quantity {value:value(s,"turns"),unit:""}))
+        out.push(field("turns","Turns",Quantity {value:value(s,"turns"),linked:driven(s,"turns"),unit:""}))
     } else if f.form==1 {
         out.push(mm(s,"axis_x","Axis X"))
-        out.push(field("turn_degrees","Turn angle",Quantity { value:value(s,"turn_degrees"),unit:"°" }))
+        out.push(field("turn_degrees","Turn angle",Quantity { value:value(s,"turn_degrees"),linked:driven(s,"turn_degrees"),unit:"°" }))
     } else {
         out.push(mm(s,"depth","Depth"))
         out.push(mm(s,"offset_x","End offset X"))
         out.push(mm(s,"offset_y","End offset Y"))
         if f.form==3 {
-            out.push(field("end_scale","End scale",Quantity { value:value(s,"end_scale"),unit:"×" }))
+            out.push(field("end_scale","End scale",Quantity { value:value(s,"end_scale"),linked:driven(s,"end_scale"),unit:"×" }))
         }
     }
     out.push(mm(s,"z","Starting offset"))
@@ -74,7 +82,7 @@ priv fn form_editor(s:State,f:Row) -> str {
     let note=match f.form {
         1=>"The axis is parallel to sketch Y. Keep the profile to its right. A straight edge can lie on the axis."
         2=>"The profile follows a straight line. Set the end offsets in sketch X and Y and the depth normal to the sketch."
-        4=>"Enter path points relative to the sketch. The profile turns with the path at each miter."
+        4=>if f.reducer { "Set each scale relative to the inlet. The middle half of each leg tapers. The end quarters have constant cross sections." } else { "Enter path points relative to the sketch. The profile turns with the path at each miter." }
         5=>"Stations are relative to the sketch center. Increase Z at each station. Set the size and rotation of each section."
         6=>"The screw axis is parallel to sketch Y. Pitch is the signed rise per turn. Leave clearance between turns."
         _=>"Loft to a parallel copy of this sketch. End scale sets its size. A scale of 0.5 halves both dimensions."
@@ -97,4 +105,18 @@ test "each solid form has an editable search command and its own dimensions" {
     s.rows[0].form=3
     assert inspector(s).contains("End scale")
     assert !inspector(s).contains("Through all")
+}
+
+test "reducer sweep is search-only and adds scales without twist" {
+    let s=State {region_name:"form-draft",tool_id:7,selected:0}
+    let row=Row {name:"Inlet",sketch:true,shape:0,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    s.rows.push(row.clone())
+    let item=std.json.decode<FormDraft>(panel(s))?
+    assert item.form==4 && item.reducer.is_some() && item.rail.len()==2
+    assert search(s).contains("Reducer sweep") && !ribbon(s).contains("Reducer sweep")
+    row.form=4
+    row.rail=move item.rail
+    row.reducer=true
+    let fields=rail_inputs(row)
+    assert fields.contains("Station 1 scale") && !fields.contains("Station 1 angle")
 }

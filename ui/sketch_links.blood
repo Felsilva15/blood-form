@@ -1,0 +1,146 @@
+namespace workbench
+
+priv fn link_target(s:State,id:u32) -> bool {
+    if id==0 || id.to_u64()>s.rows.len() { return false }
+    let row:view Row=s.rows[id-1]
+    row.sketch && row.shape==4 && (row.sketch_op==0 || row.sketch_op==15) &&
+        row.corner_radii.is_empty() && !patterned(row) && sketch_edge_count(s,id)>=3
+}
+
+priv fn link_source(s:State,target:u32,id:u32) -> bool {
+    if id==0 || id.to_u64()>s.rows.len() { return false }
+    let row:view Row=s.rows[id-1]
+    if row.hidden || !row.sketch || patterned(row) || ((id-1).to_u64()<s.issues.len() && s.issues[id-1]!=0) { return false }
+    if row.shape==1 && (row.sketch_op==0 || row.sketch_op==10 || row.sketch_op==16 || row.sketch_op==17) { return true }
+    if !link_target(s,id) { return false }
+    // No target in the current chain can be its own guide.
+    let parent=target
+    while parent!=0 && parent.to_u64()<=s.rows.len() {
+        if parent==id { return false }
+        let item:view Row=s.rows[parent-1]
+        if item.sketch_op!=15 || item.reference>=parent { break }
+        parent=item.reference
+    }
+    true
+}
+
+priv fn first_link_source(s:State) -> u32 {
+    let target=s.selected.to_u32()+1
+    if !link_target(s,target) { return 0 }
+    for i in 0..s.rows.len() {
+        let id=i.to_u32()+1
+        if link_source(s,target,id) { return id }
+    }
+    0
+}
+
+priv fn sketch_link_command(s:State) -> str {
+    if first_link_source(s)==0 { return "" }
+    button("sketch-tool15","Link sketch geometry",Caption {icon:"sketch",help:"Constrain a copy to a projected vertex, line or circle from another sketch"})
+}
+
+@derive(std.Json)
+priv struct LinkSketchDraft {
+    name:str,sketch:bool=true,shape:u32=4,sketch_op:u32=15
+    reference:u32,reference_b:u32,guide_edge:u32=1,link_edge:u32,sketch_link:u32
+}
+
+priv fn sketch_link_draft(s:State,count:u32) -> str {
+    let id=first_link_source(s)
+    if id==0 { return "{}" }
+    let circle=s.rows[id-1].shape==1
+    std.json.encode(LinkSketchDraft {name:"Sketch link $count",reference:s.selected.to_u32()+1,reference_b:id,
+        link_edge:if circle {0} else {1},sketch_link:if circle {4} else {1}})
+}
+
+priv fn circle_relation(kind:u32) -> bool { kind==4 || kind==5 || kind==11 || kind==12 }
+
+priv fn change_link_relation(s:State) -> str {
+    if !selected(s) || s.tool_id<1 || s.tool_id>12 { return "{}" }
+    let f:view Row=s.rows[s.selected.to_u64()]
+    let kind=s.tool_id.to_u32()
+    if f.sketch_op!=15 || f.sketch_link==kind || circle_relation(kind)!=circle_relation(f.sketch_link) { return "{}" }
+    "{\"sketch_link\":$kind,\"angle\":0,\"sketch_offset\":0}"
+}
+
+priv fn change_link_source(s:State) -> str {
+    if !selected(s) || s.tool_id<=0 || s.tool_id>s.selected { return "{}" }
+    let f:view Row=s.rows[s.selected.to_u64()]
+    let id=s.tool_id.to_u32()
+    if f.sketch_op!=15 || !link_source(s,f.reference,id) { return "{}" }
+    let circle=s.rows[id-1].shape==1
+    let compatible=circle==circle_relation(f.sketch_link)
+    let k=if compatible { f.sketch_link } else if circle { 4u32 } else { 1u32 }
+    let edge=if circle { 0u32 } else if f.link_edge!=0 && f.link_edge.to_u64()<=sketch_edge_count(s,id) { f.link_edge } else { 1u32 }
+    let clear=if !compatible && (f.sketch_link==9 || f.sketch_link==10) { ",\"angle\":0,\"sketch_offset\":0" } else { "" }
+    "{\"reference_b\":$id,\"sketch_link\":$k,\"link_edge\":$edge$clear}"
+}
+
+priv fn linked_edge_picker(s:State,id:u32,key:str,title:str,chosen:u32,edge:bool) -> str {
+    let n=sketch_edge_count(s,id)
+    let values=""
+    for i in 0..n {
+        let label=if edge { "${i+1} → ${(i+1)%n+1}" } else { "${i+1}" }
+        values.push(option("${i+1}",label,chosen.to_u64()==i+1))
+    }
+    if chosen.to_u64()>n { values.push(option("$chosen","Unavailable",true)) }
+    select_field(key,SelectLabel {text:title.clone(),name:title.clone()},values)
+}
+
+priv fn sketch_link_fields(s:State,f:Row) -> str {
+    let source=""
+    let found=false
+    for i in 0..s.selected.to_u64() {
+        let id=i.to_u32()+1
+        if !link_source(s,f.reference,id) { continue }
+        if id==f.reference_b { found=true }
+        source.push(option("$id",s.rows[i].name,id==f.reference_b))
+    }
+    if !found { source.push(option("${f.reference_b}","Unavailable sketch",true)) }
+    let out=select_field("sketch-source",SelectLabel {text:"Source sketch",name:"Source sketch"},source)
+    let kinds=["Vertex on vertex","Vertex at midpoint","Vertex on line","Vertex at center","Vertex on circle",
+        "Parallel edges","Perpendicular edges","Equal projected length","Vertex offset from line",
+        "Angle between edges","Tangent left","Tangent right"]
+    let k=f.sketch_link
+    let circle=circle_relation(k)
+    let options=""
+    for i in 0..kinds.len() {
+        let key=i.to_u32()+1
+        if circle==circle_relation(key) { options.push(option("$key",kinds[i],key==k)) }
+    }
+    out.push(select_field("sketch-relation",SelectLabel {text:"Relation",name:"Link relation"},options))
+    let edge=k>=6 && k!=9
+    out.push(linked_edge_picker(s,f.reference,"guide_edge",if edge {"Target edge"} else {"Target vertex"},f.guide_edge,edge))
+    if !circle {
+        out.push(linked_edge_picker(s,f.reference_b,"link_edge",if k==1 {"Source vertex"} else {"Source edge"},f.link_edge,k!=1))
+    }
+    if k==9 { out.push(mm(s,"sketch_offset","Signed offset")) }
+    if k==10 { out.push(field("angle","Projected angle",Quantity {value:value(s,"angle"),unit:"°",linked:driven(s,"angle")})) }
+    let hint=match k {
+        9=>"Positive offsets place the vertex left of the directed source line."
+        10=>"Measure from the projected source edge to the target edge. Positive angles turn counterclockwise."
+        11 | 12=>"Choose the side of the target edge containing the circle center. Contact must fall on the segment and the planes must be parallel."
+        3=>"The line extends beyond the projected edge."
+        5=>"The two sketch planes must be parallel. Start away from the circle center."
+        _=>"The source projects along the target plane normal."
+    }
+    out.push("<p>$hint This copy keeps the target constraints. Link the result again for more relations.</p>")
+    out
+}
+
+priv fn sketch_link_labels(s:State) -> Vec<str> {
+    let id=s.selected.to_u64()+1
+    let chain:Vec<u64>=[]
+    while id>0 && s.rows[id-1].sketch_op==15 {
+        chain.push(id-1)
+        let next=s.rows[id-1].reference.to_u64()
+        if next>=id { return [] }
+        id=next
+    }
+    if id==0 { return [] }
+    let labels:Vec<str>=[]
+    for r in s.rows[id-1].constraints { labels.push(relation_label(r)) }
+    chain.reverse()
+    for i in chain { labels.push("Sketch link · ${escape(s.rows[i].name)}") }
+    labels
+}

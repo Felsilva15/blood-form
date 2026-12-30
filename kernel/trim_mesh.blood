@@ -103,30 +103,7 @@ priv fn trim_tessellate_uv(s:Spline,r:TrimRegion,nu:u64,nv:u64,mut mesh:TrimMesh
     if nu==0 || nu>40 || nv==0 || nv>40 { return false }
     let xs=trim_grid(s.u,nu)
     let levels=trim_grid(s.v,nv)
-    for w in r.wires { for p in w { levels.push(p.y) } }
-    let ys=trim_sorted(mut levels)
-    let lower=trim_row(r,xs,ys[0])
-    for j in 1..ys.len() {
-        let low=ys[j-1]
-        let high=ys[j]
-        let mid=(low+high)*0.5
-        let upper=trim_row(r,xs,high)
-        let cuts:Vec<TrimInterval>=[]
-        for w in r.wires {
-            for i in 0..w.len() {
-                let a=w[i]
-                let b=w[(i+1)%w.len()]
-                if (a.y>mid)==(b.y>mid) { continue }
-                cuts.push(TrimInterval {low:crossing_x(a,b,low),high:crossing_x(a,b,high)})
-            }
-        }
-        if cuts.len()%2!=0 { return false }
-        cuts.sort_by_key { x => ((x.low+x.high)*1e13).round().to_i64() }
-        for k in 0..(cuts.len()/2) {
-            if !trim_strip(mut mesh,mut lower,mut upper,cuts[2*k],cuts[2*k+1]) { return false }
-        }
-        lower=move upper
-    }
+    if !trim_panels(r,xs,move levels,mut mesh) { return false }
     if mesh.uv.len()>4096 || mesh.uv.is_empty() { return false }
     for t in mesh.uv {
         let sample=trim_point(s,t)
@@ -178,4 +155,32 @@ pub fn trim_mesh(bytes:[u8],mut out:[f64]) -> u32 {
     }
     for i in 0..mesh.body.mesh.indices.len() { out[4+5*n+i]=mesh.body.mesh.indices[i].to_f64() }
     size.to_u32()
+}
+
+priv fn trim_panels(r:TrimRegion,xs:[f64],move levels:Vec<f64>,mut mesh:TrimMesh) -> bool {
+    for w in r.wires { for p in w { levels.push(p.y) } }
+    let ys=trim_sorted(mut levels)
+    let lower=trim_row(r,xs,ys[0])
+    for j in 1..ys.len() {
+        let low=ys[j-1]
+        let high=ys[j]
+        let mid=(low+high)*0.5
+        let upper=trim_row(r,xs,high)
+        let cuts:Vec<TrimInterval>=[]
+        for w in r.wires {
+            for i in 0..w.len() {
+                let a=w[i]
+                let b=w[(i+1)%w.len()]
+                if (a.y>mid)==(b.y>mid) { continue }
+                cuts.push(TrimInterval {low:crossing_x(a,b,low),high:crossing_x(a,b,high)})
+            }
+        }
+        if cuts.len()%2!=0 { return false }
+        cuts.sort_by_key { x => ((x.low+x.high)*1e13).round().to_i64() }
+        for k in 0..(cuts.len()/2) {
+            if !trim_strip(mut mesh,mut lower,mut upper,cuts[2*k],cuts[2*k+1]) { return false }
+        }
+        lower=move upper
+    }
+    true
 }

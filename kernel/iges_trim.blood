@@ -1,0 +1,126 @@
+namespace bloodform
+
+// Type 108 defines A*x+B*y+C*z=D in file units. A bounded plane
+// would impose a second trim, independent of the type 144 boundary.
+priv fn iges_trim_plane(row:IgesRow,mm:f64) -> Option<Plane> {
+    let f:view Vec<str>=row.fields
+    if row.form!=0 || row.matrix!=0 || f.len()<6 || f.len()>10 || (!f[5].is_empty() && iges_uint(f[5])!=0) { return .None }
+    let axis=iges_xyz(row,1,1.0) ?? { return .None }
+    let d=iges_real(f[4]) ?? { return .None }
+    let length=norm(axis)
+    if length<=0.0 || !length.is_finite() { return .None }
+    let h=d*mm/length
+    if !h.is_finite() { return .None }
+    // Optional display symbol coordinates and size do not move the plane.
+    for j in 6..f.len() {
+        if f[j].is_empty() { continue }
+        let x=iges_real(f[j]) ?? { return .None }
+        if j==9 && x<0.0 { return .None }
+    }
+    .Some(Plane {n:times(axis,1.0/length),h})
+}
+
+priv fn iges_trim_segment(a:Point,b:Point,plane:Plane,mut points:Vec<Point>,mut end:Point) -> bool {
+    if points.len()>=1024 || norm(sub(a,b))<=TOL || (dot(plane.n,a)-plane.h).abs()>TOL ||
+        (dot(plane.n,b)-plane.h).abs()>TOL || (!points.is_empty() && norm(sub(a,end))>TOL) { return false }
+    points.push(a)
+    end=b
+    true
+}
+
+// Linear paths repeat the final point only when the path itself is
+// closed. Composite curves may also chain several open paths and lines.
+priv fn iges_trim_piece(file:IgesFile,key:str,plane:Plane,mm:f64,mut used:Set<u64>,mut points:Vec<Point>,mut end:Point) -> bool {
+    let id=iges_uint(key)
+    if id%2==0 || id/2>=file.rows.len() { return false }
+    let row:view IgesRow=file.rows[id/2]
+    let f:view Vec<str>=row.fields
+    if row.matrix!=0 { return false }
+    used.insert(id)
+    if row.kind==110 {
+        if row.form!=0 || f.len()!=7 { return false }
+        let a=iges_xyz(row,1,mm) ?? { return false }
+        let b=iges_xyz(row,4,mm) ?? { return false }
+        return iges_trim_segment(a,b,plane,mut points,mut end)
+    }
+    if row.kind!=106 || (row.form!=11 && row.form!=12) || f.len()<4 || iges_uint(f[1])!=row.form-10 { return false }
+    let flat=row.form==11
+    let count=iges_uint(f[2])
+    if count<2 || count>1025 || f.len()!=if flat { 4+2*count } else { 3+3*count } { return false }
+    let z=0.0
+    if flat { z=iges_real(f[3]) ?? { return false } }
+    let a=vec(0.0,0.0,0.0)
+    for j in 0..count {
+        let b=if flat {
+            let x=iges_real(f[4+2*j]) ?? { return false }
+            let y=iges_real(f[5+2*j]) ?? { return false }
+            times(vec(x,y,z),mm)
+        } else { iges_xyz(row,3+3*j,mm) ?? { return false } }
+        if !query_point(b) || (j>0 && !iges_trim_segment(a,b,plane,mut points,mut end)) { return false }
+        a=b
+    }
+    true
+}
+
+// Reuse path validation in both coordinate systems. Only curves in
+// model space take the file's length conversion.
+priv fn iges_polyloop(file:IgesFile,key:str,plane:Plane,mm:f64,mut used:Set<u64>,mut points:Vec<Point>) -> bool {
+    let end=vec(0.0,0.0,0.0)
+    let composite=iges_id(file,key,102)
+    if composite==0 {
+        if !iges_trim_piece(file,key,plane,mm,mut used,mut points,mut end) { return false }
+    } else {
+        let chain:view IgesRow=file.rows[composite/2]
+        let data:view Vec<str>=chain.fields
+        if chain.form!=0 || chain.matrix!=0 || data.len()<3 || data.len()>1026 || iges_uint(data[1])!=data.len()-2 { return false }
+        used.insert(composite)
+        for k in 2..data.len() {
+            if !iges_trim_piece(file,data[k],plane,mm,mut used,mut points,mut end) { return false }
+        }
+    }
+    if points.len()<3 || norm(sub(end,points[0]))>TOL || step_corners(points).len()<3 { return false }
+    true
+}
+
+// Only explicit model-space type 142 curves are accepted. Parameter-space
+// trims cannot be silently dropped in favour of a different representation.
+priv fn iges_trim_loop(file:IgesFile,id:u64,surface:u64,plane:Plane,outer:bool,mut used:Set<u64>,mut points:Vec<Point>) -> bool {
+    let curve:view IgesRow=file.rows[id/2]
+    let f:view Vec<str>=curve.fields
+    if curve.form!=0 || curve.matrix!=0 || f.len()!=6 || iges_uint(f[1])>3 || iges_uint(f[2])!=surface ||
+        (!f[3].is_empty() && iges_uint(f[3])!=0) { return false }
+    let pref=iges_uint(f[5])
+    if pref!=0 && pref!=2 { return false }
+    used.insert(id)
+    if !iges_polyloop(file,f[4],plane,file.mm,mut used,mut points) { return false }
+    let area=dot(plane.n,polygon_area_vector(points))
+    area.abs()>TOL*TOL && (area>0.0)==outer
+}
+
+// The enclosing reader owns the type 144 directory entries and grouping.
+// Retain collinear vertices so neighboring faces can share split edges.
+priv fn iges_trimmed(file:IgesFile,mut used:Set<u64>,mut patches:Vec<StepPatch>) -> bool {
+    let edges=0u64
+    for row in file.rows {
+        if row.kind!=144 { continue }
+        let f:view Vec<str>=row.fields
+        if patches.len()>=8192 || row.form!=0 || row.matrix!=0 || f.len()<5 || f.len()>21 ||
+            iges_uint(f[2])!=1 || iges_uint(f[3])!=f.len()-5 { return false }
+        let surface=iges_id(file,f[1],108)
+        if surface==0 { return false }
+        let plane=iges_trim_plane(file.rows[surface/2],file.mm) ?? { return false }
+        used.insert(surface)
+        let patch=StepPatch {}
+        let loops:Set<u64>=Set.new()
+        for k in 4..f.len() {
+            let id=iges_id(file,f[k],142)
+            let points:Vec<Point>=[]
+            if id==0 || !loops.insert(id) || !iges_trim_loop(file,id,surface,plane,k==4,mut used,mut points) { return false }
+            edges+=points.len()
+            if edges>32768 { return false }
+            patch.rings.push(move points)
+        }
+        patches.push(move patch)
+    }
+    !patches.is_empty()
+}

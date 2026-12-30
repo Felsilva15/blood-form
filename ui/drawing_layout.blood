@@ -1,0 +1,61 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct DrawingView {
+    view:str
+    @std.Json(omit_empty) x:Option<f64> = .None
+    @std.Json(omit_empty) y:Option<f64> = .None
+    @std.Json(omit_empty) scale:Option<f64> = .None
+    @std.Json(omit_empty) note:Option<str> = .None
+}
+
+priv fn placement_field(name:str,key:str,v:Option<f64>,unit:str) -> str {
+    let value=match v { .Some(number)=>"$number",.None=>"" }
+    field("view_$key",name,Quantity {value,unit:unit.clone()})
+}
+
+priv fn view_layout_fields(sheet:DrawingSheet,named:bool) -> str {
+    let out=if named { "<p>Use paper millimeters from the bottom left of the sheet to the lower-left corner of each view. Keep labels inside the border and above the title block.</p>" }
+        else { "<p>Place the lower-left corner of each view in drawing millimeters. The default front view starts at X 0, Y 0.</p>" }
+    out.push("<p>Leave both coordinates blank for automatic placement. Leave the scale blank to use the sheet scale. Notes print below the view.</p>")
+    for name in ["Front","Top","Right","Section","Detail"] {
+        let v=for item in sheet.views {
+            if item.view==name { break item.clone() }
+        } else { DrawingView {view:name.clone()} }
+        let hidden=if (name=="Section" && !sheet.section.is_some()) || (name=="Detail" && !sheet.detail.is_some()) { " hidden" } else { "" }
+        out.push("<div class=\"fields\" data-placement=\"$name\"$hidden>")
+        out.push(placement_field("$name X","x",v.x,"mm"))
+        out.push(placement_field("$name Y","y",v.y,"mm"))
+        if name!="Detail" { out.push(placement_field("$name scale","scale",v.scale,"×")) }
+        let label="$name note"
+        let note=entry(label,Entry {attrs:"data-key=\"view_note\" maxlength=\"48\"",value:v.note ?? ""})
+        out.push("<label>${label_text(label)}<span class=\"field\">$note</span></label></div>")
+    }
+    section("view-layout","View layout",false,out)
+}
+
+priv fn placement_error(sheet:DrawingSheet) -> str {
+    for item in sheet.views {
+        if item.x.is_some()!=item.y.is_some() { return "Enter both ${item.view} coordinates or clear both for automatic placement." }
+        if item.scale is .Some(s) && (s<0.001 || s>100.0) { return "Choose a view scale from 0.001 to 100." }
+        if item.note is .Some(note) {
+            for i in 0..note.len() {
+                let c=note.byte(i)
+                if c<32 || c>126 || c==37 || c==92 {
+                    return "Use printable ASCII without percent or backslash in drawing notes."
+                }
+            }
+        }
+    }
+    ""
+}
+
+test "drawing layout fills independent settings in a collapsed optional section" {
+    let s=DrawingSheet {name:"Set",views:[DrawingView {view:"Top",x:.Some(43.0),y:.Some(125.0),note:.Some("A & B")}]}
+    let fields=view_layout_fields(s,true)
+    assert fields.contains("A &amp; B") && fields.contains("125") && fields.contains("Top scale")
+    assert fields.contains("data-placement=\"Section\" hidden") && !fields.contains("Detail scale")
+    assert placement_error(s)==""
+    s.views[0].y=.None
+    assert !sheet_change(State {region_name:"drawing-sheets",drawing_draft:.Some(s)}).error.is_empty()
+}

@@ -1,0 +1,51 @@
+namespace bloodform
+
+// Two original coordinate files use the same section. The first starts
+// at the upper tail. The other begins both lists at the leading edge.
+priv fn gallery_foil_data(blocks:bool) -> str {
+    let top=""
+    let bottom=""
+    for i in 0..41u64 {
+        let (s,c)=(PI*i.to_f64()/40.0).sin_cos()
+        let x=0.5*(1.0-c)
+        let mean=0.11*x*(1.0-x)
+        let half=0.095*s*(1.0-0.62*x)+0.005*x
+        let row="$x ${mean+half}\n"
+        if blocks { top.push(row) } else { top="$row$top" }
+        if blocks || i>0 { bottom.push("$x ${mean-half}\n") }
+    }
+    if blocks { return "Survey section\n41.0 41.0\n$top\n$bottom" }
+    "Survey section\n$top$bottom"
+}
+
+priv fn gallery_foil_rib() -> GalleryCase {
+    let q=FoilInput {text:gallery_foil_data(false),chord:120.0,pivot:0.25}
+    let .Some(f)=foil_profile(q) else { return GalleryCase {} }
+    let section=std.json.encode(foil_sketch(f))
+    let input="[$section,"
+    input.push(r#"{"name":"Rib","profile":1,"depth":4},
+        {"name":"Spar bore","shape":1,"width":9,"cut":true,"through":true,"y":2.5},
+        {"name":"Control bore","shape":1,"width":6,"cut":true,"through":true,"x":46,"y":3}]"#)
+    GalleryCase {title:"Survey wing rib",group:"Exchange",euler:.Some(-2),
+        check:"The Selig outline locates its quarter chord at the origin. The two through bores clear the upper and lower skins.",
+        input}
+}
+
+priv fn gallery_foil_vane() -> GalleryCase {
+    let q=FoilInput {text:gallery_foil_data(true),chord:62.0,pivot:0.25,angle:24.0,flip:true}
+    let .Some(f)=foil_profile(q) else { return GalleryCase {} }
+    let section=std.json.encode(foil_sketch(f))
+    let input="[$section,"
+    input.push(r#"{"name":"Vane","profile":1,"depth":48}]"#)
+    GalleryCase {title:"Clocked stator vane",group:"Exchange",euler:.Some(2),
+        check:"Two Lednicer coordinate lists form a closed vane with a finite trailing edge. Change the sketch angle or vane height.",
+        input}
+}
+
+test "airfoil gallery retains the imported sketch and both editable solids" {
+    for c in [gallery_foil_rib(),gallery_foil_vane()] {
+        let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+        if run.row.status!="pass" { assert run.row.note=="" }
+        assert run.row.editable && run.row.solid && run.row.status=="pass"
+    }
+}

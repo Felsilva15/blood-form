@@ -1,0 +1,121 @@
+namespace bloodform
+
+priv struct GuidePattern { tool:Feature, stations:Vec<Pose> }
+
+priv fn path_pattern_valid(f:Feature,index:u64) -> bool {
+    if f.pattern_guide==0 { return !f.pattern_follow && f.pattern_span==100.0 && f.pattern_start==0.0 }
+    f.pattern_guide<=index && f.pattern_guide!=f.profile && f.nx>=2 && f.nx<=64 && f.ny==1 &&
+        !f.polar && !f.sketch && f.form==0 && f.shell_kind==0 && f.transform==0 && f.datum==0 && f.dress==0 &&
+        f.pattern_start>=0.0 && f.pattern_start<=100.0 && f.pattern_span.abs()<=100.0 && f.pattern_span.abs()>1e-7
+}
+
+// Keep polyline indices in drawing order, even for a clockwise guide.
+// Curved guides other than circles use the same chords as the sketch display.
+priv fn guide_points(guide:Feature) -> Vec<Point> {
+    let mesh=Mesh {}
+    let pose=placement(guide,0)
+    if guide.shape==4 {
+        for p in unit_path(guide.path) { point(mut mesh,pose,p.x*guide.width,p.y*guide.length,0.0) }
+    } else { ring(mut mesh,guide,pose,0.0,0.0) }
+    let points:Vec<Point>=[]
+    for j in 0..(mesh.vertices.len()/3) { points.push(at3(mesh.vertices,j.to_u32())) }
+    points
+}
+
+priv fn pattern_stations(f:Feature,basis:Frame,source:Feature,frame:Frame,mut stations:Vec<Pose>) -> bool {
+    if norm(cross(frame.n,basis.n))>TOL || source.nx!=1 || source.ny!=1 || source.polar { return false }
+    let guide=source.clone()
+    if guide.equal { guide.length=guide.width }
+    let circle=circular_profile(guide)
+    let path=if circle { [] } else { guide_points(guide) }
+    let total=0.0f64
+    let lengths:Vec<f64>=[]
+    for j in 0..path.len() {
+        let d=norm(sub(path[(j+1)%path.len()],path[j]))
+        if d<TOL { return false }
+        total+=d
+        lengths.push(d)
+    }
+    if !circle && total<TOL { return false }
+    let steps=if f.pattern_span.abs()==100.0 { f.nx } else { f.nx-1 }
+    for j in 0..f.nx {
+        let fraction=(f.pattern_start+f.pattern_span*j.to_f64()/steps.to_f64())/100.0
+        if fraction>=1.0 { fraction-=1.0 }
+        if fraction<0.0 { fraction+=1.0 }
+        let point_on_guide=vec(0.0,0.0,0.0)
+        let tangent=vec(0.0,0.0,0.0)
+        if circle {
+            let (s,c)=(2.0*PI*fraction).sin_cos()
+            point_on_guide=vec(guide.x+c*guide.width/2.0,guide.y+s*guide.width/2.0,0.0)
+            tangent=vec(-s,c,0.0)
+        } else {
+            let d=fraction*total
+            let k=0u64
+            while k+1<path.len() && d>=lengths[k]-TOL { d-=lengths[k]; k+=1 }
+            // Choose the outgoing segment at an exact vertex in either direction.
+            if f.pattern_span<0.0 && d.abs()<TOL {
+                k=(k+path.len()-1)%path.len()
+                d=lengths[k]
+            }
+            tangent=unit(sub(path[(k+1)%path.len()],path[k]))
+            point_on_guide=add(path[k],times(tangent,d))
+        }
+        let p=unrotate(basis,sub(world(frame,point_on_guide),basis.origin))
+        let a=f.angle*PI/180.0
+        if f.pattern_follow {
+            let t=unrotate(basis,direction(frame,tangent))
+            if f.pattern_span<0.0 { t=times(t,-1.0) }
+            a+=t.y.atan2(t.x)
+        }
+        if f.shape>=6 || circular_profile(f) { a=0.0 }
+        stations.push(Pose {x:p.x+f.x,y:p.y+f.y,angle:a})
+    }
+    true
+}
+
+@export("cad_pattern_dxf")
+pub fn pattern_dxf(data:[u8],mut out:[u8]) -> u32 {
+    pattern_file(data,.Dxf,mut out)
+}
+
+test "full circular path spacing wraps without a duplicate station" {
+    let guide=Feature {shape:1,sketch:true,width:30.0}
+    let pad=Feature {pattern_guide:1,nx:4,pattern_follow:true}
+    let stations:Vec<Pose>=[]
+    assert pattern_stations(pad,Frame {},guide,Frame {},mut stations)
+    assert stations.len()==4 && (stations[3].y+15.0).abs()<TOL
+    assert (stations[0].angle-PI/2.0).abs()<TOL
+}
+
+// An open sketch stores its plane normal along the guide frame's X axis.
+// Evaluate in world space, then project into the patterned tool's plane.
+priv fn open_pattern(h:History,fs:[Feature],f:Feature,basis:Frame,mut stations:Vec<Pose>) -> bool {
+    let i=f.pattern_guide-1
+    let end=f.pattern_start+f.pattern_span
+    if end<0.0 || end>100.0 || norm(cross(h.frames[i].u,basis.n))>TOL { return false }
+    let curve=for path in h.curves { if path.index==i { break path.clone() } } else { return false }
+    let backward=f.pattern_span<0.0
+    // Traverse the chain in reverse so a station on a corner follows
+    // the departing leg, including at nonuniformly spaced vertices.
+    let flip=backward && curve.controls.is_empty() && curve.arc is .None
+    if flip { curve.points.reverse() }
+    for j in 0..f.nx {
+        let t=(f.pattern_start+f.pattern_span*j.to_f64()/(f.nx-1).to_f64())/100.0
+        let fraction=std.num.max(0.0,std.num.min(1.0,t))
+        let station=Frame {}
+        if fs[i].datum==41 {
+            station=guide_station(h,fs,Feature {reference:f.pattern_guide,edge_fraction:fraction})
+            if station.error!=0 { return false }
+        } else { planar_station(curve,if flip { 1.0-fraction } else { fraction },mut station) }
+        let p=unrotate(basis,sub(station.origin,basis.origin))
+        let angle=f.angle*PI/180.0
+        if f.pattern_follow {
+            let v=unrotate(basis,station.n)
+            if backward && !flip { v=times(v,-1.0) }
+            angle+=v.y.atan2(v.x)
+        }
+        if f.shape>=6 || circular_profile(f) { angle=0.0 }
+        stations.push(Pose {x:p.x+f.x,y:p.y+f.y,angle})
+    }
+    true
+}

@@ -1,0 +1,37 @@
+namespace bloodform
+
+test "sheet perforation validates every edge margin and alternate row before writing" {
+    let c=gallery_sheet_perforation()
+    let stock=std.json.decode<Vec<Feature>>(c.input)?
+    let row=stock[1].clone()
+    let wall=flat_wall(stock[0],0)
+    let grid=perforation_centers(stock[0],row,wall)
+    assert grid.len()==12 && grid[0].x== -17.5 && grid[3].x== -10.5
+    row.radius= -7.0
+    let flipped=perforation_centers(stock[0],row,wall)
+    assert flipped[0].x==grid[3].x && flipped[3].x==grid[0].x
+    row.offset_x=6.0
+    assert perforation_centers(stock[0],row,wall).len()==12
+    row.offset_x=6.001
+    assert perforation_centers(stock[0],row,wall).is_empty()
+    let short:Vec<u8>=[73,72]
+    assert developed_dxf(std.bytes.of_str(c.input),mut short)==0 && short[0]==73 && short[1]==72
+    stock[1]=move row
+    let bad=std.json.encode(stock)
+    assert developed_dxf(std.bytes.of_str(bad),mut short)==0 && short[0]==73 && short[1]==72
+    assert stock_report(std.bytes.of_str(bad),1) is .None
+}
+
+test "one unfolded sheet tracks web center and refuses unsupported parents" {
+    let c=gallery_unfold_sheet()
+    let rows=std.json.decode<Vec<Feature>>(c.input)?
+    let h=History {}
+    assert replay(rows,mut h)==0 && h.drill.holes.len()==6
+    assert (h.drill.frame.origin.x-3.5).abs()<TOL
+    rows[1].hidden=true
+    let partial=History {}
+    assert replay(rows,mut partial)==0 && partial.drill.holes.len()==3
+    rows[3].reference=2
+    let bad=History {}
+    assert replay(rows,mut bad)!=0
+}

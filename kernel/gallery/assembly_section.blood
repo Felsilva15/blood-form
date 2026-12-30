@@ -1,0 +1,33 @@
+namespace bloodform
+
+priv fn gallery_assembly_section() -> GalleryCase {
+    GalleryCase {
+        title:"Twin bushing section",group:"Inspection",kind:.Assembly,
+        check:"In Assemble, open Drawing sheets and export Bearing seats. The housing and two bushings have independent hatches. The two bores and the annular clearances stay open.",
+        input:r#"{"features":[{"name":"Housing","width":58,"length":32,"depth":12},
+            {"name":"Bearing seats","shape":1,"width":16,"nx":2,"dx":34,"through":true,"cut":true}],
+            "components":[{"name":"Bushing","material":"Brass","features":[
+                {"name":"Sleeve","shape":1,"width":14,"depth":18},
+                {"name":"Passage","shape":1,"width":8,"through":true,"cut":true}]}],
+            "instances":[{"x":0,"y":0,"z":0,"angle":0,"fixed":true},
+                {"component":1,"parent":1,"x":-17,"y":0,"z":-3,"angle":0},
+                {"component":1,"parent":1,"x":17,"y":0,"z":-3,"angle":0}]}"#,
+        drawings:[DrawingSpec {name:"Bearing seats",revision:"A",paper:"A3",scale:1.0,assembly:true,
+            section:.Some(DrawingSection {axis:2,percent:50.0})}],
+        volume:.Some(58.0*32.0*12.0-2.0*64.0*PI*12.0+2.0*33.0*PI*18.0),shells:3,euler:.Some(-2)
+    }
+}
+
+test "the twin bushing assembly saves a linked section with independent sleeve hatches" {
+    let c=gallery_assembly_section()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable
+    let project=gallery_project(c)
+    assert project.contains("drawing_sheets") && project.contains("Bearing seats") && project.contains("section")
+    let r=std.json.decode<DrawingRequest>(c.input)?
+    r.section=c.drawings[0].section
+    let sheet=""
+    assert drawing_sheet(r,mut sheet)==0
+    assert sheet.split("0\nHATCH\n").len()==4 && sheet.split("0\nLWPOLYLINE\n").len()==8
+    assert sheet.contains("Z = 6 mm")
+}

@@ -1,0 +1,86 @@
+namespace bloodform
+
+// Endpoint curvature in drawing direction, in inverse millimeters.
+// Only chord length enters a signed bend, so translation and rotation
+// drop out. Differentiate both the live angle slots and fixed offsets.
+priv fn signed_bend(points:[XY],e:CurveEnd,start:bool,weight:f64,mut grads:Vec<PartialXY>) -> Option<f64> {
+    let a=points[e.a]
+    let b=points[e.b]
+    let l=line_length(a,b)
+    if l<1e-7 { return .None }
+    let k=0.0
+    let dl=0.0
+    if e.circle {
+        // A positive height bends left of the chord, turning clockwise.
+        let angle=if e.slot==0 { e.offset.atan2(l) } else { points[e.slot].x/e.arm }
+        let (s,c)=(e.gain*angle).sin_cos()
+        let sense=if start { -2.0 } else { 2.0 }
+        k=sense*s/l
+        dl= -k/l
+        let d=sense*c*e.gain/l
+        if e.slot==0 { dl-=d*e.offset/(l*l+e.offset*e.offset) }
+        else { grads.push(partial_xy(e.slot,weight*d/e.arm,0.0)) }
+    } else {
+        // In the chord frame the cubic controls have fixed abscissas
+        // 0,L/3,2L/3,L. Let m and n be 3 times the near and far
+        // normal offsets divided by L. At either end,
+        // cross(B',B'')/|B'|³ = 2(n-2m) / (L (1+m²)^(3/2)).
+        let sign=if start { 1.0 } else { -1.0 }
+        let m=e.offset/l
+        let n=e.far_offset/l
+        if e.slot!=0 {
+            let theta=points[e.slot].x/e.arm
+            if theta.abs()>=PI/2.0 { return .None }
+            let (s,c)=theta.sin_cos()
+            m=sign*s/c
+        }
+        if e.far_slot!=0 {
+            let theta=points[e.far_slot].x/e.arm
+            if theta.abs()>=PI/2.0 { return .None }
+            let (s,c)=theta.sin_cos()
+            n= -sign*s/c
+        }
+        let speed=1.0+m*m
+        let dn=2.0/(l*speed*speed.sqrt())
+        k=dn*(n-2.0*m)
+        let dm= -2.0*dn-3.0*m*k/speed
+        dl= -k/l
+        if e.slot==0 { dl-=dm*m/l }
+        else { grads.push(partial_xy(e.slot,weight*sign*dm*speed/e.arm,0.0)) }
+        if e.far_slot==0 { dl-=dn*n/l }
+        else { grads.push(partial_xy(e.far_slot,-weight*sign*dn*(1.0+n*n)/e.arm,0.0)) }
+    }
+    let dx=weight*dl*(b.x-a.x)/l
+    let dy=weight*dl*(b.y-a.y)/l
+    grads.push(partial_xy(e.a,-dx,-dy))
+    grads.push(partial_xy(e.b,dx,dy))
+    .Some(k)
+}
+
+priv fn curvature_residual(points:[XY],join:CurveJoin,mut sys:NormalSystem) -> bool {
+    // Convert the curvature difference to a length using a constant
+    // squared lever arm. Captured rows use the same analytic Jacobian.
+    let scale=std.num.min(join.incoming.arm,join.outgoing.arm)
+    let weight=scale*scale
+    let grads:Vec<PartialXY>=[]
+    let left=signed_bend(points,join.incoming,false,-weight,mut grads) ?? { return false }
+    let right=signed_bend(points,join.outgoing,true,weight,mut grads) ?? { return false }
+    add_residual(mut sys,weight*(right-left),grads)
+    true
+}
+
+// After matching direction, solve the free opposite handle directly.
+// This leaves an otherwise under-constrained polygon at its authored
+// position when possible. Other driving relations still solve together.
+priv fn seed_curvature(f:Feature,owned:CurveEnd,neighbor:CurveEnd,start:bool,mut seed:Vec<XY>) {
+    if owned.circle || owned.far_slot==0 || f.curve_tangent==3 || f.spline_tangent!=0 { return }
+    if (start && f.slope_end is .Some(_)) || (!start && f.slope_start is .Some(_)) { return }
+    let unused:Vec<PartialXY>=[]
+    let k=signed_bend(seed,neighbor,!start,1.0,mut unused) ?? { return }
+    let l=line_length(seed[owned.a],seed[owned.b])
+    let sign=if start { 1.0 } else { -1.0 }
+    let (s,c)=(seed[owned.slot].x/owned.arm).sin_cos()
+    if c<=0.0 { return }
+    let n=2.0*sign*s/c+0.5*k*l/(c*c*c)
+    seed[owned.far_slot].x=owned.arm*(-sign*n).atan2(1.0)
+}

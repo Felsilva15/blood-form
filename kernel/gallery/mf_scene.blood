@@ -1,0 +1,24 @@
+namespace bloodform
+
+priv fn sensor_pair() -> str {
+    r#"{"name":"Twin gauge stand","features":[],"components":[
+      {"name":"L & R towers","material":"Aluminum","features":[],"components":[
+        {"name":"Gauge block","material":"Steel","features":[{"name":"Block","width":12,"length":8,"depth":4}]},
+        {"name":"Gauge shoe","material":"Aluminum","features":[{"name":"Foot","width":18,"length":12,"depth":2}]}
+      ],"instances":[{"component":1,"x":0,"y":0,"z":3,"angle":0},{"component":2,"x":0,"y":0,"z":0,"angle":0}]}
+    ],"instances":[{"component":1,"x":-22,"y":0,"z":0,"angle":30},{"component":1,"x":22,"y":0,"z":0,"angle":-30}]}"#
+}
+
+priv fn gauge_stands() -> GalleryCase {
+    GalleryCase {kind:.Assembly,group:"Exchange",title:"Twin gauge stand",input:sensor_pair(),
+        check:"Export two gauge stands from one shared library. The two blocks and two shoes retain opposite 30° rotations and a 1 mm gap.",
+        shells:4,euler:.Some(8),volume:.Some(1632.0),last_pose:[22.0,0.0,0.0,-30.0]}
+}
+
+test "3MF gauge stand gallery opens with a shared nested assembly" {
+    let c=gauge_stands()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable
+    let doc=std.json.decode<Assembly>(gallery_project(c))?
+    assert doc.components.len()==1 && doc.components[0].components.len()==2 && doc.instances.len()==2
+}

@@ -1,0 +1,32 @@
+namespace bloodform
+
+test "terraced STEP pockets sharing a wall recover separate floor depths" {
+    for swap in [false,true] {
+        let stock=Feature {width:48.0,length:32.0,depth:8.0}
+        let socket=Feature {width:26.0,length:18.0,z:8.0,depth:4.0,cut:true}
+        let key=Feature {width:6.0,length:4.0,z:8.0,x:16.0,y:5.0,depth:3.0,cut:true}
+        let original=EvaluatedPart {}
+        let features=if swap { [stock,key,socket] } else { [stock,socket,key] }
+        assert rebuild(features,false,[],3,0.0,mut original)==0
+        assert (original.stats[0]-10344.0).abs()<1e-6
+        let rows:Vec<Feature>=[]
+        assert recover_dense_plate(original,mut rows)
+        assert rows.len()==6 && rows[3].cut && rows[5].cut
+        let recovered=EvaluatedPart {}
+        assert rebuild(rows,false,[],3,0.0,mut recovered)==0
+        for i in 0..11u64 { assert (recovered.stats[i]-original.stats[i]).abs()<1e-6 }
+    }
+}
+
+test "terraced STEP recovers the middle step of a rectangular pocket without opening corners" {
+    let features:Vec<Feature>=[Feature {width:48.0,length:32.0,depth:8.0}]
+    for i in 0..3u64 {
+        features.push(Feature {width:8.0,length:12.0,x:8.0*(i.to_f64()-1.0),z:8.0,depth:2.0+i.to_f64(),cut:true})
+    }
+    let original=EvaluatedPart {}
+    assert rebuild(features,false,[],3,0.0,mut original)==0
+    assert (original.stats[0]-(48.0*32.0*8.0-8.0*12.0*9.0)).abs()<1e-6
+    let rows:Vec<Feature>=[]
+    assert recover_dense_plate(original,mut rows)
+    assert rows.len()==8
+}

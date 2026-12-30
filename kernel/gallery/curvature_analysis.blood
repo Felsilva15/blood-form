@@ -1,0 +1,26 @@
+namespace bloodform
+
+priv fn gallery_curvature_analysis() -> GalleryCase {
+    GalleryCase {
+        group:"Surfaces",kind:.LinkedSheet,title:"Anticlastic panel"
+        check:"Run Curvature analysis on the panel at U = V = 0.5. The transverse and longitudinal curvatures are +0.0375 and −0.0600 mm⁻¹."
+        input:r#"[{"name":"Crown","datum":23,"rail":[{"x":10,"y":0,"z":9},{"x":20,"y":0,"z":9},{"x":30,"y":0,"z":0}]},
+            {"name":"Valley","datum":23,"rail":[{"x":0,"y":8,"z":-3.6},{"x":0,"y":16,"z":-3.6},{"x":0,"y":24,"z":0}]},
+            {"name":"Panel","datum":29,"profiles":[1,2]}]"#
+        midpoint:vec(15.0,12.0,4.05)
+    }
+}
+
+test "curvature analysis gallery locates the two saddle directions in model space" {
+    let c=gallery_curvature_analysis()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.sheet && run.row.editable && !gallery_project(c).is_empty()
+    let rows=std.json.decode<Vec<Feature>>(c.input)?
+    let hit=CurvatureProbe {}
+    assert probe_curvature(rows,2,0.5,0.5,mut hit)==1
+    assert norm(sub(hit.point,c.midpoint))<TOL
+    assert (hit.k1-0.0375).abs()<TOL && (hit.k2+0.06).abs()<TOL
+    assert (hit.gaussian+0.00225).abs()<TOL && (hit.mean+0.01125).abs()<TOL
+    let d=hit.direction1 ?? vec(0.0,0.0,0.0)
+    assert d.y.abs()>0.999999
+}

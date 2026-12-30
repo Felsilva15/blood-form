@@ -1,0 +1,193 @@
+namespace bloodform
+
+// A point on the projected edge has a single affine parameter t. Each
+// half-plane of a projected triangle and the depth plane clip that same
+// parameter, including visibility changes inside a long edge.
+@derive(Copy)
+priv struct CoverSpan { low:f64=0.0,high:f64=1.0 }
+
+priv fn clip_cover(mut span:CoverSpan,start:f64,end:f64,epsilon:f64) -> bool {
+    let a=if start.abs()<=epsilon { 0.0 } else { start }
+    let b=if end.abs()<=epsilon { 0.0 } else { end }
+    if a<0.0 && b<0.0 { return false }
+    if a<0.0 { span.low=std.num.max(span.low,a/(a-b)) }
+    if b<0.0 { span.high=std.num.min(span.high,a/(a-b)) }
+    span.high>span.low
+}
+
+priv fn edge_cover(a:Point,b:Point,face:GapFacet) -> Option<CoverSpan> {
+    let start=dot(face.n,sub(face.a,a))
+    let end=dot(face.n,sub(face.a,b))
+    // Positive view depth points toward the observer. Coplanar faces do
+    // not hide their own edges, even when several patches meet there.
+    if start<=TOL && end<=TOL { return .None }
+    let span=CoverSpan {}
+    if !clip_cover(mut span,start,end,TOL) { return .None }
+    let corners=[face.a,face.b,face.c]
+    for k in 0..3u64 {
+        let p=corners[k]
+        let d=sub(corners[(k+1)%3],p)
+        let inward=vec(-d.y,d.x,0.0)
+        if !clip_cover(mut span,dot(inward,sub(a,p)),dot(inward,sub(b,p)),TOL*norm(inward)) { return .None }
+    }
+    .Some(span)
+}
+
+// Candidate facets use the same bounds tree as solid clearance, this
+// time queried by the entire sweep of the line toward the viewer.
+priv fn edge_shadows(a:Point,b:Point,faces:[GapFacet],tree:[GapNode],mut work:u64,mut shadow:Vec<CoverSpan>) -> bool {
+    let bounds=empty_box()
+    grow(mut bounds,a)
+    grow(mut bounds,b)
+    bounds.hi.z=1e30
+    let jobs:Vec<u64>=[0]
+    while jobs.try_pop() is .Some(j) {
+        let node:view GapNode=tree[j]
+        work+=1
+        if work>20000000 { return false }
+        if disjoint(bounds,node.bounds) { continue }
+        if node.left!=0 {
+            jobs.push(node.left)
+            jobs.push(node.left+1)
+            continue
+        }
+        for k in node.first..node.limit {
+            if disjoint(bounds,faces[k].bounds) { continue }
+            work+=1
+            if edge_cover(a,b,faces[k]) is .Some(interval) {
+                shadow.push(interval)
+                if interval.low==0.0 && interval.high==1.0 { return true }
+            }
+        }
+    }
+    true
+}
+
+@derive(Copy)
+priv struct StrokeEvent { at:f64,visible:i32,hidden:i32 }
+
+priv struct DrawingLine {
+    anchor:Point,axis:Point
+    events:Vec<StrokeEvent>=[]
+}
+
+@derive(Copy)
+priv struct DrawingStroke { a:Point,b:Point,hidden:bool }
+
+priv fn stroke_marks(mut line:DrawingLine,start:f64,end:f64,hidden:bool) {
+    if (start-end).abs()<=TOL { return }
+    let v=if hidden { 0i32 } else { 1i32 }
+    let h=1-v
+    line.events.push(StrokeEvent {at:std.num.min(start,end),visible:v,hidden:h})
+    line.events.push(StrokeEvent {at:std.num.max(start,end),visible: -v,hidden: -h})
+}
+
+// Edges on the same projected line may coincide for only a portion of
+// their length. Represent visible and hidden intervals separately until
+// every edge is known so a rear edge can never overwrite a visible one.
+priv fn project_interval(mut line:DrawingLine,a:Point,b:Point,mut shadow:Vec<CoverSpan>,hidden:bool) {
+    let start=dot(line.axis,sub(a,line.anchor))
+    let length=dot(line.axis,sub(b,a))
+    shadow.sort_by_key { span => (span.low*1e14).round().to_i64() }
+    let end=0.0f64
+    for span in shadow {
+        if span.high<=end { continue }
+        if span.low>end { stroke_marks(mut line,start+end*length,start+span.low*length,false) }
+        if hidden { stroke_marks(mut line,start+std.num.max(span.low,end)*length,start+span.high*length,true) }
+        end=span.high
+    }
+    if end<1.0 { stroke_marks(mut line,start+end*length,start+length,false) }
+}
+
+priv fn finish_strokes(mut line:DrawingLine,mut strokes:Vec<DrawingStroke>) {
+    line.events.sort_by_key { event => (event.at/TOL).round().to_i64() }
+    let visible=0i32
+    let hidden=0i32
+    let state=0u32
+    let start=0.0f64
+    let i=0u64
+    while i<line.events.len() {
+        let end=line.events[i].at
+        while i<line.events.len() && (line.events[i].at-end).abs()<=TOL {
+            visible+=line.events[i].visible
+            hidden+=line.events[i].hidden
+            i+=1
+        }
+        let next=if visible>0 { 1u32 } else if hidden>0 { 2u32 } else { 0u32 }
+        if next==state { continue }
+        if state!=0 && end-start>TOL {
+            let a=add(line.anchor,times(line.axis,start))
+            let b=add(line.anchor,times(line.axis,end))
+            strokes.push(DrawingStroke {a,b,hidden:state==2})
+        }
+        state=next
+        start=end
+    }
+}
+
+priv fn projected_edge(a:Point,b:Point,faces:[GapFacet],tree:[GapNode],hidden:bool,
+    mut work:u64,mut events:u64,mut lines:Vec<DrawingLine>) -> bool {
+    let delta=vec(b.x-a.x,b.y-a.y,0.0)
+    if norm(delta)<=TOL { return true }
+    let shadows:Vec<CoverSpan>=[]
+    if !edge_shadows(a,b,faces,tree,mut work,mut shadows) { return false }
+    let index=lines.len()
+    for i in 0..lines.len() {
+        work+=1
+        if work>20000000 { return false }
+        let line:view DrawingLine=lines[i]
+        if cross(line.axis,sub(a,line.anchor)).z.abs()<=TOL &&
+            cross(line.axis,sub(b,line.anchor)).z.abs()<=TOL {
+            index=i
+            break
+        }
+    }
+    if index==lines.len() { lines.push(DrawingLine {anchor:vec(a.x,a.y,0.0),axis:unit(delta)}) }
+    let old=lines[index].events.len()
+    project_interval(mut lines[index],a,b,mut shadows,hidden)
+    events+=lines[index].events.len()-old
+    events<=100000
+}
+
+priv fn drawing_view(body:Output,index:Incidence,pose:Frame,hidden:bool,mut work:u64,mut strokes:Vec<DrawingStroke>) -> u32 {
+    drawing_edges(body,index,pose,hidden,.None,mut work,mut strokes)
+}
+
+// A linked rim has to be visible on the actual referenced feature. Use
+// the entire solid for occlusion even when testing just one owner's edges.
+priv fn drawing_edges(body:Output,index:Incidence,pose:Frame,hidden:bool,owner:Option<u32>,
+    mut work:u64,mut strokes:Vec<DrawingStroke>) -> u32 {
+    let faces:Vec<GapFacet>=[]
+    let front:Vec<bool>=[]
+    for i in 0..index.normals.len() {
+        let facing=direction(pose,index.normals[i]).z>1e-12
+        front.push(facing)
+        if facing { faces.push(gap_facet(body,i,index.normals[i],pose)) }
+    }
+    if faces.is_empty() { return 33 }
+    let tree=gap_tree(mut faces)
+    let events=0u64
+    let lines:Vec<DrawingLine>=[]
+    let ids=body.mesh.indices[..]
+    for k in 0..ids.len() {
+        let other=index.twin[k]
+        if other<k { continue }
+        let i=k/3
+        let j=other/3
+        if owner is .Some(source) && body.owners[i]!=source && body.owners[j]!=source { continue }
+        // Ignore planar subdivision and small joins on smooth facets.
+        // Keep silhouettes and explicit edges between distinct flat faces.
+        if index.groups[i]==index.groups[j] { continue }
+        // Standalone split bodies omit editable support keys.
+        let planar=!body.supports.is_empty() && body.supports[i]!=0 && body.supports[j]!=0 && body.supports[i]!=body.supports[j]
+        if !planar && front[i]==front[j] && dot(index.normals[i],index.normals[j])>0.9902680687415704 { continue }
+        let a=world(pose,at3(body.mesh.vertices,ids[k]))
+        let b=world(pose,at3(body.mesh.vertices,ids[next_use(k)]))
+        if !projected_edge(a,b,faces,tree,hidden,mut work,mut events,mut lines) { return 12 }
+    }
+    for line in mut lines {
+        finish_strokes(mut line,mut strokes)
+        if strokes.len()>16000 { return 12 }
+    }
+    if strokes.is_empty() { 33 } else { 0 }
+}

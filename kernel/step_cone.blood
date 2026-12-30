@@ -1,0 +1,140 @@
+namespace bloodform
+
+// Adjacent edges must actually share their endpoint vertices. Two different
+// apex vertices with identical coordinates still leave a topological seam.
+priv fn step_turn_vertices(file:StepInput,face:StepRecord) -> bool {
+    if face.ids.len()<2 || face.ids.len()>3 { return false }
+    for i in 0..(face.ids.len()-1) {
+        let bound:view StepRecord=file.rows[step_get(file,face.ids[i])]
+        if bound.ids.len()!=1 { return false }
+        let cycle:view StepRecord=file.rows[step_get(file,bound.ids[0])]
+        if cycle.ids.len()<2 || cycle.ids.len()>4 { return false }
+        let first=0u64
+        let last=0u64
+        for ref in cycle.ids {
+            let use:view StepRecord=file.rows[step_get(file,ref)]
+            if use.ids.len()!=1 { return false }
+            let edge:view StepRecord=file.rows[step_get(file,use.ids[0])]
+            if edge.ids.len()!=3 { return false }
+            let k=if use.form.ends_with(".T.)") { 0u64 } else { 1u64 }
+            if first==0 { first=edge.ids[k] } else if edge.ids[k]!=last { return false }
+            last=edge.ids[1-k]
+        }
+        if first!=last { return false }
+    }
+    true
+}
+
+// An apex replaces the smaller half-circle with one shared vertex. Both
+// straight generators must meet on the axis at the support's zero radius.
+priv fn step_apex_half(file:StepInput,face:StepRecord,r:Frame,radius:f64,angle:f64,mut turn:StepTurn) -> bool {
+    if face.form!="ADVANCED_FACE('',(#),#,.T.)" || turn.exteriors.len()>=2 { return false }
+    let bound:view StepRecord=file.rows[step_get(file,face.ids[0])]
+    if bound.form!="FACE_OUTER_BOUND('',#,.T.)" { return false }
+    let cycle:view StepRecord=file.rows[step_get(file,bound.ids[0])]
+    if cycle.ids.len()!=3 || !step_list(cycle,"EDGE_LOOP") { return false }
+    let edges:Vec<TurnEdge>=[]
+    turn.sloping=true
+    for key in cycle.ids { edges.push(step_turn_edge(file,key,mut turn) ?? { return false }) }
+    turn.sloping=false
+    let k=for j in 0..3u64 { if edges[j].r>0.0 { break j } } else { return false }
+    let arc=edges[k].clone()
+    if !arc.positive || edges[(k+1)%3].r!=0.0 || edges[(k+2)%3].r!=0.0 { return false }
+    let tip=edges[(k+1)%3].b
+    let z=dot(sub(tip,turn.axis.origin),turn.axis.n)
+    let h=z-arc.z
+    let slope=angle.sin()/angle.cos()
+    if h<0.01 || norm(sub(tip,shifted(turn.axis,z).origin))>TOL ||
+        (radius+dot(sub(tip,r.origin),r.n)*slope).abs()>TOL ||
+        (arc.r-h*slope).abs()>TOL { return false }
+    turn.area+=0.5*PI*arc.r*(h*h+arc.r*arc.r).sqrt()
+    turn.exteriors.push(StepSeat {mouth:arc.z,throat:z,large:arc.r,small:0.0,angle,start:arc.a})
+    true
+}
+
+priv fn step_conical_turn(file:StepInput,id:u64,mut turn:StepTurn) -> bool {
+    let shell:view StepRecord=file.rows[step_get(file,id)]
+    let count=shell.ids.len()
+    if (count!=3 && count!=4 && count!=7) || !step_list(shell,"CLOSED_SHELL") { return false }
+    let aligned=false
+    // Choose a canonical local Z direction from the larger end to the
+    // smaller. Each support has its own reference radius and axial zero.
+    for key in shell.ids {
+        let face:view StepRecord=file.rows[step_get(file,key)]
+        if !step_turn_vertices(file,face) { return false }
+        let surf:view StepRecord=file.rows[step_get(file,face.ids[face.ids.len()-1])]
+        if surf.form=="PLANE('',#)" { continue }
+        if surf.form!="CONICAL_SURFACE('',#,?,?)" || face.ids.len()!=2 { return false }
+        let r=Frame {}
+        if !step_product_frame(file,surf.ids[0],mut r) { return false }
+        let angle=surf.values[1].abs()*file.radians
+        let radius=surf.values[0]*file.scale
+        if angle<=0.0 || angle>=PI/2.0 || radius<0.0 || !radius.is_finite() { return false }
+        if surf.values[1]<0.0 { r.n=times(r.n,-1.0); r.v=times(r.v,-1.0) }
+        if !aligned {
+            turn.axis=Frame {origin:r.origin,n:times(r.n,-1.0),u:r.u,v:times(r.v,-1.0)}
+            aligned=true
+        }
+        if norm(add(r.n,turn.axis.n))>TOL || norm(cross(sub(r.origin,turn.axis.origin),r.n))>TOL { return false }
+        if count==3 {
+            if !step_apex_half(file,face,r,radius,angle,mut turn) { return false }
+        } else {
+            let support=StepRecord {values:[surf.values[0],surf.values[1].abs()]}
+            if !step_read_seat(file,face,support,r,mut turn) { return false }
+        }
+    }
+    if !step_seat_pair(turn.axis,turn.exteriors) { return false }
+    for key in shell.ids {
+        let face:view StepRecord=file.rows[step_get(file,key)]
+        if file.rows[step_get(file,face.ids[face.ids.len()-1])].form=="PLANE('',#)" &&
+            !step_turn_face(file,key,mut turn) { return false }
+    }
+    paired_uses(turn)
+}
+
+priv fn step_conical_stock(file:StepInput,mut rows:Vec<Feature>) -> bool {
+    let turn=StepTurn {}
+    if !step_conical_turn(file,file.shell,mut turn) { return false }
+    let count=file.rows[step_get(file,file.shell)].ids.len()
+    let a=turn.exteriors[0]
+    let height=a.throat-a.mouth
+    if height<0.01 { return false }
+    let volume=PI*height*(a.large*a.large+a.large*a.small+a.small*a.small)/3.0
+    rows.push(Feature {shape:6,width:2.0*a.large,length:2.0*a.small,depth:height})
+    if count==7 {
+        if !step_seat_pair(turn.axis,turn.seats) { return false }
+        let b=turn.seats[0]
+        let opening=(a.throat-b.throat).abs()<=TOL
+        let t=if opening { b.mouth-a.mouth } else { a.throat-b.throat }
+        // A constant normal offset has the same taper. The remaining
+        // floor thickness must equal the normal distance between walls.
+        let gap=(if opening { a.small-b.small } else { a.large-b.large })*a.angle.cos()
+        if (!opening && (a.mouth-b.mouth).abs()>TOL) || (a.angle-b.angle).abs()>TOL ||
+            t<=TOL || (t-gap).abs()>TOL || b.throat<=b.mouth { return false }
+        volume-=PI*(b.throat-b.mouth)*(b.large*b.large+b.large*b.small+b.small*b.small)/3.0
+        rows.push(Feature {shell_kind:2,thickness:t,open_face:if opening { 1 } else { 2 }})
+    } else if !turn.seats.is_empty() { return false }
+    step_axial_pose(shifted(turn.axis,a.mouth),mut rows)
+    let part=EvaluatedPart {}
+    if rebuild(rows,false,[],3,0.0,mut part)!=0 || part.stats.len()!=26 || !part.inactive.is_empty() { return false }
+    (part.stats[21]-volume).abs()<=TOL*volume && (part.stats[22]-turn.area).abs()<=TOL*turn.area
+}
+
+priv fn step_axial_pose(start:Frame,mut rows:Vec<Feature>) {
+    let pose=start
+    // A widening cone can start within the placement range even when its
+    // wider end is beyond it. Keep the smaller end as the local origin.
+    let reversible=rows[0].shape!=6 || rows[0].length>0.0
+    if reversible && (pose.origin.x.abs()>10000.0 || pose.origin.y.abs()>10000.0 || pose.origin.z.abs()>10000.0) {
+        pose=shifted(start,rows[0].depth)
+        pose.n=times(pose.n,-1.0)
+        pose.v=times(pose.v,-1.0)
+        if rows[0].shape==6 {
+            let width=rows[0].width
+            rows[0].width=rows[0].length
+            rows[0].length=width
+        }
+        if rows.len()>1 && rows[1].shell_kind==2 { rows[1].open_face=3-rows[1].open_face }
+    }
+    step_stock_pose(pose,mut rows)
+}

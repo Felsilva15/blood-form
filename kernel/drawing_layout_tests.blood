@@ -1,0 +1,16 @@
+namespace bloodform
+
+test "custom view scales register their own dimension styles and placement" {
+    let raw=r#"{"features":[{"width":40,"length":20,"depth":10}],"dimensions":true,"views":[{"view":"Top","x":45,"y":120,"scale":2,"note":"Drill first"},{"view":"Front","x":-50,"y":12}]}"#
+    let r=std.json.decode<DrawingRequest>(raw)?
+    let out=""
+    assert drawing_sheet(r,mut out)==0
+    assert out.contains("TOP   SCALE 2x") && out.contains("1\nDrill first\n")
+    assert out.contains("144\n0.5\n") && out.contains("BF_MM_1")
+}
+
+test "a conflicting view footprint leaves the caller buffer untouched" {
+    let raw=r#"{"features":[{"width":40,"length":20,"depth":10}],"views":[{"view":"Top","x":0,"y":1}]}"#
+    let bytes:Vec<u8>=[137]
+    assert drawing_dxf(std.bytes.of_str(raw),mut bytes)== -90010 && bytes[0]==137
+}

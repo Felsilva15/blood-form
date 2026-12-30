@@ -1,0 +1,75 @@
+namespace bloodform
+
+test "cell grid cuts six true honeycomb openings through stock" {
+    let plate=Feature {width:48.0,length:32.0,depth:4.0}
+    let grid=Feature {shell_kind:38,cut:true,through:true,reference:1,face:1,
+        width:6.0,thickness:1.5,nx:3,ny:2,radius:1.0}
+    let h=History {}
+    assert replay([plate,grid],mut h)==0
+    let expected=48.0*32.0*4.0-6.0*18.0*3.0f64.sqrt()*4.0
+    assert (volume_of(h.model.faces)-expected).abs()<1e-6
+    assert !properties(tessellate(h.model.faces),false).is_empty()
+}
+
+test "cell grid keeps the same row and column when the column count changes" {
+    let plate=Feature {width:50.0,length:30.0,depth:10.0}
+    let grid=Feature {shell_kind:38,open_face:1,cut:true,reference:1,face:1,
+        width:6.0,depth:3.0,thickness:2.0,nx:2,ny:2,radius:1.0}
+    let on_floor=Feature {sketch:true,reference:2,face:1001,width:1.0,length:1.0}
+    for columns in [2u64,3,4] {
+        let h=History {}
+        grid.nx=columns
+        assert replay([plate.clone(),grid.clone(),on_floor.clone()],mut h)==0
+        let floor=h.frames[2]
+        assert floor.error==0
+        let expected=vec(-4.0*(columns-1).to_f64(),4.0,7.0)
+        assert norm(sub(floor.origin,expected))<1e-7
+    }
+    grid.ny=1
+    let h=History {}
+    assert replay([plate,grid,on_floor],mut h)==0
+    assert h.frames[2].error==25
+}
+
+test "cell grid rejects a full-depth blind cut, a split footprint and a nearby open edge" {
+    let plate=Feature {width:40.0,length:30.0,depth:8.0}
+    let hole=Feature {shape:1,width:0.8,x:1.0,y:0.5,through:true,cut:true}
+    let grid=Feature {shell_kind:38,open_face:1,cut:true,reference:1,face:1,
+        width:6.0,thickness:1.0,radius:2.0,depth:3.0}
+    let h=History {}
+    assert replay([plate.clone(),hole,grid.clone()],mut h)==368
+    grid.depth=8.0
+    h=History {}
+    assert replay([plate.clone(),grid.clone()],mut h)==268
+    grid.through=true
+    grid.offset_x=15.01
+    h=History {}
+    assert replay([plate.clone(),grid.clone()],mut h)==268
+    grid.offset_x=15.0
+    h=History {}
+    assert replay([plate,grid],mut h)==0
+}
+
+test "cell grid can omit blocked openings while preserving clearance and vacant face slots" {
+    let stock=Feature {width:24.0,length:22.0,depth:8.0}
+    let grid=Feature {shell_kind:38,open_face:4,cut:true,reference:1,face:1,
+        width:6.0,depth:3.0,thickness:2.0,nx:3,ny:1,radius:1.0}
+    for shift in [-0.00001f64,0.0,0.00001] {
+        grid.offset_x=shift
+        let h=History {}
+        assert replay([stock.clone(),grid.clone()],mut h)==0
+        let count=if shift==0.0 { 3.0 } else { 2.0 }
+        assert (volume_of(h.model.faces)-(24.0*22.0*8.0-108.0*count)).abs()<1e-6
+        assert (support_area(h.model.faces,support_key(1,1))>0.0)==(shift>=0.0)
+        assert (support_area(h.model.faces,support_key(1,31))>0.0)==(shift<=0.0)
+    }
+    grid.offset_x=0.0
+    let hole=Feature {shape:1,width:2.0,cut:true,through:true}
+    let h=History {}
+    assert replay([stock.clone(),hole,grid.clone()],mut h)==0
+    assert support_area(h.model.faces,support_key(2,16))==0.0
+    assert support_area(h.model.faces,support_key(2,31))>0.0
+    h=History {}
+    grid.offset_x=90.0
+    assert replay([stock,grid],mut h)==268
+}

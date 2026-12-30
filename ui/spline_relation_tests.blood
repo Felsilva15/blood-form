@@ -1,0 +1,17 @@
+namespace workbench
+
+test "spline relations are available from command search during spline editing" {
+    let f=Row {sketch:true,shape:4,name:"Chord",cut:false,through:false,intersect:false,hidden:false,polar:false,
+        nx:1,ny:1,reference:0,path:[Corner{x:0.0,y:0.0},Corner{x:8.0,y:0.0},Corner{x:4.0,y:5.0}]}
+    let s=State {region_name:"search",mode:"Edit",preview:true,rows:[f.clone(),f.clone()],selected:1}
+    s.rows[1].path=[]
+    s.rows[1].sketch_op=6
+    s.rows[1].reference=1
+    s.rows[1].guide_edge=1
+    let commands=search(s)
+    assert commands.contains("Spline start slope") && commands.contains("Spline end slope")
+    assert commands.contains("Tangent at start") && commands.contains("Tangent at end")
+    assert commands.contains("Degrees of freedom") && !commands.contains("Arc radius")
+    s.preview=false
+    assert !search(s).contains("Spline start slope")
+}

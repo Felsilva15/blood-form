@@ -1,0 +1,73 @@
+namespace bloodform
+
+priv fn copies_pair(a:Vec<Feature>,b:Vec<Feature>) -> Assembly {
+    Assembly {features:a.clone(),components:[ComponentPart {name:"Second",material:"Steel",features:b.clone()}],
+        instances:[MateInput {x:0.0,y:0.0,z:0.0,angle:0.0},MateInput {component:1,x:500.0,y:20.0,z:4.0,angle:13.0,angle_x:37.0}]}
+}
+
+test "identical copies match a transformed split box despite extra seams and changed material" {
+    let doc=copies_pair([Feature {width:30.0,length:16.0,depth:6.0}],
+        [Feature {width:13.0,length:16.0,depth:6.0,x:-8.5},Feature {width:17.0,length:16.0,depth:6.0,x:6.5},
+         Feature {transform:1,angle:31.0,dir_x:1.0,dir_y:2.0,dir_z:3.0,x:72.0,z:4.0}])
+    let report=CopyReport {}
+    assert find_copies(doc,mut report)==0
+    assert !report.incomplete && report.active==2 && report.groups.len()==1
+    assert report.groups[0].sources.len()==2 && report.groups[0].selection.len()==2
+}
+
+test "identical copies reject mirrored handed solids and unequal shapes with equal area volume and bounds" {
+    let a:Vec<Feature>=[Feature {width:30.0,length:20.0,depth:6.0},Feature {cut:true,width:4.0,length:2.0,x:6.0,y:4.0,z:6.0,depth:3.0}]
+    for x in [-6.0f64,4.0] {
+        let b=a.clone()
+        b[1].x=x
+        let doc=copies_pair(a,b)
+        let report=CopyReport {}
+        assert find_copies(doc,mut report)==0
+        assert report.active==2 && !report.incomplete && report.groups.is_empty()
+    }
+}
+
+test "identical copies count nested leaf identity and skip suppressed placements" {
+    let f=Feature {width:10.0,length:12.0,depth:2.0}
+    let doc=copies_pair([f.clone()],[f.clone()])
+    let first=doc.instances[0].clone()
+    let last=first.clone(); last.suppressed=true
+    doc.components[0].instances=[first.clone(),first.clone(),last.clone()]
+    doc.instances.push(last)
+    doc.instances.push(first)
+    let report=CopyReport {}
+    assert find_copies(doc,mut report)==0 && report.groups.len()==1
+    assert report.active==4 && report.groups[0].selection.len()==3
+    assert report.groups[0].sources.len()==2 && report.groups[0].sources[1].owners.len()==2
+    doc.instances[2].component=8
+    let invalid=CopyReport {}
+    assert find_copies(doc,mut invalid)==13
+}
+
+test "identical copies inspect enclosed cavities and every disconnected lump" {
+    let a:Vec<Feature>=[Feature {width:26.0,length:20.0,depth:10.0},Feature {cut:true,width:6.0,length:3.0,x:4.0,y:2.0,z:6.0,depth:3.0},
+        Feature {width:3.0,length:2.0,x:24.0,depth:4.0}]
+    for change in 0..3u32 {
+        let b=a.clone()
+        if change==1 { b[1].x=3.0 }
+        if change==2 { b[2].x=23.0 }
+        let report=CopyReport {}
+        assert find_copies(copies_pair(a,b),mut report)==0
+        assert !report.incomplete && (report.groups.len()==1)==(change==0)
+    }
+}
+
+test "identical copies respect proper arbitrary rotations of drilled bodies and cap comparison work" {
+    let a:Vec<Feature>=[Feature {width:25.0,length:12.0,depth:6.0},Feature {shape:1,cut:true,through:true,width:4.0,x:5.0,y:2.0}]
+    let b=a.clone()
+    b.push(Feature {transform:1,angle:36.0,dir_x:1.0,dir_y:2.0,dir_z:3.0,y:120.0})
+    let report=CopyReport {}
+    assert find_copies(copies_pair(a,b),mut report)==0
+    assert !report.incomplete && report.groups.len()==1
+    let part=EvaluatedPart {}
+    assert rebuild(a,false,[],3,0.0,mut part)==0
+    let g=CopyGraph {}
+    g.ready=copy_graph(part.body.mesh,mut g)
+    let budget=1u64
+    assert !copies_equal(g,g,mut budget) && budget==0
+}

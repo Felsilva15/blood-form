@@ -146,7 +146,9 @@ priv fn entry(label:str, e:Entry) -> str {
         blood_ui.components.input.input(mut v,"field",e.placeholder,e.value,p,theme,|move text| move text)
     }
     let disabled=if marked(v,ui.DISABLED) { " disabled" } else { "" }
-    let value=if e.value=="" { "" } else if v.fields.len()>0 {
+    // The rendered label collapses whitespace. Preserve authored line breaks
+    // in multiline controls, including the first one consumed by HTML.
+    let value=if e.multiline { "\n${escape(e.value)}" } else if e.value=="" { "" } else if v.fields.len()>0 {
         node_text(v,v.fields[0].node.to_u64())
     } else { copy_text(v,0) }
     let props="aria-label=\"${escape(label)}\" placeholder=\"${escape(e.placeholder)}\" ${e.attrs}$disabled"
@@ -235,6 +237,7 @@ test "BloodUI project values stay text in controls, fields and notices" {
     assert push_button("id=\"pick\"",unsafe).contains(safe)
     assert entry("Part",Entry { value:unsafe.clone() }).contains(safe)
     assert entry("Request",Entry { multiline:true,value:unsafe.clone() }).contains(safe)
+    assert entry("Formula",Entry { multiline:true,value:"X\nY" }).contains("X\nY")
     assert notice(State { region_name:"alert",name:unsafe.clone() }).contains(safe)
     assert notice(State { region_name:"toast",name:unsafe }).contains(safe)
 }

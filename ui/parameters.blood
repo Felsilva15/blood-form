@@ -1,0 +1,155 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct DimensionBinding { index:u64,key:str,value:f64 }
+
+priv fn driven(s:State,key:str) -> bool {
+    if s.selected<0 { return false }
+    for link in s.bindings {
+        if link.index==s.selected.to_u64() && link.key==key { return true }
+    }
+    false
+}
+
+priv fn parameter_editor(s:State) -> str {
+    let out=heading("Parameters")
+    if !selected(s) {
+        out.push("<p>Create a feature first, then set its dimensions here.</p>")
+        out.push(push_button("type=\"button\" id=\"cancel\" class=\"primary\"","Done"))
+        return out
+    }
+    let index=s.selected.to_u64()
+    let choices=""
+    for i in 0..s.rows.len() {
+        let marker=if s.rows[i].parameters.is_empty() { "" } else { "  ƒ" }
+        choices.push(option("$i","${i+1} · ${s.rows[i].name}$marker",i==index))
+    }
+    out.push("<form id=\"parameter-editor\">")
+    out.push(select_field("parameter-row",SelectLabel { text:"Feature",name:"Feature" },choices))
+    out.push("<p>Use <code>let span = 80 mm</code> here or on later features. Enter one expression per line. Units include mm, cm, m, in, ft, deg and rad.</p>")
+    out.push(entry("Expressions",Entry {
+        attrs:"rows=\"7\" maxlength=\"2048\" spellcheck=\"false\""
+        multiline:true
+        placeholder:"let span = 80\nwidth = span\nlength = span / 2"
+        value:s.rows[index].parameters.clone()
+    }))
+    if s.rows[index].datum==46 || s.rows[index].datum==47 {
+        out.push("<p>Use <code>${sheet_join_fields(s.rows[index])}</code> in mm.</p>")
+    } else if s.rows[index].datum==55 {
+        out.push("<p>Use x, y and z for displacement in mm and tension for the weight multiplier.</p>")
+    } else if s.rows[index].datum==51 {
+        out.push("<p>Use offset_x and offset_y for U and V, x, y and z for motion in mm, and tension for spread.</p>")
+    } else if joining_sheet(s.rows[index].datum) {
+        let fields=sheet_join_fields(s.rows[index])
+        if !fields.is_empty() { out.push("<p>Use <code>$fields</code> for the dimensionless surface controls.</p>") }
+    }
+    if s.rows[index].shell_kind==46 {
+        out.push("<p>Use angle in degrees and thickness for the neutral plane offset in mm.</p>")
+    } else if s.rows[index].shell_kind==47 {
+        out.push("<p>Use thickness, offset_x (start setback), offset_y (end setback) and signed depth in mm. Use draft in degrees. Depth is available only without an end reference.</p>")
+    } else if s.rows[index].shell_kind==45 {
+        out.push("<p>Use width for the outer diameter and thickness for the wall in mm. Set thickness to zero for a solid rod.</p>")
+    } else if member_row(s.rows[index]) {
+        out.push("<p>Use width, length (section height), thickness (except solid bar) in mm and angle for the section roll in degrees.</p>")
+    } else if s.rows[index].shell_kind==42 {
+        out.push("<p>Use x, y and z in mm and angle in degrees to place tool 2.</p>")
+    } else if s.rows[index].shell_kind==33 && s.rows[index].open_face==2 {
+        out.push("<p>Use edge_fraction for the K-factor. The channel sets the inside radius.</p>")
+    } else if s.rows[index].shell_kind==33 {
+        out.push("<p>Use radius for the inside bend radius and edge_fraction for the K-factor.</p>")
+    } else if s.rows[index].shell_kind==34 || s.rows[index].shell_kind==35 {
+        out.push("<p>Use depth for the straight flange length and angle for the signed bend angle in degrees.</p>")
+    } else if s.rows[index].shell_kind==38 {
+        out.push("<p>Use width for the opening, thickness for the web, radius for edge clearance, and offset_x and offset_y for placement in mm. Set nx and ny for counts, angle for degrees and depth for blind cells.</p>")
+    } else if s.rows[index].shell_kind==50 {
+        out.push("<p>Set width, length and depth for the size and x, y and z for the center in mm.</p>")
+    } else if s.rows[index].shell_kind==49 {
+        out.push("<p>Set width, signed length, offset_x, bevel for the tip clip, radius for the hole and dx for pitch in mm. Set nx for the tab count.</p>")
+    } else if s.rows[index].shell_kind==48 {
+        out.push("<p>Use width, length and signed depth in mm. Set radius for the side ramp, second for the end ramp, thickness for clearance, offset_x and offset_y for the center and angle for rotation.</p>")
+    } else if s.rows[index].shell_kind==30 {
+        out.push("<p>Use width for hole diameter, thickness for edge clearance, radius for row stagger and offset_x or offset_y for placement in mm. Set nx and ny for counts, dx and dy for pitch.</p>")
+    } else if s.rows[index].datum==62 {
+        out.push("<p>Set t_start or t_end, or use a named value from a let expression in X(t), Y(t) or Z(t).</p>")
+    } else if s.rows[index].datum==61 {
+        out.push("<p>Use length in mm. For direct curve contacts, edge_fraction sets the position from 0 to 1. For a linked path point, edit that point instead.</p>")
+    } else if s.rows[index].datum==52 {
+        out.push("<p>Use z for the signed offset distance in mm.</p>")
+    } else if s.rows[index].datum==35 || s.rows[index].datum==36 {
+        out.push("<p>Use edge_fraction for distance along the guide, from 0 to 1.</p>")
+    } else if s.rows[index].form!=0 || s.rows[index].transform!=0 ||
+        s.rows[index].sketch_op!=0 || (s.rows[index].shell_kind!=0 && s.rows[index].shell_kind!=22 && s.rows[index].shell_kind!=24) {
+        let f:view Row=s.rows[index]
+        let keys=if f.form!=0 || f.sketch_op!=0 { config_fields(s,f) }
+            else if f.transform!=0 {
+                let fields=match f.transform {1 | 4=>"x y z angle",3=>"factor",5=>"dir_x dir_y dir_z",_=>""}
+                if f.reference==0 && f.transform!=4 { fields.push(" pivot_x pivot_y pivot_z") }
+                fields
+            } else if f.shell_kind>=27 && f.shell_kind<=29 { config_fields(s,f) }
+            else if f.shell_kind==25 { drill_fields(f) }
+            else if f.shell_kind==40 { "x y z angle pivot_x pivot_y pivot_z" }
+            else if f.shell_kind<=9 || f.shell_kind==11 || f.shell_kind==15 || f.shell_kind==39 || f.shell_kind==43 || f.shell_kind==44 { "thickness" } else { "" }
+        if !keys.is_empty() { out.push("<p>Editable fields in this feature include <code>$keys</code>.</p>") }
+    } else if s.rows[index].shell_kind==24 {
+        out.push("<p>Set tool offsets with x, y and z in mm. Use angle for rotation around Z in degrees.</p>")
+        if s.rows[index].seam_kind!=0 {
+            let keys=if s.rows[index].seam_opposite<0.0 { "seam_size" } else { "seam_size and seam_opposite" }
+            out.push("<p>Use $keys for seam dimensions in mm.</p>")
+        }
+    } else if s.rows[index].shell_kind==22 {
+        out.push("<p>Use width, length, thickness, radius, x, y or z in mm. Right and left flanges use depth and second. Enter bends as angle and draft in degrees. Use edge_fraction for the K-factor. Set right_hem and left_hem in mm and right_hem_angle and left_hem_angle in degrees.</p>")
+    } else {
+        out.push("<p>Use editable width, length, depth, radius, x, y or z in mm. Remove a line to unlink its field. Apply saves all feature edits together.</p>")
+    }
+    let row:view Row=s.rows[index]
+    if !row.constraints.is_empty() {
+        let keys=""
+        for r in row.constraints {
+            let key=measure_key(r)
+            if key.is_empty() { continue }
+            if !keys.is_empty() { keys.push(", ") }
+            keys.push("<code>$key</code>")
+        }
+        if !keys.is_empty() { out.push("<p>Use the numbered vertices for constrained dimensions. Available fields include $keys.</p>") }
+    }
+    if row.pattern_guide!=0 {
+        out.push("<p>Use nx for count and pattern_start and pattern_span for percentages along the guide.</p>")
+    } else if row.polar {
+        out.push("<p>Use nx for count and dx for the pattern radius in mm.</p>")
+    } else if row.shell_kind!=30 && row.shell_kind!=38 && (row.sketch_op==4 || patterned(row)) {
+        out.push("<p>Use nx and ny for counts and dx and dy for spacing in mm.</p>")
+    }
+    out.push("<div id=\"parameter-feedback\" aria-live=\"polite\"></div>${form_actions("Cancel","Apply")}</form>")
+    out
+}
+
+priv fn parameter_results(s:State) -> str {
+    let out=""
+    if s.selected<0 { return out }
+    for binding in s.bindings {
+        if binding.index!=s.selected.to_u64() { continue }
+        let sign=if binding.value<0.0 { "−" } else { "" }
+        let amount=gallery_measure(binding.value.abs())
+        let unit=if binding.key.starts_with("angle_") { "°" }
+            else if (binding.key=="offset_x" || binding.key=="offset_y") && selected(s) && s.rows[s.selected.to_u64()].datum==51 { "" }
+            else if binding.key.starts_with("ratio_") { "" }
+            else { match binding.key { "angle" | "draft" | "slope_start" | "slope_end" | "turn_degrees" | "right_hem_angle" | "left_hem_angle"=>"°","edge_fraction" | "tension" | "target_tension" | "nx" | "ny" | "turns"=>"","dir_x" | "dir_y" | "dir_z" | "t_start" | "t_end"=>"","factor" | "end_scale"=>"×","pattern_start" | "pattern_span"=>"%",_=>" mm" } }
+        out.push("<div class=\"stat\">${escape(binding.key)}<b>$sign$amount$unit</b></div>")
+    }
+    out
+}
+
+test "parameters stay in model search and only lock bound fields" {
+    let s=State {region_name:"search",selected:0}
+    assert search(s).contains("Parameters")
+    assert !ribbon(s).contains("Parameters")
+    s.assembly=true
+    assert !search(s).contains("Parameters")
+    s.assembly=false
+    s.preview=true
+    assert !search(s).contains("Parameters")
+    s.bindings=[DimensionBinding {index:0,key:"width",value:22.5}]
+    assert mm(s,"width","Width").contains("readonly")
+    assert !mm(s,"length","Length").contains("readonly")
+    assert parameter_results(s).contains("22.5000 mm")
+}

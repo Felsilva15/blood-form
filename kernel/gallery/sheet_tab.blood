@@ -1,0 +1,54 @@
+namespace bloodform
+
+// Two right-angle bends with 64 chord segments apiece. A clipped
+// rectangle loses two right triangles and one inscribed round opening.
+priv fn gallery_ear_volume() -> f64 {
+    let channel=100.0*(2.0*103.0+1024.0*(PI/128.0).sin())
+    let ear=12.0*14.0-4.0-256.0*(PI/64.0).sin()
+    channel+4.0*ear
+}
+
+priv fn gallery_sheet_tab() -> GalleryCase {
+    let flank=9.0*12.0-1.0-144.0*(PI/64.0).sin()
+    GalleryCase {
+        title:"Four-ear mounting channel",group:"Body",
+        check:"Two mounting ears continue the web. One ear extends each upright wall at the other end. Inspect the bend lines and four holes in the developed DXF.",
+        input:r#"[{"name":"Channel","shell_kind":22,"width":60,"length":100,"depth":25,"angle":90,"second":18,
+            "draft":-90,"thickness":2,"radius":3,"edge_fraction":0.4},
+            {"name":"Web ears","shell_kind":49,"reference":1,"width":12,"length":14,"bevel":2,"radius":2,"nx":2,"dx":22},
+            {"name":"Right lug","shell_kind":49,"reference":1,"open_face":1,"width":9,"length":-12,"bevel":1,"radius":1.5},
+            {"name":"Left lug","shell_kind":49,"reference":1,"open_face":2,"width":9,"length":-12,"bevel":1,"radius":1.5}]"#,
+        volume:.Some(gallery_ear_volume()+4.0*flank),euler:.Some(-6)
+    }
+}
+
+priv fn gallery_tab_refold() -> GalleryCase {
+    let gain=3.0*(12.0*36.0-(12.0-4.0/3.0)*(36.0-4.0/3.0))
+    GalleryCase {
+        title:"Tabbed stiffener blank",group:"Exchange",
+        check:"Suppress Refold to see two mounting tabs on the punched blank. Restore it to compare the web bead, tab punch and flange opening with the flat drawing.",
+        input:r#"[{"name":"Channel","shell_kind":22,"width":60,"length":100,"depth":25,"angle":90,"second":18,
+            "draft":90,"thickness":2,"radius":3,"edge_fraction":0.4},
+            {"name":"Mounting tabs","shell_kind":49,"reference":1,"width":12,"length":-14,"bevel":2,"radius":2,"nx":2,"dx":22},
+            {"name":"Web stiffener","shell_kind":48,"reference":1,"width":16,"length":40,"depth":3,
+             "radius":4,"second":4,"thickness":2},
+            {"name":"Unfold","shell_kind":31,"reference":1},
+            {"name":"Cable opening","shape":1,"width":6,"through":true,"cut":true,"x":45},
+            {"name":"Pilot hole in tab","shape":1,"width":2,"through":true,"cut":true,"x":11,"y":-61},
+            {"name":"Refold","shell_kind":32,"reference":4}]"#,
+        volume:.Some(gallery_ear_volume()+gain-1280.0*(PI/64.0).sin()),euler:.Some(-6)
+    }
+}
+
+test "sheet tab gallery projects retain the clipped boundary in mesh and development" {
+    for c in [gallery_sheet_tab(),gallery_tab_refold()] {
+        let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+        assert run.row.status=="pass" && run.row.editable && !run.step.is_empty() && !run.stl.is_empty()
+        assert gallery_project(c).contains(r#""shell_kind":49"#)
+        let out=Vec.filled<u8>(4096,0)
+        let n=developed_dxf(std.bytes.of_str(c.input),mut out)
+        assert n>0
+        let text=out[0..n.to_u64()].to_str()?
+        assert text.split("CIRCLE").len()==5
+    }
+}

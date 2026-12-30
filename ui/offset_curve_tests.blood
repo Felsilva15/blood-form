@@ -1,0 +1,19 @@
+namespace workbench
+
+test "offset curve is contextual and reuses the planar guide inspector" {
+    let row=Row {name:"Master",shape:0,datum:3,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let s=State {region_name:"reference-draft",tool_id:52,rows:[row.clone()],selected:0}
+    assert !search(s).contains("Offset curve")
+    s.rows[0].datum=41
+    assert search(s).contains("Offset curve")
+    assert panel(s).contains("\"reference\":1") && panel(s).contains("\"z\":2.0")
+    row.datum=52
+    row.reference=1
+    s.rows.push(row.clone())
+    s.selected=1
+    let form=reference_editor(s,row)
+    assert form.contains("Guide curve") && form.contains("Distance") && form.contains("Flip side")
+    assert form.contains("0.05 mm") && !form.contains("Sketch plane")
+    assert config_datum(row)=="z" && surface_input(52) && spatial(52)
+    assert search(s).contains("Export curve DXF") && search(s).contains("Plane along path")
+}

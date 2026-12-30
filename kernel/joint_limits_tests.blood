@@ -1,0 +1,70 @@
+namespace bloodform
+
+test "a moving block first contacts the two stops before the ends of a clear-to-clear stroke" {
+    let raw=r#"{"assembly":{"features":[{"width":10,"length":6,"depth":2}],"instances":[{"x":0,"y":0,"z":-7,"angle":0,"fixed":true},{"x":0,"y":0,"z":7,"angle":0,"parent":1,"mate":2,"travel":0.4,"travel_min":-12,"travel_max":12},{"x":0,"y":0,"z":13,"angle":0,"parent":1}]},"driver":1,"axis":1,"samples":16}"#
+    let bytes=std.bytes.of_str(raw)
+    let out:Vec<u8>=[42]
+    let size=joint_limits(bytes,mut out)
+    assert size>100 && out[0]==42
+    out=Vec.filled<u8>(size.to_u64(),0)
+    assert joint_limits(bytes,mut out)==size
+    let report=std.json.decode<LimitReport>(out.to_str()?)?
+    assert report.applicable && report.axis==1 && report.current==0.4
+    assert report.low_key=="travel_min" && report.high_key=="travel_max"
+    assert report.lower.reason==1 && report.upper.reason==1
+    assert report.lower.first==1 && report.lower.second==2
+    assert report.upper.first==2 && report.upper.second==3
+    assert report.lower.blocked< -5.0 && report.lower.clear>= -5.0
+    assert report.upper.blocked>4.0 && report.upper.clear<=4.0
+    assert report.upper.clear>3.9998 && report.lower.clear< -4.9998
+}
+
+test "the editable swing arm stops when the orbiting roller touches either post" {
+    let example=gallery_joint_limits()
+    let run=gallery_execute(example,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && !run.stl.is_empty() && !run.step.is_empty()
+    let doc=std.json.decode<Assembly>(gallery_project(example))?
+    doc.instances[0].angle_x=34.0
+    doc.instances[0].angle_y=24.0
+    doc.instances[0].angle=17.0
+    let q=SweepRequest {assembly:move doc,driver:1,axis:0,samples:24}
+    let info=LimitReport {}
+    assert evaluate_limits(mut q,mut info)==0
+    assert info.applicable && info.lower.reason==1 && info.upper.reason==1
+    assert info.lower.first==3 && info.lower.second==4
+    assert info.upper.first==3 && info.upper.second==5
+    // At contact the 30 mm orbit chord between the roller and either
+    // fixed post is the sum of their radii, 6 + 4 = 10 mm.
+    for angle in [info.lower.clear+90.0,24.0f64.atan2(-18.0)*180.0/PI-info.upper.clear] {
+        let gap=60.0*(angle*PI/360.0).sin()-10.0
+        assert gap>=0.0 && gap<0.00006
+    }
+    assert q.assembly.instances[1].spin==0.0
+    let sweep=SweepReport {}
+    assert evaluate_sweep(mut q,mut sweep)==0 && sweep.affected==0
+}
+
+test "a rack travel restriction bounds the search before geometric interference" {
+    let doc=std.json.decode<Assembly>(gallery_joint_sweep().input)?
+    doc.instances[2].travel_max=20.0
+    let q=SweepRequest {assembly:move doc,driver:1,axis:0,samples:12}
+    let info=LimitReport {}
+    assert evaluate_limits(mut q,mut info)==0
+    assert info.lower.reason==0 && info.lower.clear==0.0 && info.upper.reason==2
+    assert info.upper.clear<=90.0 && info.upper.clear>89.9998 && info.upper.blocked>90.0
+    assert info.upper.first==0 && info.upper.second==0
+}
+
+test "an invalid initial pose and an unsupported driver return no partial range" {
+    let doc=std.json.decode<Assembly>(gallery_joint_sweep().input)?
+    doc.instances[1].spin=150.0
+    let q=SweepRequest {assembly:move doc,driver:1,axis:0,samples:12}
+    let out=Vec.filled<u8>(2048,61)
+    let data=std.json.encode(q)
+    assert joint_limits(std.bytes.of_str(data),mut out)== -102
+    q.driver=2
+    data=std.json.encode(q)
+    assert joint_limits(std.bytes.of_str(data),mut out)== -100
+    assert joint_limits(b"{}",mut out)== -13
+    assert out[0]==61 && out[2047]==61
+}

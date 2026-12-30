@@ -1,0 +1,103 @@
+namespace bloodform
+
+priv struct IgesPanels {
+    file:IgesWriter=IgesWriter {}
+    maximum:f64=1.0
+    poles:u64=0
+    count:u64=0
+}
+
+// Store one open type 128 surface, independently or as the support of a
+// trimmed face. Normalized UVs keep the same wire convention as STEP.
+priv fn iges_write_panel(mut output:IgesPanels,source:Spline,wires:[Vec<XY>],flip:bool) -> bool {
+    output.count+=1
+    output.poles+=source.points.len()
+    if output.count>32 || output.poles>4096 { return false }
+    let s=if flip { reverse_rows(source) } else { source.clone() }
+    unit_sheet_axis(mut s.u)
+    unit_sheet_axis(mut s.v)
+    if !source_net_valid(s) { return false }
+    let polynomial=if s.weights.is_empty() { 1u64 } else { 0u64 }
+    let data="${axis_count(s.u)-1},${axis_count(s.v)-1},${s.u.degree},${s.v.degree},0,0,$polynomial,0,0"
+    for t in s.u.knots { data.push(",${step_real(t)}") }
+    for t in s.v.knots { data.push(",${step_real(t)}") }
+    for i in 0..s.points.len() { data.push(",${step_real(spline_weight(s,i))}") }
+    for p in s.points {
+        output.maximum=std.num.max(output.maximum,std.num.max(p.x.abs(),std.num.max(p.y.abs(),p.z.abs())))
+        data.push(",${iges_coords(p)}")
+    }
+    data.push(",0.,1.,0.,1.")
+    let status=if wires.is_empty() { "00000000" } else { "00010000" }
+    let support=iges_entity(mut output.file,128,data,status)
+    if support==0 || wires.is_empty() { return support!=0 }
+    let bounds="$support,1,${wires.len()-1}"
+    for ring in wires {
+        let n=ring.len()
+        let ids="$n"
+        for i in 0..n {
+            let a=ring[if flip { n-1-i } else { i }]
+            let b=ring[if flip { (2*n-2-i)%n } else { (i+1)%n }]
+            let p=vec(if flip { 1.0-a.x } else { a.x },a.y,0.0)
+            let q=vec(if flip { 1.0-b.x } else { b.x },b.y,0.0)
+            // Type 110 in a parameter-space chain has entity-use flag 05.
+            let id=iges_entity(mut output.file,110,"${iges_coords(p)},${iges_coords(q)}","00010500")
+            ids.push(",$id")
+        }
+        let chain=iges_entity(mut output.file,102,ids,"00010500")
+        let trim=iges_put(mut output.file,142,"0,$support,$chain,0,1")
+        bounds.push(",$trim")
+    }
+    iges_entity(mut output.file,144,bounds,"00000000")!=0
+}
+
+priv fn iges_sewn_panels(mut output:IgesPanels,solid:PatchSolid) -> bool {
+    if solid.stats.is_empty() { return false }
+    if solid.domain is .Some(domain) {
+        // The translated-skin representation keeps a single supporting
+        // net. Restore the opposite cap and the exact ruled walls.
+        let s:view Spline=solid.surfaces[0]
+        let top=s.to_owned()
+        for p in mut top.points { p=add(p,solid.delta) }
+        if !iges_write_panel(mut output,s,domain.wires,solid.reflected) ||
+            !iges_write_panel(mut output,top,domain.wires,!solid.reflected) { return false }
+        let rail=Spline {u:unit_segment(),points:[vec(0.0,0.0,0.0),solid.delta]}
+        for w in domain.wires {
+            for i in 0..w.len() {
+                let lifted=lift_trim(s,w[i],w[(i+1)%w.len()])
+                let edge=lifted.pop() ?? { return false }
+                let walls=translation_patch(edge,rail)
+                let wall=walls.pop() ?? { return false }
+                if !iges_write_panel(mut output,wall,[],!solid.reflected) { return false }
+            }
+        }
+    } else {
+        for i in 0..solid.surfaces.len() {
+            if solid.regions.is_empty() {
+                if !iges_write_panel(mut output,solid.surfaces[i],[],solid.reflected) { return false }
+            } else if !iges_write_panel(mut output,solid.surfaces[i],solid.regions[i].wires,solid.reflected) { return false }
+        }
+    }
+    output.count>=4
+}
+
+@export("cad_sheet_iges")
+pub fn sheet_iges(data:[u8],index:u32,timestamp:[u8],mut out:[u8]) -> u32 {
+    let stamp=timestamp.to_str() ?? { return 0 }
+    let h=History {}
+    if !sheet_history(data,mut h) { return 0 }
+    let result=IgesPanels {}
+    if index==4294967295 {
+        if !h.scopes.is_empty() || !iges_sewn_panels(mut result,h.sewn) { return 0 }
+    } else {
+        for sheet in h.patches {
+            if sheet.index!=index { continue }
+            if sheet.domain is .Some(r) {
+                if !iges_write_panel(mut result,sheet.patch,r.wires,false) { return 0 }
+            } else if !iges_write_panel(mut result,sheet.patch,[],false) { return 0 }
+            break
+        }
+    }
+    let text=iges_finish(result.file,result.maximum,stamp)
+    if text.len()<=out.len() { std.slice.copy_from(mut out[..text.len()],std.bytes.of_str(text)) }
+    text.len().to_u32()
+}

@@ -1,0 +1,68 @@
+namespace bloodform
+
+priv fn gallery_six_bar() -> GalleryCase {
+    GalleryCase {
+        title:"Six-bar crosshead",kind:.Assembly,group:"Motion",
+        check:"Sweep the input crank over a full turn. The 27 mm rocker carries a second pin at 15 mm. A 39 mm rod holds the crosshead on the horizontal guide at X = 84 mm when the crank reads zero.",
+        input:r#"{"features":[
+            {"name":"Guide bed","x":44,"width":102,"length":14,"depth":4,"radius":4},
+            {"name":"Pivot bores","shape":1,"x":24,"width":4,"nx":2,"dx":48,"cut":true,"through":true}],
+          "components":[
+            {"name":"Crank","material":"Brass","features":[
+              {"name":"Arm","shape":2,"width":22,"length":10,"x":6,"depth":4},
+              {"name":"Pin bores","shape":1,"x":6,"width":4,"nx":2,"dx":12,"cut":true,"through":true}]},
+            {"name":"Coupler","material":"Steel","features":[
+              {"name":"Link","shape":2,"width":55,"length":10,"x":22.5,"depth":4},
+              {"name":"Pin bores","shape":1,"x":22.5,"width":4,"nx":2,"dx":45,"cut":true,"through":true}]},
+            {"name":"Rocker","material":"Brass","features":[
+              {"name":"Lever","shape":2,"width":37,"length":10,"x":13.5,"depth":4},
+              {"name":"Pin bores","shape":1,"x":13.5,"width":4,"nx":2,"dx":27,"cut":true,"through":true},
+              {"name":"Drive pin bore","shape":1,"x":15,"width":4,"cut":true,"through":true}]},
+            {"name":"Connecting rod","material":"Steel","features":[
+              {"name":"Rod","shape":2,"width":49,"length":10,"x":19.5,"depth":4},
+              {"name":"Pin bores","shape":1,"x":19.5,"width":4,"nx":2,"dx":39,"cut":true,"through":true}]},
+            {"name":"Crosshead","material":"Brass","features":[
+              {"name":"Guide block","width":16,"length":12,"depth":6,"radius":2},
+              {"name":"Wrist pin bore","shape":1,"width":4,"cut":true,"through":true}]}],
+          "instances":[
+            {"x":0,"y":0,"z":0,"angle":0,"fixed":true},
+            {"x":0,"y":0,"z":4.5,"angle":0,"parent":1,"mate":1,"component":1},
+            {"x":0,"y":0,"z":4.5,"angle":0,"parent":2,"mate":10,"component":2,
+              "crank_radius":12,"coupler_length":45,"rocker_length":27,"pivot_x":48,"pivot_y":0,"branch":1},
+            {"x":0,"y":0,"z":0,"angle":0,"parent":3,"mate":11,"component":3},
+            {"x":0,"y":0,"z":9,"angle":0,"parent":4,"mate":12,"component":4,
+              "crank_radius":15,"coupler_length":39,"slide_angle":0,"slide_offset":0,"branch":1},
+            {"x":0,"y":0,"z":13.5,"angle":0,"parent":5,"mate":13,"component":5}]}"#,
+        shells:6,euler:.Some(-12),last_pose:[84.0,0.0,18.0,0.0]
+    }
+}
+
+priv fn gallery_short_contact() -> GalleryCase {
+    GalleryCase {
+        title:"Narrow travel stop",kind:.Assembly,group:"Motion",
+        check:"Run Joint sweep with 11 samples. All sampled positions clear the stop, but the slide crosses it between 15.25 and 19.25 mm. Run Find joint limits with four samples per side.",
+        input:r#"{"features":[{"name":"Fixed stop","width":1,"length":16,"depth":10}],
+          "components":[{"name":"Slide","material":"Brass","features":[{"name":"Blade","width":3,"length":12,"depth":8}]}],
+          "instances":[
+            {"x":17.25,"y":0,"z":0,"angle":0,"fixed":true},
+            {"x":-17.25,"y":0,"z":0,"angle":0,"parent":1,"mate":6,"component":1,
+              "travel_min":-50,"travel_max":100}]}"#,
+        shells:2,euler:.Some(4),volume:.Some(448.0),last_pose:[0.0,0.0,0.0,0.0]
+    }
+}
+
+test "continuous travel gallery replays editable crosshead and stop geometry" {
+    for c in [gallery_six_bar(),gallery_short_contact()] {
+        let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+        if run.row.status!="pass" { assert run.row.note=="" }
+        assert run.row.editable && !run.step.is_empty() && !run.stl.is_empty()
+        let assembly=std.json.decode<Assembly>(gallery_project(c))?
+        let q=SweepRequest {assembly:move assembly,driver:1,axis:if c.shells==6 { 0 } else { 1 },samples:11}
+        let result=SweepReport {}
+        assert evaluate_sweep(mut q,mut result)==0 && result.affected==0
+        if c.shells==2 {
+            assert result.between.len()==1 && (result.between[0].position-17.25).abs()<1e-8
+            assert (result.between[0].volume-96.0).abs()<1e-7
+        }
+    }
+}

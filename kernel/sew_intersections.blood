@@ -60,28 +60,55 @@ priv fn sewn_crossing(v:[f64],a:SewTriangle,b:SewTriangle) -> bool {
 }
 
 priv fn sewn_clear(out:Output) -> bool {
+    sewn_clear_groups(out,SewGroups {})
+}
+
+priv fn sewn_clear_groups(out:Output,groups:SewGroups) -> bool {
     let v=out.mesh.vertices[..]
     let ids=out.mesh.indices[..]
     let regions:Vec<SewTriangle>=[]
+    let targets:Vec<GapFacet>=[]
     for i in 0..out.owners.len() {
         let a=ids[i*3]
         let b=ids[i*3+1]
         let c=ids[i*3+2]
         let p=at3(v,a)
-        let q=at3(v,b)
-        let r=at3(v,c)
-        let box=empty_box()
-        grow(mut box,p)
-        grow(mut box,q)
-        grow(mut box,r)
-        let n=unit(cross(sub(q,p),sub(r,p)))
-        let tri=SewTriangle { box,a,b,c,n }
-        for j in 0..i {
-            let other:view SewTriangle=regions[j]
-            if out.owners[i]==out.owners[j] || disjoint(box,other.box) { continue }
-            if sewn_crossing(v,tri,other) || sewn_crossing(v,other,tri) { return false }
+        let n=unit(cross(sub(at3(v,b),p),sub(at3(v,c),p)))
+        let target=gap_facet(out,i,n,Frame {})
+        regions.push(SewTriangle {box:target.bounds,a,b,c,n})
+        targets.push(move target)
+    }
+    // Query the clearance tree with each triangle box. Only exact edge
+    // tests can prove contact. Shared vertices and edges remain legal.
+    let tree=gap_tree(mut targets)
+    let jobs:Vec<u64>=[]
+    let work=0u64
+    for i in 0..regions.len() {
+        let tri:view SewTriangle=regions[i]
+        jobs.push(0)
+        while jobs.try_pop() is .Some(k) {
+            let node:view GapNode=tree[k]
+            if disjoint(tri.box,node.bounds) { continue }
+            if node.left!=0 {
+                jobs.push(node.left)
+                jobs.push(node.left+1)
+                continue
+            }
+            for t in node.first..node.limit {
+                let j=targets[t].source
+                if j>=i || out.owners[i]==out.owners[j] { continue }
+                let other:view SewTriangle=regions[j]
+                if disjoint(tri.box,other.box) { continue }
+                if !groups.group.is_empty() && groups.group[i]!=groups.group[j] {
+                    if groups.apart.contains(edge_id(groups.group[i].to_u32(),groups.group[j].to_u32())) { continue }
+                    // Shared corners are legal within one manifold fan,
+                    // never between a cavity and its surrounding skin.
+                    if sew_corner(tri,other.a) || sew_corner(tri,other.b) || sew_corner(tri,other.c) { return false }
+                }
+                work+=1
+                if work>20000000 || sewn_crossing(v,tri,other) || sewn_crossing(v,other,tri) { return false }
+            }
         }
-        regions.push(move tri)
     }
     true
 }

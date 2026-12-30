@@ -1,0 +1,33 @@
+namespace bloodform
+
+priv fn gallery_draft_analysis() -> GalleryCase {
+    GalleryCase {
+        title:"Tapered die insert",group:"Inspection",check_draft:true,
+        check:"Select Die pull and open Draft analysis. At 1° the straight window contributes 352 mm² near vertical. Increase the tolerance to 27° to include the sloped walls.",
+        input:r#"[{"name":"Blank","sketch":true,"width":36,"length":24},
+            {"name":"Taper","profile":1,"depth":8,"draft":26.56505117707799},
+            {"name":"Window","cut":true,"through":true,"width":16,"length":6},
+            {"name":"Die pull","datum":4}]"#,
+        volume:.Some(8.0*(36.0*24.0-240.0+64.0/3.0-16.0*6.0)),euler:.Some(0)
+    }
+}
+
+priv fn gallery_draft_check(c:GalleryCase) -> bool {
+    let fs=std.json.decode<Vec<Feature>>(c.input) ?? { return false }
+    let q=DraftRequest {features:move fs,reference:.Some(4)}
+    let r=DraftReport {}
+    let sides=104.0*80.0f64.sqrt()
+    if analyze_draft(q,mut r)!=0 || (r.neutral.area-352.0).abs()>TOL ||
+        (r.negative.area-768.0).abs()>TOL || (r.positive.area-352.0-sides).abs()>TOL { return false }
+    q.tolerance=27.0
+    q.reverse=true
+    analyze_draft(q,mut r)==0 && (r.neutral.area-352.0-sides).abs()<TOL &&
+        (r.positive.area-768.0).abs()<TOL && (r.negative.area-352.0).abs()<TOL
+}
+
+test "draft inspection gallery checks wall areas on its editable tapered insert" {
+    let c=gallery_draft_analysis()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable
+    assert gallery_project(c).contains("Die pull")
+}

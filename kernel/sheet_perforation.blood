@@ -1,0 +1,108 @@
+namespace bloodform
+
+// Each pattern is punched through one flat strip of the blank before
+// bending. The tool stops at the two skins, so a folded return above the
+// same station or a parallel flange on the far side keeps its material.
+priv fn perforation_issue(f:Feature,index:u64) -> u32 {
+    if index==0 || f.reference!=1 || f.open_face>4 || f.sketch || f.datum!=0 || f.transform!=0 ||
+        f.profile!=0 || f.shape!=0 || f.pattern_guide!=0 || f.polar || f.equal || f.intersect ||
+        !f.cut || !f.through || f.reverse || f.symmetric || f.second!=0.0 || f.angle!=0.0 ||
+        f.bevel!=0.0 || f.draft!=0.0 || f.x!=0.0 || f.y!=0.0 || f.z!=0.0 || f.face!=0 ||
+        f.edge!=0 || f.support!=0 || f.support_b!=0 || f.reference_b!=0 || f.reference_c!=0 ||
+        !f.path.is_empty() || !f.constraints.is_empty() || !f.rail.is_empty() || !f.extra_edges.is_empty() ||
+        f.pitch!=0.0 || f.turns!=0.0 || f.axis_x!=0.0 || f.turn_degrees!=360.0 || f.end_scale!=1.0 { return 43 }
+    if f.nx<1 || f.nx>64 || f.ny<1 || f.ny>64 || f.nx*f.ny>64 { return 9 }
+    for v in [f.width,f.dx,f.dy,f.thickness,f.radius,f.offset_x,f.offset_y] {
+        if !v.is_finite() || v.abs()>10000.0 { return 2 }
+    }
+    if f.width<0.01 || f.thickness<0.0 || f.dx<=0.0 || f.dy<=0.0 ||
+        (f.nx>1 && f.dx<=f.width+TOL) || (f.ny>1 && f.dy<=f.width+TOL) { return 43 }
+    0
+}
+
+// radius stores the signed shift of alternate rows. Split it around
+// the pattern center so the bounding rectangle stays at the offsets.
+priv fn perforation_centers(stock:Feature,f:Feature,wall:FlatWall) -> Vec<Pose> {
+    let points:Vec<Pose>=[]
+    for j in 0..f.ny {
+        let stagger=if f.ny==1 { 0.0 } else if j%2==0 { -0.5*f.radius } else { 0.5*f.radius }
+        for i in 0..f.nx {
+            let x=f.offset_x+stagger+(i.to_f64()-0.5*(f.nx-1).to_f64())*f.dx
+            let y=f.offset_y+(j.to_f64()-0.5*(f.ny-1).to_f64())*f.dy
+            let gap=std.num.min(wall.width*0.5-x.abs(),stock.length*0.5-y.abs())-0.5*f.width
+            if gap<=TOL || gap+TOL<f.thickness { return [] }
+            points.push(Pose {x,y,angle:0.0})
+        }
+    }
+    points
+}
+
+priv fn apply_perforation(mut h:History,f:Feature,id:u32,fs:[Feature]) -> u32 {
+    if fs[0].shell_kind!=22 || !treatments(fs,id).is_empty() { return 43 }
+    let stock:view Feature=fs[0]
+    if f.hidden || stock.hidden {
+        if !f.hidden { h.inactive.push(id) }
+        h.frames.push(Frame {error:25})
+        h.planes.push(h.high)
+        return 0
+    }
+    let cuts:Vec<FlatCut>=[]
+    let unpunched=0u64
+    for i in 1..id.to_u64() {
+        let prev:view Feature=fs[i]
+        if prev.hidden { continue }
+        if prev.shell_kind==48 {
+            if cuts.is_empty() && !flat_perforations(stock,f,mut cuts) { return 43 }
+            if !bead_clears(stock,prev,cuts) { return 43 }
+            unpunched+=1
+        } else if prev.shell_kind==49 {
+            if prev.radius==0.0 { unpunched+=prev.nx }
+        } else if prev.shell_kind!=30 || prev.open_face==f.open_face { return 43 }
+    }
+    let wall=flat_wall(stock,f.open_face)
+    let points=perforation_centers(stock,f,wall)
+    if points.is_empty() { return 43 }
+    let frame=Frame {origin:wall.center,u:wall.u,n:cross(wall.u,vec(0.0,1.0,0.0))}
+    if h.count+points.len()>65+unpunched { return 12 }
+    let half=0.5*stock.thickness
+    let status=punch_strip(mut h.model,f,id,points,frame,half)
+    if status!=0 { return status }
+    h.count+=points.len()
+    h.planes.push(h.high)
+    h.frames.push(shifted(frame,half))
+    0
+}
+
+// A single bounded subtract operand per pattern keeps all cutter
+// partitions available for subsequent Boolean membership queries.
+priv fn punch_strip(mut model:Model,f:Feature,id:u32,points:[Pose],frame:Frame,half:f64) -> u32 {
+    let circle=Feature {shape:1,width:f.width}
+    let tool:Vec<Polygon>=[]
+    let cells:Vec<Partition>=[]
+    for p in points {
+        let bore=prism(circle,p,Span {low: -half,high:half},id)
+        orient_tool(mut bore,frame)
+        let cell=build_partition(bore)
+        if cell.nodes.is_empty() { return 12 }
+        cells.push(move cell)
+        tool.append_move(move bore)
+    }
+    let before=volume_of(model.faces)
+    let status=merge_boundary(mut model,move tool,Operand {cells:move cells,op:1})
+    if status!=0 { return status }
+    let area=16.0*(PI/64.0).sin()*f.width*f.width
+    let loss=before-volume_of(model.faces)
+    if loss<=0.0 || (loss-area*(half*2.0)*points.len().to_f64()).abs()>TOL*std.num.max(1.0,loss) { return 43 }
+    0
+}
+
+priv fn flat_perforations(stock:Feature,f:Feature,mut cuts:Vec<FlatCut>) -> bool {
+    let wall=flat_wall(stock,f.open_face)
+    let points=perforation_centers(stock,f,wall)
+    if points.is_empty() { return false }
+    for p in points {
+        cuts.push(FlatCut {center:vec(wall.flat_x+p.x,0.5*stock.length+p.y,0.0),
+            u:vec(1.0,0.0,0.0),v:vec(0.0,1.0,0.0),a:0.0,b:0.0,r:0.5*f.width})
+    }
+    true
+}

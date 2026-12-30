@@ -1,0 +1,102 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct DrawingSpec {
+    name:str,revision:str,paper:str,scale:f64
+    assembly:bool=false,dimensions:bool=true,hidden:bool=true
+    @std.Json(omit_empty) section:Option<DrawingSection> = .None
+    @std.Json(omit_empty) hole_table:Option<DrawingHoleTable> = .None
+    @std.Json(omit_empty) views:Vec<DrawingView>=[]
+    @std.Json(omit_empty) detail:Option<DrawingDetail> = .None
+    @std.Json(omit_empty) annotation:Option<DrawingAnnotation> = .None
+}
+
+@derive(std.Json)
+priv struct DrawingSet {
+    features:Vec<Feature>
+    instances:Option<Vec<MateInput>> = .None
+    components:Vec<ComponentPart>=[]
+    sheets:Vec<DrawingSpec>
+    layout:str="standard",normal:Point=vec(0.0,0.0,1.0),roll:f64=0.0
+}
+
+priv fn drawing_spec(mut r:DrawingRequest,d:DrawingSpec) -> bool {
+    if d.assembly!=r.instances.is_some() { return false }
+    r.scale=d.scale
+    r.hidden=d.hidden
+    r.dimensions=d.dimensions
+    r.section=d.section
+    r.hole_table=d.hole_table.clone()
+    r.views=d.views.clone()
+    r.detail=d.detail.clone()
+    r.annotation=d.annotation
+    r.frame=.Some(DrawingFrame {name:d.name.clone(),paper:d.paper.clone(),revision:d.revision.clone()})
+    true
+}
+
+// Send the model once. Rebuild each sheet with its own projection settings.
+// The caller receives either the entire set in order or a single failure.
+@export("cad_drawing_plot")
+pub fn drawing_plot(data:[u8],format:u32,mut out:[u8]) -> i32 {
+    if data.len()>1048576 { return -12 }
+    let raw=data.to_str() ?? { return -13 }
+    let q=std.json.decode<DrawingSet>(raw) ?? { return -13 }
+    if format>3 || q.sheets.is_empty() || q.sheets.len()>32 || ((format==1 || format==2) && q.sheets.len()!=1) { return -13 }
+    let request=DrawingRequest {features:move q.features,instances:move q.instances,components:move q.components}
+    let pages:Vec<PlotPage>=[]
+    let total=0u64
+    for d in q.sheets {
+        if !drawing_spec(mut request,d) { return -13 }
+        let page=PlotPage {}
+        let status=if q.layout=="standard" { drawing_page(request,mut page) }
+        else {
+            if q.sheets.len()!=1 || d.section.is_some() || d.detail.is_some() || d.annotation.is_some() ||
+                d.hole_table.is_some() || !d.views.is_empty() { return -13 }
+            match q.layout {
+                "parts"=>plot_bom(request,q.normal,q.roll,mut page)
+                "auxiliary"=>plot_auxiliary(request,q.normal,q.roll,mut page)
+                "flat"=>{
+                    if d.assembly || d.dimensions { return -13 }
+                    let frame=request.frame ?? { return -13 }
+                    plot_flat(request.features,frame,d.scale,mut page)
+                }
+                _=>{ return -13 }
+            }
+        }
+        if status!=0 { return -status.to_i32() }
+        total+=page.marks.len()
+        if total>131072 { return -12 }
+        pages.push(move page)
+    }
+    let bytes:Vec<u8>=[]
+    if format==0 { bytes=plot_pdf(pages) }
+    else if format==3 {
+        // Build the whole print document before the browser gets any page.
+        let documents:Vec<str>=[]
+        let size=0u64
+        for page in pages {
+            let svg=plot_svg(page)
+            size+=svg.len()
+            if svg.is_empty() || size>16777216 { return -12 }
+            documents.push(move svg)
+        }
+        bytes=std.bytes.of_str(std.json.encode(documents))
+    }
+    else {
+        let doc=plot_svg(pages[0])
+        if doc.is_empty() { return -12 }
+        if format==1 { bytes=std.bytes.of_str(doc) }
+        else {
+            // The display host paints this vector scene into the specified
+            // pixel buffer and hands the RGBA samples back to plot_png.
+            let scene=std.bytes.Bytes.new()
+            scene.push_u32_le((pages[0].width*6.0).round().to_u32())
+            scene.push_u32_le((pages[0].height*6.0).round().to_u32())
+            scene.push_str(doc)
+            bytes=std.bytes.Bytes.into_vec(move scene)
+        }
+    }
+    if bytes.is_empty() { return -12 }
+    if bytes.len()>out.len() { return bytes.len().to_i32() }
+    std.slice.copy_from(mut out,bytes).to_i32()
+}

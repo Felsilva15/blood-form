@@ -1,0 +1,164 @@
+namespace bloodform
+
+// A link owns one directional relation. Its editable target is another
+// sketch. The source contributes immutable witnesses in the target frame.
+priv fn circle_witness(kind:u32) -> bool {
+    kind==4 || kind==5 || kind==11 || kind==12
+}
+
+priv fn sketch_link_spec(f:Feature,i:u64) -> bool {
+    f.sketch && f.shape==4 && f.sketch_op==15 && f.reference>0 && f.reference<=i &&
+    f.reference_b>0 && f.reference_b<=i && f.reference!=f.reference_b &&
+    f.guide_edge>0 && f.guide_edge<=96 && f.link_edge<=96 &&
+    f.sketch_link>=1 && f.sketch_link<=12 && (circle_witness(f.sketch_link)==(f.link_edge==0)) &&
+    (f.sketch_offset==0.0 || (f.sketch_link==9 && f.sketch_offset.abs()<=40000.0)) &&
+    (f.angle==0.0 || (f.sketch_link==10 && f.angle.abs()<=360.0)) &&
+    f.path.is_empty() && f.constraints.is_empty() && f.arc_height==0.0 &&
+    f.spline_start==0.0 && f.spline_end==0.0 && f.trim_in==0.0 && f.trim_out==0.0 &&
+    f.reference_c==0 && f.face==0 && f.support==0 && f.support_b==0 && f.support_c==0 &&
+    f.x==0.0 && f.y==0.0 && f.z==0.0 && f.edge==0 && f.radius==0.0 &&
+    f.bevel==0.0 && !f.polar && f.nx==1 && f.ny==1 &&
+    f.profile==0 && f.datum==0 && f.form==0 && f.dress==0 && f.shell_kind==0 && f.transform==0 &&
+    !f.cut && !f.through && !f.intersect && !f.reverse
+}
+
+// Source normal offsets are discarded by orthogonal projection. Keep
+// both pose angles separate from their support frames, including faces.
+priv fn projected_witness(p:XY,source:Pose,from:Frame,target:Pose,to:Frame) -> XY {
+    let (s,c)=source.angle.sin_cos()
+    let q=world(from,vec(source.x+c*p.x-s*p.y,source.y+s*p.x+c*p.y,0.0))
+    let local=unrotate(to,sub(q,to.origin))
+    let (a,b)=target.angle.sin_cos()
+    let x=local.x-target.x
+    let y=local.y-target.y
+    XY {x:b*x+a*y,y:b*y-a*x}
+}
+
+// Build private equations out of ordinary sketch relations. The appended
+// witnesses cannot move and never appear as authored geometry or DXF edges.
+priv fn sketch_link_rule(link:Feature,source:Feature,from:Frame,target:Feature,to:Frame,
+                         mut points:Vec<XY>,mut rules:Vec<SketchConstraint>) -> u32 {
+    let a=link.guide_edge-1
+    let b=(a+1)%target.path.len()
+    let k=link.sketch_link
+    let first=points.len()
+    let p=placement(source,0)
+    let q=placement(target,0)
+    if circle_witness(k) {
+        // A center projects to a point for any orientation. A circle
+        // projects to a circle only between parallel planes.
+        if k!=4 && norm(cross(from.n,to.n))>EPS { return 78 }
+        points.push(projected_witness(XY{x:0.0,y:0.0},p,from,q,to))
+        if k==4 { rules.push(SketchConstraint {kind:6,a,b:first}) }
+        else if k==5 { rules.push(SketchConstraint {kind:3,a,b:first,value:source.width*0.5}) }
+        else {
+            // A tangent fixes the signed distance of the projected center
+            // from the target edge. Its sign selects the contact branch.
+            let radius=if k==11 { source.width*0.5 } else { -source.width*0.5 }
+            rules.push(SketchConstraint {kind:16,a:first,b:a,c:b,value:radius})
+        }
+        return 0
+    }
+    let path=unit_path(source.path)
+    if path.is_empty() { return 35 }
+    let u=path[link.link_edge-1]
+    let v=path[link.link_edge%path.len()]
+    let x=projected_witness(XY{x:u.x*source.width,y:u.y*source.length},p,from,q,to)
+    let y=projected_witness(XY{x:v.x*source.width,y:v.y*source.length},p,from,q,to)
+    if k==1 || k==2 {
+        let anchor=if k==1 { x } else { XY{x:0.5*(x.x+y.x),y:0.5*(x.y+y.y)} }
+        points.push(anchor)
+        rules.push(SketchConstraint {kind:6,a,b:first})
+        return 0
+    }
+    if line_length(x,y)<1e-7 { return 36 }
+    points.push(x)
+    points.push(y)
+    if k==3 || k==9 { rules.push(SketchConstraint {kind:16,a,b:first,c:first+1,value:link.sketch_offset}) }
+    else if k==10 {
+        // The positive turn is from the projected source to the target.
+        rules.push(SketchConstraint {kind:13,a:first,b:first+1,c:a,d:b,value:link.angle})
+    } else { rules.push(SketchConstraint {kind:k+1,a,b,c:first,d:first+1}) }
+    0
+}
+
+priv fn solve_sketch_links(input:[Feature],solved:[Feature],frames:[Frame],i:u64,mut f:Feature,diagnose:bool,mut report:SketchReport) -> u32 {
+    let chain:Vec<u64>=[]
+    let j=i
+    while input[j].sketch_op==15 {
+        if !sketch_link_spec(input[j],j) || chain.len()>=24 { return 35 }
+        chain.push(j)
+        j=input[j].reference-1
+    }
+    let target:view Feature=solved[j]
+    if input[j].sketch_op!=0 || !target.sketch || target.shape!=4 || target.polar ||
+        target.nx!=1 || target.ny!=1 || !target.corner_radii.is_empty() { return 35 }
+    let points=unit_path(target.path)
+    if points.is_empty() { return 35 }
+    for p in mut points { p.x*=target.width; p.y*=target.length }
+    let count=points.len()
+    let rules=target.constraints.clone()
+    let tangencies:Vec<SketchConstraint>=[]
+    f.hidden=f.hidden || solved[f.reference-1].hidden || frames[j].error!=0
+    chain.reverse()
+    for id in chain {
+        let link:view Feature=input[id]
+        let index=link.reference_b-1
+        let source:view Feature=solved[index]
+        let op=input[index].sketch_op
+        if index==j || !source.sketch || source.nx!=1 || source.ny!=1 || source.polar ||
+            link.guide_edge>count || !source.corner_radii.is_empty() { return 35 }
+        for other in chain { if index==other { return 35 } }
+        if link.link_edge==0 {
+            if source.shape!=1 || (op!=0 && op!=10 && op!=16 && op!=17) { return 35 }
+        } else if source.shape!=4 || (op!=0 && op!=15) || link.link_edge>source.path.len() { return 35 }
+        if source.hidden || frames[index].error!=0 { f.hidden=true }
+        if f.hidden { continue }
+        let code=sketch_link_rule(link,source,frames[index],target,frames[j],mut points,mut rules)
+        if code!=0 { return code }
+        if link.sketch_link>=11 { tangencies.push(rules[rules.len()-1]) }
+    }
+    if diagnose && f.hidden { return 25 }
+    if !f.hidden {
+        let n=points.len()
+        let seed=if diagnose { points.clone() } else { [] }
+        let code=solve_anchored(mut points,rules,n,[],n-count)
+        if code!=0 { return code }
+        // The contact point must lie on the segment, including after any
+        // later link in this chain has moved the target.
+        for tangent in tangencies {
+            let center=points[tangent.a]
+            let a=points[tangent.b]
+            let b=points[tangent.c]
+            let length=line_length(a,b)
+            let along=(center.x-a.x)*(b.x-a.x)+(center.y-a.y)*(b.y-a.y)
+            if along< -TOL*length || along>(length+TOL)*length { return 37 }
+        }
+        if diagnose && !rank_with_anchors(points,seed,rules,count,[],n-count,mut report) { return 36 }
+    }
+    // The solver works in the original target's local coordinates.
+    // Restore the shifted bounding center so pins remain stationary.
+    f.path=std.slice.to_vec(points[0..count])
+    if !simple(unit_path(f.path)) { return 17 }
+    let bounds=empty_box()
+    for p in f.path { grow(mut bounds,vec(p.x,p.y,0.0)) }
+    let center=times(add(bounds.lo,bounds.hi),0.5)
+    let (s,c)=(target.angle*PI/180.0).sin_cos()
+    f.x=target.x+c*center.x-s*center.y
+    f.y=target.y+s*center.x+c*center.y
+    f.angle=target.angle
+    f.width=bounds.hi.x-bounds.lo.x
+    f.length=bounds.hi.y-bounds.lo.y
+    f.sketch_op=0
+    f.guide_edge=0
+    f.reference_b=0
+    f.sketch_link=0
+    f.sketch_offset=0.0
+    f.link_edge=0
+    issue(f,i)
+}
+
+@export("cad_analyze_sketch_link")
+pub fn analyze_sketch_link(data:[u8],index:u32,mut out:[u8]) -> i32 {
+    analyze_curve(data,index,15,mut out)
+}

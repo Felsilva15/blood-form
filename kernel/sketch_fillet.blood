@@ -1,0 +1,78 @@
+namespace bloodform
+
+// The radius, tangent and angle bisector make a right triangle. If the
+// path turns through theta, both tangent setbacks are r*tan(theta/2).
+// A left turn bends to the right of the chord, and conversely.
+priv fn fillet_sketch_corner(points:[XY],corner:u64,radius:f64) -> Vec<XY> {
+    let n=points.len()
+    if n<3 || n>92 || corner==0 || corner>n || !radius.is_finite() || radius<0.01 || radius>10000.0 { return [] }
+    let incoming=(corner+n-2)%n
+    let a=points[incoming]
+    let b=points[corner-1]
+    let c=points[corner%n]
+    let cross=turn(a,b,c)
+    let along=(b.x-a.x)*(c.x-b.x)+(b.y-a.y)*(c.y-b.y)
+    let theta=cross.abs().atan2(along)
+    let (s,h)=(theta/2.0).sin_cos()
+    if h<=EPS || s<=EPS { return [] }
+    let setback=radius*s/h
+    let trimmed=trim_sketch_corner(points,incoming+1,setback,setback)
+    if trimmed.is_empty() { return [] }
+    // 1-cos(theta/2) loses precision on nearly straight runs.
+    let quarter=(theta/4.0).sin()
+    let rise=2.0*radius*quarter*quarter
+    // For adjacent equal chords the cross product is chord²*sin(step).
+    // Keep it resolvable after unit_path rescales the whole sketch.
+    let box=empty_box()
+    for p in points { grow(mut box,vec(p.x,p.y,0.0)) }
+    let area=(box.hi.x-box.lo.x)*(box.hi.y-box.lo.y)
+    let count=std.num.min(arc_subdivisions(theta),2*((96-n)/2))
+    while count>4 {
+        let step=theta/count.to_f64()
+        let chord=2.0*radius*(step/2.0).sin()
+        if chord*chord*step.sin()>2.0*EPS*area { break }
+        count-=2
+    }
+    arc_profile(trimmed,corner,if cross>0.0 { -rise } else { rise },count)
+}
+
+// Each resolved arc includes its midpoint and both trimmed endpoints.
+// Recover the signed height in the same local coordinates as the DXF.
+priv fn fillet_rise(path:[XY],corner:u64,spans:u64) -> f64 {
+    let first=corner-1
+    let a=path[first]
+    let b=path[first+spans]
+    turn(a,b,path[first+spans/2])/line_length(a,b)
+}
+
+test "inside corner gusset adds material and exports its tangent arc" {
+    let c=gallery_sketch_fillet()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && !run.stl.is_empty() && !run.step.is_empty()
+    let rows=std.json.decode<Vec<Feature>>(c.input)?
+    let history=History {}
+    let solved:Vec<Feature>=[]
+    assert resolve_profiles(rows,mut solved,mut history)==0 && solved[1].path.len()==38
+    assert rows[1].path.is_empty() && rows[1].radius==4.0 && solved[1].radius==0.0
+    let rise=fillet_rise(solved[1].path,4,32)
+    assert (rise-4.0*(1.0-0.5f64.sqrt())).abs()<TOL
+    let info=ArcContour {arc_edge:4,arc_spans:32,arc_rise:rise}
+    assert arc_dxf(solved[1],info).contains("42\n")
+}
+
+test "fillet setbacks meet a non-square corner and require two surviving edges" {
+    let points=[XY{x:0.0,y:0.0},XY{x:12.0,y:0.0},XY{x:0.0,y:9.0}]
+    let path=fillet_sketch_corner(points,2,2.0)
+    assert path.len()>4 && line_length(path[1],XY{x:6.0,y:0.0})<TOL
+    assert line_length(path[path.len()-2],XY{x:7.2,y:3.6})<TOL
+    for i in 1..(path.len()-1) {
+        assert (line_length(path[i],XY{x:6.0,y:2.0})-2.0).abs()<TOL
+    }
+    assert fillet_sketch_corner(points,2,4.0).is_empty()
+    assert fillet_sketch_corner(points,0,1.0).is_empty()
+    assert fillet_sketch_corner(points,2,-1.0).is_empty()
+    points[2]=XY{x:13.0,y:0.0}
+    assert fillet_sketch_corner(points,2,1.0).is_empty()
+    points[2]=XY{x:11.0,y:0.0}
+    assert fillet_sketch_corner(points,2,1.0).is_empty()
+}

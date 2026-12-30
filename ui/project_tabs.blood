@@ -97,7 +97,11 @@ priv fn project_change(s:State) -> TabChange {
 
 priv fn close_project(s:State) -> str {
     let out=heading("Close project?")
-    out.push("<p>Closing <strong>${escape(s.name)}</strong> removes it and its undo history from the open projects. Save a copy first to keep your edits.</p><div class=\"group\">")
+    if value(s,"linked")=="true" {
+        out.push("<p>Closing <strong>${escape(s.name)}</strong> removes its undo history. Saved links keep the source in this browser. Choose Reopen linked tab from a linked assembly to edit it again.</p><div class=\"group\">")
+    } else {
+        out.push("<p>Closing <strong>${escape(s.name)}</strong> removes it and its undo history from the open projects. Save a copy first to keep your edits.</p><div class=\"group\">")
+    }
     out.push(push_button("id=\"cancel\" autofocus","Cancel"))
     out.push(control("class=\"danger\" id=\"close-project\"","Close project",Control { variant:.Destructive }))
     out.push("</div>")

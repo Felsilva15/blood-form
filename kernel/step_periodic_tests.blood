@@ -1,0 +1,38 @@
+namespace bloodform
+
+test "STEP periodic sphere recovers the full analytic body from two hemispheres" {
+    let run=gallery_execute(gallery_case(30),"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.analytic
+    let rows:Vec<Feature>=[]
+    assert step_recover(run.step,mut rows)
+    assert rows.len()==3 && rows[1].shape==7 && rows[2].transform==4
+    let p=EvaluatedPart {}
+    assert rebuild(rows,false,[],3,0.0,mut p)==0 && p.stats.len()==26
+    for i in 21..26u64 { assert (p.stats[i]-run.part.stats[i]).abs()<1e-6 }
+}
+
+test "STEP periodic torus recovers revolved section and distinct inner and outer seams" {
+    let run=gallery_execute(gallery_case(9),"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.analytic
+    let rows:Vec<Feature>=[]
+    assert step_recover(run.step,mut rows)
+    assert rows[rows.len()-1].form==1 && rows[rows.len()-2].sketch
+    let p=EvaluatedPart {}
+    assert rebuild(rows,false,[],3,0.0,mut p)==0 && p.stats.len()==26
+    for i in 21..26u64 { assert (p.stats[i]-run.part.stats[i]).abs()<1e-6 }
+}
+
+test "STEP periodic reader refuses a missing boundary, a reversed trim and an open shell" {
+    for id in [9u32,30] {
+        let run=gallery_execute(gallery_case(id),"2026-01-01T00:00:00.000Z")
+        let text=run.step.to_str()?
+        for altered in [text.replace("FACE_OUTER_BOUND(","MISSING_BOUND("),
+            text.replace("CLOSED_SHELL(","OPEN_SHELL("),
+            text.replace(",.T.);",",.F.);")] {
+            assert altered!=text
+            let bytes:Vec<u8>=[3,2,1]
+            assert import_step(std.bytes.of_str(altered),mut bytes)==0
+            assert bytes[0]==3 && bytes[1]==2 && bytes[2]==1
+        }
+    }
+}

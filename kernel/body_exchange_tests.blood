@@ -1,0 +1,91 @@
+namespace bloodform
+
+test "body exchange preserves identity, position and editable profiles in one STEP part" {
+    let source=gallery_body_target()
+    let run=gallery_execute(source,"2026-12-30T00:00:00.000Z")
+    assert run.row.status=="pass"
+    let out:Vec<u8>=[]
+    let n=import_step(run.step,mut out)
+    assert n>0
+    out=Vec.filled<u8>(n.to_u64(),0)
+    assert import_step(run.step,mut out)==n
+    let doc=std.json.decode<PartDocument>(out.to_str()?)?
+    let rows=std.json.decode<Vec<Feature>>(std.json.encode(doc.features))?
+    let h=History {capture_bodies:true}
+    assert replay(rows,mut h)==0
+    assert h.measures.len()==2
+    assert h.measures[0].id==30 && h.measures[1].id==70
+    assert (h.measures[0].volume-4800.0).abs()<TOL && (h.measures[1].volume-4608.0).abs()<TOL
+    assert (h.measures[1].centroid.z-13.0).abs()<TOL
+    assert run.step.to_str()?.contains("MANIFOLD_SOLID_BREP('Upper plate',")
+    assert out.to_str()?.contains("Lower plate")
+    rows[h.measures[0].source-1].depth=8.0
+    let edited=History {capture_bodies:true}
+    assert replay(rows,mut edited)==0
+    assert (edited.measures[0].volume-6400.0).abs()<TOL && (edited.measures[1].volume-4608.0).abs()<TOL
+}
+
+test "body exchange preserves both plates as one component with two transformed uses" {
+    let stamp=b"2026-12-30T00:00:00.000Z"
+    let rows=gallery_body_target().input
+    let data=std.bytes.of_str("{\"name\":\"Side by side\",\"features\":[],\"components\":[{\"name\":\"Plates\",\"material\":\"Aluminum\",\"features\":$rows}],\"instances\":[{\"component\":1,\"x\":20,\"y\":0,\"z\":0,\"angle\":90},{\"component\":1,\"x\":90,\"y\":7,\"z\":5,\"angle\":0}]}")
+    let out:Vec<u8>=[]
+    let size=encode_assembly_step(data,stamp,mut out)
+    assert size>0
+    out=Vec.filled<u8>(size.to_u64(),0)
+    assert encode_assembly_step(data,stamp,mut out)==size
+    let buf:Vec<u8>=[]
+    let n=read_step_assembly(out,mut buf)
+    assert n>0
+    buf=Vec.filled<u8>(n.to_u64(),0)
+    assert read_step_assembly(out,mut buf)==n
+    let doc=std.json.decode<Assembly>(buf.to_str()?)?
+    assert doc.components.len()==1 && doc.instances.len()==2
+    assert doc.components[0].name=="Plates" && doc.instances[0].x==20.0 && doc.instances[1].z==5.0
+    let h=History {capture_bodies:true}
+    assert replay(doc.components[0].features,mut h)==0
+    assert h.measures.len()==2 && h.measures[0].id==30 && h.measures[1].id==70
+    let built=EvaluatedPart {}
+    assert evaluate_assembly(buf,mut built)==0 && (built.stats[0]-18816.0).abs()<TOL
+}
+
+test "body exchange exports one named plate, refuses inactive IDs and writes complete files only" {
+    let stamp=b"2026-12-30T00:00:00.000Z"
+    let q=BodyExport {features:std.json.decode<Vec<Feature>>(gallery_body_target().input)?,body:.Some(70)}
+    q.features[2].name="Rotor 'ß' 八"
+    let out:Vec<u8>=[17]
+    let n=encode_body_export(q,stamp,mut out)
+    assert n>1 && out[0]==17
+    out=Vec.filled<u8>(n.to_u64(),0)
+    assert encode_body_export(q,stamp,mut out)==n
+    let src=out.to_str()?
+    assert src.contains("CLOSED_SHELL('Body 70'") && !src.contains("Lower plate")
+    let doc:Vec<u8>=[]
+    let size=import_step(out,mut doc)
+    assert size>0
+    doc=Vec.filled<u8>(size.to_u64(),0)
+    assert import_step(out,mut doc)==size && doc.to_str()?.contains("Rotor 'ß' 八")
+    let h=History {capture_bodies:true}
+    let loaded=std.json.decode<BodyExport>(doc.to_str()?)?
+    assert replay(loaded.features,mut h)==0
+    assert h.measures.len()==1 && h.measures[0].id==70 && (h.measures[0].volume-4608.0).abs()<TOL
+    out=[17]
+    let bad=src.replace("Body 70","Body 4294967296")
+    assert import_step(std.bytes.of_str(bad),mut out)==0 && out[0]==17
+    for format in ["step","stl","3mf","obj","glb","iges"] {
+        q.format=format.clone()
+        assert encode_body_export(q,stamp,mut out)>1 && out[0]==17
+    }
+    q.features[2].hidden=true
+    assert encode_body_export(q,stamp,mut out)==0 && out[0]==17
+    q.body=.Some(9)
+    assert encode_body_export(q,stamp,mut out)==0 && out[0]==17
+}
+
+test "body exchange rejects a missing selection instead of exporting other bodies" {
+    let stamp=b"2026-12-30T00:00:00.000Z"
+    let doc=gallery_body_target()
+    let src=std.bytes.of_str("{\"features\":${doc.input},\"body\":null}")
+    let buf:Vec<u8>=[9]
+    assert body_export(src,stamp,mut buf)==0 && buf[0]==9
+}

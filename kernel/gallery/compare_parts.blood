@@ -1,0 +1,31 @@
+namespace bloodform
+
+priv fn gallery_compare_parts() -> GalleryCase {
+    GalleryCase {
+        title:"Revised saddle rail",group:"Inspection",check_compare:true,
+        check:"Run Compare parts against step 1. The new slot removes 720 mm³ and the two shoes add 960 mm³ for a net increase of 240 mm³.",
+        input:r#"[{"name":"Rail","width":60,"length":16,"depth":6},
+            {"name":"Cable window","width":20,"length":6,"cut":true,"through":true},
+            {"name":"Guide shoes","width":12,"length":10,"depth":4,"reference":1,"nx":2,"dx":40}]"#,
+        volume:.Some(6000.0),euler:.Some(0)
+    }
+}
+
+priv fn gallery_compare_check(c:GalleryCase) -> bool {
+    let rows=std.json.decode<Vec<Feature>>(c.input) ?? { return false }
+    if rows.len()!=3 { return false }
+    let before=History {}
+    let after=History {}
+    let values=Vec.filled<f64>(7,0.0)
+    if replay(rows[0..1],mut before)!=0 || replay(rows,mut after)!=0 ||
+        compare_solids(before,after,mut values)!=0 { return false }
+    let expected:Vec<f64>=[5760.0,6000.0,5040.0,720.0,960.0,240.0,0.0]
+    for i in 0..expected.len() { if (values[i]-expected[i]).abs()>TOL { return false } }
+    true
+}
+
+test "comparison distinguishes new and removed material at a history step" {
+    let c=gallery_compare_parts()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && run.row.solid
+}

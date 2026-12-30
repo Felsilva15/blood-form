@@ -1,0 +1,117 @@
+namespace bloodform
+
+// A closed, connected socket body casts a shadow covered by the
+// projected boxes of all its triangles. Test the tab surface within
+// the open slab of the socket against that conservative shadow. If it
+// misses completely, no tab boundary can lie inside the socket. Thus
+// either the two interiors are disjoint or the entire socket is in the
+// tab. Rule out that second case independently, by its extent.
+priv fn stl_spans(a:Bounds,b:Bounds) -> bool {
+    a.lo.x<=b.lo.x && a.lo.y<=b.lo.y && a.lo.z<=b.lo.z &&
+    a.hi.x>=b.hi.x && a.hi.y>=b.hi.y && a.hi.z>=b.hi.z
+}
+
+priv fn slot_facet(mesh:Mesh,i:u64) -> GapFacet {
+    let a=at3(mesh.vertices,mesh.indices[3*i])
+    let b=at3(mesh.vertices,mesh.indices[3*i+1])
+    let c=at3(mesh.vertices,mesh.indices[3*i+2])
+    let bounds=empty_box()
+    grow(mut bounds,a); grow(mut bounds,b); grow(mut bounds,c)
+    GapFacet {a,b,c,n:unit(cross(sub(b,a),sub(c,a))),bounds,source:i}
+}
+
+// On a round shaft even disjoint arcs have overlapping projected boxes.
+// A strict interval gap on any projected edge normal proves separation.
+// Test all three vertices, including the far side of a sloping triangle.
+priv fn slot_gap(a:GapFacet,b:GapFacet,direction:Point) -> bool {
+    let p=[a.a,a.b,a.c]
+    for i in 0..3u64 {
+        let n=unit(cross(direction,sub(p[(i+1)%3],p[i])))
+        let low=1e30
+        let high= -1e30
+        for q in p {
+            let t=dot(n,sub(q,a.a))
+            low=std.num.min(low,t)
+            high=std.num.max(high,t)
+        }
+        let x=dot(n,sub(b.a,a.a))
+        let y=dot(n,sub(b.b,a.a))
+        let z=dot(n,sub(b.c,a.a))
+        if std.num.min(x,std.num.min(y,z))>high+TOL || std.num.max(x,std.num.max(y,z))<low-TOL { return true }
+    }
+    false
+}
+
+priv fn stl_through(mesh:Mesh,tab:Shell,socket:Shell,box:Bounds,mut budget:u64) -> bool {
+    let targets:Vec<GapFacet>=[]
+    let axes=[vec(1.0,0.0,0.0),vec(0.0,1.0,0.0),vec(0.0,0.0,1.0)]
+    if socket.patches[0].len()>budget { return false }
+    budget-=socket.patches[0].len()
+    for i in socket.patches[0] {
+        targets.push(slot_facet(mesh,i))
+    }
+    let tree=gap_tree(mut targets)
+    let jobs:Vec<u64>=[]
+    for axis in 0..3u64 {
+        let clear=true
+        for i in tab.patches[0] {
+            if budget==0 { return false }
+            budget-=1
+            let source=slot_facet(mesh,i)
+            let cast=source.bounds
+            if axis==0 {
+                if cast.hi.x<=box.lo.x || cast.lo.x>=box.hi.x { continue }
+                cast.lo.x=box.lo.x; cast.hi.x=box.hi.x
+            } else if axis==1 {
+                if cast.hi.y<=box.lo.y || cast.lo.y>=box.hi.y { continue }
+                cast.lo.y=box.lo.y; cast.hi.y=box.hi.y
+            } else {
+                if cast.hi.z<=box.lo.z || cast.lo.z>=box.hi.z { continue }
+                cast.lo.z=box.lo.z; cast.hi.z=box.hi.z
+            }
+            jobs.push(0)
+            while jobs.try_pop() is .Some(k) {
+                if budget==0 { return false }
+                budget-=1
+                let node:view GapNode=tree[k]
+                if disjoint(cast,node.bounds) { continue }
+                if node.left!=0 {
+                    jobs.push(node.left)
+                    jobs.push(node.left+1)
+                    continue
+                }
+                for t in node.first..node.limit {
+                    let target:view GapFacet=targets[t]
+                    if disjoint(cast,target.bounds) { continue }
+                    if budget<6 { return false }
+                    budget-=6
+                    if !slot_gap(source,target,axes[axis]) && !slot_gap(target,source,axes[axis]) {
+                        clear=false; break
+                    }
+                }
+                if !clear { jobs.clear(); break }
+            }
+            if !clear { break }
+        }
+        if clear { return true }
+    }
+    false
+}
+
+// This only proves separation. An inconclusive pair still undergoes
+// the usual shell containment and triangle intersection tests.
+priv fn stl_contacts(mesh:Mesh,shells:[Shell],mut groups:SewGroups) {
+    let budget=2000000u64
+    for i in 0..shells.len() {
+        for j in 0..i {
+            let a=groups.boxes[i]
+            let b=groups.boxes[j]
+            if seams_apart(a,b) || (!stl_spans(a,b) && !stl_spans(b,a) &&
+                (stl_through(mesh,shells[i],shells[j],b,mut budget) ||
+                 stl_through(mesh,shells[j],shells[i],a,mut budget))) {
+                groups.apart.insert(edge_id(i.to_u32(),j.to_u32()))
+                groups.apart.insert(edge_id(j.to_u32(),i.to_u32()))
+            }
+        }
+    }
+}

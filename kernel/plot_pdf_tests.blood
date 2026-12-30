@@ -1,0 +1,61 @@
+namespace bloodform
+
+test "PDF plots preserve scale, vertical labels, dashed strokes and byte offsets across pages" {
+    let a=vec(10.0,10.0,0.0)
+    let b=vec(40.0,10.0,0.0)
+    let c=vec(10.0,40.0,0.0)
+    let first=PlotPage {width:297.0,height:210.0,marks:[
+        PlotMark {a,b,hidden:true},
+        PlotMark {a,b:c,width:0.35},
+        PlotMark {a,b,c,kind:1},
+        PlotMark {a:vec(70.0,30.0,0.0),kind:2,radius:10.0},
+        PlotMark {a:vec(100.0,100.0,0.0),kind:3,text:"Ø8 ±0.05",middle:true,align:1,vertical:true}
+    ]}
+    let next=PlotPage {width:279.4,height:215.9,marks:[
+        PlotMark {a,kind:3,text:"REV (A) \\ 1"}
+    ]}
+    let data=plot_pdf([move first,move next])
+    let doc=data.to_str()?
+    assert doc.starts_with("%PDF-1.7\n") && doc.ends_with("%%EOF\n")
+    assert doc.contains("/PrintScaling /None") && doc.contains("/Count 2")
+    assert doc.contains("/MediaBox [0 0 841.889") && doc.contains("/MediaBox [0 0 792 612]")
+    assert doc.contains("[3 1.5] 0 d") && doc.contains("[] 0 d")
+    assert doc.contains("10 10 m 40 10 l S") && doc.contains("10 10 m 40 10 l 10 40 l h f")
+    assert doc.contains("80 30 m") && doc.contains(" c h S")
+    assert doc.contains("0 1 -1 0 ") && doc.contains("(\\3308 \\2610.05) Tj")
+    assert doc.contains("(REV \\(A\\) \\\\ 1) Tj")
+    let ref=std.num.parse_u64(doc.split("startxref\n")[1].split("\n")[0])?
+    assert doc[ref..].starts_with("xref\n0 8\n")
+    let rows=doc[ref..].lines()
+    for id in 1..8u64 {
+        let row=rows[id+2]
+        assert row.ends_with(" 00000 n ")
+        let offset=std.num.parse_u64(row[..10])?
+        assert doc[offset..].starts_with("$id 0 obj\n")
+    }
+    let streams=doc.split("/Length ")
+    assert streams.len()==3
+    for i in 1..streams.len() {
+        let n=std.num.parse_u64(streams[i].split(" ")[0])?
+        let start=streams[i].find("stream\n")?+7
+        assert streams[i][(start+n)..].starts_with("\nendstream")
+    }
+}
+
+test "PDF plots reject empty or invalid pages and unsupported text without partial output" {
+    assert plot_pdf([]).is_empty()
+    let a=vec(15.0,25.0,0.0)
+    let line=PlotMark {a,b:vec(100.0,25.0,0.0)}
+    let first=PlotPage {width:297.0,height:210.0,marks:[line.clone()]}
+    assert plot_pdf([PlotPage {marks:[move line]}]).is_empty()
+    assert plot_pdf([PlotPage {width:297.0,height:210.0}]).is_empty()
+    for bad in [
+        PlotMark {a,kind:2,radius:0.0},
+        PlotMark {a,kind:3,text:"Bad\nname"},
+        PlotMark {a,kind:3,text:"Bad☃"},
+        PlotMark {a,kind:4}
+    ] {
+        let next=PlotPage {width:297.0,height:210.0,marks:[bad.clone()]}
+        assert plot_pdf([first.clone(),move next]).is_empty()
+    }
+}

@@ -1,0 +1,155 @@
+namespace workbench
+
+priv fn linked_sheet(k:u32) -> bool { (k>=27 && k<=34) || k==37 || k==38 || k==54 || k==63 || k==64 || joining_sheet(k) }
+priv fn surface_input(k:u32) -> bool { k==23 || k==24 || k==25 || k==62 || open_sketch(k) }
+priv fn surface_name(k:u32) -> str {
+    match k {
+        64=>"Join trimmed surfaces",63=>"Extract midsurface",
+        54=>"Imported surface",55=>"Edit surface pole",
+        50=>"Fair surface",51=>"Morph surface",
+        46=>"Surface fillet",47=>"Surface chamfer",48=>"Trim to transition",49=>"Untrim surface",
+        42=>"Blend surface",43=>"Match surface",44=>"Midsurface",45=>"Extend surface edge",
+        27=>"Surface extrude",28=>"Ruled surface",29=>"Surface sweep",30=>"Surface revolve",
+        31=>"Fill surface",32=>"Surface loft",33=>"Curve mesh",37=>"Offset surface",38=>"Reverse normals",_=>"Trim sheet"
+    }
+}
+priv fn surface_commands() -> str {
+    let out=""
+    for k in 27..34u32 {
+        out.push(button("surface$k",surface_name(k),Caption {icon:"layers",help:"Build a linked surface from open 3D curves"}))
+    }
+    let hints=["Bridge two sheet edges with position, tangent or curvature control","Fit one sheet edge to another and preserve the opposite edge","Interpolate corresponding points of two sheets","Continue a spline sheet past one boundary",
+        "Roll a constant radius along a shared sheet edge","Connect two setbacks from a shared sheet edge",
+        "Cut a support sheet at the boundary of a fillet or chamfer","Recover a complete supporting surface",
+        "Smooth an interior control net with boundary constraints","Move an interior sheet point while holding its edges"]
+    for k in 42..52u32 {
+        out.push(button("surface$k",surface_name(k),Caption {icon:"layers",help:hints[k-42].clone()}))
+    }
+    out.push(button("surface55",surface_name(55),Caption {icon:"layers",help:"Move a spline control point or change its weight"}))
+    out.push(button("surface38","Reverse normals",Caption {icon:"layers",help:"Flip the normal field of a linked sheet"}))
+    out.push(button("surface64",surface_name(64),Caption {icon:"layers",help:"Join adjacent trims on the same spline support"}))
+    out.push(button("wire-trim","Trim UV boundary",Caption {icon:"layers",help:"Create or edit an outer loop and openings on the selected sheet"}))
+    out.push(button("surface34","Trim sheet",Caption {icon:"layers",help:"Keep one side of a linked surface cut by a plane"}))
+    out
+}
+
+@derive(std.Json)
+priv struct SurfaceDraft {
+    name:str,datum:u32,profiles:Vec<u32>=[],reference:u32=0
+    z:f64=0.0,depth:f64=20.0,dir_x:f64=0.0,dir_y:f64=0.0,dir_z:f64=1.0,turn_degrees:f64=360.0
+}
+priv fn surface_draft(s:State) -> str {
+    if s.assembly || s.preview || s.tool_id<27 || !linked_sheet(s.tool_id.to_u32()) { return "{}" }
+    let k=s.tool_id.to_u32()
+    if k==54 || k==63 { return "{}" }
+    if joining_sheet(k) { return sheet_join_draft(s,k) }
+    if k==37 || k==38 { return displaced_draft(s,k) }
+    if k==34 { return trim_draft(s) }
+    if k==64 { return trim_join_draft(s) }
+    let needed=match k { 27|30=>1u64,28|29=>2u64,31=>4u64,33=>6u64,_=>3u64 }
+    let count=1u32
+    let axis=0u32
+    let available:Vec<u32>=[]
+    for j in 0..s.rows.len() {
+        let row:view Row=s.rows[j]
+        if row.datum==k { count+=1 }
+        if row.hidden { continue }
+        if surface_input(row.datum) { available.push(j.to_u32()+1) }
+        if row.datum==5 || reference_icon(row.datum)=="axis" { axis=j.to_u32()+1 }
+    }
+    if available.len()<needed { return r#"{"error":"Create enough open guides using open sketches, 3D spline, Bridge curve or Intersection curve first."}"# }
+    let draft=SurfaceDraft {name:"${surface_name(k)} $count",datum:k}
+    for pick in s.picks {
+        if pick<0 || pick.to_u64()>=s.rows.len() { continue }
+        let row:view Row=s.rows[pick.to_u64()]
+        if !row.hidden && surface_input(row.datum) { draft.profiles.push(pick.to_u32()+1) }
+    }
+    if draft.profiles.len()>16 { return r#"{"error":"Select up to 16 section curves."}"# }
+    if draft.profiles.len()!=needed && !(k==32 && draft.profiles.len()>=3) {
+        draft.profiles.clear()
+        for i in (available.len()-needed)..available.len() { draft.profiles.push(available[i]) }
+    }
+    if k==27 { draft.dir_x=1.0; draft.dir_z=0.0 }
+    if k==30 {
+        if axis==0 { return r#"{"error":"Create a construction axis or coordinate system for the revolution."}"# }
+        draft.reference=axis
+        draft.turn_degrees=90.0
+    }
+    std.json.encode(draft)
+}
+
+priv fn surface_editor(s:State,f:Row) -> str {
+    if f.datum==63 { return mid_skin_editor(s,f) }
+    if f.datum==54 || f.datum==55 { return net_editor(s,f) }
+    if joining_sheet(f.datum) { return sheet_join_editor(s,f) }
+    if f.datum==37 || f.datum==38 { return displaced_editor(s,f) }
+    if f.datum==34 { return trim_editor(s,f) }
+    if f.datum==64 { return trim_join_editor(s,f) }
+    let out=editor_title(f.name,true)
+    out.push("<div class=\"section\"><div class=\"fields\">")
+    for j in 0..f.profiles.len() {
+        let choices=""
+        for i in 0..s.selected.to_u64() {
+            let row:view Row=s.rows[i]
+            if surface_input(row.datum) { choices.push(option("${i+1}",row.name,f.profiles[j].to_u64()==i+1)) }
+        }
+        let label=if f.datum==31 { match j { 0=>"Bottom",1=>"Top",2=>"Left",_=>"Right" } }
+            else if f.datum==29 { if j==0 { "Profile" } else { "Rail" } }
+            else if f.datum==33 { if j<3 { "Row ${j+1}" } else { "Column ${j-2}" } }
+            else { "Curve ${j+1}" }
+        out.push(select_field("surface.$j",SelectLabel {text:label.clone(),name:label.clone()},choices))
+    }
+    if f.datum==27 {
+        out.push(mm(s,"depth","Distance"))
+        for key in ["x","y","z"] {
+            let id="dir_$key"
+            out.push(field(id,"Direction ${key.upper()}",Quantity {value:value(s,id),unit:""}))
+        }
+    } else if f.datum==30 {
+        out.push(link_field(s,f,1,"axis","Revolution axis"))
+        out.push(field("turn_degrees","Turn angle",Quantity {value:value(s,"turn_degrees"),unit:"°"}))
+    }
+    if f.datum==27 || f.datum==30 {
+        out.push("<div class=\"segments\">${segment("flip-plane","Reverse",f.reverse)}</div>")
+    }
+    let note=match f.datum {
+        27=>"Enter a nonzero direction in world coordinates."
+        28=>"Join matching positions along two open curves."
+        29=>"Follow the rail while keeping the profile orientation fixed."
+        30=>"Use a partial turn. Keep the profile away from the axis."
+        31=>"Opposite boundaries must run in the same direction and meet at all four corners."
+        33=>"Use three rows and three columns. Crossings must coincide at the start, midpoint and end of each curve."
+        _=>"Order the curves from the first to the last section."
+    }
+    out.push("</div><p>$note</p></div>")
+    out
+}
+
+priv fn patch_mark(s:State) -> str {
+    let d=""
+    for line in s.traces {
+        for j in 0..line.len() {
+            let p=line[j]
+            let code=if j==0 { "M" } else { "L" }
+            d.push("$code${p.x} ${p.y}")
+        }
+    }
+    if s.traces.is_empty() || s.traces[0].is_empty() { return "" }
+    let p=s.traces[0][0]
+    "<path pointer-events=\"stroke\" fill=\"none\" d=\"$d\"/><text x=\"${p.x+6.0}\" y=\"${p.y-6.0}\">${escape(s.name)}</text>"
+}
+
+test "surface creation preserves selected guide order and excludes helix approximations" {
+    let s=State {region_name:"surface-draft",tool_id:28}
+    let row=Row {name:"Curve",datum:23,shape:0,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    s.rows.push(row.clone())
+    row.datum=22
+    s.rows.push(row.clone())
+    assert panel(s).contains("Create enough")
+    row.datum=24
+    s.rows.push(row)
+    s.picks=[2,0]
+    let draft=std.json.decode<SurfaceDraft>(panel(s))?
+    assert draft.profiles[0]==3 && draft.profiles[1]==1
+    assert surface_commands().contains("Ruled surface")
+}

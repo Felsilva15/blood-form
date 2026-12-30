@@ -1,6 +1,33 @@
 # Opening several faces of a solid
 
-`engine.openShell(features, thickness, openings)` replays the stock history and removes a single inset core. The result is one closed solid with openings on the selected planes. Pass the returned part to `engine.boundary`, `engine.step` or `engine.stl`. Keep the input history and the selection together to regenerate the part after an edit. The operation returns a separate part and leaves the history unchanged. The [single-face shell feature](shell.md) is available for edits inside the history.
+## Editable openings
+
+Build a convex solid with planar walls. Hold **Shift** and click two or more planar faces, then press **/** and choose **Multi-face shell**. Without a selection, the draft opens the top and bottom. Enter **Thickness** in millimeters.
+
+- Choose a slot in **Openings**, then use **Opening face** to replace it with a world direction or a face of an earlier feature.
+- Choose **Add opening** in **Openings** and pick another face to include it.
+- To remove a face, select its slot and choose **Remove opening** under **Opening face**. Keep at least two openings. Use [Shell](shell.md) for one opening.
+
+Accept to store the feature. Double-click the shell to edit it. The selectors still list faces from before the cut. You can sketch on the new inner walls, cut the part again or use it in an assembly. **Side-loading tray** in the gallery uses a rotated blank. Both openings stay attached when you change the rotation.
+
+### Saved project
+
+A version 1 multi-face shell has `shell_kind: 2`, `open_face: 0`, positive `thickness` and 2–64 entries in `opening_faces`. A zero `reference` selects a world direction from the table below. A positive `reference` is the one-based index of the generating feature. Its `face` is the local face code. History reordering remaps these links, and a referenced feature cannot be deleted while the shell depends on it. Suppressing the shell restores the earlier solid. Single-face projects keep using `open_face` alone.
+
+```ts
+const shell = feature({
+  shell_kind: 2,
+  thickness: 2,
+  opening_faces: [
+    { reference: 1, face: 1 },
+    { reference: 1, face: 14 },
+  ],
+})
+```
+
+## Standalone query
+
+`engine.openShell(features, thickness, openings)` replays the stock history and removes a single inset core. The result is one closed solid with openings on the selected planes. Pass the returned part to `engine.boundary`, `engine.step` or `engine.stl`. Keep the input history and the selection together to regenerate the part after an edit. The operation returns a separate part and leaves the history unchanged. Use the history feature above when the openings should follow later edits.
 
 ## Rectangular sleeve
 

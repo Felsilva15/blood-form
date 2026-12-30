@@ -39,3 +39,52 @@ for (const [name, field, value, volume] of [
     },
   )
 }
+
+// Draw using the actual sketch tools. Opening a fixture and picking its feature
+// would hide a lost selection between accepting the sketch and starting a form.
+for (const [tool, shape, operation, form] of [
+  ['Circle', 1, 'Revolve', 1],
+  ['Slot', 2, 'Sweep', 2],
+  ['Polygon', 3, 'Loft', 3],
+  ['Ellipse', 5, 'Path sweep', 4],
+  ['Polyline', 4, 'Multi-section loft', 5],
+  ['Center rectangle', 0, 'Screw sweep', 6],
+] as const) {
+  test(tool + ' feeds ' + operation + ' directly from the ribbon', async ({ page }) => {
+    await page.context().setOffline(true)
+    await page.goto(pathToFileURL(resolve('dist/BloodForm.html')).href)
+    await expect(page.locator('#loading')).toBeHidden()
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    await button('Sketch').click()
+    await button(tool).click()
+    const { x, y } = await page.evaluate(() => {
+      const bounds = document.querySelector('.world-origin .zero')!.getBoundingClientRect()
+      return { x: bounds.x + bounds.width / 2 + 70, y: bounds.y + bounds.height / 2 }
+    })
+    await page.mouse.click(x, y)
+    if (tool === 'Polyline') await page.mouse.click(x + 50, y)
+    await page.mouse.click(x + 50, y + 24)
+    if (tool === 'Polyline') {
+      await page.mouse.click(x + 10, y + 30)
+      await page.keyboard.press('Enter')
+    }
+    await button('Accept').click()
+    if (operation !== 'Revolve') await page.getByRole('tab', { name: 'Insert', exact: true }).click()
+    await button(operation).click()
+    await expect(page.locator('#status')).toContainText(operation + ' · Preview')
+    await button('Accept').click()
+    await expect(page.locator('#parts .count')).toHaveText('1')
+    const features = await page.evaluate(
+      () => JSON.parse(localStorage.getItem('bloodform:document:1')!).features,
+    )
+    expect(features).toMatchObject([
+      { sketch: true, shape },
+      { form, profile: 1 },
+    ])
+    await page.locator('header [data-act=undo]').click()
+    await expect(page.locator('#parts .count')).toHaveText('0')
+    await expect(page.locator('[data-region="0"]')).toHaveClass(/picked/)
+    await page.locator('header [data-act=redo]').click()
+    await expect(page.locator('#parts .count')).toHaveText('1')
+  })
+}

@@ -1,0 +1,39 @@
+namespace bloodform
+
+test "continuous travel locates the first 4 mm window between clear sample positions" {
+    let q=std.json.decode<SweepRequest>(r#"{"assembly":{"features":[{"width":2,"length":2,"depth":2}],"instances":[
+        {"x":17.25,"y":0,"z":0,"angle":0,"fixed":true},
+        {"x":-17.25,"y":0,"z":0,"angle":0,"parent":1,"mate":6,"travel_min":-50,"travel_max":100}]},
+        "driver":1,"axis":1,"samples":4}"#)?
+    let info=LimitReport {}
+    assert evaluate_limits(mut q,mut info)==0
+    // Width 2 on both parts, so first contact is at 17.25 - 1 - 1.
+    assert info.applicable && info.upper.reason==1
+    assert info.upper.clear<=15.25 && info.upper.clear>15.24989 && info.upper.blocked>15.25
+}
+
+test "continuous travel six bar closes two loops through one full revolution" {
+    let items=four_bar_test_items()
+    let more=std.json.decode<Vec<MateInput>>(r#"[
+        {"x":0,"y":0,"z":9,"angle":0,"mate":12,"parent":4,"crank_radius":15,"coupler_length":39,"slide_offset":0,"slide_angle":0,"branch":1},
+        {"x":0,"y":0,"z":13.5,"angle":0,"mate":13,"parent":5}]"#)?
+    items.append_move(move more)
+    for i in 0..361u32 {
+        items[1].spin=i.to_f64()-180.0
+        let p:Vec<Instance>=[]
+        assert mate_positions(items,mut p)==0 && p.len()==6
+        let crank=occurrence_frame(p[1])
+        let coupler=occurrence_frame(p[2])
+        let rocker=occurrence_frame(p[3])
+        let rod=occurrence_frame(p[4])
+        let slider=occurrence_frame(p[5])
+        assert norm(sub(world(crank,vec(12.0,0.0,4.0)),coupler.origin))<1e-8
+        assert norm(sub(world(coupler,vec(45.0,0.0,0.0)),world(rocker,vec(27.0,0.0,4.0))))<1e-8
+        assert norm(sub(world(rocker,vec(15.0,0.0,9.0)),rod.origin))<1e-8
+        assert norm(sub(world(rod,vec(39.0,0.0,4.5)),slider.origin))<1e-8
+        assert slider.origin.y.abs()<1e-8
+        // At zero crank spin the two right triangles have legs 36/27
+        // and 36/15. The slider lies at 48 + 36 along the ground.
+        if i==180 { assert (slider.origin.x-84.0).abs()<1e-8 }
+    }
+}

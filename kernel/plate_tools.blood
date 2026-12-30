@@ -1,0 +1,220 @@
+namespace bloodform
+
+// Expand into ordinary v1 profiles and extrusions, so either part keeps
+// its own tools after extraction, detachment or assembly STEP export.
+@derive(Copy)
+priv struct PlateStroke {
+    first:f64, width:f64, count:u64=1, step:f64=0.0
+    start:f64, end:f64, cut:bool, chamfer:f64=0.0, round:bool=false
+}
+
+priv fn plate_stroke(mut p:StockPlate,t:Point,d:Point,r:PlateStroke,name:str) -> bool {
+    if r.count==0 { return true }
+    let w=r.width
+    let h=r.end-r.start
+    let k=r.chamfer
+    if w<0.01 || h<0.01 || k<0.0 || 2.0*k>=w || k>=h { return false }
+    let x=dot(t,p.plane.u)
+    let y=dot(t,p.plane.v)
+    let across=dot(cross(p.plane.n,t),d)
+    let batch=if x.abs()<1e-10 || y.abs()<1e-10 { 64u64 } else { 1u64 }
+    let at=0u64
+    while at<r.count {
+        let count=std.num.min(batch,r.count-at)
+        let mid=r.first+r.step*(at.to_f64()+(count-1).to_f64()*0.5)
+        let point=add(times(t,mid),times(d,(r.start+r.end)*0.5))
+        let loc=unrotate(p.plane,sub(point,p.plane.origin))
+        let level=if r.cut { p.hi } else { p.lo }
+        let f=PlateTool {name:"$name ${p.before+p.tools.len()+1}",support:p.support,cut:r.cut,
+            x:loc.x,y:loc.y,z:level-dot(p.plane.origin,p.plane.n),angle:principal_degrees(y.atan2(x)),
+            width:w,length:h,depth:p.hi-p.lo}
+        if r.round { f.shape=1 }
+        if k>0.0 {
+            let tip=if across>0.0 { h/2.0 } else { -h/2.0 }
+            let shoulder=if across>0.0 { tip-k } else { tip+k }
+            f.shape=4
+            f.path=[XY {x: -w/2.0,y: -tip},XY {x:w/2.0,y: -tip},XY {x:w/2.0,y:shoulder},
+                XY {x:w/2.0-k,y:tip},XY {x:k-w/2.0,y:tip},XY {x: -w/2.0,y:shoulder}]
+        }
+        if p.support!=0 {
+            let sketch=f.clone()
+            sketch.name="Joint outline ${p.before+p.tools.len()+1}"
+            sketch.cut=false
+            sketch.sketch=true
+            p.tools.push(move sketch)
+            f.profile=p.before+p.tools.len()
+            f.support=0
+            f.z=0.0
+            f.name="$name ${f.profile+1}"
+        }
+        if count>1 {
+            if x.abs()>0.5 { f.nx=count; f.dx=r.step }
+            else { f.ny=count; f.dy=r.step }
+        }
+        p.tools.push(move f)
+        if p.before+p.tools.len()>128 { return false }
+        at+=count
+    }
+    true
+}
+
+// Tab slots run through the entire receiving plate. Where the
+// clearance breaks out at a free edge, only solid material counts.
+priv fn receive_slots(a:StockPlate,mut b:StockPlate,j:PlateSeam,r:PlateStroke,across:f64) -> bool {
+    let lo=a.lo-across
+    let hi=a.hi+across
+    let cut=PlateStroke {first:r.first,width:r.width,count:r.count,step:r.step,start:lo,end:hi,cut:true}
+    if !plate_stroke(mut b,j.t,a.plane.n,cut,"Socket") { return false }
+    let width=std.num.min(hi,j.receiver.high)-std.num.max(lo,j.receiver.low)
+    let m=plate_extent(b,j.t)
+    let stock=r.width*r.count.to_f64()-std.num.max(0.0,m.low-r.first+r.width/2.0)
+        - std.num.max(0.0,r.first+r.step*(r.count-1).to_f64()+r.width/2.0-m.high)
+    b.delta-=stock*width*(b.hi-b.lo)
+    true
+}
+
+priv fn make_tabs(mut a:StockPlate,mut b:StockPlate,j:PlateSeam,opt:PlateOptions) -> u64 {
+    // The inspector retains the bit and wall when switching styles.
+    // Only a T-bone uses short_side and plain slots ignore the cutter.
+    if opt.relief>2 || opt.bit<0.0 || (opt.relief!=0 && opt.bit<0.02) { return 0 }
+    let w=if opt.width==0.0 { 3.0*(a.hi-a.lo) } else { opt.width }
+    let gap=if opt.end_gap== -1.0 { w } else { opt.end_gap }
+    let side=if opt.side_gap== -1.0 { opt.clearance } else { opt.side_gap }
+    let space=j.extent.high-j.extent.low-2.0*gap-w
+    if w<0.01 || gap<0.0 || space< -TOL || opt.spacing<0.0 || opt.clearance<0.0 || side<0.0 ||
+        opt.count>100 || (opt.spacing>0.0 && opt.count>0) || opt.overhang<0.0 || opt.chamfer<0.0 ||
+        opt.jitter<0.0 || opt.jitter>w*0.9 || opt.edge_offset!=0.0 || opt.inverted { return 0 }
+    let pitch=if opt.spacing==0.0 { 2.0*w+2.0*opt.clearance } else { opt.spacing }
+    if pitch<0.01 { return 0 }
+    let n=opt.count
+    if n==0 { n=std.num.min(99.0,((space+TOL)/pitch).floor()).to_u64()+1 }
+    else if n>1 { pitch=space/(n-1).to_f64() }
+    if n>1 && pitch-w-2.0*opt.clearance<0.01 { return 0 }
+    let edge=(j.extent.high+j.extent.low-pitch*(n-1).to_f64())*0.5
+    let start=j.root
+    let end=j.end+opt.overhang
+    let seed=opt.seed%2147483646+1
+    let k=0u64
+    while k<n {
+        let x=edge+k.to_f64()*pitch
+        let size=w
+        let copies=n
+        if opt.jitter>0.0 {
+            seed=(seed*48271)%2147483647
+            let margin=2.0*(std.num.min(x-j.extent.low,j.extent.high-x)-gap)
+            let bound=if n>1 { std.num.min(margin,pitch-2.0*opt.clearance-0.01) } else { margin }
+            size=std.num.min(bound,w+opt.jitter*(seed.to_f64()/1073741823.5-1.0))
+            copies=1
+        }
+        let tool=PlateStroke {first:x,width:size,count:copies,step:pitch,start,end,cut:false,chamfer:opt.chamfer}
+        if !plate_stroke(mut a,j.t,j.outward,tool,"Tab") { return 0 }
+        a.delta+=(size*(end-start)-opt.chamfer*opt.chamfer)*copies.to_f64()*(a.hi-a.lo)
+        tool.width+=2.0*opt.clearance
+        if !receive_slots(a,mut b,j,tool,side) { return 0 }
+        if opt.relief!=0 && !plate_relief(mut a,mut b,j,tool,side,opt) { return 0 }
+        k+=copies
+    }
+    n
+}
+
+priv fn finger_band(mut a:StockPlate,mut b:StockPlate,j:PlateSeam,tab:bool,
+                    first:f64,width:f64,count:u64,pitch:f64,c:f64) -> bool {
+    if count==0 { return true }
+    let stroke=PlateStroke {first,width,count,step:pitch,start:j.root,end:j.end,cut:false}
+    if tab {
+        if !j.overlap && c==0.0 {
+            if !plate_stroke(mut a,j.t,j.outward,stroke,"Finger") { return false }
+            a.delta+=count.to_f64()*width*(j.end-j.root)*(a.hi-a.lo)
+        }
+        stroke.width+=c
+        return receive_slots(a,mut b,j,stroke,c*0.5)
+    }
+    if !j.overlap && c==0.0 { return true }
+    stroke.cut=true
+    stroke.width+=c
+    stroke.start-=c/2.0
+    if !plate_stroke(mut a,j.t,j.outward,stroke,"Finger recess") { return false }
+    let extent=plate_extent(a,j.t)
+    let removed=stroke.width*count.to_f64()-std.num.max(0.0,extent.low-first+stroke.width*0.5)
+        - std.num.max(0.0,first+pitch*(count-1).to_f64()+stroke.width*0.5-extent.high)
+    let lap=if j.overlap { removed } else {
+        stroke.width*count.to_f64()-std.num.max(0.0,j.extent.low-first+stroke.width*0.5)
+            - std.num.max(0.0,first+pitch*(count-1).to_f64()+stroke.width*0.5-j.extent.high)
+    }
+    a.delta-=(removed*c/2.0+lap*(j.end-j.root))*(a.hi-a.lo)
+    true
+}
+
+priv fn make_fingers(mut a:StockPlate,mut b:StockPlate,j:PlateSeam,opt:PlateOptions) -> u64 {
+    let n=opt.count
+    if opt.relief!=0 || opt.bit!=0.0 || opt.short_side || n==0 || n>64 || opt.clearance<0.0 || opt.spacing!=0.0 || opt.width!=0.0 ||
+        opt.side_gap!= -1.0 || opt.end_gap!= -1.0 || opt.overhang!=0.0 || opt.chamfer!=0.0 || opt.jitter!=0.0 { return 0 }
+    let start=j.extent.low
+    let offset=opt.edge_offset
+    let w=(j.extent.high-start-2.0*offset)/(2*n+1).to_f64()
+    let c=opt.clearance
+    if w-c<0.01 || w+offset-c<0.01 { return 0 }
+    // A butt joint with clearance starts with one complete tongue.
+    // Cutting through that tongue avoids thin slivers at the roots and
+    // gives exactly the same flank and shoulder fits as a full lap.
+    if !j.overlap && c>0.0 {
+        let length=j.extent.high-j.extent.low
+        let tongue=PlateStroke {first:start+length*0.5,width:length,start:j.root,end:j.end,cut:false}
+        if !plate_stroke(mut a,j.t,j.outward,tongue,"Finger stock") { return 0 }
+        a.delta+=length*(j.end-j.root)*(a.hi-a.lo)
+    }
+    let inv=opt.inverted
+    if !finger_band(mut a,mut b,j,!inv,start+offset+1.5*w,w,n,2.0*w,c) { return 0 }
+    if offset==0.0 {
+        if !finger_band(mut a,mut b,j,inv,start+w*0.5,w,n+1,2.0*w,c) { return 0 }
+    } else {
+        if !finger_band(mut a,mut b,j,inv,start+(w+offset)/2.0,w+offset,2,j.extent.high-start-w-offset,c) { return 0 }
+        if !finger_band(mut a,mut b,j,inv,start+offset+w*2.5,w,n-1,2.0*w,c) { return 0 }
+    }
+    if inv { n+1 } else { n }
+}
+
+// A round tool at a diagonal corner crosses both walls at 45 degrees.
+// Two quarter segments of the discretized circle remain outside the
+// rectangular cut. A T-bone center sits on one wall and clears half the
+// disk. Account for those areas separately from the nominal slot so an
+// overlapping relief, breakout or internal void fails plate_verify.
+priv fn plate_relief(mut a:StockPlate,mut b:StockPlate,j:PlateSeam,slot:PlateStroke,side:f64,opt:PlateOptions) -> bool {
+    let r=0.5*opt.bit
+    let w=slot.width
+    let h=a.hi-a.lo+2.0*side
+    if w<=2.0*r || h<=2.0*r || a.lo-side<=j.receiver.low+TOL || a.hi+side>=j.receiver.high-TOL { return false }
+    if opt.roots && slot.end-slot.start-opt.chamfer<2.0*r { return false }
+    // The cutter polygon must have a vertex at each corner contact.
+    for aligned in [dot(j.t,a.plane.u),dot(j.t,b.plane.u)] {
+        if aligned.abs()>TOL && aligned.abs()<1.0-TOL { return false }
+    }
+    let dx=r/2.0f64.sqrt()
+    let dy=dx
+    if opt.relief==2 {
+        let along=(w>=h)!=opt.short_side
+        dx=if along { r } else { 0.0 }
+        dy=if along { 0.0 } else { r }
+    }
+    if w<=2.0*(dx+r)+TOL || h<=2.0*(dy+r)+TOL { return false }
+    let q=QUARTER.to_f64()
+    let area=(q*(PI/(2.0*q)).sin()-if opt.relief==1 { 1.0 } else { 0.0 })*r*r
+    for sign in [-1.0f64,1.0f64] {
+        let hole=PlateStroke {first:slot.first+sign*(w/2.0-dx),width:opt.bit,
+            count:slot.count,step:slot.step,start:0.0,end:0.0,cut:true,round:true}
+        for y in [a.lo-side+dy,a.hi+side-dy] {
+            hole.start=y-r
+            hole.end=y+r
+            if !plate_stroke(mut b,j.t,a.plane.n,hole,"Slot relief") { return false }
+            b.delta-=area*hole.count.to_f64()*(b.hi-b.lo)
+        }
+        if opt.roots {
+            hole.first=slot.first+sign*(w/2.0-opt.clearance+dx)
+            hole.start=j.root+dy-r
+            hole.end=j.root+dy+r
+            if !plate_stroke(mut a,j.t,j.outward,hole,"Root relief") { return false }
+            a.delta-=area*hole.count.to_f64()*(a.hi-a.lo)
+        }
+    }
+    true
+}

@@ -1,0 +1,59 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct MidSkinDraft { name:str,datum:u32=63,opening_faces:Vec<OpeningFace>=[] }
+
+priv fn mid_skin_draft(s:State) -> str {
+    let error=r#"{"error":"Select a planar face of a constant-thickness solid, optionally with its opposite face."}"#
+    if !s.has_part || s.assembly || s.preview || s.picks.is_empty() || s.picks.len()!=s.opening_picks.len() {
+        return error
+    }
+    let count=1u32
+    for row in s.rows { if row.datum==63 { count+=1 } }
+    let draft=MidSkinDraft {name:"Plate midsurface $count"}
+    for pick in s.opening_picks {
+        if pick.reference==0 || pick.face==0 { return error }
+        let duplicate=for other in draft.opening_faces {
+            if other.reference==pick.reference && other.face==pick.face { break true }
+        } else { false }
+        if !duplicate { draft.opening_faces.push(pick) }
+        if draft.opening_faces.len()>2 { return error }
+    }
+    std.json.encode(draft)
+}
+
+priv fn mid_skin_editor(s:State,f:Row) -> str {
+    let out=editor_title(f.name,true)
+    out.push("<div class=\"section\"><div class=\"fields\">")
+    out.push(opening_fields(s,f,true))
+    out.push("<div class=\"segments\">${segment("flip-plane","Reverse normal",f.reverse)}</div></div>")
+    out.push("<p>One face finds the opposite skin automatically. Add the second face to lock the pair. The sheet lies halfway between them and retains through cuts.</p></div>")
+    out
+}
+
+test "solid midsurface exposes the selected skins only in search and the existing inspector" {
+    let a=OpeningFace {reference:1,face:1}
+    let b=OpeningFace {reference:1,face:2}
+    let s=State {region_name:"body-draft",tool_id:59,has_part:true}
+    assert body_draft(s).contains("planar face")
+    assert body_commands(true,true).contains("Extract midsurface") && !ribbon(s).contains("Extract midsurface")
+    s.picks=[0,1,2]
+    s.opening_picks=[a,a,b]
+    let draft=std.json.decode<MidSkinDraft>(body_draft(s))?
+    assert draft.datum==63 && draft.opening_faces.len()==2
+    let f=Row {name:"Plate",datum:63,shape:0,reference:0,cut:false,intersect:false,through:false,
+        polar:false,nx:1,ny:1,hidden:false,opening_faces:[a,b]}
+    assert reference_editor(s,f).contains("Reverse normal") && !reference_editor(s,f).contains("Add face")
+    s.rows=[f.clone()]
+    s.patch_grids=[PatchGrid {index:0,nu:2,nv:2,trimmed:true}]
+    assert !trimmable(s,0) && trimmed_candidate(s,0)
+    s.patch_grids[0].trimmed=false
+    assert trimmable(s,0) && !trimmed_candidate(s,0)
+    f.opening_faces=[a]
+    assert reference_editor(s,f).contains("Add face")
+    s.opening_picks=[a,b,OpeningFace {reference:1,face:12}]
+    assert body_draft(s).contains("error")
+    s.picks=[0]
+    s.opening_picks=[OpeningFace {reference:0,face:0}]
+    assert body_draft(s).contains("error")
+}

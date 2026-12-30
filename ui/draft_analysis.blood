@@ -1,0 +1,79 @@
+namespace workbench
+
+@derive(Copy,std.Json)
+priv struct DraftBand {
+    area:f64,percent:f64,facets:u64
+    minimum:f64,maximum:f64
+}
+@derive(std.Json)
+priv struct DraftReport {
+    direction:Witness,tolerance:f64,total:f64
+    positive:DraftBand,neutral:DraftBand,negative:DraftBand
+}
+
+priv fn analysis_axes(s:State) -> str {
+    let axes=""
+    let chosen=false
+    for i in 0..s.rows.len() {
+        let row:view Row=s.rows[i]
+        if row.hidden || (i<s.issues.len() && s.issues[i]!=0) { continue }
+        if row.datum!=5 && reference_icon(row.datum)!="axis" { continue }
+        let selected=s.selected==i.to_i32()
+        let name=if row.datum==5 { "${row.name} · Z" } else { row.name.clone() }
+        axes.push(option("{\"reference\":${i+1}}",name,selected))
+        if selected { chosen=true }
+    }
+    let options=option(r#"{"axis":0}"#,"World X",false)
+    options.push(option(r#"{"axis":1}"#,"World Y",false))
+    options.push(option(r#"{"axis":2}"#,"World Z",!chosen))
+    options.push(axes)
+    options
+}
+
+priv fn analysis_sense() -> str {
+    let sense=option("forward","Forward",true)
+    sense.push(option("reverse","Reverse",false))
+    sense
+}
+
+priv fn draft_dialog(s:State) -> str {
+    let options=analysis_axes(s)
+    let sense=analysis_sense()
+    let out=heading("Draft analysis")
+    out.push("<form><div class=\"fields\">")
+    out.push(select_field("pull",SelectLabel {text:"Pull direction",name:"Pull direction"},options))
+    out.push(select_field("sense",SelectLabel {text:"Sense",name:"Sense"},sense))
+    out.push(field("tolerance","Wall tolerance",Quantity {value:"1",unit:"°"}))
+    out.push("</div><p>Walls parallel to pull have 0° draft. Near vertical includes both tolerance limits. Positive normals face the pull and negative normals face away.</p>")
+    out.push("<div role=\"alert\"></div><div id=\"draft-report\" aria-live=\"polite\"></div>")
+    out.push("${form_actions("Done","Analyze")}</form>")
+    out
+}
+
+priv fn draft_amount(value:f64) -> str {
+    if value>0.0 && value<0.0001 { return "&lt;0.0001" }
+    gallery_measure(value)
+}
+
+priv fn draft_group(label:str,band:DraftBand) -> str {
+    let out="<div class=\"stat\">$label<b>${draft_amount(band.area)} mm²</b></div>"
+    if band.facets!=0 {
+        let start=coordinate_number(band.minimum)
+        let end=coordinate_number(band.maximum)
+        let range=if start==end { "$start°" } else { "$start° to $end°" }
+        out.push("<div class=\"stat\">${draft_amount(band.percent)}%<b>$range</b></div>")
+    }
+    out
+}
+
+priv fn draft_summary(s:State) -> str {
+    let .Some(r)=s.draft_info else { return "" }
+    let d=r.direction
+    let out="<div class=\"stat\">Unit pull<b>X ${coordinate_number(d.x)} · Y ${coordinate_number(d.y)} · Z ${coordinate_number(d.z)}</b></div>"
+    out.push("<div class=\"stat\">Faceted area<b>${draft_amount(r.total)} mm²</b></div>")
+    out.push(draft_group("Positive",r.positive))
+    out.push(draft_group("Near vertical",r.neutral))
+    out.push(draft_group("Negative",r.negative))
+    out.push("<p>Includes end faces and cavities. Curved faces are approximate. Face orientation alone cannot identify undercuts.</p>")
+    out
+}

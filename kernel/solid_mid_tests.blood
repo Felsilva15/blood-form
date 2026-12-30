@@ -1,0 +1,64 @@
+namespace bloodform
+
+test "solid midsurface follows thickness edits without consuming the plate" {
+    let fs=[Feature {width:40.0,length:18.0,x:7.0,y: -4.0,z:2.0,depth:6.0},
+        Feature {datum:63,opening_faces:[OpeningFace {reference:1,face:1}]}]
+    for d in [6.0f64,12.0] {
+        fs[0].depth=d
+        let h=History {}
+        assert replay(fs,mut h)==0
+        assert h.patches.len()==1 && h.patches[0].index==1 && h.patches[0].domain is .None
+        let p=trim_point(h.patches[0].patch,XY {x:0.5,y:0.5})
+        assert norm(sub(p.point,vec(7.0,-4.0,2.0+d*0.5)))<TOL
+        assert (dot(cross(p.du,p.dv),vec(0.0,0.0,1.0))-720.0).abs()<TOL
+        assert (volume_of(h.model.faces)-720.0*d).abs()<TOL
+    }
+    fs[1].reverse=true
+    let flipped=History {}
+    assert replay(fs,mut flipped)==0 && flipped.frames[1].n.z< -0.99999
+}
+
+test "solid midsurface retains through cuts and both skin references after suppression" {
+    let fs=[Feature {width:40.0,length:18.0,depth:4.0},
+        Feature {width:6.0,length:8.0,x:9.0,through:true,cut:true},
+        Feature {datum:63,opening_faces:[OpeningFace {reference:1,face:1},OpeningFace {reference:1,face:2}]},
+        Feature {datum:38,profiles:[3]}]
+    let h=History {}
+    assert replay(fs,mut h)==0 && h.patches.len()==2
+    for surface in h.patches {
+        let .Some(domain)=surface.domain else { assert false; return }
+        assert domain.wires.len()==2
+        assert (domain.area*720.0-672.0).abs()<TOL
+        for ring in domain.wires {
+            for p in ring { assert (trim_point(surface.patch,p).point.z-2.0).abs()<TOL }
+        }
+    }
+    fs[1].hidden=true
+    let whole=History {}
+    assert replay(fs,mut whole)==0 && whole.patches[0].domain is .None
+    fs[0].hidden=true
+    let off=History {}
+    assert replay(fs,mut off)==0 && off.patches.is_empty() && off.inactive.len()==2
+}
+
+test "solid midsurface rejects variable thickness, disconnected stock and stale skin identities" {
+    let block=Feature {width:40.0,length:18.0,depth:6.0}
+    let cap=OpeningFace {reference:1,face:1}
+    let extract=Feature {datum:63,opening_faces:[cap]}
+    for bad in [Feature {datum:63},Feature {datum:63,opening_faces:[cap,cap]},
+        Feature {datum:63,opening_faces:[cap,OpeningFace {reference:1,face:12}]},
+        Feature {datum:63,opening_faces:[OpeningFace {reference:2,face:1}],hidden:true},
+        Feature {datum:63,opening_faces:[OpeningFace {reference:1,face:16}]},
+        Feature {datum:63,opening_faces:[cap],profiles:[1]},Feature {datum:63,opening_faces:[cap],z:1.0}] {
+        let h=History {}
+        assert replay([block.clone(),bad.clone()],mut h)==255
+    }
+    for extra in [Feature {cut:true,z:4.0,depth:4.0,width:8.0,length:6.0},
+        Feature {x:60.0,width:10.0,length:10.0,depth:6.0}] {
+        let h=History {}
+        assert replay([block.clone(),extra.clone(),extract.clone()],mut h)==355
+    }
+    let tapered=History {}
+    block.bevel=0.75
+    assert replay([block,extract],mut tapered)==255
+}

@@ -1,0 +1,30 @@
+namespace bloodform
+
+priv fn gallery_driven_loft() -> GalleryCase {
+    // Inset each side by its normal distance. Opposite X walls have
+    // different slopes. Width and height losses stay constant along Z.
+    let dw=2.0*((1.0f64+25.0/36.0).sqrt()+(1.0f64+1.0/36.0).sqrt())
+    let dh=4.0*(1.0f64+1.0/9.0).sqrt()
+    GalleryCase {
+        title:"Offset transition collar",group:"History",
+        check:"A 48 × 32 mm inlet tapers to half size with an 8 mm offset. The height, end offset and wall thickness all follow the same dimension. Edit rise in Parameters.",
+        input:r#"[{"name":"Inlet","sketch":true,"width":48,"length":32,"parameters":"let rise = 24"},
+            {"name":"Taper","form":3,"profile":1,"parameters":"depth = rise\noffset_x = rise / 3\nend_scale = 0.5"},
+            {"name":"Open ends","shell_kind":2,"open_face":0,"thickness":2,"parameters":"thickness = rise / 12",
+                "opening_faces":[{"reference":0,"face":1},{"reference":0,"face":2}]}]"#,
+        volume:.Some(24.0*(24.0*dw+36.0*dh-dw*dh)),euler:.Some(0)
+    }
+}
+
+test "the transition regenerates wall spacing and taper from one input" {
+    let c=gallery_driven_loft()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable
+    let text=gallery_project(c)
+    let doc=std.json.decode<PartDocument>(text)?
+    let rows=std.json.decode<Vec<Feature>>(std.json.encode(doc.features))?
+    assert rows[1].depth==24.0 && rows[1].offset_x==8.0 && rows[2].thickness==2.0
+    rows[0].parameters="let rise = 30"
+    let after=History {}
+    assert replay(rows,mut after)==0 && (after.high-30.0).abs()<TOL
+}

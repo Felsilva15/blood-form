@@ -1,0 +1,79 @@
+namespace bloodform
+
+// Each tool has an independent parameter namespace, sketch graph and local
+// face numbering. Bound the complete tree before any recursive replay, even
+// for direct ABI callers that have bypassed v1 project validation.
+@derive(std.Json)
+priv struct ToolSource {name:str,material:str,features:Vec<std.json.Value>}
+
+priv fn tool_source(value:ToolSource,level:u32) -> bool {
+    if level>4 || value.name.trim().is_empty() || value.material.is_empty() ||
+        value.features.is_empty() || value.features.len()>128 { return false }
+    for row in value.features {
+        for key in ["operand","operand_b"] {
+            if row.get_view(key) is .Some(child) {
+                let nested=std.json.decode<ToolSource>(std.json.encode(child)) ?? { return false }
+                if !tool_source(nested,level+1) { return false }
+            }
+        }
+    }
+    true
+}
+
+priv fn combine_part(mut h:History,f:Feature,id:u32,fs:[Feature]) -> u32 {
+    let .Some(source)=f.operand else { return 47 }
+    if id==0 || !tool_source(source,1) { return 47 }
+    if f.datum!=0 || f.sketch || f.transform!=0 || f.reference!=0 || f.support!=0 || f.open_face!=0 ||
+        f.thickness!=0.0 || f.through || f.reverse || f.symmetric || f.second!=0.0 || f.draft!=0.0 ||
+        f.nx!=1 || f.ny!=1 || f.polar || f.shape!=0 || f.radius!=0.0 || f.bevel!=0.0 ||
+        f.offset_x!=0.0 || f.offset_y!=0.0 || f.axis_x!=0.0 || f.end_scale!=1.0 ||
+        f.turn_degrees!=360.0 || f.edge!=0 || !f.path.is_empty() || !f.constraints.is_empty() { return 43 }
+    if !treatments(fs,id).is_empty() { return 21 }
+    if f.hidden {
+        h.planes.push(h.high)
+        h.frames.push(Frame {error:25})
+        return 0
+    }
+    if h.model.faces.is_empty() { return 47 }
+    let tool=std.json.decode<Vec<Feature>>(std.json.encode(source.features)) ?? { return 47 }
+    let other=History {}
+    if replay(tool,mut other)!=0 || other.model.faces.is_empty() { return 47 }
+    if h.count+other.count>512 { return 12 }
+    if properties(tessellate(other.model.faces),false).is_empty() ||
+        properties(tessellate(h.model.faces),false).is_empty() { return 33 }
+
+    // Install a single partition of the finished tool. Appending its raw
+    // cuts to the target log would incorrectly cut through the target too.
+    let placement=body_map(f)
+    let op:u32=if f.cut { 1 } else if f.intersect { 2 } else { 0 }
+    transform_meridian(mut other.turned,placement)
+    let exact=combined_round(h.turned,other.turned,op)
+    h.corners=CornerPrism {}
+    h.blend=BallBlend {}
+    if f.seam_kind!=0 {
+        let status=finished_pair(mut h,exact.pair,f,id)
+        if status!=0 { return status }
+    } else {
+        let bounds=empty_box()
+        let mapped=map_boundary(mut other.model.faces,placement,id,true,mut bounds)
+        if mapped!=0 { return mapped }
+        let before=volume_of(h.model.faces)
+        let status=apply_solid(mut h.model,move other.model.faces,op,id)
+        if status==16 { return 48 }
+        if status!=0 { return status }
+        if (volume_of(h.model.faces)-before).abs()<1e-9 { h.inactive.push(id) }
+        h.turned=move exact.turned
+        h.turned.available=h.turned.ball>0.0 || !h.turned.bands.is_empty()
+        h.drill=move exact.drilled
+        h.pair=move exact.pair
+    }
+    if properties(tessellate(h.model.faces),false).is_empty() { return 33 }
+    h.rounded.r=0.0
+    h.count+=other.count
+    let box=shell_box(h.model.faces)
+    h.low=box.lo.z
+    h.high=box.hi.z
+    h.planes.push(h.high)
+    h.frames.push(shifted(Frame {},h.high))
+    0
+}

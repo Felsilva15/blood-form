@@ -1,0 +1,21 @@
+namespace bloodform
+
+priv fn gallery_joint_sweep() -> GalleryCase {
+    GalleryCase {
+        title:"Rack travel check",kind:.Assembly,group:"Motion",
+        check:"Open the project and run Joint sweep with 11 samples. The pointer drives the carriage into the fixed stop at sample 8 (126°), with 64 mm³ overlap.",
+        input:r#"{"features":[{"name":"Base","width":80,"length":40,"depth":4}],
+          "components":[
+            {"name":"Pointer","material":"Brass","features":[{"name":"Arrow","shape":4,"width":20,"length":12,"depth":4,"x":4,
+              "path":[{"x":-6,"y":-3},{"x":6,"y":-3},{"x":6,"y":-6},{"x":14,"y":0},{"x":6,"y":6},{"x":6,"y":3},{"x":-6,"y":3}]}]},
+            {"name":"Carriage","material":"Steel","features":[{"name":"Slide","width":12,"length":8,"depth":4}]},
+            {"name":"Stop","material":"Steel","features":[{"name":"Block","width":8,"length":8,"depth":6}]}],
+          "instances":[
+            {"x":0,"y":0,"z":0,"angle":0,"fixed":true},
+            {"component":1,"x":0,"y":10,"z":5,"angle":0,"parent":1,"mate":1,"spin_min":0,"spin_max":180},
+            {"component":2,"x":-22,"y":-8,"z":5,"angle":0,"parent":1,"mate":8,"driver":2,"lead":80},
+            {"component":3,"x":14,"y":-8,"z":5,"angle":0,"parent":1}]}"#,
+        shells:4,euler:.Some(8),volume:.Some(80.0*40.0*4.0+120.0*4.0+12.0*8.0*4.0+8.0*8.0*6.0),
+        last_pose:[14.0,-8.0,5.0,0.0]
+    }
+}

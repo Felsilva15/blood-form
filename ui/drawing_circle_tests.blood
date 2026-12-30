@@ -1,0 +1,11 @@
+namespace workbench
+
+test "part drawings offer round features only for linked diameter and radius" {
+    let s=State {region_name:"drawing-form",rows:[Row {name:"Pin & bore",shape:1,cut:false,intersect:false,
+        through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}]}
+    let form=drawing_form(s)
+    assert form.contains("Diameter") && form.contains("Radius")
+    assert form.contains("Pin &amp; bore") && form.contains("data-circular hidden")
+    s.assembly=true
+    assert !drawing_form(s).contains("Diameter") && !drawing_form(s).contains("Circular feature")
+}

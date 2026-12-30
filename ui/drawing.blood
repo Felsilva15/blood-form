@@ -1,0 +1,73 @@
+namespace workbench
+
+priv fn can_draw(s:State) -> bool {
+    if s.preview { return false }
+    let available=s.has_part
+    if s.assembly {
+        available=false
+        for item in s.rows { if !item.hidden { available=true; break } }
+    }
+    available
+}
+
+priv fn drawing_command(s:State) -> str {
+    if !can_draw(s) { return "" }
+    button("drawing-dxf","Export drawing DXF",Caption {icon:"download",help:"Front, top and right views of the current part or assembly"})
+}
+priv fn drawing_form(s:State) -> str {
+    let current=DrawingSheet {assembly:s.assembly}
+    let out="<form>${heading("Export drawing DXF")}<p>Front, top and right views in third-angle projection, with 20 mm between views.</p><div class=\"fields\">"
+    out.push(drawing_fields(current))
+    out.push("</div>${annotation_fields(s,current)}${hole_fields(current)}${view_layout_fields(current,false)}<div role=\"alert\"></div>${form_actions("Cancel","Export DXF")}</form>")
+    out
+}
+
+priv fn drawing_fields(current:DrawingSheet) -> str {
+    let out=""
+    out.push(field("scale","Scale",Quantity {value:if current.scale==1.0 { "1" } else { "${current.scale}" },unit:"×"}))
+    let edges=option("yes","Show dashed",current.hidden)
+    edges.push(option("no","Hide",!current.hidden))
+    out.push(select_field("hidden",SelectLabel {text:"Hidden edges",name:"Hidden edges"},edges))
+    let sizes=option("no","None",!current.dimensions)
+    let dimension=match current.annotation { .Some(a)=>a.axis,.None=>5u32 }
+    sizes.push(option("yes","Overall",current.dimensions && dimension==5))
+    sizes.push(option("0","Linear X",dimension==0))
+    sizes.push(option("1","Linear Y",dimension==1))
+    sizes.push(option("2","Linear Z",dimension==2))
+    if !current.assembly {
+        sizes.push(option("3","Diameter",dimension==3))
+        sizes.push(option("4","Radius",dimension==4))
+    }
+    out.push(select_field("dimensions",SelectLabel {text:"Dimensions",name:"Dimensions"},sizes))
+    let axis=3u32
+    let percent="50"
+    if current.section is .Some(cut) { axis=cut.axis; percent="${cut.percent}" }
+    let views=option("none","None",axis==3)
+    views.push(option("0","Right (X)",axis==0))
+    views.push(option("1","Front (Y)",axis==1))
+    views.push(option("2","Top (Z)",axis==2))
+    out.push(select_field("section_axis",SelectLabel {text:"Section view",name:"Section view"},views))
+    out.push(field("section_percent","Section position",Quantity {value:percent,unit:"%"}))
+    out.push(detail_fields(current))
+    out
+}
+
+test "orthographic drawing export is available on a completed part" {
+    let s=State {region_name:"search"}
+    assert drawing_command(s)==""
+    s.has_part=true
+    assert search(s).contains("Export drawing DXF")
+    assert drawing_form(s).contains("Hidden edges")
+    assert drawing_fields(DrawingSheet {}).contains("Section position") && drawing_fields(DrawingSheet {assembly:true}).contains("Section view")
+    s.preview=true
+    assert drawing_command(s)==""
+    s.preview=false
+    s.assembly=true
+    assert drawing_command(s)==""
+    s.has_part=false
+    s.rows=[Row {name:"Insert",shape:9,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0,component:1}]
+    assert search(s).contains("Export drawing DXF")
+    assert drawing_form(s).contains("Dimensions")
+    s.rows[0].hidden=true
+    assert !search(s).contains("Export drawing DXF")
+}

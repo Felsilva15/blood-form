@@ -1,0 +1,30 @@
+namespace bloodform
+
+priv fn gallery_hem() -> GalleryCase {
+    // Five quarter-turns and four straight runs around the web. The slot
+    // removes one rectangle and two semicircles through 2 mm of stock.
+    let section=2.0*127.0+8.0*320.0*(PI/128.0).sin()
+    let slot=8.0*4.0+4.0*64.0*(PI/64.0).sin()
+    GalleryCase {
+        title:"Hemmed rail with mounting lip",group:"Body",
+        check:"The left flange folds back through 180°. The outward right return carries a slot. Select the rail to develop all four bends and the slot on a single blank.",
+        input:r#"[{"name":"Rail","shell_kind":22,"width":60,"length":100,"depth":25,"angle":90,"second":18,
+            "draft":90,"thickness":2,"radius":3,"edge_fraction":0.4,"left_hem":8,"right_hem":16,"right_hem_angle":-90},
+            {"name":"Mounting slot","sketch":true,"shape":2,"width":12,"length":4,"reference":1,"face":20},
+            {"name":"Through lip","cut":true,"through":true,"profile":2}]"#,
+        volume:.Some(100.0*section-2.0*slot),euler:.Some(0)
+    }
+}
+
+test "gallery hem exports a linked slotted lip and an open return" {
+    let c=gallery_hem()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && !run.step.is_empty() && !run.stl.is_empty()
+    assert gallery_project(c).contains("right_hem_angle")
+    let out=Vec.filled<u8>(4096,0)
+    let n=developed_dxf(std.bytes.of_str(c.input),mut out)
+    assert n>0
+    let doc=out[0..n.to_u64()].to_str()?
+    assert doc.split("BEND_UP").len()==4 && doc.split("BEND_DOWN").len()==2
+    assert doc.split("42\n-1.0").len()==3 && doc.split("LWPOLYLINE").len()==3
+}

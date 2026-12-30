@@ -1,0 +1,88 @@
+namespace bloodform
+
+test "IGES fixed-width records give every tetrahedron edge two incident directed uses" {
+    let v:Vec<f64>=[-1.125,0.0,0.0,8.0,0.0,0.0,0.0,6.0,0.0,0.0,0.0,5.0]
+    let t:Vec<u32>=[0,2,1,0,1,3,0,3,2,3,1,2]
+    let stamp=b"2024-02-29T23:09:47.000Z"
+    let dst:Vec<u8>=[3,7]
+    let size=export_iges(v,t,stamp,mut dst)
+    assert size>1000 && size%81==0 && dst==[3,7]
+    let data=Vec.filled<u8>(size.to_u64(),0)
+    assert export_iges(v,t,stamp,mut data)==size
+    let msg=data.to_str()?
+    assert msg.contains("15H20240229.230947")
+    assert export_iges(v,t,b"2025-02-29T23:09:47.000Z",mut dst)==0
+    assert msg.contains("2HMM") && msg.contains("-1.125") && msg.contains("\n502,4,")
+    assert msg.split("\n110,").len()==7 && msg.contains("\n504,6,")
+    assert msg.split("\n510,").len()==5 && msg.split("\n508,3,").len()==5
+    assert msg.split("\n190,").len()==5 && msg.contains("\n514,4,") && msg.split("\n186,").len()==2
+    let d=0u64
+    let p=0u64
+    for row in 0..(data.len()/81) {
+        let i=row*81
+        assert data[i+80]==10
+        if data[i+72]==68 { d+=1 }
+        if data[i+72]==80 { p+=1; assert data[i+64]==32 }
+    }
+    assert d==60 && p>=30 && data[72]==83 && data[data.len()-9]==84
+    // An isolated tetrahedron's four triangular loop records fit on
+    // single P lines. Each 1-based edge number must occur once per sense.
+    let seen:Set<u64>=Set.new()
+    for row in msg.split("\n") {
+        if !row.starts_with("508,") { continue }
+        let fields=row.split(";")[0].split(",")
+        assert fields.len()==17
+        for i in 0..3u64 {
+            let k=2+5*i
+            let edge=std.json.decode<u64>(fields[k+2])?
+            let sense=std.json.decode<u64>(fields[k+3])?
+            assert fields[k]=="0" && fields[k+4]=="0"
+            assert edge>=1 && edge<=6 && sense<=1 && seen.insert(edge*2+sense)
+        }
+    }
+    assert seen.len()==12
+    assert msg.contains("00010001D")
+    assert export_iges(v,t[3..],stamp,mut dst)==0
+    t[0]=4
+    assert export_iges(v,t,stamp,mut dst)==0
+    t[0]=2
+    assert export_iges(v,t,stamp,mut dst)==0
+    t[0]=0
+    v[11]=0.0
+    assert export_iges(v,t,stamp,mut dst)==0 && dst==[3,7]
+}
+
+test "IGES keeps inner loops, sealed voids and disjoint transformed components separate" {
+    let part=EvaluatedPart {}
+    let base=Feature {width:40.0,length:36.0,depth:20.0}
+    let core=Feature {width:12.0,length:9.0,cut:true,through:true}
+    assert rebuild([base,core],false,[],3,0.0,mut part)==0
+    let hole=iges_write(part.body.mesh)
+    assert hole.split("\n510,").len()==11 && hole.split("\n508,").len()==13
+    let raw=r#"{"features":[{"width":40,"length":36,"depth":20},{"cut":true,"width":12,"length":9,"depth":8,"z":12}],
+        "instances":[{"x":0,"y":0,"z":0,"angle":0},{"x":99,"y":0,"z":13,"angle":35,"angle_y":24}]}"#
+    let pair=EvaluatedPart {}
+    assert evaluate_assembly(std.bytes.of_str(raw),mut pair)==0
+    let doc=iges_write(pair.body.mesh)
+    assert doc.split("\n186,").len()==3 && doc.split("\n514,6,").len()==5
+    assert doc.split("\n510,").len()==25
+}
+
+test "IGES rejects oversized multi-solid files on probe before touching the destination" {
+    let part=EvaluatedPart {}
+    let a=Instance {x:324.0,y:132.0,z: -12.0,angle:35.0,angle_y:41.0}
+    let b=Instance {x: -302.0,y:163.0,z:111.0,angle:121.0,angle_x:11.0}
+    let instances:Vec<Instance>=[]
+    for k in 0..4u64 {
+        let offset=200.0*k.to_f64()
+        a.z=offset
+        b.z=offset
+        instances.push(a.clone())
+        instances.push(b.clone())
+    }
+    assert rebuild([Feature {shape:7,width:14.0,z:8.0}],true,instances,3,0.0,mut part)==0
+    let m:view Mesh=part.body.mesh
+    let stamp=b"2024-02-29T23:09:47.000Z"
+    let dst:Vec<u8>=[51,89]
+    assert export_iges(m.vertices,m.indices,stamp,mut dst)==0 && dst==[51,89]
+}

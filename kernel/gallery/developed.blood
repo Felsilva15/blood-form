@@ -1,0 +1,38 @@
+namespace bloodform
+
+priv fn gallery_developed() -> GalleryCase {
+    // The folded mesh uses 64 angular intervals per right-angle bend and
+    // 128 per complete circular opening. The DXF uses exact arcs instead.
+    let web=103.0*2.0+16.0*64.0*(PI/128.0).sin()
+    let disk=64.0*(PI/64.0).sin()
+    let cuts=9.0*disk+4.0*disk+10.0*4.0+7.0*3.0
+    GalleryCase {
+        title:"Slotted Z bracket",group:"Body",
+        check:"A web hole, a rotated slot on the upper flange and a window on the lower flange each pierce one wall. Develop all three openings on the same flat blank.",
+        input:r#"[{"name":"Bracket","shell_kind":22,"width":60,"length":100,"depth":25,"angle":90,
+            "second":18,"draft":-90,"thickness":2,"radius":3,"edge_fraction":0.4},
+            {"name":"Mounting hole","shape":1,"width":6,"cut":true,"through":true,"x":10,"y":5},
+            {"name":"Slot sketch","sketch":true,"shape":2,"width":14,"length":4,"angle":30,"reference":1,"face":11,"x":12,"y":3},
+            {"name":"Adjustment slot","cut":true,"through":true,"profile":3},
+            {"name":"Window sketch","sketch":true,"width":7,"length":3,"angle":-20,"reference":1,"face":13,"x":-9,"y":-2},
+            {"name":"Window","cut":true,"through":true,"profile":5}]"#,
+        volume:.Some(100.0*web-2.0*cuts),euler:.Some(-4)
+    }
+}
+
+test "developed gallery exports one web circle and two flange contours" {
+    let c=gallery_developed()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && !run.step.is_empty() && !run.stl.is_empty()
+    assert gallery_project(c).contains("Window sketch")
+    let data=std.bytes.of_str(c.input)
+    let short:Vec<u8>=[17]
+    assert developed_dxf(data,mut short)==0 && short[0]==17
+    let out=Vec.filled<u8>(4096,0)
+    let n=developed_dxf(data,mut out)
+    assert n>0
+    let text=out[0..n.to_u64()].to_str() ?? ""
+    assert text.split("LWPOLYLINE").len()==4 && text.split("CIRCLE").len()==2
+    assert text.split("42\n-1.0").len()==3
+    assert text.contains("BEND_UP") && text.contains("BEND_DOWN")
+}

@@ -1,0 +1,103 @@
+namespace bloodform
+
+priv fn svg_test_read(text:str) -> Vec<Feature> {
+    let rows:Vec<Feature>=[]
+    if !svg_recover(std.bytes.of_str(text),mut rows) { return [] }
+    rows
+}
+
+test "SVG import reopens native transformed primitives with the correct units and handedness" {
+    for kind in [0u32,1,2,3,4,5] {
+        let f=Feature {sketch:true,shape:kind,x:31.0,y: -7.0,width:29.0,length:16.0,angle:37.0}
+        if kind==0 { f.radius=2.0 }
+        if kind==4 { f.path=[XY{x:0.0,y:0.0},XY{x:29.0,y:0.0},XY{x:29.0,y:16.0},XY{x:0.0,y:16.0}] }
+        let text=svg_profile(f,[],SplineContour {},[])
+        let rows=svg_test_read(text)
+        assert rows.len()==1
+        let result=rows[0]
+        if kind!=3 {
+            assert (result.x-f.x).abs()<TOL && (result.y-f.y).abs()<TOL
+            if kind!=4 { assert (result.width-f.width).abs()<TOL }
+        }
+        if kind==0 || kind==5 { assert (result.angle-f.angle).abs()<TOL }
+        if kind==0 { assert (result.radius-2.0).abs()<TOL }
+    }
+}
+
+test "SVG import converts one compound profile into editable arc and cubic links" {
+    let rows=svg_test_read(r#"<svg width="24mm" height="16mm" viewBox="0 0 24 16"><path d="M0,0h24v12c-8,4 -16,4 -24,0A10,10 0 0 1 0,0z"/></svg>"#)
+    assert rows.len()==3
+    assert rows[0].path.len()==4 && rows[0].x==12.0 && rows[0].y== -6.0
+    assert rows[1].sketch_op==6 && rows[1].guide_edge==3 && (rows[1].spline_start-4.0).abs()<TOL
+    assert rows[2].sketch_op==5 && rows[2].guide_edge==4 && (rows[2].arc_height-2.0).abs()<TOL
+    rows.push(Feature {profile:3,depth:4.0})
+    let history=History {}
+    assert replay(rows,mut history)==0 && volume_of(history.model.faces)>24.0*12.0*4.0
+}
+
+test "SVG import converts user units and ordered nested transforms into editable guides" {
+    let rows=svg_test_read(r#"<svg width='1in' height='2.54cm' viewBox='0 0 100 100'><g transform='translate(20 30) rotate(90)'><polyline transform='scale(2)' points='0,0 10,0 10,10'/></g></svg>"#)
+    assert rows.len()==1 && rows[0].datum==39
+    let rail=rows[0].rail
+    assert rail.len()==3 && (rail[0].x-5.08).abs()<TOL && (rail[0].y+7.62).abs()<TOL
+    assert rail[2].x.abs()<TOL && (rail[2].y+12.7).abs()<TOL
+    let arc=svg_test_read(r#"<svg><path d="M0 0 A10 10 0 1 1 16 0"/></svg>"#)
+    assert arc.len()==1 && arc[0].datum==40 && (arc[0].rail[1].y-16.0*25.4/96.0).abs()<TOL
+    let cubic=svg_test_read(r#"<svg><path d="M-3 4 C0,9 8,8 9,7"/></svg>"#)
+    assert cubic.len()==1 && cubic[0].datum==41 && cubic[0].rail.len()==4
+}
+
+test "SVG import divides major and two-endpoint closed arcs at their true midpoint" {
+    let cap=svg_test_read(r#"<svg width='20mm' height='20mm' viewBox='0 0 20 20'><path d='M2,16 A10 10 0 1 1 18 16 Z'/></svg>"#)
+    assert cap.len()==3 && cap[0].path.len()==3
+    assert (cap[0].path[1].x-10.0).abs()<TOL && cap[0].path[1].y.abs()<TOL
+    assert cap[1].arc_height>0.0 && cap[2].arc_height>0.0
+    let disk=svg_test_read(r#"<svg width='24mm' height='24mm' viewBox='0 0 24 24'><path d='M0 12 a12 12 0 0 1 24 0 a12 12 0 0 1 -24 0 Z'/></svg>"#)
+    assert disk.len()==1 && disk[0].shape==1 && (disk[0].width-24.0).abs()<TOL
+}
+
+test "SVG import rejects active, ambiguous, malformed and degenerate input atomically" {
+    let out=Vec.filled<u8>(8,125)
+    for text in [
+        "", "<path/>", "<svg/>", "<svg><path d='M0 0 L1 2'></svg>",
+        "<svg><path d='M0 0L1 1'/></svg><svg/>",
+        "<svg><g><circle r='10'/></svg></g>",
+        "<svg><circle r='10' display='none'/></svg>",
+        "<svg><circle r='10' style='opacity:0'/></svg>",
+        "<svg><g transform='scale(0)'><circle r='10'/></g></svg>",
+        "<svg><path d='M0 0L1 1'/><script/></svg>",
+        "<svg><path d='M0 0L1 1'/><path d='M0 0L2 0'/></svg>",
+        "<!DOCTYPE svg><svg><circle r='10'/></svg>",
+        "<svg><circle r='10' r='9'/></svg>",
+        "<svg><circle r='10'>&amp;</circle></svg>",
+        "<svg><circle r='10' onclick='go()'/></svg>",
+        "<svg xmlns='urn:other'><circle r='10'/></svg>",
+        "<svg><circle fill='url(#a)' r='4'/></svg>",
+        "<svg><line x1='1' x2='1'/></svg>",
+        "<svg><polygon points='0 0,1 1,0 1,1 0'/></svg>",
+        "<svg><polyline points='0 0,1 3,0'/></svg>",
+        "<svg><rect x='0' width='10%' height='6'/></svg>",
+        "<svg><path d='M1 2L2,,4'/></svg>",
+        "<svg><path d='M0 0 L5 5 L10 15 Z M1 1L2 3'/></svg>",
+        "<svg><path d='M1 2L2 4Z L4 2'/></svg>",
+        "<svg><path d='M1 2A10 5 0 0 1 20 0'/></svg>",
+        "<svg><path d='M1 2A10 10 0 2 1 20 0'/></svg>",
+        "<svg><path transform='scale(1,2)' d='M1 2A10 10 0 0 1 20 0'/></svg>",
+        "<svg><path d='M1 2C2 4 6 8 9 10L10 0Z'/></svg>",
+        "<svg><path d='M1 2L2 4C3 2 4 3 5 5'/></svg>",
+        "<svg><path d='M0 0L1e999 2'/></svg>",
+        "<svg><rect width='3.0.2mm' height='5'/></svg>",
+        "<svg><circle transform='translate(1), ' r='10'/></svg>"
+    ] {
+        assert import_svg(std.bytes.of_str(text),mut out)==0
+        for c in out { assert c==125 }
+    }
+    let shape=r#"<svg><rect width='1in' height='20mm'/></svg>"#
+    let size=import_svg(std.bytes.of_str(shape),mut out)
+    assert size>8
+    for c in out { assert c==125 }
+    let bytes=Vec.filled<u8>(size.to_u64(),0)
+    assert import_svg(std.bytes.of_str(shape),mut bytes)==size
+    let f=std.json.decode<PartDocument>(bytes.to_str()?)?
+    assert f.features.len()==1
+}

@@ -1,0 +1,67 @@
+namespace bloodform
+
+test "STEP capacity reads large products including repeated high-sided planar profiles" {
+    for c in [gallery_four_bar(),gallery_cam_follower()] {
+        let stamp=std.bytes.of_str("2026-01-01T00:00:00.000Z")
+        let input=std.bytes.of_str(c.input)
+        let empty:Vec<u8>=[]
+        let n=encode_assembly_step(input,stamp,mut empty)
+        assert n>1000000
+        let bytes=Vec.filled<u8>(n.to_u64(),0)
+        assert encode_assembly_step(input,stamp,mut bytes)==n
+        let file=StepInput {structured:true}
+        assert step_records(bytes,mut file)
+        let graph=StepProducts {}
+        assert step_product_index(file,mut graph) && step_product_sources(file,mut graph) && step_product_edges(file,mut graph)
+        assert graph.faces>1400 && file.rows.len()>42000
+        let high=false
+        for node in graph.nodes {
+            if node.shell==0 || file.rows[step_get(file,node.shell)].ids.len()<300 { continue }
+            file.shell=node.shell
+            let patches:Vec<StepPatch>=[]
+            assert step_read_shell(file,mut patches)
+            for patch in patches {
+                for ring in patch.rings { if ring.len()>=128 { high=true } }
+            }
+        }
+        assert high
+    }
+}
+
+test "STEP capacity round trips six articulated members over three megabytes in both representations" {
+    let stamp="2026-01-01T00:00:00.000Z"
+    let c=gallery_six_bar()
+    let input=std.bytes.of_str(c.input)
+    let out:Vec<u8>=[]
+    let run=gallery_execute(c,stamp)
+    assert run.step.len()>3000000 && import_step(run.step,mut out)>0
+    let n=encode_assembly_step(input,std.bytes.of_str(stamp),mut out)
+    assert n>3000000
+    let bytes=Vec.filled<u8>(n.to_u64(),0)
+    assert encode_assembly_step(input,std.bytes.of_str(stamp),mut bytes)==n
+    let file=StepInput {structured:true}
+    assert step_records(bytes,mut file)
+    assert !step_products(mut file).is_empty()
+}
+
+test "STEP capacity recognizes a long real perimeter after re-exporting graduated inside corners" {
+    let run=gallery_execute(gallery_tapered_pocket(),"2026-12-30T00:00:00.000Z")
+    let rows:Vec<Feature>=[]
+    assert step_recover(run.step,mut rows)
+    let part=EvaluatedPart {}
+    assert evaluate_build(std.bytes.of_str(std.json.encode(rows)),mut part)==0
+    let mesh:view Mesh=part.body.mesh
+    let stamp=b"2026-12-30T00:00:00.000Z"
+    let out:Vec<u8>=[]
+    let n=encode_step(mesh.vertices,mesh.indices,part.body.owners,stamp,mut out)
+    assert n>0
+    out=Vec.filled<u8>(n.to_u64(),0)
+    assert encode_step(mesh.vertices,mesh.indices,part.body.owners,stamp,mut out)==n
+    let second:Vec<Feature>=[]
+    assert step_recover(out,mut second)
+    let result=EvaluatedPart {}
+    assert evaluate_build(std.bytes.of_str(std.json.encode(second)),mut result)==0
+    assert result.stats[17]==1.0 && result.stats[19]==2.0
+    assert (result.stats[0]-part.stats[0]).abs()<1e-6
+    assert (result.stats[1]-part.stats[1]).abs()<1e-6
+}

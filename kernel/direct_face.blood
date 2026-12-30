@@ -1,0 +1,146 @@
+namespace bloodform
+
+// Slide one corner along the line shared by its stationary neighbors.
+// Every other support must retain the same incidence. This rejects a
+// disappearing edge, a newly touched wall and a split apex alike.
+priv fn face_corner(p:Point,planes:[Plane],selected:u64,target:Plane) -> Option<Point> {
+    let original=planes[selected]
+    if (dot(original.n,p)-original.h).abs()>TOL {
+        if dot(target.n,p)>=target.h-TOL { return .None }
+        return .Some(p)
+    }
+    let axis=vec(0.0,0.0,0.0)
+    let best=0.0
+    for i in 0..planes.len() {
+        let a=planes[i]
+        if i==selected || (dot(a.n,p)-a.h).abs()>TOL { continue }
+        for j in (i+1)..planes.len() {
+            let b=planes[j]
+            if j==selected || (dot(b.n,p)-b.h).abs()>TOL { continue }
+            let direction=cross(a.n,b.n)
+            let score=dot(original.n,direction).abs()
+            if score>best { best=score; axis=direction }
+        }
+    }
+    let scale=dot(target.n,axis)
+    if best<TOL || scale.abs()<TOL || scale*dot(original.n,axis)<=0.0 { return .None }
+    let q=add(p,times(axis,(target.h-dot(target.n,p))/scale))
+    if !query_point(q) { return .None }
+    for i in 0..planes.len() {
+        if i==selected { continue }
+        let a=planes[i]
+        let side=sign(dot(a.n,q)-a.h)
+        if side>0 || sign(dot(a.n,p)-a.h)!=side { return .None }
+    }
+    .Some(q)
+}
+
+// Only genuine planar supports are eligible. Adjacent coplanar patches
+// with different keys cannot be moved without creating additional walls.
+priv fn direct_boundary(faces:[Polygon],key:u32,target:Plane,id:u32,mut out:Vec<Polygon>) -> bool {
+    let planes:Vec<Plane>=[]
+    if shell_planes(faces,Feature {},mut planes)!=0 {
+        let walls:Vec<HealWall>=[]
+        if !prism_walls(faces,mut walls) { return false }
+        let count=0u64
+        for wall in mut walls {
+            if wall.support!=key { continue }
+            if norm(sub(wall.plane.n,target.n))<TOL && (wall.plane.h-target.h).abs()<TOL { return false }
+            wall.plane=target
+            wall.owner=id
+            wall.support=support_key(id,1)
+            count+=1
+        }
+        return count==1 && rebuild_prism(walls,mut out)
+    }
+    let selected=planes.len()
+    for face in faces {
+        if face.support==0 { return false }
+        if face.support==key {
+            for i in 0..planes.len() {
+                if norm(sub(face.plane.n,planes[i].n))<TOL && (face.plane.h-planes[i].h).abs()<TOL {
+                    selected=i
+                    break
+                }
+            }
+        }
+    }
+    if selected==planes.len() { return false }
+    let old=planes[selected]
+    if norm(sub(old.n,target.n))<TOL && (old.h-target.h).abs()<TOL { return false }
+    for face in faces {
+        let moved=face.support==key
+        let on_plane=norm(sub(face.plane.n,old.n))<TOL && (face.plane.h-old.h).abs()<TOL
+        if moved!=on_plane { return false }
+        let points:Vec<Point>=[]
+        for p in face.pts {
+            let q=face_corner(p,planes,selected,target) ?? { return false }
+            points.push(q)
+        }
+        let count=out.len()
+        poly(mut out,move points,if moved { id } else { face.owner })
+        if out.len()==count { return false }
+        let expected=if moved { target } else { face.plane }
+        if norm(sub(out[count].plane.n,expected.n))>TOL { return false }
+        out[count].support=if moved { support_key(id,1) } else { face.support }
+    }
+    volume_of(out)>TOL*TOL && !properties(tessellate(out),false).is_empty()
+}
+
+priv fn apply_direct_face(mut history:History,f:Feature,id:u32,fs:[Feature]) -> u32 {
+    let replace=f.shell_kind==12
+    let heal=f.shell_kind==14
+    let error:u32=if heal { 90 } else if replace { 87 } else { 86 }
+    if f.reference==0 || f.face==0 || f.sketch || f.datum!=0 || f.transform!=0 ||
+        f.open_face!=0 || f.cut || f.reverse || f.through || f.intersect || f.shape!=0 ||
+        f.polar || f.nx!=1 || f.ny!=1 || f.radius!=0.0 || f.bevel!=0.0 || f.angle!=0.0 ||
+        f.x!=0.0 || f.y!=0.0 || f.z!=0.0 || f.edge!=0 || !f.path.is_empty() ||
+        f.offset_x!=0.0 || f.offset_y!=0.0 || f.turn_degrees!=360.0 || f.end_scale!=1.0 ||
+        f.axis_x!=0.0 || !f.thickness.is_finite() || f.thickness.abs()>10000.0 { return error }
+    if replace {
+        if f.reference_b==0 || !plane_datum(fs[f.reference_b-1].datum) || f.thickness!=0.0 { return 87 }
+    } else if heal {
+        if f.reference_b!=0 || f.thickness!=0.0 { return 90 }
+    } else if f.reference_b!=0 || f.thickness.abs()<0.01 { return 86 }
+    let edits=treatments(fs,id)
+    if !edits.is_empty() { return (edits[0].feature.to_u32()+1)*100+21 }
+    if f.hidden || support_suppressed(history,fs,f.reference) || (replace && fs[f.reference_b-1].hidden) {
+        if !f.hidden { history.inactive.push(id) }
+        history.frames.push(Frame {error:25})
+        history.planes.push(history.high)
+        return 0
+    }
+    if history.count>=512 { return 12 }
+    let r=sketch_support(history.model.faces,f)
+    if r.error!=0 { return error }
+    let target=Plane { n:r.n,h:dot(r.n,r.origin)+f.thickness }
+    if replace {
+        let datum:view Frame=history.frames[f.reference_b-1]
+        if datum.error!=0 || dot(datum.n,r.n).abs()<TOL { return 87 }
+        let n=if dot(datum.n,r.n)<0.0 { times(datum.n,-1.0) } else { datum.n }
+        target=Plane { n,h:dot(n,datum.origin) }
+    }
+    let key=support_key((f.reference-1).to_u32(),f.face)
+    let tool:Vec<Polygon>=[]
+    if heal {
+        if !heal_boundary(history.model.faces,key,mut tool) { return error }
+    } else if !direct_boundary(history.model.faces,key,target,id,mut tool) { return error }
+    history.model=Model {}
+    let code=apply_solid(mut history.model,move tool,0,id)
+    if code!=0 { return code }
+    history.count+=1
+    if heal { finish_heal(mut history) }
+    else { finish_on_face(mut history,id) }
+    0
+}
+
+test "direct face edits retain the neighboring supports and reject a collapsed wall" {
+    let fs=[Feature {width:40.0,length:24.0,depth:8.0},
+        Feature {shell_kind:11,reference:1,face:1,thickness:3.0}]
+    let h=History {}
+    assert replay(fs,mut h)==0 && (volume_of(h.model.faces)-10560.0).abs()<TOL
+    assert sketch_support(h.model.faces,Feature {reference:1,face:11}).error==0
+    fs[1].thickness= -8.0
+    h=History {}
+    assert replay(fs,mut h)==286
+}

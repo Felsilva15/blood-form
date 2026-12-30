@@ -1,0 +1,94 @@
+namespace workbench
+
+priv fn section_curve_command(s:State) -> str {
+    if !s.has_part || s.assembly || s.invalid { return "" }
+    if s.preview {
+        if s.mode!="Section" { return "" }
+    } else {
+        if !selected(s) { return "" }
+        let i=s.selected.to_u64()
+        let f:view Row=s.rows[i]
+        if f.hidden || !trim_plane(f) ||
+            (i<s.issues.len() && s.issues[i]!=0) { return "" }
+    }
+    let out=button("section-dxf","Export section DXF",Caption {icon:"download",help:"Save closed cut contours in the section plane"})
+    out.push(button("section-properties","Section properties",Caption {icon:"cad-measure",help:"Area, centroid and second moments of area"}))
+    out
+}
+
+test "section DXF stays in search and requires a live datum or valid section preview" {
+    let f=Row {name:"Mid height",datum:1,shape:0,cut:false,intersect:false,through:false,
+        hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let s=State {region_name:"search",has_part:true,selected:0,rows:[f]}
+    assert search(s).contains("Export section DXF") && !ribbon(s).contains("Export section DXF")
+    for k in [0u32,3,4,8,13,22,23,24] {
+        s.rows[0].datum=k
+        assert section_curve_command(s)==""
+    }
+    s.rows[0].datum=5
+    assert section_curve_command(s)!=""
+    s.issues=[25]
+    assert section_curve_command(s)==""
+    s.selected= -1
+    s.mode="Section"
+    s.name="section-dxf"
+    s.preview=true
+    assert search(s).contains("Export section DXF") && permit(s)=="ok"
+    s.invalid=true
+    assert section_curve_command(s)==""
+    s.invalid=false
+    s.mode="Sketch"
+    assert section_curve_command(s)=="" && permit(s)!="ok"
+    s.mode="Section"
+    s.assembly=true
+    assert section_curve_command(s)==""
+}
+
+@derive(Copy, std.Json)
+priv struct AreaInertia {
+    uu:f64,vv:f64,uv:f64,polar:f64
+    principal_min:f64,principal_max:f64,angle_deg:f64
+}
+@derive(std.Json)
+priv struct SectionReport {
+    area:f64,perimeter:f64,centroid:Corner,world_centroid:Witness,moments:AreaInertia
+}
+
+priv fn section_stat(label:str,x:f64,unit:str) -> str {
+    let value=if x!=0.0 && x.abs()<0.00005 { "$x" } else { coordinate_number(x) }
+    "<div class=\"stat\">$label<b>$value $unit</b></div>"
+}
+
+priv fn section_report(s:State) -> str {
+    let cut=s.section_info ?? { return "" }
+    let p=cut.world_centroid
+    let q=cut.centroid
+    let m=cut.moments
+    let out=heading("Section properties")
+    out.push(section_stat("Area",cut.area,"mm²"))
+    out.push(section_stat("Perimeter",cut.perimeter,"mm"))
+    out.push("<p>Centroid (mm)</p>")
+    out.push("<div class=\"stat\">X ${coordinate_number(p.x)} · Y ${coordinate_number(p.y)} · Z ${coordinate_number(p.z)}</div>")
+    out.push("<div class=\"stat\">U ${coordinate_number(q.x)} · V ${coordinate_number(q.y)}</div>")
+    out.push("<p>Second moments about the centroid</p>")
+    out.push(section_stat("Iuu",m.uu,"mm⁴"))
+    out.push(section_stat("Ivv",m.vv,"mm⁴"))
+    out.push(section_stat("Iuv",m.uv,"mm⁴"))
+    out.push(section_stat("Polar",m.polar,"mm⁴"))
+    out.push(section_stat("Minimum",m.principal_min,"mm⁴"))
+    out.push(section_stat("Maximum",m.principal_max,"mm⁴"))
+    out.push(section_stat("Minimum axis from U",m.angle_deg,"°"))
+    out.push("<p>Calculated on the faceted section. Curved edges use straight chords.</p>")
+    out.push("<div class=\"group\">${push_button("class=\"primary\"","Done")}</div>")
+    out
+}
+
+test "area inertia report is available during a section and displays signed products" {
+    let s=State { region_name:"section-properties",has_part:true,mode:"Section",preview:true,name:"section-properties" }
+    assert permit(s)=="ok" && search(s).contains("Section properties")
+    let m=AreaInertia {uu:4.0,vv:4.0,uv: -1.0,polar:8.0,principal_min:3.0,principal_max:5.0,angle_deg: -45.0}
+    s.section_info=.Some(SectionReport {area:2.0,perimeter:8.0,centroid:Corner{x:0.0,y:0.0},
+        world_centroid:Witness{x:0.0,y:0.0,z:5.0},moments:m})
+    let report=panel(s)
+    assert report.contains("−1.0000 mm⁴") && report.contains("Z 5.0000") && report.contains("−45.0000 °")
+}

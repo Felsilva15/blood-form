@@ -1,0 +1,163 @@
+namespace bloodform
+
+// A flat edit must map to one straight run in its entirety. The web is
+// stationary while each flange and return rotates around its bend axis.
+// A through cut on a flat blank therefore punches one wall, even when
+// another upright flange lines up with it in the folded representation.
+priv fn strip_tool(stock:Feature,cut:FlatCut,id:u32) -> Vec<Polygon> {
+    mapped_strip_tool(stock,cut,id,[])
+}
+
+priv fn mapped_strip_tool(stock:Feature,cut:FlatCut,id:u32,tabs:[SheetTab]) -> Vec<Polygon> {
+    let half=cut_extent(cut,vec(1.0,0.0,0.0))
+    let y=cut.center.y-0.5*stock.length
+    if y.abs()+cut_extent(cut,vec(0.0,1.0,0.0))+TOL>=0.5*stock.length &&
+        !tab_holds_cut(stock,cut,tabs) { return [] }
+    let walls:Vec<FlatWall>=[]
+    if stock.shell_kind==41 { flange_walls(stock,mut walls) }
+    else {
+        for side in 0..5u32 {
+            if (side==1 && stock.depth==0.0) || (side==2 && stock.second==0.0) || (side==3 && stock.right_hem==0.0) || (side==4 && stock.left_hem==0.0) { continue }
+            walls.push(flat_wall(stock,side))
+        }
+    }
+    for wall in walls {
+        let x=cut.center.x-wall.flat_x
+        if x.abs()+half+TOL>=0.5*wall.width { continue }
+        let shape=if cut.a==0.0 { 1u32 } else if cut.r==0.0 { 0u32 } else { 2u32 }
+        let profile=Feature {shape,width:2.0*(cut.a+cut.r),length:2.0*(cut.b+cut.r)}
+        let pose=Pose {x,y,angle:cut.u.y.atan2(cut.u.x)}
+        let frame=Frame {origin:wall.center,u:wall.u,n:cross(wall.u,vec(0.0,1.0,0.0))}
+        let h=0.5*stock.thickness
+        let tool=prism(profile,pose,Span {low: -h,high:h},id)
+        orient_tool(mut tool,frame)
+        return tool
+    }
+    []
+}
+
+priv fn blank_edits(fs:[Feature],frames:[Frame],stock:Feature,system:Frame,f:Feature,i:u64,mut cuts:Vec<FlatCut>) -> bool {
+    let row:view Feature=fs[i]
+    if row.shell_kind!=0 || row.dress!=0 || row.datum!=0 || row.transform!=0 || row.form!=0 ||
+        row.bevel!=0.0 || row.draft!=0.0 || row.pattern_guide!=0 || !row.corner_radii.is_empty() { return false }
+    if row.sketch { return true }
+    if !row.cut || !row.through || row.intersect || row.profile>i || row.nx*row.ny+cuts.len()>64 { return false }
+    let basis=Frame {}
+    let profile=fs[i].clone()
+    if row.profile!=0 {
+        if row.profile<=f.reference { return false }
+        let sketch:view Feature=fs[row.profile-1]
+        if sketch.hidden { return true }
+        if !sketch.sketch { return false }
+        basis=frames[row.profile-1].clone()
+        if basis.error!=0 { return false }
+        profile.shape=sketch.shape
+        profile.width=sketch.width
+        profile.length=if sketch.equal { sketch.width } else { sketch.length }
+        profile.radius=sketch.radius
+        profile.angle=sketch.angle
+        profile.x=sketch.x
+        profile.y=sketch.y
+    }
+    if profile.shape>2 || profile.radius!=0.0 { return false }
+    if norm(cross(basis.n,system.n))>TOL { return false }
+    let web=flat_wall(stock,0)
+    let length=if profile.shape==1 { profile.width } else { profile.length }
+    let r=if profile.shape==0 { 0.0 } else { 0.5*length }
+    for n in 0..(profile.nx*profile.ny) {
+        let pose=placement(profile,n)
+        let p=unrotate(system,sub(world(basis,vec(pose.x,pose.y,0.0)),system.origin))
+        let center=vec(p.x-stock.x+web.flat_x,p.y-stock.y+0.5*stock.length,0.0)
+        let (s,c)=pose.angle.sin_cos()
+        let u=unrotate(system,direction(basis,vec(c,s,0.0)))
+        let cut=FlatCut {center,u,v:vec(-u.y,u.x,0.0),a:profile.width*0.5-r,b:length*0.5-r,r}
+        for prior in cuts { if !separate_flat_cuts(prior,cut) { return false } }
+        cuts.push(move cut)
+    }
+    true
+}
+
+priv fn refold_sheet(mut h:History,f:Feature,id:u32,fs:[Feature]) -> u32 {
+    let converted=h.converted.root!=0 && h.converted.developed && f.reference==h.converted.last
+    if f.reference<2 || f.reference>=id.to_u64() || fs[f.reference-1].shell_kind!=31 || (!converted && fs[0].shell_kind!=22) ||
+        f.sketch || f.datum!=0 || f.transform!=0 || f.open_face>1 || (f.open_face==1 && (converted || f.reference!=2)) || f.thickness!=0.0 || f.shape!=0 ||
+        f.cut || f.through || f.intersect || f.reverse || f.symmetric || f.x!=0.0 || f.y!=0.0 || f.z!=0.0 ||
+        f.angle!=0.0 || f.offset_x!=0.0 || f.offset_y!=0.0 || f.bevel!=0.0 || f.radius!=0.0 || f.second!=0.0 ||
+        f.axis_x!=0.0 || f.end_scale!=1.0 || f.turn_degrees!=360.0 || f.support!=0 || f.edge!=0 ||
+        !f.path.is_empty() || !f.constraints.is_empty() || f.nx!=1 || f.ny!=1 || f.polar ||
+        f.pattern_guide!=0 || !treatments(fs,id).is_empty() { return 43 }
+    if f.hidden {
+        h.planes.push(h.high)
+        h.frames.push(Frame {error:25})
+        return 0
+    }
+    let stock=if converted { h.converted.stock.clone() } else { fs[0].clone() }
+    let system=if converted { h.converted.frame.clone() } else { Frame {} }
+    if stock.hidden || fs[f.reference-1].hidden || !h.inactive.is_empty() { return 43 }
+    let cuts:Vec<FlatCut>=[]
+    if converted { cuts=std.mem.take(mut h.flat_cuts) }
+    else {
+        for i in 1..(f.reference-1) {
+            if fs[i].hidden || fs[i].shell_kind==48 || fs[i].shell_kind==49 { continue }
+            if fs[i].shell_kind!=30 || !flat_perforations(stock,fs[i],mut cuts) { return 43 }
+        }
+    }
+    let authored=false
+    for i in f.reference..id.to_u64() {
+        if fs[i].cut && fs[i].through && fs[i].shell_kind==0 { authored=true }
+        if !fs[i].hidden && !blank_edits(fs,h.frames,stock,system,f,i,mut cuts) { return 43 }
+    }
+    if !authored || cuts.len()>64 { return 43 }
+    if f.open_face==1 { return relief_refold(mut h,stock,id,cuts) }
+    if converted {
+        h.converted.developed=false
+        h.flat_cuts=move cuts
+        return converted_boundary(mut h,id)
+    }
+    let layout=tab_layout(stock,fs[0..(f.reference-1)])
+    if cuts.len()+layout.holes>64 { return 43 }
+    let folded=History {}
+    let status=apply_sheet_metal(mut folded,stock,0,fs)
+    if status!=0 { return status }
+    for j in 1..(f.reference-1) {
+        if fs[j].hidden || fs[j].shell_kind!=49 { continue }
+        let status=join_tabs(mut folded.model,stock,fs[j],j.to_u32(),0,false)
+        if status!=0 { return status }
+    }
+    let tool:Vec<Polygon>=[]
+    let cells:Vec<Partition>=[]
+    let removed=0.0
+    for cut in cuts {
+        let punch=mapped_strip_tool(stock,cut,id,layout.tabs)
+        if punch.is_empty() { return 43 }
+        removed+=volume_of(punch)
+        let cell=build_partition(punch)
+        if cell.nodes.is_empty() { return 43 }
+        cells.push(move cell)
+        tool.append_move(move punch)
+    }
+    // Independently check that the mapped tools remove the same amount
+    // of material in both states. Bend allowance changes stock volume.
+    let tolerance=TOL*std.num.max(1.0,removed)
+    let flat=(blank_layout(stock).width*stock.length+layout.facet_area)*stock.thickness
+    if (flat-volume_of(h.model.faces)-removed).abs()>tolerance { return 43 }
+    if !tool.is_empty() {
+        let before=volume_of(folded.model.faces)
+        let code=merge_boundary(mut folded.model,move tool,Operand {cells:move cells,op:1})
+        if code!=0 { return code }
+        if (before-volume_of(folded.model.faces)-removed).abs()>tolerance { return 43 }
+    }
+    // Forming happens after punching. The flat pattern has no relief,
+    // so mapped cuts must be checked against the original keep-outs.
+    for j in 1..(f.reference-1) {
+        if fs[j].hidden { continue }
+        if fs[j].shell_kind!=48 { continue }
+        if !bead_clears(stock,fs[j],cuts) { return 43 }
+        let status=stamp_bead(mut folded.model,stock,fs[j],j.to_u32())
+        if status!=0 { return status }
+    }
+    h.model=move folded.model
+    h.flat_cuts=move cuts
+    finish_on_face(mut h,0)
+    0
+}

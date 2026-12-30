@@ -1,0 +1,195 @@
+namespace bloodform
+
+priv const BAD_FLAT_PATTERN:u32=90014
+priv const BEND_TABLE_WIDTH:f64=112.0
+
+// Keep model coordinates in the development until each mark reaches
+// the paper. Stroke weights and labels stay fixed across view scales.
+priv fn blank_line(mut page:PlotPage,a:Point,b:Point) {
+    page.marks.push(PlotMark {layer:"CUT",width:0.35,a,b})
+}
+
+priv fn blank_punch(mut page:PlotPage,c:FlatCut,origin:Point,scale:f64) {
+    let center=add(origin,times(c.center,scale))
+    let radius=c.r*scale
+    if c.a==0.0 {
+        page.marks.push(PlotMark {kind:2,layer:"CUT",width:0.35,a:center,radius})
+        return
+    }
+    let side=times(c.u,c.a*scale)
+    let across=times(c.v,(c.b+c.r)*scale)
+    let left=sub(center,side)
+    let right=add(center,side)
+    blank_line(mut page,add(left,across),add(right,across))
+    blank_line(mut page,sub(left,across),sub(right,across))
+    if c.r==0.0 {
+        blank_line(mut page,sub(left,across),add(left,across))
+        blank_line(mut page,sub(right,across),add(right,across))
+        return
+    }
+    // Chord error on the two round caps is at most r*pi²/(8*n²).
+    // Use an even count to include both extreme points exactly.
+    let half=std.num.max(8u64,(PI*(radius/0.064).sqrt()).ceil().to_u64())
+    let n=2*half
+    let start=across
+    for j in 1..(n+1) {
+        let (s,cx)=(PI*j.to_f64()/n.to_f64()).sin_cos()
+        let end=if j==n { times(across,-1.0) } else { add(times(across,cx),times(c.u,s*radius)) }
+        blank_line(mut page,add(right,start),add(right,end))
+        blank_line(mut page,sub(left,start),sub(left,end))
+        start=end
+    }
+}
+
+priv fn blank_marks(mut page:PlotPage,blank:DevelopedBlank,net:SheetStock,origin:Point,scale:f64) {
+    let layout:view TabLayout=blank.layout
+    let outline=if blank.windows.is_empty() { tab_outline(net.blank_width,blank.stock.length,layout) }
+        else { relief_outline(net.blank_width,blank.stock.length,blank.windows) }
+    let previous=outline[outline.len()-1]
+    for p in outline {
+        blank_line(mut page,add(origin,vec(previous.x*scale,previous.y*scale,0.0)),
+            add(origin,vec(p.x*scale,p.y*scale,0.0)))
+        previous=p
+    }
+    for tab in layout.tabs {
+        if tab.radius<=0.0 { continue }
+        let y=layout.before+0.5*tab.length+if tab.length>0.0 { blank.stock.length } else { 0.0 }
+        let center=add(origin,vec(tab.x*scale,y*scale,0.0))
+        page.marks.push(PlotMark {kind:2,layer:"CUT",width:0.35,a:center,radius:tab.radius*scale})
+    }
+    for cut in blank.cuts {
+        blank_punch(mut page,cut,origin,scale)
+        if page.marks.len()>PAGE_MARKS { return }
+    }
+    // Bead foot and crown are forming instructions, never a second cut.
+    for bead in blank.beads {
+        let shape=bead_foot(blank.stock,bead)
+        shape.center.y+=layout.before
+        let layer=if bead.depth>0.0 { "FORM_UP" } else { "FORM_DOWN" }
+        for i in 0..2u64 {
+            if i==1 { shape.a-=bead.radius; shape.b-=bead.second }
+            let corners=core_corners(shape)
+            for j in 0..4u64 {
+                plot_segment(mut page,layer,add(origin,times(corners[j],scale)),
+                    add(origin,times(corners[(j+1)%4],scale)),true)
+            }
+        }
+    }
+}
+
+priv fn flat_label(mut page:PlotPage,layer:str,x:f64,y:f64,text:str,width:f64,size:f64) {
+    let factor=std.num.min(1.0,width/(text.len().to_f64()*size*1.15))
+    page.marks.push(PlotMark {kind:3,layer:layer.clone(),a:vec(x,y,0.0),text:text.clone(),
+        size,factor,align:1,middle:true})
+}
+
+// The assignments are monotone in developed X. Reserve enough positions
+// for the remaining bends so close stations fan out without crossing.
+priv fn bend_marks(mut page:PlotPage,blank:DevelopedBlank,net:SheetStock,origin:Point,scale:f64,span:f64) {
+    let y=origin.y+blank.layout.before*scale
+    let left=origin.x+0.5*(net.blank_width*scale-span)
+    let next=left+4.0
+    for i in 0..net.bends.len() {
+        let bend:view SheetBend=net.bends[i]
+        let layer=if bend.angle>0.0 { "BEND_UP" } else { "BEND_DOWN" }
+        let x=origin.x+bend.flat_center*scale
+        let runs=relief_runs(bend.flat_center,blank.stock.length,blank.windows)
+        for run in runs { plot_segment(mut page,layer,vec(x,y+run.low*scale,0.0),vec(x,y+run.high*scale,0.0),true) }
+        let start=y+runs[0].low*scale
+        let last=left+span-8.0*(net.bends.len()-i).to_f64()+4.0
+        let at=std.num.min(last,std.num.max(next,x))
+        next=at+8.0
+        if start>origin.y {
+            plot_segment(mut page,"BEND_LABELS",vec(x,start,0.0),vec(x,origin.y,0.0),false)
+        }
+        plot_segment(mut page,"BEND_LABELS",vec(x,origin.y,0.0),vec(at,origin.y-5.0,0.0),false)
+        flat_label(mut page,"BEND_LABELS",at,origin.y-8.0,"B${i+1}",7.0,2.2)
+    }
+}
+
+priv fn bend_row(mut page:PlotPage,p:Point,height:f64,cells:[str]) {
+    let widths=[10.0f64,19.0,16.0,20.0,23.0,24.0]
+    let x=p.x
+    let y=p.y-height
+    for i in 0..widths.len() {
+        plot_segment(mut page,"BEND_TABLE",vec(x,p.y,0.0),vec(x,y,0.0),false)
+        flat_label(mut page,"BEND_TABLE",x+0.5*widths[i],y+0.5*height,cells[i],widths[i]-2.0,2.1)
+        x+=widths[i]
+    }
+    plot_segment(mut page,"BEND_TABLE",vec(x,p.y,0.0),vec(x,y,0.0),false)
+    plot_segment(mut page,"BEND_TABLE",vec(p.x,y,0.0),vec(x,y,0.0),false)
+}
+
+priv fn bend_table(mut page:PlotPage,blank:DevelopedBlank,net:SheetStock,top:Point,height:f64) {
+    let center=top.x+0.5*BEND_TABLE_WIDTH
+    let size="${hole_number(net.blank_width,false)} x ${hole_number(net.blank_length,false)} mm"
+    flat_label(mut page,"BEND_TABLE",center,top.y-2.5,"FLAT PATTERN    $size",110.0,2.8)
+    let info="Thickness ${hole_number(net.thickness,false)}    Inside R ${hole_number(net.inside_radius,false)}    K ${hole_number(net.k_factor,false)}"
+    flat_label(mut page,"BEND_TABLE",center,top.y-9.0,info,110.0,2.2)
+    let p=vec(top.x,top.y-14.0,0.0)
+    plot_segment(mut page,"BEND_TABLE",p,vec(top.x+BEND_TABLE_WIDTH,p.y,0.0),false)
+    let edge=if blank.windows.is_empty() { "Edge" } else { "Edge / run mm" }
+    bend_row(mut page,p,height,["ID",edge,"Turn","Angle deg","Center X","Allowance"])
+    for i in 0..net.bends.len() {
+        let b:view SheetBend=net.bends[i]
+        p.y-=height
+        let turn=if b.angle>0.0 { "UP" } else { "DOWN" }
+        let side=if b.run_length is .Some(run) { "${b.side} ${hole_number(run,false)}" } else { b.side.clone() }
+        bend_row(mut page,p,height,["B${i+1}",side,turn,hole_number(b.angle.abs(),false),
+            hole_number(b.flat_center,false),hole_number(b.allowance,false)])
+    }
+    if net.bends.is_empty() {
+        p.y-=height
+        flat_label(mut page,"BEND_TABLE",center,p.y-height*0.5,"No bends",110.0,2.1)
+    }
+    if !blank.beads.is_empty() {
+        p.y-=height
+        bend_row(mut page,p,height,["ID","Form","Turn","Depth","Center X","Center Y"])
+        for i in 0..blank.beads.len() {
+            let bead:view Feature=blank.beads[i]
+            let c=bead_foot(blank.stock,bead).center
+            p.y-=height
+            let turn=if bead.depth>0.0 { "UP" } else { "DOWN" }
+            bend_row(mut page,p,height,["F${i+1}","Bead",turn,hole_number(bead.depth.abs(),false),
+                hole_number(c.x,false),hole_number(c.y+blank.layout.before,false)])
+        }
+    }
+}
+
+priv fn plot_flat(features:[Feature],frame:DrawingFrame,scale:f64,mut page:PlotPage) -> u32 {
+    if !scale.is_finite() || scale<0.001 || scale>100.0 { return 13 }
+    let size=paper_span(frame.paper) ?? { return 13 }
+    let blank=develop_blank(features,true) ?? { return BAD_FLAT_PATTERN }
+    let net=measure_channel(blank.stock)
+    add_tab_stock(mut net,blank.layout)
+    if !blank.windows.is_empty() { let _=subtract_windows(mut net,blank.windows) }
+    let span=std.num.max(scale*net.blank_width,8.0*net.bends.len().to_f64())
+    let labels=if net.bends.is_empty() { 0.0 } else { 11.0 }
+    let high=scale*net.blank_length+labels
+    let rows=1+std.num.max(1u64,net.bends.len())
+    if !blank.beads.is_empty() { rows+=1+blank.beads.len() }
+    let side=span+8.0+BEND_TABLE_WIDTH<=size.x-30.0
+    let room=if side { size.y-46.0 } else { size.y-46.0-high-8.0 }
+    let height=std.num.max(4.25,std.num.min(7.0,(room-14.0)/rows.to_f64()))
+    let table=14.0+height*rows.to_f64()
+    let width=if side { span+8.0+BEND_TABLE_WIDTH } else { std.num.max(span,BEND_TABLE_WIDTH) }
+    let total=if side { std.num.max(high,table) } else { high+8.0+table }
+    let box=Bounds {lo:vec(0.0,0.0,0.0),hi:vec(width,total,0.0)}
+    let status=frame_layout(frame,mut box)
+    if status!=0 { return status }
+    let ink=PlotPage {title:frame.name.clone(),width:size.x,height:size.y}
+    let text=""
+    frame_geometry(mut text,mut ink,Bounds {lo:vec(0.0,0.0,0.0),hi:size},frame,scale,false)
+    let x=0.5*(size.x-width)
+    let y=0.5*(size.y-total)+8.0
+    let origin=vec(x+0.5*(span-net.blank_width*scale),y+labels+if side { 0.5*(total-high) } else { table+8.0 },0.0)
+    let top=if side { vec(x+span+8.0,y+0.5*(total+table),0.0) }
+        else { vec(x+0.5*(width-BEND_TABLE_WIDTH),y+table,0.0) }
+    blank_marks(mut ink,blank,net,origin,scale)
+    if ink.marks.len()>PAGE_MARKS { return 12 }
+    bend_marks(mut ink,blank,net,origin,scale,span)
+    bend_table(mut ink,blank,net,top,height)
+    if ink.marks.len()>PAGE_MARKS { return 12 }
+    page=move ink
+    0
+}

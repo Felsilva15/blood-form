@@ -1,0 +1,119 @@
+namespace bloodform
+
+// Coincident rounded planes can close a clearance without ever sharing a
+// vertex. For each directed edge, the other triangle must reach strictly
+// into its interior half-plane. Test both sets of edges (separating axes)
+// so disjoint polygons, single points and edge-only contact are excluded.
+priv fn stl_reaches(v:[f64],ids:[u32],i:u64,j:u64,n:Point,epsilon:f64) -> bool {
+    for k in i..(i+3) {
+        let a=at3(v,ids[k])
+        let inward=cross(n,sub(at3(v,ids[next_use(k)]),a))
+        let limit=epsilon*norm(inward)
+        if dot(inward,sub(at3(v,ids[j]),a))<=limit &&
+            dot(inward,sub(at3(v,ids[j+1]),a))<=limit &&
+            dot(inward,sub(at3(v,ids[j+2]),a))<=limit { return false }
+    }
+    true
+}
+
+priv fn stl_collapsed(v:[f64],rounded:[f64],ids:[u32],i:u64,j:u64,n:Point,m:Point) -> bool {
+    if norm(add(n,m))>1e-10 { return false }
+    let a=at3(rounded,ids[i])
+    let scale=1.0f64
+    for k in 0..3u64 {
+        scale=std.num.max(scale,norm(at3(rounded,ids[i+k])))
+        scale=std.num.max(scale,norm(at3(rounded,ids[j+k])))
+    }
+    // Allow roundoff in computing a shared contact by different authored
+    // transforms. A modeling tolerance here would hide real clearances.
+    let epsilon=8e-15*scale
+    for k in j..(j+3) {
+        if dot(n,sub(at3(rounded,ids[k]),a)).abs()>epsilon { return false }
+    }
+    let p=at3(v,ids[i])
+    let normal=unit(cross(sub(at3(v,ids[i+1]),p),sub(at3(v,ids[i+2]),p)))
+    let h=dot(normal,sub(at3(v,ids[j]),p))
+    if h.abs()<=epsilon { return false }
+    for k in (j+1)..(j+3) {
+        let offset=dot(normal,sub(at3(v,ids[k]),p))
+        if offset.abs()<=epsilon || (offset<0.0)!=(h<0.0) { return false }
+    }
+    stl_reaches(rounded,ids,i,j,n,epsilon) && stl_reaches(rounded,ids,j,i,m,epsilon)
+}
+
+// Index the rounded boxes by triangle number, retaining the corresponding
+// source indices even for a re-fanned patch. Split in place on each node's
+// longest axis, falling back to a balanced split on clustered centroids.
+priv fn stl_tree(boxes:[Bounds],mut order:Vec<u64>) -> Vec<GapNode> {
+    let nodes:Vec<GapNode>=[GapNode {first:0,limit:order.len(),bounds:empty_box()}]
+    let i=0u64
+    while i<nodes.len() {
+        let first=nodes[i].first
+        let limit=nodes[i].limit
+        let box=empty_box()
+        for k in first..limit {
+            grow(mut box,boxes[order[k]].lo)
+            grow(mut box,boxes[order[k]].hi)
+        }
+        nodes[i].bounds=box
+        let count=limit-first
+        if count>8 {
+            let span=sub(box.hi,box.lo)
+            let axis=if span.x>=span.y && span.x>=span.z { vec(1.0,0.0,0.0) }
+                else if span.y>=span.z { vec(0.0,1.0,0.0) } else { vec(0.0,0.0,1.0) }
+            let center=dot(add(box.lo,box.hi),axis)
+            let split=first
+            for k in first..limit {
+                let b=boxes[order[k]]
+                if dot(add(b.lo,b.hi),axis)>=center { continue }
+                order.swap(k,split)
+                split+=1
+            }
+            if split-first<count/8 || limit-split<count/8 { split=first+count/2 }
+            nodes[i].left=nodes.len()
+            nodes.push(GapNode {first,limit:split,bounds:empty_box()})
+            nodes.push(GapNode {first:split,limit,bounds:empty_box()})
+        }
+        i+=1
+    }
+    nodes
+}
+
+priv fn stl_clearances(v:[f64],ids:[u32],rounded:[f64],normals:[Point]) -> bool {
+    let boxes:Vec<Bounds>=[]
+    for i in 0..normals.len() {
+        let box=empty_box()
+        for k in 0..3u64 { grow(mut box,at3(rounded,ids[3*i+k])) }
+        boxes.push(box)
+    }
+    let work=0u64
+    let jobs:Vec<u64>=[]
+    // Every unit normal has a component >= 1/sqrt(3) in magnitude.
+    // Search only opposite signs, with slack around ties. Large flat
+    // fans on one side of a part then never compare against themselves.
+    for axis in [vec(1.0,0.0,0.0),vec(0.0,1.0,0.0),vec(0.0,0.0,1.0)] {
+        let order:Vec<u64>=[]
+        for i in 0..normals.len() {
+            if dot(normals[i],axis) < -0.56 { order.push(i) }
+        }
+        let tree=stl_tree(boxes,mut order)
+        for i in 0..normals.len() {
+            if dot(normals[i],axis)<0.57 { continue }
+            jobs.push(0)
+            while jobs.try_pop() is .Some(j) {
+                let node:view GapNode=tree[j]
+                work+=1
+                if work>40000000 { return false }
+                if disjoint(boxes[i],node.bounds) { continue }
+                if node.left!=0 { jobs.push(node.left); jobs.push(node.left+1); continue }
+                work+=node.limit-node.first
+                for k in node.first..node.limit {
+                    let other=order[k]
+                    if !disjoint(boxes[i],boxes[other]) &&
+                        stl_collapsed(v,rounded,ids,3*i,3*other,normals[i],normals[other]) { return false }
+                }
+            }
+        }
+    }
+    true
+}

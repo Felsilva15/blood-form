@@ -1,0 +1,73 @@
+namespace bloodform
+
+// Each wire has to be a complete circle on its own support. A shared
+// radius and center alone would not establish that the caps are sewn.
+priv fn step_cap(file:StepInput,face:StepRecord,mut cap:PeriodicBody) -> bool {
+    if face.form!="ADVANCED_FACE('',(#),#,.T.)" && face.form!="ADVANCED_FACE('',(#),#,.F.)" { return false }
+    let sphere:view StepRecord=file.rows[step_get(file,face.ids[1])]
+    if sphere.form!="SPHERICAL_SURFACE('',#,?)" || !step_product_frame(file,sphere.ids[0],mut cap.axis) {
+        return false
+    }
+    cap.radius=sphere.values[0]*file.scale
+    cap.radius>=0.005 && cap.radius<=5000.0 && step_periodic_wire(file,face.ids[0],mut cap)
+}
+
+priv fn step_cap_rims(a:PeriodicBody,b:PeriodicBody) -> bool {
+    if a.forward.len()!=b.backward.len() || b.forward.len()!=a.backward.len() { return false }
+    for key in a.keys { if !b.backward.contains(key) { return false } }
+    for key in b.keys { if !a.backward.contains(key) { return false } }
+    true
+}
+
+// Measure winding along the center line. A positive loop on the first
+// sphere keeps its pole toward the second center, hence an intersection.
+// A tool face can only bound a recess on the opposite side of that loop.
+priv fn step_cap_pair(file:StepInput,one:u64,two:u64,mut a:PeriodicBody,mut b:PeriodicBody,mut p:RoundPair) -> bool {
+    let swap=file.rows[step_get(file,one)].form.ends_with(".F.)")
+    let stock:view StepRecord=file.rows[step_get(file,if swap { two } else { one })]
+    let tool:view StepRecord=file.rows[step_get(file,if swap { one } else { two })]
+    if !stock.form.ends_with(".T.)") || !step_cap(file,stock,mut a) || !step_cap(file,tool,mut b) { return false }
+    p.a=a.radius
+    p.spherical=true
+    p.frame.origin=a.axis.origin
+    if !common_chord(mut p,sub(b.axis.origin,a.axis.origin),b.radius) { return false }
+    let along=dot(a.seam.n,p.frame.n)
+    let back=dot(b.seam.n,p.frame.n)
+    if norm(cross(a.seam.n,p.frame.n))>TOL || norm(cross(b.seam.n,p.frame.n))>TOL ||
+        (a.coverage*along>0.0)==(b.coverage*back>0.0) { return false }
+    let cut=tool.form.ends_with(".F.)")
+    let lens=a.coverage*along>0.0
+    if lens && cut { return false }
+    p.op=if cut { 1 } else if lens { 2 } else { 0 }
+    // Keep the support's clocking when possible, independent of the
+    // reference direction each STEP surface chose at its own center.
+    p.frame.v=unit(cross(p.frame.n,a.seam.u))
+    p.frame.u=cross(p.frame.v,p.frame.n)
+    true
+}
+
+priv fn step_sphere_pair(file:StepInput,shell:StepRecord,mut rows:Vec<Feature>) -> bool {
+    if !step_list(shell,"CLOSED_SHELL") || shell.ids.len()!=2 { return false }
+    let a=PeriodicBody {}
+    let b=PeriodicBody {}
+    let p=RoundPair {}
+    if !step_cap_pair(file,shell.ids[0],shell.ids[1],mut a,mut b,mut p) || !step_cap_rims(a,b) ||
+        norm(sub(a.seam.origin,shifted(p.frame,p.chord).origin))>TOL { return false }
+    // Build the two editable operands on local X. The cutter's Z is
+    // measured from its upper pole, the other operands from the lower.
+    rows.push(Feature {shape:7,width:2.0*p.a,z: -p.a})
+    rows.push(Feature {shape:7,width:2.0*p.b,x:p.d,z:if p.op==1 { p.b } else { -p.b },
+        cut:p.op==1,intersect:p.op==2})
+    step_stock_pose(Frame {origin:p.frame.origin,u:p.frame.n,v:p.frame.u,n:p.frame.v},mut rows)
+    let part=EvaluatedPart {}
+    if rebuild(rows,false,[],3,0.0,mut part)!=0 || part.stats.len()!=26 || !part.inactive.is_empty() ||
+        part.stats[17]!=1.0 || part.stats[19]!=2.0 { return false }
+    let h=p.a+(if p.op==2 { -p.chord } else { p.chord })
+    let k=p.b+(if p.op==0 { p.d-p.chord } else { p.chord-p.d })
+    let area=2.0*PI*(p.a*h+p.b*k)
+    let second=cap_volume(p.b,k)*(if p.op==1 { -1.0 } else { 1.0 })
+    let volume=cap_volume(p.a,h)+second
+    let center=shifted(p.frame,p.d*second/volume).origin
+    (part.stats[21]-volume).abs()<=TOL*volume && (part.stats[22]-area).abs()<=TOL*area &&
+        norm(sub(vec(part.stats[23],part.stats[24],part.stats[25]),center))<=TOL
+}

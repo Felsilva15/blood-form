@@ -1,0 +1,87 @@
+namespace bloodform
+
+test "face operation sweeps both loops of a selected top without filling the hole" {
+    let fs=[Feature {width:40.0,length:20.0,depth:10.0},
+        Feature {width:8.0,length:6.0,cut:true,through:true},
+        Feature {shell_kind:39,reference:1,face:1,thickness:4.0}]
+    for d in [4.0f64,-4.0] {
+        fs[2].thickness=d
+        let h=History {}
+        assert replay(fs,mut h)==0
+        assert (volume_of(h.model.faces)-752.0*(10.0+d)).abs()<TOL
+        let stats=properties(tessellate(h.model.faces),false)
+        assert stats[19]==0.0
+        assert (sketch_support(h.model.faces,Feature {reference:3,face:1}).origin.z-10.0-d).abs()<TOL
+    }
+}
+
+test "face operation offsets a pocket floor and rejects an ambiguous selection" {
+    let fs=[Feature {width:32.0,length:24.0,depth:10.0},
+        Feature {width:10.0,length:8.0,cut:true,depth:3.0,z:10.0},
+        Feature {shell_kind:39,reference:2,face:1,thickness:1.5}]
+    let h=History {}
+    assert replay(fs,mut h)==0
+    assert (volume_of(h.model.faces)-7560.0).abs()<TOL
+    fs[1].length=26.0
+    fs[2].reference=1
+    let bad=History {}
+    assert replay(fs,mut bad)!=0
+}
+
+test "face operation rigid translation shears the walls and preserves the picked perimeter" {
+    let fs=[Feature {width:40.0,length:20.0,depth:10.0},
+        Feature {shell_kind:40,reference:1,face:1,x:4.0,y: -6.0,z:3.0}]
+    let h=History {}
+    assert replay(fs,mut h)==0
+    assert (volume_of(h.model.faces)-10400.0).abs()<TOL
+    let center=sketch_support(h.model.faces,Feature {reference:2,face:1})
+    assert norm(sub(center.origin,vec(4.0,-6.0,13.0)))<TOL
+    assert (support_area(h.model.faces,support_key(1,1))-800.0).abs()<TOL
+    let stats=properties(tessellate(h.model.faces),false)
+    assert norm(sub(vec(stats[8],stats[9],stats[10]),vec(2.0,-3.0,6.5)))<TOL
+}
+
+test "face operation rotates a cap about an arbitrary pivot then translates it" {
+    let fs=[Feature {width:40.0,length:20.0,depth:10.0},
+        Feature {shell_kind:40,reference:1,face:1,dir_x:1.0,dir_z:0.0,pivot_y: -10.0,pivot_z:10.0,angle:30.0,z:3.0}]
+    let h=History {}
+    assert replay(fs,mut h)==0
+    let r=sketch_support(h.model.faces,Feature {reference:2,face:1})
+    assert norm(sub(r.n,vec(0.0,-0.5,0.75f64.sqrt())))<TOL
+    assert norm(sub(r.origin,vec(0.0,10.0*0.75f64.sqrt()-10.0,18.0)))<TOL
+    assert (support_area(h.model.faces,support_key(1,1))-800.0).abs()<TOL
+    fs[1].angle= -70.0
+    let bad=History {}
+    assert replay(fs,mut bad)!=0
+}
+
+test "face operation keeps split planes distinct across previously transformed caps" {
+    let fs=[Feature {width:40.0,length:20.0,depth:10.0},
+        Feature {shell_kind:40,reference:1,face:1,z:1.0},
+        Feature {shell_kind:40,reference:1,face:2,z: -1.0},
+        Feature {shell_kind:40,reference:1,face:14,angle:10.0,dir_x:1.0,dir_z:0.0,pivot_x:20.0,pivot_z:5.0}]
+    let h=History {}
+    assert replay(fs,mut h)==0
+    assert pack_supports(h.model.faces).len()==10*15
+    for p in h.model.faces {
+        assert p.support>=129
+        let r=sketch_support(h.model.faces,Feature {reference:((p.support-129)/64000+1).to_u64(),face:(p.support-129)%64000})
+        assert r.error==0 && norm(sub(r.n,p.plane.n))<TOL
+    }
+}
+
+test "face operation never reverses a pocket wall support after crossing the rim" {
+    let fs=[Feature {width:40.0,length:20.0,depth:10.0},
+        Feature {width:8.0,length:6.0,cut:true,depth:4.0,z:10.0},
+        Feature {shell_kind:39,reference:2,face:1,thickness:3.0}]
+    let wall=Feature {reference:2,face:11}
+    for d in [3.0f64,4.0,5.0,-1.0] {
+        fs[2].thickness=d
+        let h=History {}
+        assert replay(fs,mut h)==0
+        let side=sketch_support(h.model.faces,wall)
+        if d<4.0 { assert side.error==0 && side.n.y< -0.999 }
+        else { assert side.error!=0 }
+        if d>4.0 { assert pack_supports(h.model.faces).len()==11*15 }
+    }
+}

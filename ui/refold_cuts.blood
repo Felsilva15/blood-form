@@ -1,0 +1,106 @@
+namespace workbench
+
+// Keep the existing suppress shortcut on an untouched blank. Once a
+// through cut exists, Refold creates a feature with a link to Unfold.
+priv fn refold_source(s:State) -> u64 {
+    if s.assembly || s.preview || s.rows.is_empty() || (s.rows[0].shell_kind!=22 && sheet_sides(s).root==0) || s.rows[0].hidden { return 0 }
+    let source=0u64
+    let cut=false
+    for i in 1..s.rows.len() {
+        let row:view Row=s.rows[i]
+        if row.hidden { continue }
+        if row.shell_kind==31 { source=i+1; continue }
+        if source==0 { continue }
+        if row.shell_kind!=0 || row.form!=0 || row.dress!=0 || row.datum!=0 || row.transform!=0 { return 0 }
+        if row.sketch { continue }
+        if !row.cut || !row.through || (row.profile==0 && row.shape>2) { return 0 }
+        cut=true
+    }
+    if cut { source } else { 0 }
+}
+
+priv fn relief_candidate(s:State) -> bool {
+    if refold_source(s)!=2 || s.rows[0].shell_kind!=22 || s.rows[0].right_hem!=0.0 || s.rows[0].left_hem!=0.0 { return false }
+    let count=0u64
+    for i in 2..s.rows.len() {
+        let f:view Row=s.rows[i]
+        if f.hidden || f.sketch { continue }
+        if f.profile.to_u64()>i { return false }
+        let k=if f.profile==0 { i } else { f.profile.to_u64()-1 }
+        if s.rows[k].shape!=0 || s.rows[k].radius!=0.0 { return false }
+        count+=f.nx.to_u64()*f.ny.to_u64()
+    }
+    count>0 && count<=8
+}
+
+priv fn refold_draft(s:State) -> str {
+    if s.tool_id==61 {
+        if !relief_candidate(s) { return r#"{"error":"Unfold a plain channel and cut up to eight rectangular windows across bends."}"# }
+        return r#"{"name":"Refold with bend reliefs","shell_kind":32,"reference":2,"open_face":1}"#
+    }
+    let source=refold_source(s)
+    if source==0 { return r#"{"error":"Add a through cut on the unfolded sheet first."}"# }
+    "{\"name\":\"Refold sheet\",\"shell_kind\":32,\"reference\":$source}"
+}
+
+priv fn refold_command(s:State,mut out:Vec<ToolOption>) {
+    if s.rows.is_empty() { return }
+    let last:view Row=s.rows[s.rows.len()-1]
+    if last.shell_kind==32 {
+        if !selected(s) || s.selected.to_u64()+1!=s.rows.len() { return }
+        if last.hidden {
+            out.push(sheet_toggle(39,"Restore the bends with the flat edits"))
+        } else {
+            out.push(sheet_toggle(38,"Suppress Refold to recover the cut blank"))
+        }
+        return
+    }
+    if refold_source(s)==0 { return }
+    out.push(sheet_edit(39,"Apply flat through cuts to the folded sheet"))
+    if relief_candidate(s) {
+        out.push(sheet_edit(61,"Fold across rectangular windows and end notches"))
+    }
+}
+
+test "Refold creates a linked feature after flat edits and switches back without duplicating it" {
+    let f=Row {name:"Sheet",shell_kind:22,shape:0,cut:false,through:false,intersect:false,
+        hidden:false,nx:1,ny:1,polar:false,reference:0}
+    let s=State {region_name:"body-draft",rows:[f.clone()],has_part:true,tool_id:39,selected:2}
+    f.shell_kind=31
+    f.reference=1
+    s.rows.push(f.clone())
+    f.shell_kind=0
+    f.cut=true
+    f.through=true
+    s.rows.push(f.clone())
+    assert search(s).contains("Refold sheet") && !ribbon(s).contains("Refold sheet")
+    assert panel(s).contains(r#""reference":2"#)
+    f.cut=false
+    f.through=false
+    f.shell_kind=32
+    f.reference=2
+    s.rows.push(f)
+    s.selected=3
+    assert flat_pattern_command(s).contains("suppress") && flat_pattern_command(s).contains("Unfold sheet")
+    assert inspector(s).contains("through cuts")
+    assert flat_pattern_command(s).contains("Export developed DXF")
+}
+
+test "bend relief uses an explicit command after rectangular through cuts" {
+    let rail=Row {name:"Rail",shell_kind:22,shape:0,cut:false,through:false,intersect:false,hidden:false,nx:1,ny:1,polar:false,reference:0}
+    let blank=rail.clone()
+    blank.shell_kind=31
+    blank.reference=1
+    let cut=rail.clone()
+    cut.shell_kind=0
+    cut.cut=true
+    cut.through=true
+    let s=State {region_name:"body-draft",has_part:true,tool_id:61,rows:[rail,blank,cut]}
+    assert search(s).contains("Refold with bend reliefs")
+    assert !ribbon(s).contains("Refold with bend reliefs")
+    assert panel(s).contains(r#""open_face":1"#)
+    s.tool_id=39
+    assert !panel(s).contains("open_face")
+    s.rows[2].shape=1
+    assert !search(s).contains("Refold with bend reliefs")
+}

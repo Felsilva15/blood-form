@@ -1,0 +1,195 @@
+namespace bloodform
+
+// Reconstruct a polygon from tangencies, then regenerate the entire wire.
+// A matching volume is insufficient: both cap curves and every generator
+// must also be shared with the correct oriented trim on a supporting wall.
+priv struct StepTrim { key:u64, edge:PrismEdge }
+
+priv fn rounded_trim(file:StepInput,id:u64,r:Frame,pair:bool,mut uses:StepTurn) -> Option<StepTrim> {
+    let use:view StepRecord=file.rows[step_get(file,id)]
+    if use.form!="ORIENTED_EDGE('',*,*,#,.T.)" && use.form!="ORIENTED_EDGE('',*,*,#,.F.)" { return .None }
+    let key=use.ids[0]
+    let forward=use.form.ends_with(".T.)")
+    if forward { if !uses.plus.insert(key) { return .None } }
+    else if !uses.minus.insert(key) { return .None }
+    uses.edge_ids.push(key)
+    let row:view StepRecord=file.rows[step_get(file,key)]
+    if row.form!="EDGE_CURVE('',#,#,#,.T.)" && row.form!="EDGE_CURVE('',#,#,#,.F.)" { return .None }
+    let curve:view StepRecord=file.rows[step_get(file,row.ids[2])]
+    let a=vec(0.0,0.0,0.0)
+    let b=a
+    if curve.form=="LINE('',#,#)" {
+        if !step_read_edge(file,id,mut a,mut b) { return .None }
+        return .Some(StepTrim {key,edge:PrismEdge {a,b}})
+    }
+    let axis=Frame {}
+    if curve.form!="CIRCLE('',#,?)" || !step_product_frame(file,curve.ids[0],mut axis) ||
+        norm(cross(r.n,axis.n))>TOL || !step_read_vertex(file,row.ids[0],mut a) ||
+        !step_read_vertex(file,row.ids[1],mut b) { return .None }
+    if !forward { let t=a; a=b; b=t }
+    let x=sub(a,axis.origin)
+    let y=sub(b,axis.origin)
+    let radius=curve.values[0]*file.scale
+    if !valid_prism_radius(radius) || radius==0.0 || (norm(x)-radius).abs()>TOL || (norm(y)-radius).abs()>TOL ||
+        dot(x,r.n).abs()>TOL || dot(y,r.n).abs()>TOL { return .None }
+    let angle=dot(r.n,cross(x,y)).atan2(dot(x,y))
+    let positive=(forward==row.form.ends_with(".T.)"))==(dot(axis.n,r.n)>0.0)
+    if angle.abs()<1e-10 { return .None }
+    // A pair of intersecting cylinders can expose either arc between
+    // the chord ends. Rounded polygon corners require a minor arc.
+    if (angle>0.0)!=positive { angle+=if positive { 2.0*PI } else { -2.0*PI } }
+    if !pair && angle.abs()>=PI { return .None }
+    .Some(StepTrim {key,edge:PrismEdge {a,b,center:axis.origin,radius,angle}})
+}
+
+priv fn rounded_loop(file:StepInput,face:StepRecord,r:Frame,pair:bool,mut uses:StepTurn,mut segments:Vec<StepTrim>) -> bool {
+    let bound:view StepRecord=file.rows[step_get(file,face.ids[0])]
+    if bound.form!="FACE_OUTER_BOUND('',#,.T.)" { return false }
+    let loop_row:view StepRecord=file.rows[step_get(file,bound.ids[0])]
+    let count=loop_row.ids.len()
+    if !step_list(loop_row,"EDGE_LOOP") || count>192 || count<(if pair { 2 } else { 4 }) { return false }
+    for id in loop_row.ids {
+        let .Some(item)=rounded_trim(file,id,r,pair,mut uses) else { return false }
+        segments.push(move item)
+    }
+    for i in 0..segments.len() {
+        if norm(sub(segments[i].edge.b,segments[(i+1)%segments.len()].edge.a))>TOL { return false }
+    }
+    true
+}
+
+priv fn rounded_wall(file:StepInput,face:StepRecord,wall:[StepTrim],top_keys:Set<u64>,base_keys:Set<u64>,rise:Point) -> bool {
+    if wall.len()!=4 { return false }
+    let i=for k in 0..4u64 { if top_keys.contains(wall[k].key) { break k } } else { return false }
+    let j=(i+2)%4
+    if !base_keys.contains(wall[j].key) { return false }
+    let top:view PrismEdge=wall[i].edge
+    let base:view PrismEdge=wall[j].edge
+    if norm(sub(sub(top.b,base.a),rise))>TOL || norm(sub(sub(top.a,base.b),rise))>TOL ||
+        wall[(i+1)%4].edge.radius!=0.0 || wall[(j+1)%4].edge.radius!=0.0 ||
+        (base.radius-top.radius).abs()>TOL || (base.angle+top.angle).abs()>TOL { return false }
+    let surface=face.ids[1]
+    let positive=face.form.ends_with(".T.)")
+    if base.radius==0.0 {
+        return top.radius==0.0 && step_plane_check(file,surface,[base.a,base.b,top.a,top.b],positive)
+    }
+    let cyl:view StepRecord=file.rows[step_get(file,surface)]
+    let axis=Frame {}
+    cyl.form=="CYLINDRICAL_SURFACE('',#,?)" && (cyl.values[0]*file.scale-base.radius).abs()<=TOL &&
+        step_product_frame(file,cyl.ids[0],mut axis) && norm(cross(unit(rise),axis.n))<=TOL &&
+        norm(cross(sub(base.center,axis.origin),axis.n))<=TOL &&
+        norm(sub(sub(top.center,base.center),rise))<=TOL && positive==(base.angle>0.0)
+}
+
+priv fn rounded_profile(top:[StepTrim],frame:Frame,height:f64,mut rows:Vec<Feature>) -> bool {
+    let n=top.len()
+    let first=if top[n-1].edge.radius!=0.0 { n-1 } else { 0u64 }
+    let corners:Vec<XY>=[]
+    let radii:Vec<f64>=[]
+    let ring:Vec<Point>=[]
+    for k in 0..n {
+        let i=(first+k)%n
+        let edge:view PrismEdge=top[i].edge
+        let before:view PrismEdge=top[(i+n-1)%n].edge
+        if before.radius>0.0 {
+            if edge.radius!=0.0 { return false }
+            continue
+        }
+        let p=edge.a
+        if edge.radius>0.0 {
+            let offset=edge.radius*(edge.angle.abs()/2.0).sin()/(edge.angle.abs()/2.0).cos()
+            p=add(p,times(unit(sub(before.b,before.a)),offset))
+        }
+        let q=unrotate(frame,sub(p,frame.origin))
+        if q.z.abs()>TOL || !query_point(p) { return false }
+        corners.push(XY {x:q.x,y:q.y})
+        radii.push(edge.radius)
+        ring.push(sub(p,times(frame.n,height)))
+    }
+    if corners.len()<3 || corners.len()>96 || n<=corners.len() { return false }
+    let wire=fillet_wire(FilletPrism {points:move corners,radii:radii.clone(),height})
+    if wire.len()!=n { return false }
+    for k in 0..n {
+        let edge:view PrismEdge=top[(first+k)%n].edge
+        let built:view PrismEdge=wire[k]
+        if norm(sub(world(frame,built.a),edge.a))>TOL || norm(sub(world(frame,built.b),edge.b))>TOL ||
+            (built.angle-edge.angle).abs()>TOL || (built.radius-edge.radius).abs()>TOL ||
+            (built.radius>0.0 && norm(sub(world(frame,built.center),edge.center))>TOL) { return false }
+    }
+    if !step_seed(ring,times(frame.n,height),mut rows) { return false }
+    rows[rows.len()-1].corner_radii=move radii
+    let result=EvaluatedPart {}
+    rebuild(rows,false,[],3,0.0,mut result)==0 && result.stats.len()==26 && result.inactive.is_empty()
+}
+
+priv fn step_rounded_body(file:StepInput,mut rows:Vec<Feature>) -> bool {
+    let shell:view StepRecord=file.rows[step_get(file,file.shell)]
+    // Two cylinder walls can be joined by zero, one or two seam faces.
+    let pair=shell.ids.len()<=6
+    if !step_list(shell,"CLOSED_SHELL") || shell.ids.len()<4 || shell.ids.len()>194 { return false }
+    let basis=Frame {}
+    let axis=for key in shell.ids {
+        let face:view StepRecord=file.rows[step_get(file,key)]
+        if face.ids.len()!=2 { return false }
+        let surf:view StepRecord=file.rows[step_get(file,face.ids[1])]
+        if surf.form=="CYLINDRICAL_SURFACE('',#,?)" { break surf.ids[0] }
+    } else { return false }
+    if !step_product_frame(file,axis,mut basis) { return false }
+    let upper=0u64
+    let lower=0u64
+    let frame=Frame {}
+    let base=Frame {}
+    let sides:Vec<u64>=[]
+    for key in shell.ids {
+        let face:view StepRecord=file.rows[step_get(file,key)]
+        if face.form!="ADVANCED_FACE('',(#),#,.T.)" && face.form!="ADVANCED_FACE('',(#),#,.F.)" { return false }
+        if pair && !step_turn_vertices(file,face) { return false }
+        let surface:view StepRecord=file.rows[step_get(file,face.ids[1])]
+        if surface.form=="PLANE('',#)" {
+            let plane=Frame {}
+            if !step_product_frame(file,surface.ids[0],mut plane) { return false }
+            if norm(cross(basis.n,plane.n))<=TOL {
+                if face.form.ends_with(".F.)") { plane.n=times(plane.n,-1.0); plane.v=times(plane.v,-1.0) }
+                if dot(plane.n,basis.n)>0.0 {
+                    if upper!=0 { return false }
+                    upper=key
+                    frame=move plane
+                } else {
+                    if lower!=0 { return false }
+                    lower=key
+                    base=move plane
+                }
+                continue
+            }
+        }
+        sides.push(key)
+    }
+    if lower==0 || upper==0 { return false }
+    let h=dot(sub(frame.origin,base.origin),frame.n)
+    if h<0.01 || h>10000.0 { return false }
+    let uses=StepTurn {}
+    let top_keys:Set<u64>=Set.new()
+    let base_keys:Set<u64>=Set.new()
+    let top:Vec<StepTrim>=[]
+    let bottom:Vec<StepTrim>=[]
+    if !rounded_loop(file,file.rows[step_get(file,upper)],frame,pair,mut uses,mut top) ||
+        !rounded_loop(file,file.rows[step_get(file,lower)],frame,pair,mut uses,mut bottom) ||
+        top.len()!=sides.len() || bottom.len()!=sides.len() { return false }
+    for item in top {
+        if !top_keys.insert(item.key) || dot(sub(item.edge.a,frame.origin),frame.n).abs()>TOL { return false }
+    }
+    for item in bottom {
+        if !base_keys.insert(item.key) || dot(sub(item.edge.a,base.origin),frame.n).abs()>TOL { return false }
+    }
+    for id in sides {
+        let face:view StepRecord=file.rows[step_get(file,id)]
+        let wall:Vec<StepTrim>=[]
+        if !rounded_loop(file,face,frame,pair,mut uses,mut wall) ||
+            !rounded_wall(file,face,wall,top_keys,base_keys,times(frame.n,h)) { return false }
+    }
+    if !paired_uses(uses) { return false }
+    if top.len()==2 { return step_cylinder_pair(top,frame,h,mut rows) }
+    if pair && step_finished_cylinders(top,frame,h,mut rows) { return true }
+    if top.len()<4 { return false }
+    rounded_profile(top,frame,h,mut rows)
+}

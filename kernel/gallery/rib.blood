@@ -1,0 +1,16 @@
+namespace bloodform
+
+priv fn gallery_rib() -> GalleryCase {
+    GalleryCase {
+        title:"Triangular reinforcing rib",group:"Body",
+        check:"A 40 × 10 mm triangular web, 3 mm thick, joins a 60 × 32 × 6 mm plate and adds 600 mm³.",
+        input:r#"[{"name":"Plate","width":60,"length":32,"depth":6},
+            {"name":"Rib","shell_kind":9,"reference":1,"face":1,"length":40,"depth":10,"thickness":3}]"#,
+        volume:.Some(12120.0),euler:.Some(2)
+    }
+}
+
+test "rib gallery emits a closed editable plate with the expected web volume" {
+    let run=gallery_execute(gallery_rib(),"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable
+}

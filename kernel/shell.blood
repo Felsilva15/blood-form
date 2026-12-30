@@ -95,6 +95,7 @@ priv fn install_shell(mut history:History,move tool:Vec<Polygon>,kind:u32,id:u32
     if tool.is_empty() || volume_of(tool)<=TOL*TOL { return 41 }
     let cavity=kind==2 || kind==4
     for face in mut tool {
+        if cavity && face.support!=0 { continue }
         for k in 1..7u32 {
             let n=if cavity { times(face.plane.n,-1.0) } else { face.plane.n }
             if norm(sub(n,shell_axis(k)))<1e-10 { face.support=support_key(id,k) }
@@ -171,14 +172,48 @@ priv fn round_shell(mut history:History,f:Feature,id:u32) -> u32 {
 
 priv fn apply_shell(mut history:History,f:Feature,id:u32,fs:[Feature]) -> u32 {
     let k=f.shell_kind
-    if k<1 || k>4 || f.transform!=0 || f.profile!=0 || f.form!=0 || f.sketch || f.dress!=0 || f.datum!=0 ||
+    if k==27 || k==28 { return apply_molding(mut history,f,id,fs) }
+    if k==26 { return loft_sketches(mut history,f,id,fs) }
+    if k==25 { return drill_face(mut history,f,id,fs) }
+    if k==24 { return combine_part(mut history,f,id,fs) }
+    if k==42 { return fill_cells(mut history,f,id,fs) }
+    if k==23 { return trim_body(mut history,f,id,fs) }
+    if k==41 || (k>=33 && k<=35) || (k==31 && f.reference>0 && fs[f.reference-1].shell_kind==33) {
+        return converted_operation(mut history,f,id,fs)
+    }
+    if k==22 { return apply_sheet_metal(mut history,f,id,fs) }
+    if k==45 { return apply_pipe(mut history,f,id,fs) }
+    if weld_member(k) { return apply_weld(mut history,f,id,fs) }
+    if k==29 { return apply_thread(mut history,f,id,fs) }
+    if k==44 || k==46 { return edit_selected_planes(mut history,f,id,fs) }
+    if k==39 || k==40 || k==43 { return apply_face_edit(mut history,f,id,fs) }
+    if k==38 { return apply_cell_grid(mut history,f,id,fs) }
+    if k==50 { return apply_stock(mut history,f,id,fs) }
+    if k==49 { return apply_tabs(mut history,f,id,fs) }
+    if k==48 { return apply_bead(mut history,f,id,fs) }
+    if k==30 { return apply_perforation(mut history,f,id,fs) }
+    if k==32 { return refold_sheet(mut history,f,id,fs) }
+    if k==31 { return unfold_sheet(mut history,f,id,fs) }
+    if k==16 { return sew_sheets(mut history,f,id,fs) }
+    if k==15 { return thicken_patch(mut history,f,id,fs) }
+    if k==13 { return apply_lettering(mut history,f,id,fs) }
+    if k==47 { return apply_web(mut history,f,id,fs) }
+    if k==9 { return apply_rib(mut history,f,id,fs) }
+    if k==10 { return apply_relief(mut history,f,id,fs) }
+    if k==11 || k==12 || k==14 { return apply_direct_face(mut history,f,id,fs) }
+    if k<1 || k>8 || f.transform!=0 || f.profile!=0 || f.form!=0 || f.sketch || f.dress!=0 || f.datum!=0 ||
         f.through || f.cut || f.intersect || f.reverse || f.reference!=0 || f.nx!=1 || f.ny!=1 ||
         f.polar || f.bevel!=0.0 || f.radius!=0.0 || f.shape!=0 || f.x!=0.0 || f.y!=0.0 || f.z!=0.0 ||
         f.offset_x!=0.0 || f.offset_y!=0.0 || f.turn_degrees!=360.0 || f.end_scale!=1.0 || f.axis_x!=0.0 ||
         f.angle!=0.0 || f.draft!=0.0 || f.symmetric || f.second!=0.0 || f.support!=0 { return 43 }
-    if !f.thickness.is_finite() || f.thickness.abs()<0.01 || f.thickness.abs()>10000.0 ||
+    if k>=5 {
+        if !f.thickness.is_finite() || f.thickness<0.0 || f.thickness>10000.0 { return 71 }
+    } else if !f.thickness.is_finite() || f.thickness.abs()<0.01 || f.thickness.abs()>10000.0 ||
         (k!=1 && f.thickness<0.0) { return 41 }
-    if f.open_face>6 || (f.open_face!=0)!=(k==2 || k==3) { return 42 }
+    let openings:Vec<u32>=[]
+    if !f.opening_faces.is_empty() {
+        if !opening_keys(f,id,mut openings) { return 62 }
+    } else if f.open_face>6 || (f.open_face!=0)!=(k==2 || k==3) { return 42 }
     let edits=treatments(fs,id)
     if !edits.is_empty() { return (edits[0].feature.to_u32()+1)*100+21 }
     if f.hidden {
@@ -186,17 +221,23 @@ priv fn apply_shell(mut history:History,f:Feature,id:u32,fs:[Feature]) -> u32 {
         history.frames.push(Frame { error:25 })
         return 0
     }
-    if history.model.faces.is_empty() { return 43 }
+    if history.model.faces.is_empty() { return if k>=5 { 71 } else { 43 } }
     if history.count>=512 { return 12 }
+    if k>=5 { return bounding_stock(mut history,f,id,fs) }
     let before=volume_of(history.model.faces)
     let round=history.turned.available && !history.turned.cavity && history.turned.reliefs.is_empty() &&
         (history.turned.ball>0.0 || history.turned.bands.len()==1)
     let code=0u32
-    if round { code=round_shell(mut history,f,id) }
+    if !openings.is_empty() {
+        let checked=Output {box:empty_box()}
+        code=cut_openings(mut history,id,f.thickness,openings,mut checked)
+        history.turned.available=false
+    } else if round { code=round_shell(mut history,f,id) }
     else {
         let tool:Vec<Polygon>=[]
         code=shell_polyhedron(history.model.faces,f,id,mut tool)
         if code==43 { code=shell_prism(history.model.faces,f,id,mut tool) }
+        if code==43 && (k==2 || k==4) { code=pierced_prism(history.model.faces,f,id,mut tool) }
         if code!=0 { return code }
         code=install_shell(mut history,move tool,k,id)
         history.turned.available=false

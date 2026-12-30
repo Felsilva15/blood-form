@@ -1,0 +1,68 @@
+namespace bloodform
+
+test "open sketch follows linked points, length fractions and a normal sweep" {
+    let fs=[Feature {datum:3,x:2.0,y:3.0},Feature {datum:3,x:22.0,y:3.0},Feature {datum:3,x:22.0,y:13.0},
+        Feature {datum:39,profiles:[1,2,3]},Feature {datum:35,reference:4,edge_fraction:0.8},
+        Feature {sketch:true,reference:4,width:2.0,length:3.0},Feature {profile:6,form:4,reference_c:4}]
+    let h=History {}
+    assert replay(fs,mut h)==0
+    assert h.curves.len()==1 && h.curves[0].points.len()==3
+    assert norm(sub(h.frames[4].origin,vec(22.0,7.0,0.0)))<TOL
+    assert (volume_of(h.model.faces)-180.0).abs()<TOL
+    assert spatial_output(h.curves[0]).contains("AcDb3dPolyline")
+    fs[0].z=1.0
+    let invalid=History {}
+    assert replay(fs,mut invalid)==498
+}
+
+test "open sketch arc uses the major branch for both path references and surfaces" {
+    let fs=[Feature {datum:40,support:1,rail:[RailSection {x:20.0,y:0.0,z:0.0},
+        RailSection {x: -20.0,y:0.0,z:0.0},RailSection {x:0.0,y: -20.0,z:0.0}]},
+        Feature {datum:36,reference:1,edge_fraction:2.0/3.0},
+        Feature {datum:27,profiles:[1],dir_z:0.0,dir_y:1.0,depth:12.0}]
+    let h=History {}
+    assert replay(fs,mut h)==0
+    assert norm(sub(h.frames[1].origin,vec(-20.0,0.0,0.0)))<TOL
+    assert norm(sub(h.frames[1].n,vec(0.0,0.0,-1.0)))<TOL
+    assert spatial_output(h.curves[0]).contains("0\nARC\n")
+    let s:view Spline=h.patches[0].patch
+    assert !s.weights.is_empty()
+    for i in 0..31u64 {
+        let p=trim_point(s,XY {x:i.to_f64()/30.0,y:0.5}).point
+        assert (p.x*p.x+p.z*p.z-400.0).abs()<TOL && (p.y-6.0).abs()<TOL
+    }
+}
+
+test "open sketch spline is a single non-looping cubic on a linked plane" {
+    let fs=[Feature {datum:1,z:7.0},Feature {datum:41,reference:1,rail:[
+        RailSection {x:0.0,y:0.0,z:0.0},RailSection {x:30.0,y:30.0,z:0.0},
+        RailSection {x: -10.0,y:30.0,z:0.0},RailSection {x:20.0,y:0.0,z:0.0}]}]
+    let looping=History {}
+    assert replay(fs,mut looping)==298
+    fs[1].rail[1].x=5.0
+    fs[1].rail[2].x=15.0
+    let h=History {}
+    assert replay(fs,mut h)==0 && h.curves[0].points.len()==49
+    assert norm(sub(h.curves[0].points[24],vec(10.0,22.5,7.0)))<TOL
+    assert spatial_output(h.curves[0]).contains("0\nSPLINE\n")
+}
+
+test "open sketch rejects reversed, crossing and folded paths even with no body" {
+    let path=Feature {datum:39,rail:[RailSection {x:0.0,y:0.0,z:0.0},
+        RailSection {x:20.0,y:20.0,z:0.0},RailSection {x:0.0,y:20.0,z:0.0},
+        RailSection {x:20.0,y:0.0,z:0.0}]}
+    let crossing=History {}
+    assert replay([path.clone()],mut crossing)==198
+    let _=path.rail.pop()?
+    path.rail[1].x=0.0
+    path.rail[1].y=40.0
+    let fold=History {}
+    assert replay([path.clone()],mut fold)==198
+    path.datum=40
+    let flat=History {}
+    assert replay([path.clone()],mut flat)==198
+    path.rail[1].x=20.0
+    path.rail[2].z=0.01
+    let twisted=History {}
+    assert replay([path],mut twisted)==198
+}

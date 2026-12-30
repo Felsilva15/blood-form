@@ -1,0 +1,101 @@
+namespace bloodform
+
+// A rational quarter-cylinder over a non-unit parameter box. The middle
+// column is off the cylinder, so reversing U or dropping weights is visible.
+priv fn test_sheet_exchange() -> StepFile {
+    let w=0.5f64.sqrt()
+    let s=Spline {
+        u:KnotAxis {degree:2,knots:[-1.0,-1.0,-1.0,2.0,2.0,2.0]},
+        v:KnotAxis {degree:1,knots:[3.0,3.0,7.0,7.0]},
+        points:[vec(8.0,0.0,0.0),vec(8.0,8.0,0.0),vec(0.0,8.0,0.0),
+            vec(8.0,0.0,12.0),vec(8.0,8.0,12.0),vec(0.0,8.0,12.0)],
+        weights:[1.0,w,1.0,1.0,w,1.0]
+    }
+    let file=StepFile {}
+    assert patch_file(s,"2026-01-01T00:00:00.000Z",mut file)
+    file
+}
+
+test "STEP sheet exchange keeps the rational cylinder editable" {
+    let file=test_sheet_exchange()
+    let out=Vec.filled<u8>(8192,0)
+    let n=import_step(std.bytes.of_str(file.text),mut out)
+    assert n>0 && n<8192
+    let text=out[0..n.to_u64()].to_str() ?? ""
+    assert text.contains(r#""control_net":{"#)
+    assert text.contains(r#""datum":54"#)
+}
+
+test "STEP sheet exchange rejects missing loops and unsupported trim curves" {
+    let file=test_sheet_exchange()
+    let out=Vec.filled<u8>(8192,0)
+    assert import_step(std.bytes.of_str(file.text.replace("EDGE_LOOP(","POLY_LOOP(")),mut out)==0
+    assert import_step(std.bytes.of_str(file.text.replace("RATIONAL_B_SPLINE_CURVE(","OTHER_CURVE(")),mut out)==0
+}
+
+test "STEP sheet exchange positions a support, moves one weighted pole and retains its source" {
+    let axis=KnotAxis {degree:2,knots:[0.0,0.0,0.0,1.0,1.0,1.0]}
+    let s=Spline {u:axis.clone(),v:move axis,points:[]}
+    for j in 0..3u64 {
+        for i in 0..3u64 { s.points.push(vec(i.to_f64()*8.0,j.to_f64()*6.0,0.0)) }
+    }
+    let input=Feature {datum:54,control_net:.Some(move s),x:3.0,y:1.0,z:2.0}
+    let edit=std.json.decode<Feature>(r#"{"datum":55,"profiles":[1],"pole_u":2,"pole_v":2,"z":10,"tension":2}"#)?
+    let h=History {}
+    assert replay([input,edit],mut h)==0 && h.patches.len()==2
+    for i in 0..2u64 {
+        let z=if i==0 { 2.0 } else { 6.0 }
+        let patch:view Spline=h.patches[i].patch
+        let center=trim_point(patch,XY {x:0.5,y:0.5})
+        assert norm(sub(center.point,vec(11.0,7.0,z)))<TOL
+        assert norm(sub(trim_point(patch,XY {x:0.5,y:1.0}).point,vec(11.0,13.0,2.0)))<TOL
+    }
+}
+
+priv fn exchange_saddle() -> Spline {
+    Spline {u:unit_segment(),v:unit_segment(),points:[vec(0.0,0.0,0.0),vec(40.0,0.0,0.0),
+        vec(0.0,30.0,0.0),vec(40.0,30.0,10.0)]}
+}
+
+test "STEP sheet exchange recovers the trimmed saddle with a triangular port" {
+    let data=TrimInput {surface:exchange_saddle(),loops:[
+        [TrimUV {u:0.0,v:0.0},TrimUV {u:1.0,v:0.0},TrimUV {u:1.0,v:1.0},TrimUV {u:0.0,v:1.0}],
+        [TrimUV {u:0.2,v:0.2},TrimUV {u:0.5,v:0.8},TrimUV {u:0.8,v:0.2}]]}
+    let regions=make_region(data)
+    let file=StepFile {}
+    assert trim_file(data.surface,regions[0],"2026-01-01T00:00:00.000Z",mut file)
+    let out=Vec.filled<u8>(8192,0)
+    let n=import_step(std.bytes.of_str(file.text),mut out)
+    assert n>0 && n<8192
+    let text=out[0..n.to_u64()].to_str() ?? ""
+    let doc=std.json.decode<PartDocument>(text)?
+    let f=std.json.decode<Feature>(std.json.encode(doc.features[0]))?
+    let h=History {}
+    assert replay([f,Feature {datum:49,profiles:[1]}],mut h)==0
+    let .Some(domain)=h.patches[0].domain else { assert false; return }
+    assert (domain.area-0.82).abs()<1e-10 && domain.wires.len()==2
+    assert h.patches[1].domain is .None
+}
+
+test "STEP sheet exchange retains planar outline, circle, ellipse and local frame on read" {
+    for shape in [0u32,1,5,2,6] {
+        let input=[Feature {datum:5,dir_x:0.6,dir_z:0.8,x:4.0,y:1.0,z:5.0},
+            Feature {sketch:true,shape:if shape==6 { 0 } else { shape },radius:if shape==6 { 1.5 } else { 0.0 },reference:1,angle:35.0,x:3.0,y:2.0,width:12.0,length:7.0},
+            Feature {datum:21,reference:2,z:3.0}]
+        let h=History {}
+        assert replay(input,mut h)==0 && h.sheets.len()==1
+        let file=StepFile {}
+        sheet_step_file(h.sheets[0],"2026-01-01T00:00:00.000Z",mut file)
+        let out=Vec.filled<u8>(16384,0)
+        let n=import_step(std.bytes.of_str(file.text),mut out)
+        assert n>0 && n<16384
+        let text=out[0..n.to_u64()].to_str() ?? ""
+        let doc=std.json.decode<PartDocument>(text)?
+        let rows=std.json.decode<Vec<Feature>>(std.json.encode(doc.features))?
+        let restored=History {}
+        assert replay(rows,mut restored)==0 && restored.sheets.len()==1
+        assert (restored.sheets[0].area-h.sheets[0].area).abs()<1e-8
+        assert norm(sub(restored.sheets[0].frame.n,h.sheets[0].frame.n))<1e-8
+        assert norm(sub(restored.sheets[0].frame.origin,h.sheets[0].frame.origin))<1e-8
+    }
+}

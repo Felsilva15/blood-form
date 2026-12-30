@@ -1,0 +1,110 @@
+namespace bloodform
+
+// Resolve a sheet into an ordinary profile on its linked frame. This only
+// changes the private replay copy. The source stays a selectable open face.
+priv fn resolve_sheet_thickness(mut f:Feature,h:History,fs:[Feature],index:u64) -> bool {
+    if f.reference==0 || f.reference>index ||
+        !f.thickness.is_finite() || f.thickness.abs()<0.01 || f.thickness.abs()>10000.0 ||
+        f.transform!=0 || f.sketch || f.datum!=0 || f.through || f.reverse || f.shape!=0 ||
+        f.reference_b!=0 || f.reference_c!=0 || f.support!=0 || f.open_face!=0 || f.edge!=0 ||
+        f.nx!=1 || f.ny!=1 || f.polar || f.x!=0.0 || f.y!=0.0 || f.z!=0.0 || f.angle!=0.0 ||
+        f.bevel!=0.0 || f.radius!=0.0 || f.offset_x!=0.0 || f.offset_y!=0.0 ||
+        f.axis_x!=0.0 || f.turn_degrees!=360.0 || f.end_scale!=1.0 || !f.path.is_empty() { return false }
+    if surface_datum(fs[f.reference-1].datum) { return true }
+    if fs[f.reference-1].datum!=21 { return false }
+    // Extrusions reverse the default direction for cuts. The sheet command
+    // always measures the signed distance along the same surface normal.
+    f.depth=f.thickness.abs()
+    f.reverse=(f.thickness<0.0)!=f.cut
+    f.thickness=0.0
+    f.shell_kind=0
+    f.profile=f.reference
+    if h.frames[f.reference-1].error!=0 { return true }
+    for s in h.sheets {
+        if s.index.to_u64()+1!=f.reference { continue }
+        let sketch:view Feature=fs[s.source]
+        f.x=sketch.x
+        f.y=sketch.y
+        f.angle=sketch.angle
+        f.shape=sketch.shape
+        f.sides=sketch.sides
+        f.width=s.width
+        f.length=s.length
+        if sketch.shape==0 { f.radius=s.radius }
+        if sketch.shape==4 {
+            // Mitering an irregular outline can shift its bounding center.
+            // Undo the centered-profile convention before applying rotation.
+            let box=empty_box()
+            for p in s.outline { grow(mut box,vec(p.x,p.y,0.0)) }
+            let middle=times(add(box.lo,box.hi),0.5)
+            let (sn,cs)=(sketch.angle*PI/180.0).sin_cos()
+            f.x+=cs*middle.x-sn*middle.y
+            f.y+=sn*middle.x+cs*middle.y
+            f.width=box.hi.x-box.lo.x
+            f.length=box.hi.y-box.lo.y
+            f.path=s.outline.clone()
+        }
+        return issue(f,index)==0
+    }
+    false
+}
+
+// A linked patch keeps its own chart, even after a trim or reversal.
+// Pass the current knot coordinates to the same normal and fold checks
+// used by the standalone thickener. Do not attach selectable plane IDs
+// to triangles approximating a smooth wall.
+priv fn patch_envelope(s:LinkedSurface,thickness:f64,mut out:Output) -> u32 {
+    let request=ThickenRequest {surface:s.patch.clone(),thickness,steps_u:24,steps_v:24}
+    if s.domain is .Some(domain) {
+        let loops:Vec<Vec<TrimUV>>=[]
+        for wire in domain.wires {
+            let ring:Vec<TrimUV>=[]
+            for p in wire { ring.push(TrimUV {u:trim_knot(s.patch.u,p.x),v:trim_knot(s.patch.v,p.y)}) }
+            loops.push(move ring)
+        }
+        request.loops=.Some(move loops)
+    }
+    thickened_surface(request,mut out)
+}
+
+priv fn thicken_patch(mut h:History,f:Feature,id:u32,fs:[Feature]) -> u32 {
+    let row=f.reference-1
+    if !treatments(fs,id).is_empty() { return 21 }
+    if f.hidden || h.frames[row].error!=0 {
+        if !f.hidden { h.inactive.push(id) }
+        h.frames.push(Frame {error:25})
+        h.planes.push(h.high)
+        return 0
+    }
+    if h.count>=512 { return 12 }
+    let index=for i in 0..h.patches.len() {
+        if h.patches[i].index.to_u64()==row { break i }
+    } else { return 96 }
+    let out=Output {box:empty_box()}
+    let code=patch_envelope(h.patches[index],f.thickness,mut out)
+    if code!=0 { return code }
+    let faces:Vec<Polygon>=[]
+    let v=out.mesh.vertices[..]
+    let ids=out.mesh.indices[..]
+    for i in 0..(ids.len()/3) {
+        let k=i*3
+        poly(mut faces,[at3(v,ids[k]),at3(v,ids[k+1]),at3(v,ids[k+2])],id)
+    }
+    if faces.len()*3!=ids.len() { return 54 }
+    let op:u32=if f.cut { 1 } else if f.intersect { 2 } else { 0 }
+    let before=volume_of(h.model.faces)
+    let status=apply_solid(mut h.model,move faces,op,id)
+    if status!=0 { return status }
+    if (volume_of(h.model.faces)-before).abs()<1e-9 { return 96 }
+    if properties(tessellate(h.model.faces),false).is_empty() { return 54 }
+    h.turned=Meridian {available:false}
+    h.rounded.r=0.0
+    h.count+=1
+    let bounds=shell_box(h.model.faces)
+    h.low=bounds.lo.z
+    h.high=bounds.hi.z
+    let end=shifted(h.frames[row],f.thickness)
+    h.planes.push(end.origin.z)
+    h.frames.push(end)
+    0
+}

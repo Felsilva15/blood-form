@@ -1,0 +1,152 @@
+namespace bloodform
+
+// Each corner of the rectangular core has three tangencies, one for
+// each support plane. These are the only vertices in a fully rounded box.
+priv struct StepBoxFace { key:u64,axis:Frame,plane:bool,sphere:bool }
+
+priv fn step_box_origin(faces:[StepBoxFace],mut box:BallBox) -> bool {
+    let planes=0u32
+    let centers:Vec<Point>=[]
+    let first=0u64
+    let u=vec(0.0,0.0,0.0)
+    let sum=u
+    for f in faces {
+        if f.sphere {
+            sum=add(sum,f.axis.origin)
+            centers.push(f.axis.origin)
+        } else if f.plane {
+            planes+=1
+            if first==0 || f.key<first { first=f.key; u=times(f.axis.n,-1.0) }
+        }
+    }
+    if planes!=6 || centers.len()!=8 { return false }
+    // Break the symmetry between equivalent local frames by entity
+    // number, so reordering a shell does not swap editable dimensions.
+    let second=0u64
+    let v=u
+    for f in faces {
+        if f.plane && dot(u,f.axis.n).abs()<=TOL && (second==0 || f.key<second) {
+            second=f.key
+            v=times(f.axis.n,-1.0)
+        }
+    }
+    if second==0 { return false }
+    let n=unit(cross(u,v))
+    box.frame=Frame {origin:times(sum,0.125),u,v:cross(n,u),n}
+    let d=unrotate(box.frame,sub(centers[0],box.frame.origin))
+    box.core=vec(d.x.abs(),d.y.abs(),d.z.abs())
+    box.core.x>TOL && box.core.y>TOL && box.core.z>TOL
+}
+
+priv fn step_box_wire(file:StepInput,patch:StepBoxFace,box:BallBox,contacts:[Point],centers:[Point],
+    mut uses:StepTurn,mut directed:Set<u64>) -> bool {
+    let face:view StepRecord=file.rows[step_get(file,patch.key)]
+    let bound:view StepRecord=file.rows[step_get(file,face.ids[0])]
+    if bound.form!="FACE_OUTER_BOUND('',#,.T.)" || !step_turn_vertices(file,face) { return false }
+    let cycle:view StepRecord=file.rows[step_get(file,bound.ids[0])]
+    if !step_list(cycle,"EDGE_LOOP") || cycle.ids.len()!=(if patch.sphere { 3 } else { 4 }) { return false }
+    let points:Vec<Point>=[]
+    let turns:Vec<bool>=[]
+    for id in cycle.ids {
+        let basis=patch.axis.clone()
+        if patch.sphere {
+            // The three great circles of an octant have different axes.
+            let use:view StepRecord=file.rows[step_get(file,id)]
+            let edge:view StepRecord=file.rows[step_get(file,use.ids[0])]
+            let circle:view StepRecord=file.rows[step_get(file,edge.ids[2])]
+            if circle.form!="CIRCLE('',#,?)" || !step_read_axis(file,circle.ids[0],mut basis) { return false }
+        }
+        let .Some(trim)=rounded_trim(file,id,basis,false,mut uses) else { return false }
+        let e=trim.edge
+        let a=for i in 0..24u64 { if norm(sub(e.a,contacts[i]))<=TOL { break i } } else { return false }
+        let b=for i in 0..24u64 { if norm(sub(e.b,contacts[i]))<=TOL { break i } } else { return false }
+        if a==b || !directed.insert(24*a+b) || step_has_vertex(points,e.a) { return false }
+        points.push(e.a)
+        turns.push(e.radius!=0.0)
+        if e.radius==0.0 {
+            // Straight edges change exactly one corner bit, keeping
+            // the support axis and the sign on that axis fixed.
+            if patch.sphere || a%3!=b%3 { return false }
+            let changes=0u32
+            for k in 0..3u32 {
+                if box_sign((a/3).to_u32(),k)!=box_sign((b/3).to_u32(),k) {
+                    if a%3==k.to_u64() { return false }
+                    changes+=1
+                }
+            }
+            if changes!=1 { return false }
+        } else {
+            if patch.plane || a/3!=b/3 || (e.radius-box.r).abs()>TOL ||
+                (e.angle.abs()-PI*0.5).abs()>TOL || norm(sub(e.center,centers[a/3]))>TOL { return false }
+            let delta=sub(e.center,patch.axis.origin)
+            if patch.sphere {
+                if norm(delta)>TOL { return false }
+            } else if norm(cross(delta,patch.axis.n))>TOL { return false }
+        }
+    }
+    let p=points[0]
+    if patch.plane {
+        return step_plane_check(file,face.ids[1],points,face.form.ends_with(".T.)")) &&
+            dot(sub(p,box.frame.origin),patch.axis.n)>0.0
+    }
+    if !patch.sphere {
+        for i in 0..4u64 { if turns[i]==turns[(i+1)%4] { return false } }
+    }
+    // A complete shell also needs the outward side of each curved patch.
+    let normal=cross(sub(points[1],p),sub(points[2],p))
+    dot(normal,sub(p,patch.axis.origin))>0.0
+}
+
+priv fn step_blended_box(file:StepInput,shell:StepRecord,mut rows:Vec<Feature>) -> bool {
+    let box=BallBox {}
+    let faces:Vec<StepBoxFace>=[]
+    if shell.ids.len()!=26 || !step_list(shell,"CLOSED_SHELL") { return false }
+    for key in shell.ids {
+        let face:view StepRecord=file.rows[step_get(file,key)]
+        if face.ids.len()!=2 { return false }
+        let s:view StepRecord=file.rows[step_get(file,face.ids[1])]
+        let plane=s.form=="PLANE('',#)"
+        let sphere=s.form=="SPHERICAL_SURFACE('',#,?)"
+        if !plane && !sphere && s.form!="CYLINDRICAL_SURFACE('',#,?)" { return false }
+        let axis=Frame {}
+        if !step_product_frame(file,s.ids[0],mut axis) { return false }
+        if plane && face.form=="ADVANCED_FACE('',(#),#,.F.)" { axis.n=times(axis.n,-1.0) }
+        else if face.form!="ADVANCED_FACE('',(#),#,.T.)" { return false }
+        if !plane {
+            let r=s.values[0]*file.scale
+            if !valid_prism_radius(r) || r==0.0 || (box.r!=0.0 && (box.r-r).abs()>TOL) { return false }
+            if box.r==0.0 { box.r=r }
+        }
+        faces.push(StepBoxFace {key,axis,plane,sphere})
+    }
+    if !step_box_origin(faces,mut box) { return false }
+    let centers:Vec<Point>=[]
+    let contacts:Vec<Point>=[]
+    let axes=[box.frame.u,box.frame.v,box.frame.n]
+    let d=box.core
+    for c in 0..8u32 {
+        let center=world(box.frame,vec(d.x*box_sign(c,0),d.y*box_sign(c,1),d.z*box_sign(c,2)))
+        centers.push(center)
+        for k in 0..3u32 { contacts.push(add(center,times(axes[k],box.r*box_sign(c,k)))) }
+    }
+    // The 24 straight and 24 circular edges must each be present in
+    // both directions under the same STEP identity.
+    let uses=StepTurn {}
+    let directed:Set<u64>=Set.new()
+    for patch in faces {
+        if !step_box_wire(file,patch,box,contacts,centers,mut uses,mut directed) { return false }
+    }
+    if directed.len()!=96 || !paired_uses(uses) { return false }
+    rows.push(Feature {width:2.0*(d.x+box.r),length:2.0*(d.y+box.r),depth:2.0*(d.z+box.r)})
+    rows.push(Feature {dress:1,edge:300,radius:box.r,reference:1})
+    step_axial_pose(shifted(box.frame,-(d.z+box.r)),mut rows)
+    let p=EvaluatedPart {}
+    if rebuild(rows,false,[],3,0.0,mut p)!=0 || !p.inactive.is_empty() ||
+        p.stats.len()!=26 || p.stats[17]!=1.0 || p.stats[19]!=2.0 { return false }
+    let expected:Vec<f64>=[]
+    box_stats(box,[],false,mut expected)
+    for i in 0..5u64 {
+        if (expected[i]-p.stats[i+21]).abs()>TOL*std.num.max(1.0,expected[i].abs()) { return false }
+    }
+    true
+}

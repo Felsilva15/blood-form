@@ -1,0 +1,35 @@
+namespace bloodform
+
+priv fn gallery_pipe() -> GalleryCase {
+    let area=32.0*(PI/32.0).sin()*(25.0-12.25)
+    GalleryCase {
+        title:"Mitered safety rail",group:"Body",euler:.Some(0),volume:.Some(204.0*area)
+        check:"An open profile on Front drives four continuous miter joints. Edit the rail diameter or wall thickness in Parameters. Both ends of the bore remain open."
+        input:r#"[{"name":"Rail path","datum":39,"support":1,"rail":[
+                {"x":-62,"y":0,"z":0},{"x":-62,"y":25,"z":0},{"x":-44,"y":49,"z":0},
+                {"x":50,"y":49,"z":0},{"x":68,"y":25,"z":0},{"x":68,"y":0,"z":0}]},
+            {"name":"Handrail","shell_kind":45,"reference":1,
+                "parameters":"let diameter = 10\nwidth = diameter\nthickness = 1.5"}]"#
+    }
+}
+
+priv fn gallery_coil_pipe() -> GalleryCase {
+    let chord=32.0*(PI/32.0).sin()
+    let span=(chord*chord+0.375*0.375).sqrt()
+    let area=32.0*(PI/32.0).sin()*(9.0-4.0)
+    GalleryCase {
+        title:"Helical cooling line",group:"Body",euler:.Some(0),volume:.Some(48.0*span*area)
+        check:"The 6 mm tube follows a helical guide through one and a half turns. Edit the pitch and inspect the continuous bore. A pitch smaller than the tube diameter causes a clash."
+        input:r#"[{"name":"Coil centerline","datum":22,"width":32,"pitch":12,"turns":1.5},
+            {"name":"Coolant tube","shell_kind":45,"reference":1,"width":6,"thickness":1}]"#
+    }
+}
+
+test "pipe gallery exports continuous hollow rails on planar and spatial guides" {
+    for c in [gallery_pipe(),gallery_coil_pipe()] {
+        let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+        assert run.row.status=="pass"
+        assert run.row.editable && !run.step.is_empty() && !run.stl.is_empty()
+        assert gallery_project(c).contains("shell_kind")
+    }
+}

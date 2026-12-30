@@ -1,0 +1,31 @@
+namespace bloodform
+
+test "STEP blended box recovers all twelve fillets and eight corner octants as a single editable feature" {
+    let run=gallery_execute(gallery_case(57),"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.part.stats.len()==26
+    let rows:Vec<Feature>=[]
+    assert step_recover(run.step,mut rows)
+    assert rows.len()>=2 && rows[0].width==20.0 && rows[0].length==16.0 && rows[0].depth==12.0
+    assert rows[1].dress==1 && rows[1].edge==300 && rows[1].radius==3.0 && rows[1].reference==1
+    let p=EvaluatedPart {}
+    assert rebuild(rows,false,[],3,0.0,mut p)==0 && p.stats.len()==26
+    for i in 21..26u64 { assert (p.stats[i]-run.part.stats[i]).abs()<1e-6 }
+    rows[0].width=24.0
+    rows[1].radius=2.0
+    let resized=EvaluatedPart {}
+    assert rebuild(rows,false,[],3,0.0,mut resized)==0 && resized.stats.len()==26
+    // 20 x 12 x 8 core, six planar pads, twelve quarter cylinders and eight octants.
+    let expected=1920.0+4.0*(240.0+160.0+96.0)+4.0*PI*(40.0+8.0/3.0)
+    assert (resized.stats[21]-expected).abs()<1e-6
+}
+
+test "STEP blended box rejects broken corners, missing tangent supports and incomplete trims" {
+    let run=gallery_execute(gallery_case(57),"2026-01-01T00:00:00.000Z")
+    let text=run.step.to_str()?
+    for bad in [text.replace("CIRCLE(","ELLIPSE("),text.replace("CYLINDRICAL_SURFACE(","INVALID("),
+        text.replace("SPHERICAL_SURFACE(","TOROIDAL_SURFACE("),text.replace("FACE_OUTER_BOUND(","FACE_BOUND(")] {
+        assert bad!=text
+        let bytes:Vec<u8>=[42,18]
+        assert import_step(std.bytes.of_str(bad),mut bytes)==0 && bytes[0]==42 && bytes[1]==18
+    }
+}

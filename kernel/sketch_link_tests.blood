@@ -1,0 +1,143 @@
+namespace bloodform
+
+priv fn link_stock() -> Feature {
+    Feature { sketch:true,shape:4,width:20.0,length:12.0,
+        path:[XY{x:0.0,y:0.0},XY{x:20.0,y:0.0},XY{x:20.0,y:12.0},XY{x:0.0,y:12.0}],
+        constraints:[SketchConstraint{kind:1,a:0,b:1},SketchConstraint{kind:2,a:1,b:2},
+            SketchConstraint{kind:1,a:2,b:3},SketchConstraint{kind:2,a:3,b:0},SketchConstraint{kind:5,a:2}] }
+}
+
+test "sketch links constrain one corner to a projected vertex while the opposite corner remains pinned" {
+    let target=link_stock()
+    let other=target.clone()
+    other.constraints=[]
+    other.width=8.0
+    other.length=8.0
+    other.x= -6.0
+    other.y= -4.0
+    let edit=std.json.decode<Feature>(r#"{"sketch":true,"shape":4,"sketch_op":15,"reference":1,"reference_b":2,"guide_edge":1,"link_edge":1,"sketch_link":1}"#)?
+    let rows=[target,other,edit,Feature {profile:3,depth:4.0}]
+    let h=History {}
+    let solved:Vec<Feature>=[]
+    assert resolve_profiles(rows,mut solved,mut h)==0
+    assert (solved[2].length-14.0).abs()<TOL && (solved[2].y+1.0).abs()<TOL
+    assert solved[0].length==12.0 && solved[0].y==0.0
+    assert replay(rows,mut h)==0
+    assert (volume_of(h.model.faces)-1120.0).abs()<1e-6
+}
+
+test "sketch links use the actual target frame for projected circle centers" {
+    let target=link_stock()
+    target.support=1
+    let source=Feature {sketch:true,shape:1,width:8.0,x: -12.0,y:17.0,z: -7.0}
+    let edit=std.json.decode<Feature>(r#"{"sketch":true,"shape":4,"sketch_op":15,"reference":1,"reference_b":2,"guide_edge":1,"sketch_link":4}"#)?
+    let rows=[target,source,edit,Feature {profile:3,depth:4.0}]
+    let h=History {}
+    assert replay(rows,mut h)==0
+    assert (volume_of(h.model.faces)-22.0*13.0*4.0).abs()<1e-6
+}
+
+test "sketch links retain two independent projected references and rebuild the notch within its pinned outline" {
+    let c=gallery_sketch_links()
+    let fs=std.json.decode<Vec<Feature>>(c.input)?
+    for diameter in [10.0f64,12.0,9.0] {
+        fs[2].width=diameter
+        let solved:Vec<Feature>=[]
+        let h=History {}
+        assert resolve_profiles(fs,mut solved,mut h)==0
+        let tip=solved[4].path[3]
+        let y=(0.25*diameter*diameter-16.0).sqrt()
+        assert (tip.x-4.0).abs()<TOL && (tip.y-y).abs()<TOL
+        assert solved[3].path[3].y==4.0 && fs[0].path[3].x==12.0
+        assert replay(fs,mut h)==0
+        assert (volume_of(h.model.faces)-6.0*(180.0+10.0*y)).abs()<1e-6
+    }
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && !run.stl.is_empty() && !run.step.is_empty()
+    let doc=gallery_project(c)
+    assert doc.contains("\"sketch_link\":5") && doc.contains("\"reference_b\":3") && !doc.contains("\"link_edge\":0")
+}
+
+test "sketch links admit a projected midpoint and edge comparisons using the source projection length" {
+    let target=link_stock()
+    let source=Feature {sketch:true,shape:4,support:1,z:8.0,width:14.0,length:8.0,x: -10.0,path:target.path.clone()}
+    let row=Feature {sketch:true,shape:4,sketch_op:15,reference:1,reference_b:2,guide_edge:1,link_edge:1,sketch_link:2}
+    let rows=[target,source,row]
+    for k in [2u32,3,6,7,8] {
+        rows[2].sketch_link=k
+        rows[2].guide_edge=if k==7 {2} else {1}
+        let h=History {}
+        let solved:Vec<Feature>=[]
+        assert resolve_profiles(rows,mut solved,mut h)==0
+        assert (solved[2].width-if k==8 {14.0} else {20.0}).abs()<TOL
+        assert (solved[2].length-if k==2 || k==3 {14.0} else {12.0}).abs()<TOL
+    }
+    rows[2].link_edge=2
+    let h=History {}
+    assert replay(rows,mut h)==336
+}
+
+priv fn sketch_link_status(rows:[Feature]) -> u32 {
+    let h=History {}
+    replay(rows,mut h)
+}
+
+test "sketch links reject missing and mismatched supports, impossible dimensions and invalid source geometry" {
+    let c=gallery_sketch_links()
+    let rows=std.json.decode<Vec<Feature>>(c.input)?
+    rows[2].width=7.0
+    assert sketch_link_status(rows)==537
+    rows[2].width=10.0
+    rows[2].support=1
+    assert sketch_link_status(rows)==578
+    rows[2].support=0
+    rows[3].link_edge=4
+    assert sketch_link_status(rows)==436
+    rows[3].link_edge=5
+    assert sketch_link_status(rows)==435
+    rows[3].link_edge=1
+    rows[3].guide_edge=3
+    assert sketch_link_status(rows)==437
+    rows[3].guide_edge=4
+    rows[3].reference_b=4
+    assert sketch_link_status(rows)==435
+    rows[3].reference_b=1
+    assert sketch_link_status(rows)==435
+    rows[3].reference_b=2
+    rows[4].reference_b=1
+    rows[4].sketch_link=1
+    rows[4].link_edge=1
+    assert sketch_link_status(rows)==535
+    rows[0].sketch_link=1
+    assert sketch_link_status(rows)==135
+}
+
+test "sketch links suppress the dependent chain and restore it from the same recipe" {
+    let rows=std.json.decode<Vec<Feature>>(gallery_sketch_links().input)?
+    for i in [0u64,1,2,3] {
+        rows[i].hidden=true
+        let suppressed=History {}
+        let solved:Vec<Feature>=[]
+        assert resolve_profiles(rows,mut solved,mut suppressed)==0
+        assert solved[4].hidden
+        let replayed=History {}
+        assert replay(rows,mut replayed)==0 && replayed.model.faces.is_empty()
+        rows[i].hidden=false
+        let restored=History {}
+        assert replay(rows,mut restored)==0 && !restored.model.faces.is_empty()
+    }
+}
+
+test "sketch links rank excludes the immutable guide witnesses and labels the second projection as redundant" {
+    let sample=gallery_sketch_links()
+    let rows=std.json.decode<Vec<Feature>>(sample.input)?
+    rows[4]=rows[3].clone()
+    rows[4].reference=4
+    let raw=std.json.encode(rows)
+    let out=Vec.filled<u8>(1024,0)
+    let size=analyze_curve(std.bytes.of_str(raw),4,15,mut out)
+    assert size>0
+    let r=std.json.decode<SketchReport>(out[0..size.to_u64()].to_str()?)?
+    assert r.equations==10 && r.rank==9 && r.degrees==1 && r.internal==1 && r.rigid==0
+    assert r.redundant.len()==1 && r.redundant[0]==5
+}

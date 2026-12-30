@@ -1,5 +1,19 @@
 # Filleted polygon prisms
 
+## Editable extrusions
+
+Select the extrusion in the model tree, open command search and choose **Corner radii**. Each numbered field matches a point in the sketch's original order. Enter a radius in millimeters, or zero for a sharp corner. **Accept** updates the extrusion in place. Double-click the extrusion to edit the radii again alongside its depth, or choose **Clear radii** to restore the sharp prism. **Cancel** restores the previous geometry.
+
+Try **Relieved angle stop** in the gallery. The 6 mm radius on corner 4 fills an inside corner. The three outside radii remove material. Edit the shoulder sketch to change its dimensions while keeping the radii fixed in millimeters.
+
+In **Opposed guide jaws**, the same C-shaped extrusion is aligned upright, mirrored and scaled to 125% before two instances are placed. The assembly STEP contains sixteen cylindrical walls. **Keep original** combines two solids and uses a faceted boundary.
+
+This command supports one straight-sided closed polyline in a single untapered extrusion, either authored directly or linked to a base sketch. A constrained sketch or a sketch on a face or angled plane can supply the outline. Generated sketch contours, curved sketches, bevels, additional edge treatments on the same extrusion and repeated placements are excluded. Adjust neighboring radii if a dimension edit would consume the straight side between them.
+
+The v1 extrusion stores an optional `corner_radii` array with one value per vertex. Editing a radius preserves the source sketch, feature order, cap references and retained straight wall numbers. Curved facets cannot become planar supports. A single rounded prism has exact mass properties and cylindrical STEP walls, including when placed in an assembly. Whole-body moves, alignment, mirrors and uniform scaling preserve its exact cylindrical walls. Later cuts, joins and retained copies rebuild from its tessellated boundary. Their STEP output and measurements describe that evaluated boundary. Profile DXF and SVG export the original sketch. Save the BloodForm project to keep the editable radii.
+
+## Standalone kernel API
+
 Call `filletPrism(points, radii, height)` on the engine to extrude a single planar outline with a different radius at each corner. The coordinates and dimensions are in millimeters. Extrusion starts at Z = 0 and ends at the specified positive height.
 
 ```ts

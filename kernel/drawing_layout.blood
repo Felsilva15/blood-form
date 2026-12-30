@@ -1,0 +1,297 @@
+namespace bloodform
+
+priv const BAD_LAYOUT:u32=90009
+priv const VIEW_CONFLICT:u32=90010
+
+// Coordinates locate the lower left of the projected geometry. Missing
+// coordinates retain the automatic alignment. The scale is a multiplier
+// of the actual model length, independent of the sheet's default.
+@derive(std.Json)
+priv struct DrawingView {
+    view:str
+    @std.Json(omit_empty) x:Option<f64> = .None
+    @std.Json(omit_empty) y:Option<f64> = .None
+    @std.Json(omit_empty) scale:Option<f64> = .None
+    @std.Json(omit_empty) note:Option<str> = .None
+}
+
+priv struct ViewInk {
+    size:Point
+    box:Bounds
+    offset:Point=vec(0.0,0.0,0.0)
+    caption:str="",note:str=""
+    baseline:f64=0.0
+}
+
+priv fn view_index(name:str) -> u32 {
+    match name { "Top"=>0,"Front"=>1,"Right"=>2,"Section"=>3,"Detail"=>4,_=>5 }
+}
+
+priv fn witness_view(axis:u32) -> u32 {
+    match axis { 0=>0,1=>2,_=>1 }
+}
+
+priv fn view_settings(q:DrawingRequest) -> bool {
+    if q.views.len()>5 { return false }
+    for i in 0..q.views.len() {
+        let item:view DrawingView=q.views[i]
+        let axis=view_index(item.view)
+        if axis>4 || (axis==3 && !q.section.is_some()) || (axis==4 && !q.detail.is_some()) { return false }
+        for j in 0..i { if item.view==q.views[j].view { return false } }
+        if item.x.is_some()!=item.y.is_some() { return false }
+        if !item.x.is_some() && !item.scale.is_some() && !item.note.is_some() { return false }
+        for coord in [item.x,item.y] {
+            if coord is .Some(v) && (!v.is_finite() || v.abs()>1000000.0) { return false }
+        }
+        if item.scale is .Some(s) && (axis==4 || !s.is_finite() || s<0.001 || s>100.0) { return false }
+        if item.note is .Some(text) && (text.is_empty() || !drawing_label_ok(text,48)) { return false }
+    }
+    true
+}
+
+priv fn view_scale(q:DrawingRequest,axis:u32) -> f64 {
+    for v in q.views { if view_index(v.view)==axis { return v.scale ?? q.scale } }
+    q.scale
+}
+
+priv fn view_span(size:Point,axis:u32,scale:f64) -> Point {
+    vec(if axis==2 { size.y*scale } else { size.x*scale },if axis==0 { size.y*scale } else { size.z*scale },0.0)
+}
+
+priv fn view_ink(dim:Point) -> ViewInk {
+    ViewInk {size:dim,box:Bounds {lo:vec(0.0,0.0,0.0),hi:dim}}
+}
+
+priv fn dimension_view(d:SheetDimension) -> u32 {
+    if d.circular is .Some(c) { return c.view }
+    witness_view(d.index-1)
+}
+
+// The witness and rim builders produce scaled paper coordinates. Move
+// only the printed marks. In particular, never scale paper text or the
+// model-space rim trace used to verify final line visibility.
+priv fn move_dimension(mut d:SheetDimension,delta:Point) {
+    d.first=add(d.first,delta)
+    d.last=add(d.last,delta)
+    if d.origin_a is .Some(a) { d.origin_a=.Some(add(a,delta)) }
+    if d.origin_b is .Some(b) { d.origin_b=.Some(add(b,delta)) }
+    if d.circular is .Some(source) {
+        let c=source.clone()
+        c.center=add(c.center,delta)
+        c.elbow=add(c.elbow,delta)
+        c.landing=add(c.landing,delta)
+        c.label=add(c.label,delta)
+        d.circular=.Some(move c)
+    }
+}
+
+priv fn section_parent(axis:u32) -> u32 {
+    match axis { 0=>1,1=>0,_=>2 }
+}
+
+// Compute the cutting line in the parent view, independent of the
+// section's own scale. Arrowheads, offsets and text remain paper sizes.
+priv fn reference_ink(mut cut:DrawingCut,mut parent:ViewInk) {
+    let size=parent.size
+    if cut.axis==0 {
+        cut.start=vec(size.x*cut.fraction,-5.0,0.0)
+        cut.end=vec(cut.start.x,size.y+5.0,0.0)
+        cut.toward=vec(-1.0,0.0,0.0)
+    } else {
+        cut.start=vec(-5.0,size.y*cut.fraction,0.0)
+        cut.end=vec(size.x+5.0,cut.start.y,0.0)
+        cut.toward=vec(0.0,if cut.axis==1 { 1.0 } else { -1.0 },0.0)
+    }
+    for tip in [cut.start,cut.end] {
+        grow(mut parent.box,tip)
+        let label=sub(tip,times(cut.toward,8.0))
+        grow(mut parent.box,sub(label,vec(3.0,3.0,0.0)))
+        grow(mut parent.box,add(label,vec(3.0,3.0,0.0)))
+    }
+}
+
+priv fn view_active(q:DrawingRequest,axis:u32) -> bool {
+    axis<3 || (axis==3 && q.section.is_some()) || (axis==4 && q.detail.is_some())
+}
+
+priv fn caption_box(mut m:ViewInk,caption:str,y:f64) {
+    let center=m.size.x*0.5
+    // Allow a 4 mm advance even for a note composed entirely of wide letters.
+    let half=caption.len().to_f64()*2.0+1.0
+    grow(mut m.box,vec(center-half,y-3.0,0.0))
+    grow(mut m.box,vec(center+half,y+3.0,0.0))
+}
+
+priv fn label_ink(q:DrawingRequest,axis:u32,mut m:ViewInk) {
+    if axis<3 {
+        let name=match axis { 0=>"TOP",1=>"FRONT",_=>"RIGHT" }
+        m.caption="$name   SCALE ${dimension_label(view_scale(q,axis))}x"
+        m.baseline=m.box.lo.y-6.0
+        caption_box(mut m,m.caption,m.baseline)
+    } else { m.baseline= -7.0 }
+    for item in q.views {
+        if view_index(item.view)==axis && item.note is .Some(note) {
+            m.note=note.clone()
+            caption_box(mut m,note,m.baseline-6.0)
+        }
+    }
+}
+
+priv fn placed_origin(q:DrawingRequest,axis:u32,automatic:Point) -> Point {
+    for v in q.views {
+        if view_index(v.view)==axis && v.x is .Some(x) && v.y is .Some(y) { return vec(x,y,0.0) }
+    }
+    automatic
+}
+
+priv fn place_ink(q:DrawingRequest,mut views:Vec<ViewInk>,mut box:Bounds,mut holes:HoleSchedule) -> u32 {
+    let framed=q.frame.is_some()
+    let origin=vec(0.0,0.0,0.0)
+    let gap=20.0
+    let pad=vec(2.0,2.0,0.0)
+    // Automatic neighbors retain third-angle alignment where possible,
+    // separating the occupied rectangles rather than the raw model edges.
+    let left=views[1].box.lo.x
+    let bottom=views[1].box.lo.y
+    let auto_top=true
+    let auto_right=true
+    for item in q.views {
+        if !item.x.is_some() { continue }
+        if item.view=="Top" { auto_top=false }
+        if item.view=="Right" { auto_right=false }
+    }
+    if auto_top { left=std.num.min(left,views[0].box.lo.x) }
+    if auto_right { bottom=std.num.min(bottom,views[2].box.lo.y) }
+    let start=if framed { vec(15.0-left,31.0-bottom,0.0) } else { origin }
+    let order=[1u32,2,0,3,4]
+    for k in 0..order.len() {
+        let axis=order[k]
+        if !view_active(q,axis) { continue }
+        let low=views[axis].box.lo
+        let automatic=match axis {
+            1=>start
+            0=>{
+                let x=views[1].offset.x
+                let top=views[1].box.hi.y
+                if x+views[0].box.hi.x+pad.x>=views[2].box.lo.x && x+low.x<=views[2].box.hi.x+pad.x {
+                    top=std.num.max(top,views[2].box.hi.y)
+                }
+                vec(x,top+gap-low.y,0.0)
+            }
+            2=>vec(box.hi.x+gap-low.x,views[1].offset.y,0.0)
+            _=>vec(box.hi.x+gap-low.x,box.lo.y-low.y,0.0)
+        }
+        let offset=placed_origin(q,axis,automatic)
+        let occupied=Bounds {lo:add(offset,low),hi:add(offset,views[axis].box.hi)}
+        let clearance=Bounds {lo:sub(occupied.lo,pad),hi:add(occupied.hi,pad)}
+        for j in 0..k {
+            let prior=order[j]
+            if view_active(q,prior) && !disjoint(clearance,views[prior].box) { return VIEW_CONFLICT }
+        }
+        views[axis].offset=offset
+        views[axis].box=occupied
+        grow(mut box,occupied.lo)
+        grow(mut box,occupied.hi)
+    }
+    let table_status=place_hole_table(q,views,mut box,mut holes)
+    if table_status!=0 { return table_status }
+    if q.frame is .Some(frame) {
+        let size=paper_span(frame.paper) ?? { return 13 }
+        if frame.name.is_empty() || !drawing_label_ok(frame.name,40) || !drawing_label_ok(frame.revision,8) { return 13 }
+        if box.lo.x<15.0-TOL || box.lo.y<31.0-TOL || box.hi.x>size.x-15.0+TOL || box.hi.y>size.y-15.0+TOL {
+            return SHEET_TOO_SMALL
+        }
+        box=Bounds {lo:origin,hi:size}
+    }
+    0
+}
+
+priv fn measure_view_ink(q:DrawingRequest,size:Point,mut annotations:Vec<SheetDimension>,mut cut:DrawingCut,
+    mut plan:DetailLayout,mut views:Vec<ViewInk>,mut box:Bounds,mut holes:HoleSchedule) -> u32 {
+    for axis in 0..3u32 { views.push(view_ink(view_span(size,axis,view_scale(q,axis)))) }
+    for d in mut annotations {
+        let axis=dimension_view(d)
+        d.view_scale=view_scale(q,axis)
+        let delta=if axis==0 { vec(0.0,-20.0-size.z*d.view_scale,0.0) }
+            else if axis==2 { vec(-20.0-size.x*d.view_scale,0.0,0.0) } else { vec(0.0,0.0,0.0) }
+        move_dimension(mut d,delta)
+        dimension_ink(mut views[axis].box,d)
+    }
+    let scale=view_scale(q,3)
+    let parent=section_parent(cut.axis)
+    if q.section.is_some() {
+        reference_ink(mut cut,mut views[parent])
+        let axis=match cut.axis { 0=>2u32,1=>1u32,_=>0u32 }
+        let m=view_ink(view_span(size,axis,scale))
+        grow(mut m.box,vec(cut.title.len().to_f64()*2.8,-10.0,0.0))
+        views.push(move m)
+    } else { views.push(view_ink(vec(0.0,0.0,0.0))) }
+    if q.detail is .Some(detail) {
+        let code=detail_parent(detail,size,view_scale(q,view_index(detail.view)),mut plan,mut box,true)
+        if code!=0 { return code }
+        let r=plan.parent_radius
+        let pad=vec(r,r,0.0)
+        grow(mut views[plan.axis].box,sub(plan.parent,pad))
+        grow(mut views[plan.axis].box,add(plan.parent,pad))
+        grow(mut views[plan.axis].box,sub(plan.tag,vec(3.0,3.0,0.0)))
+        grow(mut views[plan.axis].box,add(plan.tag,vec(3.0,3.0,0.0)))
+        let diameter=2.0*plan.radius*plan.scale
+        let m=view_ink(vec(diameter,diameter,0.0))
+        caption_box(mut m,plan.title,-7.0)
+        views.push(move m)
+    }
+    if !holes.rows.is_empty() {
+        let axis=holes.axis
+        if !label_holes(q,mut holes,mut views[axis],cut,plan,annotations) { return CROWDED_HOLES }
+    }
+    for i in 0..views.len() {
+        if view_active(q,i.to_u32()) { label_ink(q,i.to_u32(),mut views[i]) }
+    }
+    0
+}
+
+priv fn view_layout(q:DrawingRequest,size:Point,mut annotations:Vec<SheetDimension>,mut cut:DrawingCut,
+    mut plan:DetailLayout,mut views:Vec<ViewInk>,mut box:Bounds,mut holes:HoleSchedule) -> u32 {
+    let status=measure_view_ink(q,size,mut annotations,mut cut,mut plan,mut views,mut box,mut holes)
+    if status!=0 { return status }
+    let parent=section_parent(cut.axis)
+    let scale=view_scale(q,3)
+    let code=place_ink(q,mut views,mut box,mut holes)
+    if code!=0 { return code }
+    for d in mut annotations {
+        let offset=views[dimension_view(d)].offset
+        move_dimension(mut d,offset)
+    }
+    if q.section.is_some() {
+        cut.start=add(cut.start,views[parent].offset)
+        cut.end=add(cut.end,views[parent].offset)
+        cut.offset=views[3].offset
+        print_cut_loops(mut cut,views[3].size,scale)
+    }
+    if q.detail.is_some() {
+        plan.tag=add(plan.tag,views[plan.axis].offset)
+        plan.parent=add(plan.parent,views[plan.axis].offset)
+        plan.caption_y=views[4].offset.y-7.0
+        plan.target=add(views[4].offset,times(views[4].size,0.5))
+    }
+    0
+}
+
+priv fn print_view_labels(mut file:str,mut ink:PlotPage,views:[ViewInk],mut id:u32) {
+    for v in views {
+        let x=v.offset.x+v.size.x*0.5
+        let y=v.offset.y+v.baseline
+        if !v.caption.is_empty() { view_text(mut file,mut ink,id,x,y,v.caption); id+=1 }
+        if !v.note.is_empty() { view_text(mut file,mut ink,id,x,y-6.0,v.note); id+=1 }
+    }
+}
+
+priv fn view_text(mut file:str,mut ink:PlotPage,id:u32,x:f64,y:f64,text:str) {
+    if ink.width>0.0 {
+        ink.marks.push(PlotMark {kind:3,layer:"VIEW_LABELS",a:vec(x,y,0.0),text:text.clone(),align:1,middle:true})
+        return
+    }
+    file.push("0\nTEXT\n5\n$id\n330\n41\n100\nAcDbEntity\n8\nVIEW_LABELS\n100\nAcDbText\n")
+    file.push("10\n$x\n20\n$y\n30\n0\n40\n2.5\n1\n$text\n7\nSTANDARD\n72\n1\n")
+    file.push("11\n$x\n21\n$y\n31\n0\n100\nAcDbText\n73\n2\n")
+}

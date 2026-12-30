@@ -1,0 +1,117 @@
+namespace workbench
+
+priv fn sketch_points(s:State) -> Vec<u32> {
+    let points:Vec<u32>=[]
+    if s.preview || s.assembly { return points }
+    for i in 0..s.rows.len() {
+        let row:view Row=s.rows[i]
+        if row.hidden || (i<s.issues.len() && s.issues[i]!=0) || reference_icon(row.datum)!="aim" { continue }
+        points.push(i.to_u32()+1)
+    }
+    points
+}
+
+priv fn point_sketch_name(k:u32) -> str {
+    match k { 10=>"Three-point circle",11=>"Two-point slot",12=>"Midpoint rectangle",_=>"Three-point rectangle" }
+}
+
+priv fn point_sketch_commands(s:State) -> str {
+    let n=sketch_points(s).len()
+    let out=""
+    if n>=3 {
+        out.push(button("sketch-tool10",point_sketch_name(10),Caption {icon:"sketch",help:"Fit a circle through three construction points"}))
+    }
+    if n>=2 {
+        out.push(button("sketch-tool11",point_sketch_name(11),Caption {icon:"sketch",help:"Set the end centers with two construction points"}))
+        out.push(button("sketch-tool12",point_sketch_name(12),Caption {icon:"sketch",help:"Center a rectangle between two opposite corners"}))
+    }
+    if n>=3 {
+        out.push(button("sketch-tool13",point_sketch_name(13),Caption {icon:"sketch",help:"Set a base and locate the opposite edge in space"}))
+    }
+    out
+}
+
+@derive(std.Json)
+priv struct PointSketchDraft {
+    name:str,sketch:bool=true,shape:u32,sketch_op:u32
+    reference:u32,reference_b:u32,reference_c:u32=0,length:f64=4.0
+}
+
+priv fn point_sketch_draft(s:State) -> str {
+    let points=sketch_points(s)
+    let three=s.tool_id==10 || s.tool_id==13
+    let needed=if three { 3u64 } else { 2u64 }
+    if points.len()<needed { return "{}" }
+    // Respect pick order, then fill any missing references in history order.
+    let selected:Vec<u32>=[]
+    for pick in s.picks {
+        if pick<0 { continue }
+        let id=pick.to_u32()+1
+        if points.contains(id) && !selected.contains(id) { selected.push(id) }
+    }
+    for id in points {
+        if selected.len()>=needed { break }
+        if !selected.contains(id) { selected.push(id) }
+    }
+    let k=s.tool_id.to_u32()
+    let count=1u32
+    for row in s.rows { if row.sketch_op==k { count+=1 } }
+    let shape=match k { 10=>1u32,11=>2u32,_=>0u32 }
+    let draft=PointSketchDraft {name:"${point_sketch_name(k)} $count",shape,sketch_op:k,
+        reference:selected[0],reference_b:selected[1]}
+    if three { draft.reference_c=selected[2] }
+    std.json.encode(draft)
+}
+
+priv fn point_sketch_editor(s:State,f:Row) -> str {
+    let out=editor_title(f.name,true)
+    out.push("<div class=\"section\"><div class=\"fields\">")
+    out.push(point_list(s,"reference","Point A",f.reference,false))
+    out.push(point_list(s,"reference_b","Point B",f.reference_b,false))
+    if f.sketch_op==10 || f.sketch_op==13 {
+        out.push(point_list(s,"reference_c","Point C",f.reference_c,false))
+        if f.sketch_op==13 {
+            out.push("<p>A and B set the base. The opposite edge runs parallel to it through C.</p>")
+        } else {
+            out.push("<p>Choose three points that form a triangle. A to B sets the sketch X direction.</p>")
+        }
+    } else if f.sketch_op==12 {
+        out.push("<p>Choose opposite corners in the plane of A. Both X and Y must differ by at least 0.01 mm.</p>")
+    } else {
+        out.push(mm(s,"length","Slot width"))
+        out.push("<p>Both end centers must lie on the plane of point A, at least 0.01 mm apart.</p>")
+    }
+    out.push("</div></div>")
+    out
+}
+
+test "point sketches use available construction points and preserve pick order" {
+    let a=Row {name:"A",datum:3,shape:0,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let s=State {region_name:"search",rows:[a.clone()],tool_id:11}
+    assert point_sketch_commands(s)=="" && sketch_tool_draft(s)=="{}"
+    s.rows.push(a.clone())
+    assert search(s).contains("Two-point slot") && !search(s).contains("Three-point circle")
+    let slot=std.json.decode<PointSketchDraft>(sketch_tool_draft(s))?
+    assert slot.shape==2 && slot.length==4.0 && slot.reference==1 && slot.reference_b==2 && slot.reference_c==0
+    s.rows.push(a.clone())
+    s.picks=[2,1]
+    s.tool_id=10
+    let circle=std.json.decode<PointSketchDraft>(sketch_tool_draft(s))?
+    assert circle.shape==1 && circle.reference==3 && circle.reference_b==2 && circle.reference_c==1
+    s.tool_id=12
+    let corners=std.json.decode<PointSketchDraft>(sketch_tool_draft(s))?
+    assert corners.shape==0 && corners.reference==3 && corners.reference_b==2 && corners.reference_c==0
+    s.tool_id=13
+    let rectangle=std.json.decode<PointSketchDraft>(sketch_tool_draft(s))?
+    assert rectangle.shape==0 && rectangle.reference==3 && rectangle.reference_b==2 && rectangle.reference_c==1
+    assert search(s).contains("Three-point rectangle") && search(s).contains("Midpoint rectangle")
+    s.rows[0].hidden=true
+    assert sketch_tool_draft(s)=="{}" && !search(s).contains("Three-point rectangle")
+    s.tool_id=10
+    assert sketch_tool_draft(s)=="{}" && !search(s).contains("Three-point circle")
+    s.preview=true
+    assert point_sketch_commands(s)==""
+    s.preview=false
+    s.assembly=true
+    assert point_sketch_commands(s)==""
+}

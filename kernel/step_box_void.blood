@@ -1,0 +1,93 @@
+namespace bloodform
+
+priv fn step_void_panels(file:StepInput,id:u64,mut stock:DrillingInput) -> bool {
+    let shell:view StepRecord=file.rows[step_get(file,id)]
+    if shell.ids.len()!=6 || !step_list(shell,"CLOSED_SHELL") { return false }
+    for key in shell.ids {
+        let face:view StepRecord=file.rows[step_get(file,key)]
+        if face.ids.len()!=2 || !step_turn_vertices(file,face) ||
+            file.rows[step_get(file,face.ids[1])].form!="PLANE('',#)" { return false }
+    }
+    plate_planes(file,shell.ids,mut stock) && stock.panels.faces.len()==6
+}
+
+priv fn step_panel_normal(face:SewFace) -> Point {
+    let p:view Vec<Point>=face.points
+    unit(cross(sub(p[1],p[0]),sub(p[3],p[0])))
+}
+
+// An exact boundary comparison also rules out an exterior cutter,
+// coincident walls and changed corners after transformation.
+priv fn step_void_panels_match(panels:SewInput,shell:PlanarShell,mesh:Mesh) -> bool {
+    if shell.faces.len()!=6 { return false }
+    let used:Set<u64>=Set.new()
+    for face in shell.faces {
+        if face.loops.len()!=1 { return false }
+        let points:Vec<Point>=[]
+        for id in face.loops[0] { points.push(at3(mesh.vertices,id)) }
+        let ring=step_corners(points)
+        let j=for k in 0..panels.faces.len() {
+            if !used.contains(k) && step_ring_match(panels.faces[k].points,ring,vec(0.0,0.0,0.0)) { break k }
+        } else { return false }
+        used.insert(j)
+    }
+    true
+}
+
+priv fn step_box_void(file:StepInput,mut rows:Vec<Feature>) -> bool {
+    let outside=DrillingInput {}
+    let inside=DrillingInput {}
+    if !step_void_panels(file,file.shell,mut outside) ||
+        !step_void_panels(file,step_cavity(file,file.shell),mut inside) { return false }
+    // Pick the common extrusion direction closest to world Z. The inner
+    // box may still be rotated or off center in the resulting sketch.
+    let best= -1.0
+    for p in outside.panels.faces {
+        let n=step_panel_normal(p)
+        if n.z<=best { continue }
+        for q in inside.panels.faces {
+            if norm(sub(n,step_panel_normal(q)))<=TOL {
+                outside.basis.n=n
+                inside.basis.n=n
+                best=n.z
+                break
+            }
+        }
+    }
+    let a=Drilled {}
+    let b=Drilled {}
+    if best<0.0 || !plate_blank(outside,mut a) || !plate_blank(inside,mut b) { return false }
+    let o=unrotate(a.frame,sub(b.frame.origin,a.frame.origin))
+    let x=dot(a.frame.u,b.frame.u)
+    let y=dot(a.frame.v,b.frame.u)
+    let top=o.z+b.height
+    if o.z<=TOL || top>=a.height-TOL ||
+        o.x.abs()+x.abs()*b.a+y.abs()*b.b>=a.a-TOL ||
+        o.y.abs()+y.abs()*b.a+x.abs()*b.b>=a.b-TOL { return false }
+    let swap=x.abs()<y.abs()
+    let u=if swap { b.b } else { b.a }
+    let v=if swap { b.a } else { b.b }
+    let angle=if swap { (-x).atan2(y) } else { y.atan2(x) }
+    if angle>PI/2.0 { angle-=PI }
+    if angle< -PI/2.0 { angle+=PI }
+    rows.push(Feature {width:2.0*a.a,length:2.0*a.b,depth:a.height})
+    let t=o.z
+    if angle.abs()<=TOL && o.x.abs()<=TOL && o.y.abs()<=TOL && (a.height-top-t).abs()<=TOL &&
+        (a.a-u-t).abs()<=TOL && (a.b-v-t).abs()<=TOL {
+        rows.push(Feature {shell_kind:4,thickness:t})
+    } else {
+        rows.push(Feature {cut:true,x:o.x,y:o.y,z:top,width:2.0*u,length:2.0*v,depth:b.height,angle:principal_degrees(angle)})
+    }
+    step_stock_pose(a.frame,mut rows)
+    let part=EvaluatedPart {}
+    if rebuild(rows,false,[],3,0.0,mut part)!=0 || part.stats.is_empty() || !part.inactive.is_empty() { return false }
+    let mesh:view Mesh=part.body.mesh
+    let boundary=PlanarBody {}
+    if !planar_body(mesh.vertices,mesh.indices,[],mut boundary) || boundary.shells.len()!=2 { return false }
+    for shell in boundary.shells {
+        if shell.volume>0.0 {
+            if !step_void_panels_match(outside.panels,shell,mesh) { return false }
+        } else if !step_void_panels_match(inside.panels,shell,mesh) { return false }
+    }
+    true
+}

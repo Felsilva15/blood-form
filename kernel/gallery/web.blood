@@ -1,0 +1,45 @@
+namespace bloodform
+
+priv fn gallery_web() -> GalleryCase {
+    let hole=64.0*9.0*(PI/64.0).sin()
+    let (s,c)=(3.0*PI/180.0).sin_cos()
+    GalleryCase {
+        title:"Serpentine stiffener",group:"Body",
+        check:"A continuous mitered web follows six stations. Change the guide, the two setbacks or the draft angle to resize the tapered wall between four bolt holes.",
+        input:r#"[{"name":"Plate","width":80,"length":54,"depth":5},
+            {"name":"Seat","datum":1,"z":5},
+            {"name":"Serpentine","datum":39,"reference":2,"rail":[{"x":-30,"y":-16,"z":0},{"x":-10,"y":-16,"z":0},{"x":-10,"y":16,"z":0},{"x":10,"y":16,"z":0},{"x":10,"y":-16,"z":0},{"x":30,"y":-16,"z":0}]},
+            {"name":"Web 1","shell_kind":47,"profiles":[3],"thickness":4,"draft":3,"depth":12,"offset_x":2,"offset_y":2},
+            {"name":"Bolt holes","shape":1,"width":6,"cut":true,"through":true,"nx":2,"ny":2,"dx":68,"dy":44}]"#,
+        volume:.Some((80.0*54.0-4.0*hole)*5.0+120.0*12.0*(4.0-12.0*s/c)),euler:.Some(-6)
+    }
+}
+
+priv fn gallery_web_lattice() -> GalleryCase {
+    GalleryCase {
+        title:"Crossed web casting",group:"Body",
+        check:"Four guides on the upper plane grow down to the seat. Raise the upper plane to make the four intersecting walls taller while keeping their feet on the plate.",
+        input:r#"[{"name":"Foot","width":62,"length":42,"depth":4},
+            {"name":"Seat","datum":1,"z":4},{"name":"Crown","datum":1,"z":20},
+            {"name":"Front rail","datum":39,"reference":3,"rail":[{"x":-26,"y":-8,"z":0},{"x":26,"y":-8,"z":0}]},
+            {"name":"Rear rail","datum":39,"reference":3,"rail":[{"x":-26,"y":8,"z":0},{"x":26,"y":8,"z":0}]},
+            {"name":"Left rail","datum":39,"reference":3,"rail":[{"x":-14,"y":-16,"z":0},{"x":-14,"y":16,"z":0}]},
+            {"name":"Right rail","datum":39,"reference":3,"rail":[{"x":14,"y":-16,"z":0},{"x":14,"y":16,"z":0}]},
+            {"name":"Web 1","shell_kind":47,"profiles":[4,5,6,7],"thickness":2,"depth":-16,"reference_b":2}]"#,
+        volume:.Some(62.0*42.0*4.0+16.0*(2.0*(104.0+64.0)-4.0*4.0)),euler:.Some(2)
+    }
+}
+
+test "web gallery documents resolve to closed editable walls" {
+    for c in [gallery_web(),gallery_web_lattice()] {
+        let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+        if run.row.status!="pass" { assert run.row.note=="pass" }
+        assert run.row.editable && !run.step.is_empty() && !run.stl.is_empty()
+        let doc=std.json.decode<PartDocument>(gallery_project(c))?
+        let rows=std.json.decode<Vec<Feature>>(std.json.encode(doc.features))?
+        let h=History {}
+        assert replay(rows,mut h)==0
+        let .Some(expected)=c.volume else { assert false; return }
+        assert (volume_of(h.model.faces)-expected).abs()<1e-6
+    }
+}

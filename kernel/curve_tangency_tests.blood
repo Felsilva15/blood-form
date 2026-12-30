@@ -1,0 +1,141 @@
+namespace bloodform
+
+// On this 24 x 18 layout the entering curve leaves a 3:4 slope.
+// Matching it on the vertical chord needs a 4.5 mm rise or 8 mm handle.
+priv fn join_layout() -> Feature {
+    Feature {sketch:true,shape:4,width:24.0,length:18.0,
+        path:[XY{x:0.0,y:0.0},XY{x:24.0,y:0.0},XY{x:24.0,y:18.0},XY{x:0.0,y:18.0}],
+        constraints:[SketchConstraint {kind:5,a:0},SketchConstraint {kind:5,a:1},
+            SketchConstraint {kind:5,a:2},SketchConstraint {kind:5,a:3}]}
+}
+
+test "curve tangency matches an unequal radius arc to an adjacent arc" {
+    let anchor=Feature {sketch:true,shape:4,sketch_op:5,reference:1,guide_edge:1,arc_height: -4.0}
+    let side=std.json.decode<Feature>(r#"{"sketch":true,"shape":4,"sketch_op":5,"reference":2,"guide_edge":2,"arc_height":-1,"curve_tangent":1}"#)?
+    let rows=[join_layout(),anchor,side,Feature {profile:3,depth:4.0}]
+    let h=History {}
+    let solved:Vec<Feature>=[]
+    assert resolve_profiles(rows,mut solved,mut h)==0
+    let marks=arc_annotations(rows,solved,2)
+    assert marks.len()==2 && marks[0].arc_rise== -4.0
+    assert (marks[1].arc_rise+4.5).abs()<TOL
+    assert replay(rows,mut h)==0
+}
+
+test "curve tangency matches a cubic to both a cubic and an arc" {
+    let side=std.json.decode<Feature>(r#"{"sketch":true,"shape":4,"sketch_op":6,"reference":2,"guide_edge":2,"spline_start":-1,"spline_end":-2,"curve_tangent":1}"#)?
+    for first in [Feature {sketch:true,shape:4,sketch_op:5,reference:1,guide_edge:1,arc_height: -4.0},
+                  Feature {sketch:true,shape:4,sketch_op:6,reference:1,guide_edge:1,spline_start: -2.0,spline_end: -6.0}] {
+        let rows=[join_layout(),first.clone(),side.clone(),Feature {profile:3,depth:4.0}]
+        let h=History {}
+        let solved:Vec<Feature>=[]
+        assert resolve_profiles(rows,mut solved,mut h)==0
+        let marks=CurveSeries {}
+        assert mixed_annotations(rows,solved,2,mut marks) && marks.curve_segments.len()==2
+        assert (marks.curve_segments[1].a+8.0).abs()<TOL && marks.curve_segments[1].b== -2.0
+        assert replay(rows,mut h)==0
+    }
+}
+
+test "curve tangency rejects a pinned reverse tangent instead of accepting an unoriented match" {
+    let first=Feature {sketch:true,shape:4,sketch_op:6,reference:1,guide_edge:1,spline_start:1.0,spline_end:6.0}
+    let side=std.json.decode<Feature>(r#"{"sketch":true,"shape":4,"sketch_op":6,"reference":2,"guide_edge":2,"spline_start":8,"spline_end":1,"slope_start":53.13010235415598,"curve_tangent":1}"#)?
+    let h=History {}
+    assert replay([join_layout(),first,side],mut h)==337
+}
+
+test "curve tangency gallery closes four directed joins across three types of adjacency" {
+    let c=gallery_curve_tangency()
+    let rows=std.json.decode<Vec<Feature>>(c.input)?
+    let h=History {}
+    let solved:Vec<Feature>=[]
+    assert resolve_profiles(rows,mut solved,mut h)==0
+    let marks=CurveSeries {}
+    assert mixed_annotations(rows,solved,4,mut marks)
+    let v=marks.curve_segments
+    assert v.len()==4 && v[0].spans==16 && v[1].spans==20 && v[2].spans==28 && v[3].spans==28
+    assert (v[2].a+6.0).abs()<TOL && v[2].b== -6.0
+    assert (v[3].a+8.0).abs()<TOL && (v[3].b+8.0).abs()<TOL
+    let data=std.bytes.of_str(c.input)
+    let out=Vec.filled<u8>(1024,0)
+    let size=analyze_spline(data,4,mut out)
+    assert size>0
+    let r=std.json.decode<SketchReport>(out[0..size.to_u64()].to_str()?)?
+    assert r.equations==12 && r.degrees==0 && r.rank==12 && r.redundant.is_empty()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && !run.stl.is_empty() && !run.step.is_empty()
+    let project=gallery_project(c)
+    assert project.contains("\"curve_tangent\":3") && !project.contains("\"curve_tangent\":0")
+}
+
+test "curve tangency rejects stale curve links and respects existing line tangencies" {
+    let rows=std.json.decode<Vec<Feature>>(gallery_curve_tangency().input)?
+    let h=History {}
+    rows[1].curve_tangent=1
+    assert replay(rows,mut h)==235
+    rows[1].curve_tangent=0
+    rows[2].curve_tangent=2
+    assert replay(rows,mut h)==335
+    rows[2].curve_tangent=1
+    rows[2].arc_tangent=1
+    assert replay(rows,mut h)==335
+    rows[2].arc_tangent=0
+    rows[3].curve_tangent=4
+    assert replay(rows,mut h)==435
+    rows[3].curve_tangent=1
+    rows[5].curve_tangent=1
+    assert replay(rows,mut h)==635
+    let seed=rows[0].path.clone()
+    assert solve_path(mut seed,[SketchConstraint {kind:22,a:0}])==35
+}
+
+test "curve tangency moves a shared corner when the next angle is prescribed" {
+    let layout=join_layout()
+    layout.path[1].x=30.0
+    layout.path[2].x=30.0
+    layout.constraints=[
+        SketchConstraint{kind:5,a:0},SketchConstraint{kind:1,a:0,b:1},SketchConstraint{kind:2,a:1,b:2},
+        SketchConstraint{kind:1,a:2,b:3},SketchConstraint{kind:2,a:3,b:0},SketchConstraint{kind:3,a:1,b:2,value:18.0}]
+    for previous in [Feature {sketch:true,shape:4,sketch_op:5,reference:1,guide_edge:1,arc_height: -4.0},
+                     Feature {sketch:true,shape:4,sketch_op:6,reference:1,guide_edge:1,spline_start: -2.0,spline_end: -6.0}] {
+        for current in [Feature {sketch:true,shape:4,sketch_op:5,reference:2,guide_edge:2,curve_tangent:1,
+                                 arc_height: -1.0,radius:11.25},
+                        Feature {sketch:true,shape:4,sketch_op:6,reference:2,guide_edge:2,curve_tangent:1,
+                                 spline_start: -1.0,spline_end: -1.0,slope_start:.Some(-53.13010235415598)}] {
+            let rows=[layout.clone(),previous.clone(),current.clone(),Feature {profile:3,depth:4.0}]
+            let h=History {}
+            let solved:Vec<Feature>=[]
+            assert resolve_profiles(rows,mut solved,mut h)==0
+            let joint=CurveSolution {}
+            assert constrain_curves(rows,solved,2,true,mut joint)==0
+            assert (line_length(joint.corners[0],joint.corners[1])-24.0).abs()<TOL
+            assert solved[0].width==30.0 && joint.report.degrees==0
+            assert replay(rows,mut h)==0
+        }
+    }
+}
+
+test "curve tangency analytic Jacobian matches a central difference for fixed and live endpoints" {
+    let points=[XY{x:-5.0,y:1.0},XY{x:12.0,y:-3.0},XY{x:23.0,y:10.0},XY{x:2.0,y:0.0},XY{x:-3.0,y:0.0}]
+    let arc=Feature {sketch_op:5,guide_edge:1,arc_height: -3.0}
+    let cubic=Feature {sketch_op:6,guide_edge:2,spline_start: -4.0}
+    for left in [0u64,3] {
+        for right in [0u64,4] {
+            let join=CurveJoin {incoming:curve_end(arc,3,points,left,false),outgoing:curve_end(cubic,3,points,right,true)}
+            let system=NormalSystem {matrix:Vec.filled<f64>(100,0.0),rhs:Vec.filled<f64>(10,0.0),fixed:Vec.filled<bool>(5,false)}
+            assert join_residual(points,join,mut system)
+            let step=1e-5
+            for k in 0..10u64 {
+                let p=points
+                let q=points
+                if k%2==0 { p[k/2].x+=step; q[k/2].x-=step }
+                else { p[k/2].y+=step; q[k/2].y-=step }
+                let plus=NormalSystem {}
+                let minus=NormalSystem {}
+                assert join_residual(p,join,mut plus) && join_residual(q,join,mut minus)
+                let derivative=(plus.cost-minus.cost)/(4.0*step)
+                assert (derivative+system.rhs[k]).abs()<1e-7
+            }
+        }
+    }
+}

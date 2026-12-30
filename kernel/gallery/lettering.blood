@@ -1,0 +1,18 @@
+namespace bloodform
+
+priv fn gallery_letters(recessed:bool) -> GalleryCase {
+    if recessed {
+        return GalleryCase {
+            title:"Engraved asset tag",group:"Body",check:"The five glyphs occupy 292 mm² and cut 0.5 mm into the tag. All counters retain a stencil bridge.",
+            input:r#"[{"name":"Tag","width":72,"length":30,"depth":4},
+                {"name":"Asset ID","shell_kind":13,"reference":1,"face":1,"lettering":"BF-26","length":14,"depth":0.5,"cut":true}]"#,
+            volume:.Some(8494.0),euler:.Some(2)
+        }
+    }
+    GalleryCase {
+        title:"Raised inspection label",group:"Body",check:"Three 14 mm letters have footprint areas of 56, 44 and 44 mm². Raised 1 mm they add 144 mm³.",
+        input:r#"[{"name":"Sign","width":72,"length":30,"depth":4},
+            {"name":"Status","shell_kind":13,"reference":1,"face":1,"lettering":"FIT","length":14,"depth":1,"angle":12}]"#,
+        volume:.Some(8784.0),euler:.Some(2)
+    }
+}

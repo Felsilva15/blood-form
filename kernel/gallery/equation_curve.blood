@@ -1,0 +1,35 @@
+namespace bloodform
+
+priv fn gallery_equation_curve() -> GalleryCase {
+    GalleryCase {
+        title:"Sinusoidal spring strip",group:"Sweeps",
+        check:"Change amplitude in the guide parameters. The rectangular section follows one cycle in the front plane.",
+        input:r#"[{"name":"Wave","datum":62,"support":1,"equation_x":"64*t","equation_y":"amplitude*sin(360*t)",
+            "parameters":"let amplitude = 6","t_start":0,"t_end":1},
+            {"name":"Strip section","sketch":true,"reference":1,"width":3,"length":2},
+            {"name":"Wave spring","form":4,"profile":2,"reference_c":1}]"#,
+        euler:.Some(2)
+    }
+}
+
+priv fn gallery_equation_spatial() -> GalleryCase {
+    GalleryCase {
+        title:"Variable lead spiral",group:"Sweeps",
+        check:"The axial rise increases from 7 to 35 mm per turn. The two ends align over the same point, 21 mm apart.",
+        input:r#"[{"name":"Variable lead","datum":62,"equation_x":"15*cos(360*t)","equation_y":"15*sin(360*t)",
+            "equation_z":"7*t+14*t*t","t_start":0,"t_end":1},
+            {"name":"Rail section","sketch":true,"reference":1,"width":2,"length":3},
+            {"name":"Spiral rail","form":4,"profile":2,"reference_c":1}]"#,
+        euler:.Some(2)
+    }
+}
+
+test "equation guide samples are editable sweep solids with preserved expressions" {
+    for c in [gallery_equation_curve(),gallery_equation_spatial()] {
+        let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+        if run.row.status!="pass" { assert run.row.note=="" }
+        assert run.row.editable && run.row.solid && run.row.status=="pass"
+        let project=gallery_project(c)
+        assert project.contains("equation_x") && project.contains("360*t")
+    }
+}

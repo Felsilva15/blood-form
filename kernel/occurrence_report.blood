@@ -1,0 +1,87 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct OccurrenceReport {
+    grams:f64=0.0
+    volume:f64=0.0
+    area:f64=0.0
+    center:Vec<f64>=[]
+    bounds:Vec<f64>=[]
+    shells:u32=0
+    basis:str=""
+}
+
+priv fn measure_occurrence(doc:Assembly,index:u64,mut report:OccurrenceReport) -> u32 {
+    if !component_links(doc) || index>=doc.instances.len() { return 13 }
+    if doc.instances[index].suppressed { return 15 }
+    // Solve the complete mechanism first. A suppressed parent may still
+    // supply the selected occurrence's world frame or motion.
+    let roots:Vec<Instance>=[]
+    let code=mate_positions(doc.instances,mut roots)
+    if code!=0 { return code }
+    let part=EvaluatedPart {}
+    if has_nested(doc.components) {
+        let plan=NestedPlan {}
+        code=nested_plan(doc,mut plan)
+        if code!=0 { return code }
+        let poses=nested_poses(plan,roots)
+        for i in 0..poses.len() { if plan.owners[i]!=index { poses[i].suppressed=true } }
+        code=rebuild_flat(plan.flat,poses,plan.owners,mut part)
+    } else {
+        for i in 0..roots.len() { if i!=index { roots[i].suppressed=true } }
+        code=rebuild_flat(doc,roots,[],mut part)
+    }
+    if code!=0 { return code }
+    if part.stats.is_empty() { return 15 }
+    let s=part.stats[..]
+    let w=part.weighed[..]
+    let exact=s.len()==26
+    report=OccurrenceReport {
+        grams:w[0],center:[w[1],w[2],w[3]],
+        volume:if exact { s[21] } else { s[0] },area:if exact { s[22] } else { s[1] },
+        bounds:[s[2],s[3],s[4],s[5],s[6],s[7]],shells:s[17].to_u32(),
+        basis:if !exact { "Faceted" } else if w[5]!=0.0 { "Mixed" } else { "Analytic" }
+    }
+    0
+}
+
+@export("cad_occurrence_report")
+pub fn occurrence_report(data:[u8],index:u32,mut out:[u8]) -> i32 {
+    if data.len()>2097152 { return -12 }
+    let text=data.to_str() ?? { return -13 }
+    let doc=std.json.decode<Assembly>(text) ?? { return -13 }
+    let report=OccurrenceReport {}
+    let code=measure_occurrence(doc,index.to_u64(),mut report)
+    if code!=0 { return -code.to_i32() }
+    let result=std.json.encode(report)
+    if result.len()>out.len() { return result.len().to_i32() }
+    std.slice.copy_from(mut out,std.bytes.of_str(result)).to_i32()
+}
+
+test "occurrence appearance leaves a rotated child of a suppressed parent at its physical weight" {
+    let text=r#"{"material":"Steel","features":[{"width":20,"length":10,"depth":4}],
+        "instances":[{"x":9,"y":5,"z":2,"angle":90,"suppressed":true},
+        {"x":10,"y":0,"z":0,"angle":0,"parent":1,"appearance":"Brass"},
+        {"x":50,"y":0,"z":0,"angle":0}]}"#
+    let doc=std.json.decode<Assembly>(text)?
+    let row=OccurrenceReport {}
+    assert measure_occurrence(doc,1,mut row)==0
+    assert (row.volume-800.0).abs()<1e-7
+    assert (row.area-640.0).abs()<1e-7 && (row.grams-6.28).abs()<1e-7
+    assert (row.center[0]-9.0).abs()<1e-7 && (row.center[1]-15.0).abs()<1e-7 && (row.center[2]-4.0).abs()<1e-7
+    let bounds:Vec<f64>=[4.0,5.0,2.0,14.0,25.0,6.0]
+    for k in 0..6 { assert (row.bounds[k]-bounds[k]).abs()<1e-7 }
+    assert measure_occurrence(doc,0,mut row)==15 && measure_occurrence(doc,3,mut row)==13
+}
+
+test "occurrence appearance inspects one truck, both rollers and no neighboring members" {
+    let doc=std.json.decode<Assembly>(gallery_project(gallery_nested_assembly()))?
+    let row=OccurrenceReport {}
+    assert measure_occurrence(doc,2,mut row)==0
+    assert row.shells==3
+    let volume=14.0*26.0*10.0
+    let rollers=2.0*PI*81.0*5.0
+    assert (row.volume-volume-rollers).abs()<1e-6
+    assert (row.grams-(7.85*volume+8.5*rollers)/1000.0).abs()<1e-6
+    assert (row.center[0]-29.0).abs()<1e-7 && row.center[1].abs()<1e-7 && (row.center[2]-10.0).abs()<1e-7
+}

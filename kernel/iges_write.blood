@@ -1,0 +1,131 @@
+namespace bloodform
+
+// A shell has one vertex list and one edge list. Number only vertices
+// belonging to patch boundaries, leaving out interior fan centers.
+priv struct IgesIndex {
+    vertices:Map<u32,u64>=Map.new()
+    edges:Map<u64,u64>=Map.new()
+    point_count:u64=0
+    segments:Vec<(u32,u32)>=[]
+}
+
+priv fn iges_coords(p:Point) -> str {
+    "${step_real(p.x+0.0)},${step_real(p.y+0.0)},${step_real(p.z+0.0)}"
+}
+
+priv fn iges_lists(mut file:IgesWriter,v:[f64],shell:PlanarShell,mut ix:IgesIndex) -> u64 {
+    let points=""
+    for face in shell.faces {
+        for cycle in face.loops {
+            for i in 0..cycle.len() {
+                let a=cycle[i]
+                let b=cycle[(i+1)%cycle.len()]
+                if !ix.vertices.contains(a) {
+                    ix.point_count+=1
+                    ix.vertices.insert(a,ix.point_count)
+                    points.push(",${iges_coords(at3(v,a))}")
+                }
+                if !ix.edges.contains(edge_id(b,a)) {
+                    ix.segments.push((a,b))
+                    ix.edges.insert(edge_id(a,b),ix.segments.len())
+                }
+            }
+        }
+    }
+    let list=iges_put(mut file,502,"${ix.point_count}$points")
+    if list==0 { return 0 }
+    let edges=""
+    for (a,b) in ix.segments {
+        let line=iges_put(mut file,110,"${iges_coords(at3(v,a))},${iges_coords(at3(v,b))}")
+        if line==0 { return 0 }
+        let first=ix.vertices.lookup(a) ?? { return 0 }
+        let last=ix.vertices.lookup(b) ?? { return 0 }
+        edges.push(",$line,$list,$first,$list,$last")
+    }
+    iges_put(mut file,504,"${ix.segments.len()}$edges")
+}
+
+priv fn iges_patch(mut file:IgesWriter,v:[f64],face:PlanarFace,ix:IgesIndex,list:u64) -> u64 {
+    let anchor=at3(v,face.loops[0][0])
+    let point=iges_put(mut file,116,"${iges_coords(anchor)},0")
+    let axis=iges_put(mut file,123,iges_coords(face.normal))
+    let plane=iges_put(mut file,190,"$point,$axis")
+    let loops="$plane,${face.loops.len()},1"
+    for cycle in face.loops {
+        let uses="${cycle.len()}"
+        for i in 0..cycle.len() {
+            let a=cycle[i]
+            let b=cycle[(i+1)%cycle.len()]
+            // Type 0 is an edge, sense 1 follows its underlying line.
+            // The last zero omits p-curves on unparameterized planes.
+            if ix.edges.lookup(edge_id(a,b)) is .Some(index) {
+                uses.push(",0,$list,$index,1,0")
+            } else {
+                let index=ix.edges.lookup(edge_id(b,a)) ?? { return 0 }
+                uses.push(",0,$list,$index,0,0")
+            }
+        }
+        let bound=iges_put(mut file,508,uses)
+        if bound==0 { return 0 }
+        loops.push(",$bound")
+    }
+    iges_put(mut file,510,loops)
+}
+
+priv fn iges_encode(v:[f64],ids:[u32],stamp:str) -> str {
+    if ids.len()>300000 || v.len()>900000 { return "" }
+    let maximum=0.0
+    for n in v {
+        if !n.is_finite() || n.abs()>1e8 { return "" }
+        maximum=std.num.max(maximum,n.abs())
+    }
+    let body=PlanarBody {}
+    if !planar_body(v,ids,[],mut body) { return "" }
+    let file=IgesWriter {}
+    let shells:Vec<u64>=[]
+    for shell in body.shells {
+        let ix=IgesIndex {}
+        let list=iges_lists(mut file,v,shell,mut ix)
+        if list==0 { return "" }
+        let faces="${shell.faces.len()}"
+        for face in shell.faces {
+            let ref=iges_patch(mut file,v,face,ix,list)
+            if ref==0 { return "" }
+            faces.push(",$ref,1")
+        }
+        let handle=iges_put(mut file,514,faces)
+        if handle==0 { return "" }
+        shells.push(handle)
+    }
+    // Outward normals in planar_body already point into each enclosed
+    // cavity. Keep that sense on both face and shell references.
+    let holes=Vec.filled<str>(shells.len(),"")
+    let count=Vec.filled<u64>(shells.len(),0)
+    for i in 0..shells.len() {
+        let parent=body.shells[i].parent
+        if parent==0 { continue }
+        holes[parent-1].push(",${shells[i]},1")
+        count[parent-1]+=1
+    }
+    for i in 0..shells.len() {
+        if body.shells[i].parent!=0 { continue }
+        if iges_put(mut file,186,"${shells[i]},1,${count[i]}${holes[i]}")==0 { return "" }
+    }
+    iges_finish(file,maximum,stamp)
+}
+
+priv fn iges_write(mesh:Mesh) -> str {
+    iges_encode(mesh.vertices,mesh.indices,"2026-01-01T00:00:00.000Z")
+}
+
+@export("cad_iges")
+pub fn export_iges(v:[f64],ids:[u32],timestamp:[u8],mut out:[u8]) -> u32 {
+    encode_iges(v,ids,timestamp,mut out)
+}
+
+priv fn encode_iges(v:[f64],ids:[u32],timestamp:[u8],mut out:[u8]) -> u32 {
+    let stamp=timestamp.to_str() ?? { return 0 }
+    let text=iges_encode(v,ids,stamp)
+    if out.len()>=text.len() { std.slice.copy_from(mut out[..text.len()],std.bytes.of_str(text)) }
+    text.len().to_u32()
+}

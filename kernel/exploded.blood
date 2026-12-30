@@ -1,0 +1,96 @@
+namespace bloodform
+
+// Resolve mates before moving anything. A suppressed datum still drives its
+// children, but contributes neither an origin nor a gap to the preview.
+priv fn explode_positions(mut poses:Vec<Instance>,axis:u32,separation:f64) -> u32 {
+    if axis>3 || !separation.is_finite() || separation<0.0 || separation>10000.0 { return 99 }
+    let center=vec(0.0,0.0,0.0)
+    let origins:Vec<Point>=[]
+    let ids:Vec<u64>=[]
+    for i in 0..poses.len() {
+        if poses[i].suppressed { continue }
+        let p=vec(poses[i].x,poses[i].y,poses[i].z)
+        center=add(center,p)
+        origins.push(p)
+        ids.push(i)
+    }
+    if ids.len()<2 { return 99 }
+    if separation==0.0 { return 0 }
+    let count=ids.len().to_f64()
+    center=times(center,1.0/count)
+    let radius:f64=0.0
+    for p in origins { radius=radius.max(norm(sub(p,center))) }
+
+    // Radial mode scales the configuration around the mean origin. This
+    // keeps the center fixed and moves the outermost instance by separation.
+    // Co-located origins have no direction, so use a stable X stack instead.
+    let radial=axis==0 && radius>1e-8
+    let direction=if axis==2 { vec(0.0,1.0,0.0) } else if axis==3 { vec(0.0,0.0,1.0) } else { vec(1.0,0.0,0.0) }
+    for i in 0..ids.len() {
+        let offset=if radial {
+            times(sub(origins[i],center),separation/radius)
+        } else {
+            // Rank actual world origins. Ties follow the original instance
+            // order. Keep that order in the mesh so owner IDs remain valid.
+            let rank:f64=0.0
+            let here=dot(origins[i],direction)
+            for j in 0..ids.len() {
+                let there=dot(origins[j],direction)
+                if there<here || (there==here && j<i) { rank+=1.0 }
+            }
+            times(direction,(rank-(count-1.0)*0.5)*separation)
+        }
+        let id=ids[i]
+        poses[id].x+=offset.x
+        poses[id].y+=offset.y
+        poses[id].z+=offset.z
+    }
+    0
+}
+
+priv fn evaluate_exploded(data:[u8],axis:u32,separation:f64,mut part:EvaluatedPart) -> u32 {
+    let raw=data.to_str() ?? { return 13 }
+    let doc=std.json.decode<Assembly>(raw) ?? { return 13 }
+    let poses:Vec<Instance>=[]
+    let status=mate_positions(doc.instances,mut poses)
+    if status!=0 { return status }
+    let error=explode_positions(mut poses,axis,separation)
+    if error!=0 { return error }
+    rebuild_occurrences(doc,poses,mut part)
+}
+
+@export("cad_exploded")
+pub fn exploded(data:[u8],axis:u32,separation:f64) -> u32 needs { Display } {
+    let part=EvaluatedPart {}
+    let status=evaluate_exploded(data,axis,separation,mut part)
+    if status==0 { display_part(part) }
+    status
+}
+
+test "exploded radial positions use world origins after solving a tilted suppressed parent" {
+    let items=[
+        MateInput { x:4.0,y:2.0,z:1.0,angle:0.0,angle_x:90.0,suppressed:true },
+        MateInput { x:0.0,y:0.0,z:0.0,angle:0.0,parent:1 },
+        MateInput { x:0.0,y:10.0,z:0.0,angle:25.0,parent:2 }
+    ]
+    let poses:Vec<Instance>=[]
+    assert mate_positions(items,mut poses)==0
+    let frame=occurrence_frame(poses[2])
+    assert explode_positions(mut poses,0,7.0)==0
+    assert (poses[1].z+6.0).abs()<1e-7 && (poses[2].z-18.0).abs()<1e-7
+    assert poses[0].z==1.0 && poses[0].suppressed
+    assert norm(sub(frame.u,occurrence_frame(poses[2]).u))<1e-7
+    assert explode_positions(mut poses,4,0.0)==99
+    assert explode_positions(mut poses,1,-2.0)==99
+}
+
+test "exploded axial positions separate coincident placements symmetrically" {
+    let poses:Vec<Instance>=[Instance {x:2.0,y:0.0,z:0.0,angle:0.0}]
+    assert explode_positions(mut poses,1,10.0)==99
+    poses.push(Instance {x:2.0,y:0.0,z:0.0,angle:30.0})
+    assert explode_positions(mut poses,2,0.0)==0
+    assert poses[0].y==0.0 && poses[1].y==0.0
+    assert explode_positions(mut poses,2,10.0)==0
+    assert poses[0].y== -5.0 && poses[1].y==5.0
+    assert poses[1].angle==30.0
+}

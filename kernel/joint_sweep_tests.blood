@@ -1,0 +1,57 @@
+namespace bloodform
+
+test "joint sweep reports a positive overlap between clear endpoints, excluding contact" {
+    // Two 10 × 4 × 2 blocks. The second travels from z=-4 through z=0 to z=4.
+    let request=b"{\"assembly\":{\"features\":[{\"width\":10,\"length\":4,\"depth\":2}],\"instances\":[{\"x\":0,\"y\":0,\"z\":0,\"angle\":0},{\"x\":0,\"y\":0,\"z\":0,\"angle\":0,\"parent\":1,\"mate\":2,\"travel\":3,\"travel_min\":-4,\"travel_max\":4}]},\"driver\":1,\"axis\":1,\"samples\":5}"
+    let buf:Vec<u8>=[7,9]
+    let size=joint_sweep(request,mut buf)
+    assert size>100 && buf[0]==7 && buf[1]==9
+    buf=Vec.filled<u8>(size.to_u64(),0)
+    assert joint_sweep(request,mut buf)==size
+    let text=buf.to_str()?
+    assert text.contains(r#""first_hit":3"#)
+    assert text.contains(r#""affected":1"#)
+    assert text.contains(r#""volume":80"#)
+}
+
+test "joint sweep of an editable rack resolves linked motion in a tilted parent" {
+    let c=gallery_joint_sweep()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && !run.step.is_empty()
+    for tilt in [0.0f64,27.0] {
+        let assembly=std.json.decode<Assembly>(gallery_project(c))?
+        assembly.instances[0].angle_x=tilt
+        let q=SweepRequest {assembly:move assembly,driver:1,axis:0,samples:11}
+        let report=SweepReport {}
+        assert evaluate_sweep(mut q,mut report)==0
+        assert report.first_hit==8 && report.affected==4 && report.rows.len()==11
+        let hit=report.rows[7]
+        assert hit.pairs==1 && hit.first==3 && hit.second==4 && hit.position==126.0
+        assert (hit.volume-64.0).abs()<1e-6 && (report.rows[9].volume-256.0).abs()<1e-6
+        assert report.csv.contains(",Interference,3,4,")
+        assert report.csv.split("\r\n").len()==50
+    }
+}
+
+test "joint sweep fails without touching caller output if a follower exceeds its limits" {
+    let assembly=std.json.decode<Assembly>(gallery_joint_sweep().input)?
+    let q=SweepRequest {assembly:move assembly,driver:1,axis:0,samples:11}
+    q.assembly.instances[2].travel_max=32.0
+    let data=std.json.encode(q)
+    let buf=Vec.filled<u8>(65536,71)
+    assert joint_sweep(std.bytes.of_str(data),mut buf)== -67
+    assert buf[0]==71 && buf[1]==71
+    assert joint_sweep(b"bad query",mut buf)== -13
+    let report=SweepReport {}
+    q.driver=2
+    assert evaluate_sweep(mut q,mut report)==100
+    q.driver=1
+    q.axis=1
+    assert evaluate_sweep(mut q,mut report)==100
+    q.axis=0
+    q.samples=102
+    assert evaluate_sweep(mut q,mut report)==100
+    q.samples=11
+    q.assembly.instances[2].component=4
+    assert evaluate_sweep(mut q,mut report)==13
+}

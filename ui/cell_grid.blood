@@ -1,0 +1,78 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct CellDraft {
+    name:str,shell_kind:u32=38,reference:u32,face:u32
+    cut:bool=true,through:bool=true,width:f64=5.0,thickness:f64=1.0,radius:f64=1.0
+    depth:f64=2.0,nx:u32=3,ny:u32=2
+}
+
+priv fn cell_draft(s:State) -> str {
+    if s.assembly || s.preview || !s.has_part || s.picks.len()!=1 || !s.face_selected ||
+        s.face_owner<0 || s.face_code==0 {
+        return r#"{"error":"Select one planar face for the cell grid."}"#
+    }
+    let count=1u32
+    for row in s.rows { if row.shell_kind==38 { count+=1 } }
+    std.json.encode(CellDraft {name:"Cell Grid $count",reference:s.face_owner.to_u32()+1,face:s.face_code})
+}
+
+priv fn cell_title(name:str,code:u32) -> str {
+    let row=code/1000+1
+    let column=code%1000/15+1
+    let slot=code%1000%15
+    let wall=if slot>=12 { slot-11 } else if slot>=8 { slot-7 } else if slot>1 { slot-1 } else { 0 }
+    let side=if wall==0 { "Floor" } else { "Wall $wall" }
+    "$name · Row $row, column $column · $side"
+}
+
+priv fn cell_editor(s:State,f:Row) -> str {
+    let support=escape(face_name(s,f.reference.to_i32()-1,f.face))
+    let out="<div class=\"section\"><div class=\"reference\">${glyph("plane")}$support</div>"
+    out.push("<div class=\"segments\">${segment("blind","Blind",!f.through)}${segment("through","Through all",f.through)}</div>")
+    let shape=f.open_face%3
+    let mode=f.open_face-shape
+    let choices=option("$mode","Honeycomb",shape==0)
+    choices.push(option("${mode+1}","Square",shape==1))
+    choices.push(option("${mode+2}","Triangle",shape==2))
+    let policy=option("$shape","Require all",mode==0)
+    policy.push(option("${shape+3}","Skip incomplete",mode!=0))
+    out.push("<div class=\"fields\">")
+    out.push(select_field("open_face",SelectLabel {text:"Cell shape",name:"Cell shape"},choices))
+    out.push(select_field("cell_fit",SelectLabel {text:"Fit",name:"Cell fit"},policy))
+    out.push(mm(s,"width","Opening"))
+    out.push(mm(s,"thickness","Web thickness"))
+    out.push(field("nx","Columns",Quantity {value:value(s,"nx"),linked:driven(s,"nx"),unit:""}))
+    out.push(field("ny","Rows",Quantity {value:value(s,"ny"),linked:driven(s,"ny"),unit:""}))
+    if !f.through { out.push(mm(s,"depth","Depth")) }
+    out.push(mm(s,"radius","Edge clearance"))
+    out.push(field("angle","Rotation",Quantity {value:value(s,"angle"),linked:driven(s,"angle"),unit:"°"}))
+    out.push(mm(s,"offset_x","Face X"))
+    out.push(mm(s,"offset_y","Face Y"))
+    out.push("</div><p>Opening is the diameter of the circle inscribed in each cell. Offsets start at the face center. Place up to 64 complete cells.</p>")
+    if mode!=0 { out.push("<p>Skip cells that cross a face edge, hole or clearance. At least one must fit.</p>") }
+    if f.through { out.push("<p>Through cuts need a flat, parallel exit face.</p>") }
+    out.push("</div>")
+    out
+}
+
+test "cell grid requires one planar selection and uses only search and the inspector" {
+    let s=State {region_name:"body-draft",tool_id:46,has_part:true}
+    assert body_commands(true,true).contains("Cell Grid") && !body_commands(false,true).contains("Cell Grid")
+    assert !ribbon(s).contains("Cell Grid") && panel(s).contains("one planar face")
+    s.face_owner=0
+    s.face_code=13
+    s.face_selected=true
+    s.picks=[0]
+    let draft=std.json.decode<CellDraft>(panel(s))?
+    assert draft.face==13 && draft.reference==1 && draft.shell_kind==38 && draft.nx*draft.ny==6
+    let f=Row {name:draft.name,shape:0,shell_kind:38,open_face:2,cut:true,intersect:false,
+        through:true,hidden:false,polar:false,nx:3,ny:2,reference:1,face:13}
+    assert !config_fields(s,f).contains("depth") && shell_tool(f)==46
+    f.through=false
+    assert config_fields(s,f).contains("depth") && shell_editor(s,f).contains("Triangle")
+    s.rows.push(f)
+    assert face_name(s,0,1016)=="Cell Grid 1 · Row 2, column 2 · Floor"
+    s.picks.push(1)
+    assert panel(s).contains("one planar face")
+}

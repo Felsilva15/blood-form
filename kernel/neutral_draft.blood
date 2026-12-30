@@ -1,0 +1,73 @@
+namespace bloodform
+
+// In a section perpendicular to the neutral edge, u points outward in
+// the neutral plane. Solve a*cos(t) + b*sin(t) = sin(release) for the
+// normal u*cos(t) + w*sin(t). Use the branch continuous with the pull
+// direction, and refuse a wall which folds back over the neutral plane.
+priv fn drafted_wall(old:Plane,neutral:Plane,pull:Point,release:f64) -> Option<Plane> {
+    let w=neutral.n
+    let z=dot(old.n,w)
+    let lateral=sub(old.n,times(w,z))
+    let m=norm(lateral)
+    if m<TOL { return .None }
+    let u=times(lateral,1.0/m)
+    let a=dot(pull,u)
+    let b=dot(pull,w)
+    let scale=a*a+b*b
+    let discriminant=scale-release*release
+    if discriminant<TOL*TOL { return .None }
+    let root=discriminant.sqrt()
+    let c=(a*release+b*root)/scale
+    let s=(b*release-a*root)/scale
+    if c<TOL { return .None }
+    let n=add(times(u,c),times(w,s))
+    let h=(old.h-z*neutral.h)*c/m+s*neutral.h
+    if !h.is_finite() || norm(sub(n,old.n))<EPS { return .None }
+    .Some(Plane {n,h})
+}
+
+// Compute every target from its original wall before intersecting any
+// neighbors. Adjacent tapers share one corner regardless of pick order.
+priv fn neutral_draft(mut h:History,f:Feature,id:u32,base:Plane) -> u32 {
+    if h.count>=512 { return 12 }
+    let plane=base
+    let v=vec(f.pivot_x,f.pivot_y,f.pivot_z)
+    if norm(v)>0.0 && norm(v)<TOL { return 87 }
+    let pull=if norm(v)==0.0 { plane.n } else { unit(v) }
+    let projection=dot(pull,plane.n)
+    if projection.abs()<TOL { return 87 }
+    if projection<0.0 { plane=Plane {n:times(plane.n,-1.0),h: -plane.h} }
+    let walls:Vec<HealWall>=[]
+    let convex=convex_walls(h.model.faces,0,mut walls)
+    if !convex {
+        walls.clear()
+        if !prism_walls(h.model.faces,mut walls) { return 87 }
+    }
+    let sine=(f.angle*PI/180.0).sin()
+    for i in 0..f.opening_faces.len() {
+        let pick=f.opening_faces[i]
+        let key=support_key(pick.reference-1,pick.face)
+        let match_count=0u64
+        for wall in mut walls {
+            if wall.support!=key { continue }
+            if !convex && wall.plane.n.z.abs()>TOL { return 87 }
+            let target=drafted_wall(wall.plane,plane,pull,sine) ?? { return 87 }
+            wall.plane=target
+            wall.owner=id
+            wall.support=support_key(id,i.to_u32()+1)
+            match_count+=1
+        }
+        if match_count!=1 { return 87 }
+    }
+    let out:Vec<Polygon>=[]
+    if convex {
+        if !rebuild_walls(h.model.faces,mut walls,mut out) { return 87 }
+    } else if !rebuild_prism(walls,mut out) { return 87 }
+    let model=Model {}
+    let code=apply_solid(mut model,move out,0,id)
+    if code!=0 { return code }
+    h.model=move model
+    h.count+=1
+    finish_on_face(mut h,id)
+    0
+}

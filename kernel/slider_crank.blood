@@ -1,0 +1,35 @@
+namespace bloodform
+
+// Project the crank tip onto a guide with unit tangent u and left normal v.
+// The rod circle meets that line at two signed distances from the projection.
+// Keep both endpoints in the zero-spin input frame until the final placement.
+priv fn slider_crank_solution(base:Frame,tip:Point,spin:f64,rod:MateInput,slider:MateInput,mut poses:Vec<Instance>) -> u32 {
+    if rod.rocker_length!=0.0 || rod.pivot_x!=0.0 || rod.pivot_y!=0.0 { return 67 }
+    for value in [rod.slide_angle,rod.slide_offset,slider.travel_min,slider.travel_max] {
+        if !value.is_finite() || value.abs()>10000.0 { return 2 }
+    }
+    let (s,c)=(rod.slide_angle*PI/180.0).sin_cos()
+    let u=vec(c,s,0.0)
+    let v=vec(-s,c,0.0)
+    let length=rod.coupler_length
+    // Form the relative angle first. A projection of two independently
+    // rounded directions can put a fully extended rod outside its own stop.
+    let (across,along)=((spin-rod.slide_angle)*PI/180.0).sin_cos()
+    let distance=(rod.slide_offset-rod.crank_radius*across).abs()
+    let tolerance=1e-9*length
+    if distance>=length-tolerance { return 67 }
+    let run=((length-distance)*(length+distance)).sqrt()
+    let travel=rod.crank_radius*along+if rod.branch==1 { run } else { -run }
+    let roundoff=1e-13*(length+rod.crank_radius)
+    if (travel-slider.travel_min).abs()<=roundoff { travel=slider.travel_min }
+    if (travel-slider.travel_max).abs()<=roundoff { travel=slider.travel_max }
+    if !within_stops(travel,slider.travel_min,slider.travel_max) { return 67 }
+    let pin=add(times(u,travel),times(v,rod.slide_offset))
+    if norm(pin)<=tolerance { return 67 }
+    let origin=world(base,vec(pin.x,pin.y,slider.z))
+    let carriage=Instance {x:origin.x,y:origin.y,z:origin.z,angle:0.0,travel,suppressed:slider.suppressed}
+    read_orientation(mut carriage,spun_connector(base,rod.slide_angle))
+    poses.push(passive_pose(base,rod,tip,pin))
+    poses.push(carriage)
+    0
+}

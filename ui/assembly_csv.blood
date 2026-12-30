@@ -1,0 +1,64 @@
+namespace workbench
+
+// User-provided text must remain a single text cell even in spreadsheet
+// readers that evaluate a formula inside a quoted CSV column.
+priv fn csv_text(value:str) -> str {
+    let text=value.replace("\r"," ").replace("\n"," ").replace("\t"," ")
+    let start=text.trim()
+    for lead in ["=","+","-","@","＝","＋","－","＠","﻿"] {
+        if start.starts_with(lead) { text="'$text"; break }
+    }
+    if text.contains(",") || text.contains("\"") || text!=value {
+        let escaped=text.replace("\"","\"\"")
+        return "\"$escaped\""
+    }
+    text
+}
+
+priv fn placement_csv(s:State) -> str {
+    let stride=if s.placements.len()==6*s.rows.len() { 6u64 } else { 4u64 }
+    if s.placements.len()!=s.rows.len()*stride { return "" }
+    let columns=4u64
+    if stride==6 {
+        for i in 0..s.rows.len() {
+            if s.placements[i*6+4]!=0.0 || s.placements[i*6+5]!=0.0 { columns=6; break }
+        }
+    }
+    let out="Assembly,Instance,Name,Material,Status,Placement,Source,Driver,X mm,Y mm,Z mm,Rotation Z deg"
+    if columns==6 { out.push(",Rotation X deg,Rotation Y deg") }
+    out.push("\r\n")
+    let document=csv_text(s.document_name)
+    for i in 0..s.rows.len() {
+        let f:view Row=s.rows[i]
+        let id=f.component.to_u64()
+        if id>s.components.len() { return "" }
+        let material=if id==0 { csv_text(s.name) } else { csv_text(source_material(s.components[id-1])) }
+        let status=if f.hidden { "Suppressed" } else { "Active" }
+        let link=if f.parent!=0 { mate_name(f.mate) } else if f.fixed { "Fixed" } else { "Free" }
+        let source=if f.parent!=0 { "${f.parent}" } else { "" }
+        let driver=if f.driver!=0 { "${f.driver}" } else { "" }
+        out.push("$document,${i+1},${csv_text(f.name)},$material,$status,$link,$source,$driver")
+        for j in 0..columns {
+            let n=(s.placements[i*stride+j]*1e8).round()/1e8
+            if n==0.0 { out.push(",0") }
+            else { out.push(",$n") }
+        }
+        out.push("\r\n")
+    }
+    out
+}
+
+test "CSV text doubles quotes, flattens embedded lines and treats spreadsheet formulas as text" {
+    assert csv_text("Aluminum")=="Aluminum"
+    assert csv_text("Plate, \"A\"")=="\"Plate, \"\"A\"\"\""
+    assert csv_text("=1+1")=="\"'=1+1\""
+    assert csv_text("\t@item")=="\"' @item\""
+    assert csv_text("line\nbreak")=="\"line break\""
+    for prefix in ["+","-","@","＝","＋","－","＠"] {
+        assert csv_text(" $prefix()").starts_with("\"'")
+    }
+    let s=State { region_name:"csv",name:"=1+1" }
+    assert bom_csv(s).contains("\"'=1+1\"")
+    s.placements=[1.0]
+    assert placement_csv(s).is_empty()
+}

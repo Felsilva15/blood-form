@@ -77,6 +77,10 @@ export class Viewport {
   display?: ReturnType<typeof displayMesh>
   part: Part | null = null
   project!: Project
+  private resolvedProfiles: (Feature & { corner_indices?: number[]; region_keys?: number[] })[] = []
+  regionKeys(profile?: number) {
+    return profile ? this.resolvedProfiles[profile - 1]?.region_keys : undefined
+  }
   engine: Engine
   actions: Interaction
   assembly = false
@@ -84,7 +88,7 @@ export class Viewport {
   revealed = new Set<number>()
   partHidden = false
   center = false
-  private previous?: ReturnType<Viewport['pose']>
+  previousPose?: ReturnType<Viewport['pose']>
   pose() {
     return {
       angle: this.angle,
@@ -96,9 +100,9 @@ export class Viewport {
       extent: { ...this.extent },
     }
   }
-  restore(p = this.previous) {
+  restore(p = this.previousPose) {
     if (!p) return false
-    this.previous = this.pose()
+    this.previousPose = this.pose()
     this.angle = p.angle
     this.elevation = p.elevation
     this.normalFrame = p.normal
@@ -117,9 +121,28 @@ export class Viewport {
   concealed(i: number) {
     if (this.hidden.has(i)) return true
     if (this.assembly || this.revealed.has(i)) return false
+    if (this.patchWires.has(i))
+      return this.project.features.some(
+        (f, j) =>
+          (!f.hidden && f.shell_kind === 16 && f.profiles?.includes(i + 1)) ||
+          (this.patchWires.has(j) &&
+            (((f.datum === 34 || f.datum === 38 || f.datum === 64) && f.profiles?.includes(i + 1)) ||
+              ([43, 45, 48, 49, 50, 51, 55].includes(f.datum) && f.profiles?.[0] === i + 1))),
+      )
+    if (this.project.features[i]?.datum === 21)
+      return this.project.features.some(
+        (f) =>
+          !f.hidden &&
+          ((f.shell_kind === 15 && f.reference === i + 1) ||
+            (f.shell_kind === 16 && f.profiles?.includes(i + 1))),
+      )
     return (
       !!this.project.features[i]?.sketch &&
-      this.project.features.some((f) => f.profile === i + 1 && !f.hidden)
+      this.project.features.some(
+        (f) =>
+          !f.hidden &&
+          (f.profile === i + 1 || f.profiles?.includes(i + 1) || (f.datum === 21 && f.reference === i + 1)),
+      )
     )
   }
   zoomSelection() {
@@ -129,8 +152,14 @@ export class Viewport {
       points.expandByPoint(vertex.fromArray(buffer, i))
     const index = this.selected
     const profile = this.profiles.get(index)
-    if (profile) {
-      for (let i = 0; i < profile.length; i += 3) include(profile, i)
+    const patch = this.patchWires.get(index)
+    const curve = this.curves.get(index)
+    if (patch) {
+      for (const line of patch) for (let i = 0; i < line.length; i += 3) include(line, i)
+    } else if (curve) {
+      for (let i = 0; i < curve.length; i += 3) include(curve, i)
+    } else if (profile) {
+      for (const line of profile) for (let i = 0; i < line.length; i += 3) include(line, i)
     } else if (this.display) {
       const positions = this.display.geometry.getAttribute('position')
       this.display.sources.forEach((owner, i) => {
@@ -138,7 +167,7 @@ export class Viewport {
       })
     }
     if (points.isEmpty()) return false
-    this.previous = this.pose()
+    this.previousPose = this.pose()
     points.getCenter(this.target)
     const span = Math.max(1, points.getSize(vertex).length())
     this.extent = { x: span, y: span }
@@ -172,11 +201,15 @@ export class Viewport {
   editing = false
   waitingEdge = false
   pickingAxis = false
+  pickingProfile = false
   finishEdges?: ModelEdge[]
   referenceEdges: ModelEdge[] = []
   chosenEdge?: ModelEdge
   hotEdge?: ModelEdge
-  profiles = new Map<number, Float64Array>()
+  patchGrids: { index: number; nu: number; nv: number; trimmed: boolean; wire_sizes: number[] }[] = []
+  patchWires = new Map<number, number[][]>()
+  curves = new Map<number, number[]>()
+  profiles = new Map<number, Float64Array[]>()
   picks: Pick[] = []
   faceKey(patch = this.picks.at(-1)?.face) {
     if (this.assembly || patch == null) return
@@ -248,16 +281,40 @@ export class Viewport {
     this.project = project
     this.frames = part?.frames ?? this.engine.frames
     this.profiles.clear()
+    this.patchWires.clear()
+    this.patchGrids = []
     if (!this.assembly)
-      project.features.forEach((f, i) => {
+      for (const { index, nu, nv, trimmed, wire_sizes, traces } of this.engine.patchWires(project.features)) {
+        this.patchWires.set(index, traces)
+        this.patchGrids.push({ index, nu, nv, trimmed, wire_sizes })
+      }
+    this.curves.clear()
+    if (!this.assembly)
+      for (const path of this.engine.curvePaths(project.features)) this.curves.set(path.index, path.vertices)
+    this.resolvedProfiles = this.assembly ? [] : this.engine.resolveSketches(project.features)
+    if (!this.assembly)
+      this.resolvedProfiles.forEach((f, i) => {
         const frame = this.frames.get(i)
         if (f.sketch && !f.hidden && frame && !frame.error) {
-          const line = this.engine.outline(f, 0)
+          // The source wires are already transformed to world coordinates.
+          if (f.profiles?.length) {
+            this.profiles.set(
+              i,
+              f.profiles.flatMap((key) => this.profiles.get(key - 1) ?? []),
+            )
+            return
+          }
+          const loops = this.engine.outlines(f, 0)
           const m = screenBasis(frame)
-          for (let j = 0; j < line.length; j += 3) new V().fromArray(line, j).applyMatrix4(m).toArray(line, j)
-          this.profiles.set(i, line)
+          for (const line of loops)
+            for (let j = 0; j < line.length; j += 3)
+              new V().fromArray(line, j).applyMatrix4(m).toArray(line, j)
+          this.profiles.set(i, loops)
         }
       })
+    if (!this.assembly)
+      for (const sheet of this.engine.planarSheets(project.features))
+        this.profiles.set(sheet.index, [new Float64Array(sheet.vertices)])
     this.part = part
     this.line.geometry.dispose()
     this.solid.geometry.dispose()
@@ -345,8 +402,9 @@ export class Viewport {
     this.extent = { x: 160, y: 95 }
     if (!part && this.profiles.size && this.mode !== 'Sketch') {
       const bounds = new T.Box3().expandByPoint(new V())
-      for (const line of this.profiles.values())
-        for (let i = 0; i < line.length; i += 3) bounds.expandByPoint(new V().fromArray(line, i))
+      for (const loops of this.profiles.values())
+        for (const line of loops)
+          for (let i = 0; i < line.length; i += 3) bounds.expandByPoint(new V().fromArray(line, i))
       bounds.getCenter(this.target)
       const size = bounds.getSize(new V())
       this.extent = {
@@ -398,7 +456,7 @@ export class Viewport {
     this.request()
   }
   orient(name: string, fit = false) {
-    this.previous = this.pose()
+    this.previousPose = this.pose()
     this.normalFrame = undefined
     this.view = name
     ;[this.angle, this.elevation] = views[name]
@@ -479,8 +537,19 @@ export class Viewport {
     }
     const m = this.solid.material,
       u = m.uniforms
-    u.tint.value.fromArray(materialTint[this.project.material])
-    if (dark) u.tint.value.multiply(darkLighting)
+    const { components, instances, material } = this.project
+    u.mixed.value = !!(part?.assembly && (components?.length || instances.some((row) => row.appearance)))
+    if (u.mixed.value) {
+      // Keep suppressed and hidden slots so owner IDs still match visible triangles.
+      instances.forEach(({ component, appearance }, i) => {
+        const finish = appearance ?? components?.[(component ?? 0) - 1]?.material ?? material
+        const tint = u.occurrenceTint.value[i].fromArray(materialTint[finish])
+        if (dark) tint.multiply(darkLighting)
+      })
+    } else {
+      u.tint.value.fromArray(materialTint[material])
+      if (dark) u.tint.value.multiply(darkLighting)
+    }
     u.res.value.set(this.canvas.width, this.canvas.height)
     u.pixel.value = 1 / (px * r.getPixelRatio())
     u.range.value = range
@@ -576,6 +645,47 @@ export class Viewport {
           defaultPlane ? 'principal' : 'construction',
           this.editing ? 'passive' : '',
         ].join(' ')
+        const sheet = this.patchWires.get(index)
+        if (sheet) {
+          const traces = sheet.map((line) => {
+            const pts = []
+            for (let j = 0; j < line.length; j += 3) {
+              const [x, y] = pp(new V().fromArray(line, j))
+              pts.push({ x, y })
+            }
+            return pts
+          })
+          const mark = workbench('patch-mark', { name, traces })
+          svg += '<g class="' + classes + '" ' + action + '>' + mark + '</g>'
+          return
+        }
+        const curve = this.curves.get(index)
+        if (curve) {
+          const projected = []
+          for (let j = 0; j < curve.length; j += 3) {
+            const [x, y] = pp(new V().fromArray(curve, j))
+            projected.push({ x, y })
+          }
+          const mark = workbench('curve-mark', { name, projected })
+          svg += '<g class="' + classes + '" ' + action + '>' + mark + '</g>'
+          return
+        }
+        const kind = project.features[index]?.datum
+        if (kind >= 3) {
+          const length = span * (kind === 5 ? 0.32 : 0.8)
+          const projected = [
+            pos(0, 0),
+            pos(length, 0),
+            pos(0, length),
+            pos(0, 0, length),
+            pos(0, 0, -length),
+          ].map(([x, y]) => ({ x, y }))
+          const mark = workbench('reference-mark', { name, ready: active, tool_id: kind, projected })
+          if (mark !== 'plane') {
+            svg += '<g class="' + classes + '" ' + action + '>' + mark + '</g>'
+            return
+          }
+        }
         svg +=
           '<g class="' +
           classes +
@@ -625,7 +735,14 @@ export class Viewport {
           )
       }
       project.features.forEach((row, j) => {
-        if (row.datum && !row.hidden && (!this.hidden.has(j) || this.editing) && (!this.editing || i === j))
+        if (
+          row.datum &&
+          row.datum !== 21 &&
+          !row.hidden &&
+          (!this.hidden.has(j) || this.editing) &&
+          (!this.concealed(j) || this.editing || this.picks.some((p) => p.id === j)) &&
+          (!this.editing || i === j)
+        )
           drawPlane(
             j,
             row.name,
@@ -633,31 +750,44 @@ export class Viewport {
             false,
           )
       })
-      if (f?.datum === 2 && part && this.editing) {
+      if (f && this.pickingAxis && part && this.editing) {
         const axis = part.edges.find((edge) => edge.owner === f.reference - 1 && edge.code === f.edge)
         if (axis) svg += this.outlineEdge(axis, 'chosen-edge')
       }
     }
-    for (const [index, outline] of this.profiles) {
+    for (const [index, loops] of this.profiles) {
       const active = this.picks.some((p) => p.id === index) || (this.editing && f?.profile === index + 1)
       if (this.concealed(index) && (!active || (this.hidden.has(index) && !this.editing))) continue
-      const coords = []
-      for (let j = 0; j < outline.length; j += 3) coords.push(pp(new V().fromArray(outline, j)))
-      svg +=
-        '<polygon data-region="' +
-        index +
-        '" class="region ' +
-        (active ? 'picked' : '') +
-        (this.editing ? ' passive' : '') +
-        '" points="' +
-        coords.join(' ') +
-        '"/>'
+      for (const outline of loops) {
+        const coords = []
+        for (let j = 0; j < outline.length; j += 3) coords.push(pp(new V().fromArray(outline, j)))
+        svg +=
+          '<polygon data-region="' +
+          index +
+          '" class="region ' +
+          (active ? 'picked' : '') +
+          (this.editing && !this.pickingProfile ? ' passive' : '') +
+          '" points="' +
+          coords.join(' ') +
+          '"/>'
+      }
     }
-    if (this.editing && f?.sketch && f.shape === 4 && !f.hidden) {
-      const vertices = this.profiles.get(i)
+    if (this.editing && f?.sketch && f.shape === 4 && !f.hidden && f.sketch_op !== 4) {
+      // Arc labels refer to the original chord endpoints, even when the
+      // preceding row already displays a sampled arc.
+      let source = f.sketch_op >= 5 ? f.reference - 1 : i
+      while (f.sketch_op === 5 && project.features[source]?.sketch_op === 5) {
+        const parent = project.features[source].reference - 1
+        if (parent >= source) break
+        source = parent
+      }
+      // A radius or tangent may move actual corners away from the seed.
+      const corners = this.resolvedProfiles[i]?.corner_indices
+      const vertices = this.profiles.get(corners ? i : source)?.[0]
       if (vertices) {
         const projected = []
         for (let j = 0; j < vertices.length; j += 3) {
+          if (corners && !corners.includes(j / 3)) continue
           const [x, y] = pp(new V().fromArray(vertices, j))
           projected.push({ x, y })
         }
@@ -666,6 +796,8 @@ export class Viewport {
     }
     if (
       f &&
+      !f.sketch_op &&
+      !f.profiles?.length &&
       !f.constraints?.length &&
       this.picks.length === 1 &&
       !f.hidden &&
@@ -675,8 +807,8 @@ export class Viewport {
     )
       if (this.frames.has(i))
         svg += dimensions(f, 0, (p) => pp(p.applyMatrix4(screenBasis(this.frames.get(i)!))))
-    if (f?.profile && !f.form && part && this.editing && !f.through) {
-      const source = project.features[f.profile - 1]
+    if (f?.profile && !f.form && part && this.editing && !f.through && !f.reference_b) {
+      const source = this.resolvedProfiles[f.profile - 1]
       const [x, y] = pp(new V(source.x, source.y, 0).applyMatrix4(screenBasis(this.frames.get(i)!)))
       const endFrame = this.frames.get(i)!
       const axis = new V(...endFrame.normal).transformDirection(this.camera.matrixWorldInverse)
@@ -698,7 +830,8 @@ export class Viewport {
         ')">' +
         '<g transform="rotate(' +
         angle +
-        ')"><path d="M0 0H52"/><circle r="5"/><path d="M43 -7L57 0L43 7Z"/></g>' +
+        ')"><path d="M0 0H52"/><circle r="5"/><path d="M43 -7L57 0L43 7Z"/>' +
+        '<rect data-handle="arrow" x="-6" y="-9" width="64" height="18"><title>Drag depth · Click to reverse</title></rect></g>' +
         '<rect x="' +
         (lx - 45) +
         '" y="' +
@@ -735,7 +868,7 @@ export class Viewport {
       svg = dimensions(f, end, pp)
     }
     if (part && this.center) {
-      const [x, y] = pp(new V(...part.centroid))
+      const [x, y] = pp(new V(...(part.weighed?.center ?? part.analytic?.centroid ?? part.centroid)))
       svg +=
         '<g class="center-mark" transform="translate(' +
         x +
@@ -901,7 +1034,7 @@ export class Viewport {
     if (this.mode === 'Select') this.canvas.style.cursor = edge ? 'pointer' : 'default'
     this.request()
   }
-  // Sketch input is local to its support. The footer always uses the same
+  // Sketch input is local to its support. The readout always uses the same
   // world axes as the origin marker, including on offset and angled planes.
   coordinates(point?: T.Vector3) {
     const frame = this.mode === 'Sketch' && point ? this.frames.get(this.sketchRef) : undefined

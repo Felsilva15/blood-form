@@ -1,0 +1,65 @@
+namespace workbench
+
+priv fn can_trim_members(s:State) -> bool {
+    if s.assembly || s.preview || !s.has_part || !selected(s) { return false }
+    let i=s.selected.to_u64()
+    !s.rows[i].hidden && trim_plane(s.rows[i]) && (i>=s.issues.len() || s.issues[i]==0)
+}
+
+priv fn trim_members(s:State) -> str {
+    if !can_trim_members(s) { return "" }
+    let out=button("modify23","Trim body",Caption {icon:"plane",help:"Keep one side of the selected plane"})
+    out.push(button("split-parts","Split body into parts",Caption {icon:"layers",help:"Open each side of the selected plane in a new Part Studio"}))
+    out
+}
+
+priv fn body_trim_draft(s:State) -> str {
+    if !can_trim_members(s) { return r#"{"error":"Select a construction plane that crosses the solid."}"# }
+    let n=1u32
+    for f in s.rows { if f.shell_kind==23 { n+=1 } }
+    std.json.encode(BodyDraft {name:"Trim body $n",shell_kind:23,reference:s.selected.to_u32()+1,open_face:1})
+}
+
+@derive(std.Json)
+priv struct SplitMember { name:str,feature:BodyDraft }
+
+priv fn split_members(s:State) -> str {
+    if !can_trim_members(s) { return "[]" }
+    let parts:Vec<SplitMember>=[]
+    for side in [1u32,2] {
+        let label=if side==1 { "Negative" } else { "Positive" }
+        let name=numbered_project(s.names,"$label half")
+        let feature=BodyDraft {name:"Trim body · $label",shell_kind:23,reference:s.selected.to_u32()+1,open_face:side}
+        parts.push(SplitMember {name,feature})
+    }
+    std.json.encode(parts)
+}
+
+priv fn body_trim_editor(s:State,f:Row) -> str {
+    let planes=""
+    for i in 0..s.selected.to_u64() {
+        let row:view Row=s.rows[i]
+        let active=f.reference.to_u64()==i+1
+        if trim_plane(row) && (active || !row.hidden) { planes.push(option("${i+1}",row.name,active)) }
+    }
+    let side=option("1","Negative",f.open_face==1)
+    side.push(option("2","Positive",f.open_face==2))
+    let out="<div class=\"section\"><div class=\"fields\">"
+    out.push(select_field("base",SelectLabel {text:"Plane",name:"Trimming plane"},planes))
+    out.push(select_field("open_face",SelectLabel {text:"Keep side",name:"Keep side"},side))
+    out.push("</div><p>Positive follows the plane normal. Negative keeps the opposite side.</p></div>")
+    out
+}
+
+test "body trim and split use the selected plane, current names and existing feature editor" {
+    let plane=Row {name:"Seat",datum:1,shape:0,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let s=State {region_name:"body-draft",has_part:true,tool_id:23,selected:0,rows:[plane],names:["Negative half 1"]}
+    assert search(s).contains("Split body into parts") && search(s).contains("Trim body")
+    assert !ribbon(s).contains("Trim body")
+    let draft=std.json.decode<BodyDraft>(panel(s))?
+    assert draft.shell_kind==23 && draft.reference==1 && draft.open_face==1
+    let halves=std.json.decode<Vec<SplitMember>>(split_members(s))?
+    assert halves.len()==2 && halves[0].name=="Negative half 2" && halves[1].feature.open_face==2
+    s.rows[0].hidden=true
+    assert split_members(s)=="[]" && !search(s).contains("Trim body")
+}

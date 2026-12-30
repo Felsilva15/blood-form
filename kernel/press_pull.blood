@@ -1,0 +1,143 @@
+namespace bloodform
+
+priv fn face_edit_issue(f:Feature,index:u64) -> u32 {
+    if !default_hems(f) || !f.rail.is_empty() || f.pitch!=0.0 || f.turns!=0.0 { return 86 }
+    if f.open_face!=0 && (f.shell_kind!=43 || f.open_face!=1) { return 86 }
+    if f.reference==0 || f.reference>index || f.face==0 || f.face>=64000 || f.support!=0 ||
+        f.reference_b!=0 || f.reference_c!=0 || f.support_b!=0 || f.support_c!=0 ||
+        f.shape!=0 || f.transform!=0 || f.sketch || f.datum!=0 || f.profile!=0 || f.form!=0 ||
+        f.dress!=0 || f.cut || f.through || f.intersect || f.symmetric || f.reverse || f.second!=0.0 ||
+        f.polar || f.nx!=1 || f.ny!=1 || f.radius!=0.0 || f.bevel!=0.0 || f.draft!=0.0 ||
+        f.edge!=0 || f.edge_fraction!=0.5 || f.offset_x!=0.0 || f.offset_y!=0.0 ||
+        f.axis_x!=0.0 || f.turn_degrees!=360.0 || f.end_scale!=1.0 || !f.path.is_empty() ||
+        !f.constraints.is_empty() || f.keep || f.factor!=1.0 || f.equal { return 86 }
+    for v in [f.thickness,f.x,f.y,f.z,f.angle,f.dir_x,f.dir_y,f.dir_z,f.pivot_x,f.pivot_y,f.pivot_z] {
+        if !v.is_finite() || v.abs()>10000.0 { return 2 }
+    }
+    if f.shell_kind==39 || f.shell_kind==43 {
+        if f.shell_kind==43 && f.thickness<0.0 { return 86 }
+        if f.thickness.abs()<0.01 || f.x!=0.0 || f.y!=0.0 || f.z!=0.0 || f.angle!=0.0 ||
+            f.pivot_x!=0.0 || f.pivot_y!=0.0 || f.pivot_z!=0.0 || f.dir_x!=0.0 ||
+            f.dir_y!=0.0 || f.dir_z!=1.0 { return 86 }
+    } else if f.thickness!=0.0 || norm(vec(f.dir_x,f.dir_y,f.dir_z))<TOL { return 86 }
+    0
+}
+
+// Reserve one pair per wall, with 1 reserved for the new cap. Include
+// the source feature in the address so two earlier caps numbered 1 do
+// not alias. Reject a collision in the finite project face-code space.
+priv fn edit_wall_code(key:u32,mut assigned:Map<u32,u32>) -> u32 {
+    let owner=(key-129)/64000
+    let local=(key-129)%64000
+    let code=2+2*((owner*250+local)%31999)
+    if assigned.lookup(code) is .Some(prior) {
+        if prior!=key { return 0 }
+    } else { assigned.insert(code,key) }
+    code
+}
+
+// Traverse the selected patch past internal diagonals. Only half-edges
+// bordering a different support sweep walls. Inner loops have opposite
+// winding, so the same construction keeps every opening clear.
+priv fn pull_walls(faces:[Polygon],key:u32,id:u32,lo:Point,hi:Point,cut:bool,mut tool:Vec<Polygon>) -> bool {
+    let assigned:Map<u32,u32>=Map.new()
+    let skin=tessellate(faces)
+    let ids=skin.mesh.indices[..]
+    let v=skin.mesh.vertices[..]
+    let mesh=Incidence {}
+    if !index_shells(v,ids,mut mesh) { return false }
+    let pending:Vec<u64>=[]
+    let count=0u64
+    for i in 0..skin.supports.len() {
+        if skin.supports[i]!=key { continue }
+        if count==0 { pending.push(i) }
+        count+=1
+    }
+    let total=0u64
+    while pending.try_pop() is .Some(i) {
+        if mesh.groups[i]!=0 { continue }
+        mesh.groups[i]=1
+        total+=1
+        for k in (3*i)..(3*i+3) {
+            let other=mesh.twin[k]/3
+            let adjacent=skin.supports[other]
+            if adjacent==key { pending.push(other); continue }
+            let p=at3(v,ids[k])
+            let q=at3(v,ids[next_use(k)])
+            let start=tool.len()
+            poly(mut tool,[add(p,lo),add(q,lo),add(q,hi),add(p,hi)],id)
+            if tool.len()==start { return false }
+            // A subtraction reverses the tool normal. If a pocket turns
+            // into a boss, its old inward-facing wall has disappeared.
+            if adjacent<129 { continue }
+            let alignment=dot(tool[start].plane.n,mesh.normals[other])
+            let sign=if cut { -alignment } else { alignment }
+            if sign>1.0-1e-12 { tool[start].support=adjacent }
+            else if sign< -1.0+1e-12 {
+                let code=edit_wall_code(adjacent,mut assigned)
+                if code==0 { return false }
+                tool[start].support=support_key(id,code)
+            }
+        }
+    }
+    count>0 && total==count
+}
+
+priv fn pull_tool(faces:[Polygon],key:u32,id:u32,delta:Point,cut:bool,mut tool:Vec<Polygon>) -> bool {
+    let zero=vec(0.0,0.0,0.0)
+    let lo=if cut { delta } else { zero }
+    let hi=if cut { zero } else { delta }
+    if !pull_walls(faces,key,id,lo,hi,cut,mut tool) { return false }
+    for f in faces {
+        if f.support!=key { continue }
+        let base:Vec<Point>=[]
+        let end:Vec<Point>=[]
+        for p in f.pts {
+            if !query_point(add(p,delta)) { return false }
+            base.push(add(p,lo))
+            end.push(add(p,hi))
+        }
+        base.reverse()
+        let index=tool.len()
+        poly(mut tool,move base,id)
+        poly(mut tool,move end,id)
+        if tool.len()!=index+2 { return false }
+        let cap=if cut { index } else { index+1 }
+        tool[cap].support=support_key(id,1)
+    }
+    !properties(tessellate(tool),false).is_empty()
+}
+
+priv fn apply_face_edit(mut h:History,f:Feature,id:u32,fs:[Feature]) -> u32 {
+    let edits=treatments(fs,id)
+    if !edits.is_empty() { return (edits[0].feature.to_u32()+1)*100+21 }
+    if f.hidden || support_suppressed(h,fs,f.reference) {
+        if !f.hidden { h.inactive.push(id) }
+        h.frames.push(Frame {error:25})
+        h.planes.push(h.high)
+        return 0
+    }
+    if h.count>=512 { return 12 }
+    let frame=sketch_support(h.model.faces,f)
+    if frame.error!=0 { return 86 }
+    let key=support_key((f.reference-1).to_u32(),f.face)
+    let status=if f.shell_kind==43 { apply_dome(mut h,f,id,frame,key) }
+    else {
+        let tool:Vec<Polygon>=[]
+        let op=0u32
+        if f.shell_kind==39 {
+            let delta=times(frame.n,f.thickness)
+            if f.thickness<0.0 { op=1 }
+            if !pull_tool(h.model.faces,key,id,delta,op==1,mut tool) { return 86 }
+        } else {
+            if !transform_face(h.model.faces,key,id,frame,body_map(f),mut tool) { return 86 }
+            h.model=Model {}
+        }
+        apply_solid(mut h.model,move tool,op,id)
+    }
+    if status!=0 { return status }
+    if properties(tessellate(h.model.faces),false).is_empty() { return 86 }
+    h.count+=1
+    finish_on_face(mut h,id)
+    0
+}

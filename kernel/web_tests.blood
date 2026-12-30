@@ -1,0 +1,100 @@
+namespace bloodform
+
+priv fn web_line(x:f64,y:f64,a:f64,b:f64) -> Feature {
+    Feature {datum:39,reference:2,rail:[RailSection {x,y,z:0.0},RailSection {x:a,y:b,z:0.0}]}
+}
+
+priv fn web_rows() -> Vec<Feature> {
+    [Feature {width:60.0,length:40.0,depth:5.0},Feature {datum:1,z:5.0},
+        web_line(-20.0,0.0,20.0,0.0),Feature {shell_kind:47,profiles:[3],thickness:2.0,depth:10.0}]
+}
+
+priv fn web_test_volume(rows:[Feature]) -> f64 {
+    let h=History {}
+    if replay(rows,mut h)!=0 { return -1.0 }
+    volume_of(h.model.faces)
+}
+
+test "web on a plate tapers both walls and follows independent end offsets" {
+    let rows=web_rows()
+    assert (web_test_volume(rows)-12800.0).abs()<TOL
+    rows[3].offset_x=3.0
+    rows[3].offset_y= -1.0
+    rows[3].draft=0.05f64.atan2(1.0)*180.0/PI
+    assert (web_test_volume(rows)-(12000.0+38.0*1.5*10.0)).abs()<TOL
+    rows[3].open_face=1
+    assert (web_test_volume(rows)-(12000.0+38.0*1.75*10.0)).abs()<TOL
+    rows[3].open_face=2
+    assert (web_test_volume(rows)-(12000.0+38.0*1.75*10.0)).abs()<TOL
+}
+
+test "web on a polyline miters the elbow and crossing guides lose their common volume once" {
+    let rows=web_rows()
+    rows[2].rail.push(RailSection {x:20.0,y:10.0,z:0.0})
+    assert (web_test_volume(rows)-13000.0).abs()<TOL
+    rows[3]=web_line(0.0,-15.0,0.0,15.0)
+    rows.push(Feature {shell_kind:47,profiles:[3,4],thickness:2.0,depth:10.0})
+    assert (web_test_volume(rows)-(12000.0+10.0*(100.0+60.0-4.0))).abs()<TOL
+    rows[2].hidden=true
+    let inactive=History {}
+    assert replay(rows,mut inactive)==0
+    assert inactive.inactive.contains(4) && (volume_of(inactive.model.faces)-12000.0).abs()<TOL
+}
+
+test "web grows back to the plate from an elevated plane" {
+    let rows=web_rows()
+    rows[1].z=20.0
+    rows[3].depth= -15.0
+    assert (web_test_volume(rows)-13200.0).abs()<TOL
+    rows[3]=Feature {datum:1,z:5.0}
+    rows.push(Feature {shell_kind:47,profiles:[3],thickness:2.0,reference_b:4})
+    assert (web_test_volume(rows)-13200.0).abs()<TOL
+    rows[1].z=25.0
+    assert (web_test_volume(rows)-13600.0).abs()<TOL
+    rows[3].z=5.1
+    assert web_test_volume(rows)<0.0
+}
+
+test "web rejects detached walls, setbacks past the end and collapsed miters" {
+    let rows=web_rows()
+    rows[3].offset_x=45.0
+    assert web_test_volume(rows)<0.0
+    rows[3].offset_x=0.0
+    rows[2]=web_line(40.0,0.0,50.0,0.0)
+    assert web_test_volume(rows)<0.0
+    rows[2]=web_line(0.0,0.0,0.6,0.0)
+    rows[2].rail.push(RailSection {x:0.6,y:5.0,z:0.0})
+    assert web_test_volume(rows)<0.0
+}
+
+test "web follows tangent lines derived from circles and perpendicular sketch planes" {
+    let rows=web_rows()
+    rows[2]=Feature {sketch:true,shape:1,width:12.0,reference:2}
+    rows[3]=Feature {datum:3,x:10.0,z:5.0}
+    rows.push(Feature {datum:59,reference:3,reference_b:4})
+    rows.push(Feature {shell_kind:47,profiles:[5],depth:10.0,thickness:2.0})
+    assert (web_test_volume(rows)-12160.0).abs()<TOL
+    rows[3]=Feature {sketch:true,shape:1,width:12.0,x:20.0,reference:2}
+    rows[4]=Feature {datum:60,reference:3,reference_b:4}
+    assert (web_test_volume(rows)-12400.0).abs()<TOL
+    rows[4]=Feature {datum:61,reference:3,length:10.0}
+    assert (web_test_volume(rows)-12200.0).abs()<TOL
+    let upright=web_rows()
+    upright[1]=Feature {datum:1,support:1,z:20.0}
+    upright[2]=web_line(-20.0,2.5,20.0,2.5)
+    assert (web_test_volume(upright)-12800.0).abs()<TOL
+}
+
+test "web extends from a rotated support and preserves a face for a linked sketch" {
+    let rows=web_rows()
+    rows[2]=Feature {datum:5,z:4.0,dir_x:0.0,dir_y:0.6,dir_z:0.8}
+    rows[3]=web_line(-12.0,0.0,12.0,0.0)
+    rows[3].reference=3
+    rows.push(Feature {shell_kind:47,profiles:[4],depth:10.0,thickness:2.0})
+    let h=History {}
+    assert replay(rows,mut h)==0
+    let tip=sketch_support(h.model.faces,Feature {reference:5,face:1})
+    assert tip.error==0 && norm(sub(tip.n,h.frames[2].n))<TOL
+    assert (dot(sub(tip.origin,h.frames[2].origin),tip.n)-10.0).abs()<TOL
+    assert (volume_of(h.model.faces)-(12000.0+24.0*2.0*(10.0-1.0/0.8))).abs()<TOL
+}

@@ -1,0 +1,118 @@
+namespace bloodform
+
+priv fn mf_test_box() -> Mesh {
+    let f=Feature {width:10.0,length:5.0,depth:4.0}
+    extrude(f,placement(f,0),heights(f,0.0,0.0,0.0))
+}
+
+test "3MF stored package returns required lengths and reopens a solid" {
+    let m=mf_test_box()
+    let data:Vec<u8>=[12,34]
+    let size=export_3mf(m.vertices,m.indices,mut data)
+    assert data==[12,34] && size>1000
+    data=Vec.filled<u8>(size.to_u64(),0)
+    assert export_3mf(m.vertices,m.indices,mut data)==size
+    assert std.bytes.load_u32_le(data,0)==0x04034b50
+    assert std.bytes.load_u32_le(data,data.len()-22)==0x06054b50
+    let dst:Vec<u8>=[56,78]
+    let needed=import_3mf(data,mut dst)
+    assert needed>100 && dst==[56,78]
+    dst=Vec.filled<u8>(needed.to_u64(),0)
+    assert import_3mf(data,mut dst)==needed
+    let doc=std.json.decode<PartDocument>(dst.to_str()?)?
+    let fs=std.json.decode<Vec<Feature>>(std.json.encode(doc.features))?
+    let result=EvaluatedPart {}
+    assert rebuild(fs,false,[],3,0.0,mut result)==0
+    assert (signed_volume(result.body.mesh.vertices,result.body.mesh.indices)-200.0).abs()<1e-7
+    assert export_3mf(m.vertices,m.indices[3..],mut dst)==0
+    for at in [0u64,14,18,50,data.len()-6] {
+        let broken=data.clone()
+        broken[at]=broken[at]^1
+        assert import_3mf(broken,mut dst)==0
+    }
+    assert import_3mf(data[..data.len()-1],mut dst)==0
+}
+
+test "3MF reads the six core units and transformed build instances in millimeters" {
+    let m=mf_test_box()
+    let pkg=mf_package(m.vertices,m.indices)
+    let initial=pkg.model.clone()
+    let units=["micron","millimeter","centimeter","inch","foot","meter"]
+    let factors=[0.001f64,1.0,10.0,25.4,304.8,1000.0]
+    for k in 0..units.len() {
+        let posed=initial.replace("millimeter",units[k]).replace("<item ","<item transform='0 1 0 1 0 0 0 0 2 20 30 5' ")
+        let all=Mesh {}
+        assert mf_model(posed,mut all)
+        let expected=400.0*factors[k]*factors[k]*factors[k]
+        assert (signed_volume(all.vertices,all.indices)/expected-1.0).abs()<1e-9
+        let original=at3(m.vertices,0)
+        let transformed=vec(original.y+20.0,original.x+30.0,2.0*original.z+5.0)
+        assert norm(sub(at3(all.vertices,0),times(transformed,factors[k])))<1e-9
+    }
+    pkg.model=initial.replace("</build>","<item objectid='1' transform='1 0 0 0 1 0 0 0 1 20 0 0'/></build>")
+    let text=mf_document(mf_zip(pkg))
+    let body=EvaluatedPart {}
+    assert evaluate_assembly(std.bytes.of_str(text),mut body)==0
+    assert (signed_volume(body.body.mesh.vertices,body.body.mesh.indices)-400.0).abs()<1e-7
+}
+
+test "3MF rejects corrupt and ambiguous ZIP records before decoding" {
+    assert mf_crc(b"123456789")==0xcbf43926
+    let m=mf_test_box()
+    let pkg=mf_package(m.vertices,m.indices)
+    let bytes=mf_zip(pkg)
+    let end=bytes.len()-22
+    let dir=mf_long(bytes,end+16)
+    let dst:Vec<u8>=[12,34]
+    for at in [0u64,6,8,14,18,22,26,28,30,77,dir,dir+8,dir+16,dir+28,dir+30,
+        dir+34,dir+42,dir+46,end,end+4,end+8,end+10,end+12,end+16,end+20] {
+        let bad=bytes.clone()
+        bad[at]=bad[at]^1
+        assert import_3mf(bad,mut dst)==0
+    }
+    for name in ["../bad.model","3D/../3dmodel.model","3D/d%2f.model","3D/C:.model","_rels/.rels"] {
+        pkg.path=name.clone()
+        assert import_3mf(mf_zip(pkg),mut dst)==0
+    }
+    bytes.push(0)
+    assert import_3mf(bytes,mut dst)==0
+    assert import_3mf(Vec.filled<u8>(MF_INPUT_BYTES+1,0),mut dst)==0
+    assert dst==[12,34]
+}
+
+test "3MF refuses unsupported or inconsistent OPC relationships and content types" {
+    let m=mf_test_box()
+    let pkg=mf_package(m.vertices,m.indices)
+    let rels=pkg.rels.clone()
+    for bad in [rels.replace("Target=","TargetMode='External' Target="),
+        rels.replace("/3D/","https://invalid/"),rels.replace("3dmodel.model","other.model"),
+        rels.replace("2013","2018"),rels.replace("Id=","id="),rels.replace("Id=","Id='two' Id=")] {
+        pkg.rels=bad.clone()
+        assert mf_document(mf_zip(pkg)).is_empty()
+    }
+    pkg.rels=rels
+    pkg.types=pkg.types.replace(mf_model_mime(),"text/xml")
+    assert mf_document(mf_zip(pkg)).is_empty()
+}
+
+test "3MF refuses malformed XML, bad indices, extra data and misplaced solids" {
+    let m=mf_test_box()
+    let pkg=mf_package(m.vertices,m.indices)
+    let s=pkg.model.clone()
+    for bad in [s.replace("<model ","<!DOCTYPE model><model "),s.replace("<build>","<build/><build>"),
+        s.replace("<mesh>","<mesh><metadata/>"),s.replace("<mesh>","<mesh>&bad;"),
+        s.replace("millimeter","yard"),s.replace(mf_namespace(),"http://invalid"),
+        s.replace("<vertex ","<vertex y='2' "),s.replace("<vertex x=","<vertex x='NaN' z="),
+        s.replace("<triangle ","<triangle v1='0' "),s.replace("<triangle ","<triangle p1='4' "),
+        s.replace("</triangles>","<triangle v1='0' v2='1' v3='51'/></triangles>"),
+        s.replace("objectid=\"1\"","objectid='2'"),s.replace("<item ","<item transform='0 0 0 0 1 0 0 0 1 0 0 0' "),
+        s.replace("<item ","<item transform='1 0 0 0 1 0 0 0 1 0 0' "),s.replace("</build>","<item objectid='1'/></build>"),
+        s.replace("</model>","</model>junk"),s.replace("</model>","</other>")] {
+        assert bad!=s
+        pkg.model=bad.clone()
+        assert mf_document(mf_zip(pkg)).is_empty()
+    }
+    let dummy:Vec<u8>=[1]
+    m.indices[0]=m.indices[1]
+    assert export_3mf(m.vertices,m.indices,mut dummy)==0 && dummy[0]==1
+}

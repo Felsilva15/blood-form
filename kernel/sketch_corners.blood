@@ -1,0 +1,67 @@
+namespace bloodform
+
+// Edge k ends at corner k+1, wrapping from the closing edge to vertex 1.
+// Splitting that vertex keeps the original path order for both windings.
+priv fn trim_sketch_corner(points:[XY],edge:u64,incoming:f64,outgoing:f64) -> Vec<XY> {
+    let n=points.len()
+    if n<3 || n>=96 || edge<1 || edge>n { return [] }
+    if !incoming.is_finite() || !outgoing.is_finite() || incoming<0.01 || outgoing<0.01 ||
+       incoming>10000.0 || outgoing>10000.0 { return [] }
+    let a=points[edge-1]
+    let b=points[edge%n]
+    let c=points[(edge+1)%n]
+    let first=line_length(a,b)
+    let second=line_length(b,c)
+    if first-incoming<0.01-TOL || second-outgoing<0.01-TOL { return [] }
+    let u=incoming/first
+    let v=outgoing/second
+    let result:Vec<XY>=[]
+    for i in 0..n {
+        if i==edge%n {
+            result.push(XY {x:b.x+u*(a.x-b.x),y:b.y+u*(a.y-b.y)})
+            result.push(XY {x:b.x+v*(c.x-b.x),y:b.y+v*(c.y-b.y)})
+        } else { result.push(points[i]) }
+    }
+    result
+}
+
+// Remove the chosen flat AB. Intersect the ray approaching A from the
+// preceding vertex with the ray approaching B from the following vertex.
+// Negative ray distances would trim one of the retained edges.
+priv fn extend_sketch_corner(points:[XY],edge:u64) -> Vec<XY> {
+    let n=points.len()
+    if n<4 || edge<1 || edge>n { return [] }
+    let prev=points[(edge+n-2)%n]
+    let a=points[edge-1]
+    let b=points[edge%n]
+    let next=points[(edge+1)%n]
+    let first=line_length(prev,a)
+    let second=line_length(next,b)
+    if first<TOL || second<TOL { return [] }
+    let ux=(a.x-prev.x)/first
+    let uy=(a.y-prev.y)/first
+    let vx=(b.x-next.x)/second
+    let vy=(b.y-next.y)/second
+    let det=ux*vy-uy*vx
+    if det.abs()<1e-8 { return [] }
+    let t=((b.x-a.x)*vy-(b.y-a.y)*vx)/det
+    let s=((b.x-a.x)*uy-(b.y-a.y)*ux)/det
+    if t<TOL || s<TOL || t>10000.0 || s>10000.0 { return [] }
+    let corner=XY {x:a.x+t*ux,y:a.y+t*uy}
+    let result:Vec<XY>=[]
+    for i in 0..n {
+        if i==edge%n { result.push(corner) }
+        else if i!=edge-1 { result.push(points[i]) }
+    }
+    result
+}
+
+test "setbacks stay in physical length units and extensions must intersect in the forward direction" {
+    let points=[XY{x:0.0,y:0.0},XY{x:12.0,y:0.0},XY{x:0.0,y:9.0}]
+    let split=trim_sketch_corner(points,1,2.0,5.0)
+    assert split.len()==4 && split[1].x==10.0 && split[2].x==8.0 && split[2].y==3.0
+    let repaired=extend_sketch_corner(split,2)
+    assert repaired.len()==3 && (repaired[1].x-12.0).abs()<1e-8 && repaired[1].y.abs()<1e-8
+    assert trim_sketch_corner(points,1,12.0,5.0).is_empty()
+    assert extend_sketch_corner(split,1).is_empty()
+}

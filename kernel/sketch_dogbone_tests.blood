@@ -1,0 +1,68 @@
+namespace bloodform
+
+test "dogbone mortise keeps four exposed semicircles and rebuilds a through-cut" {
+    let c=gallery_dogbone()
+    let rows=std.json.decode<Vec<Feature>>(c.input)?
+    let history=History {}
+    let solved:Vec<Feature>=[]
+    assert resolve_profiles(rows,mut solved,mut history)==0
+    assert solved[2].path.len()==92 && rows[2].path.is_empty() && rows[2].radius==3.0
+    let segments=arc_annotations(rows,solved,2)
+    assert segments.len()==4 && segments[0].arc_spans==22
+    for i in 0..4u64 {
+        let m=segments[i]
+        assert m.arc_edge==i*23+1 && (m.arc_rise+3.0).abs()<TOL
+        let vertex=rows[1].path[i]
+        assert line_length(solved[2].path[m.arc_edge+10],XY{x:vertex.x-20.0,y:vertex.y-11.0})<TOL
+    }
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && !run.step.is_empty() && !run.stl.is_empty()
+}
+
+test "dogbone obtuse corner lies on the cutter circle and leaves its adjacent flats" {
+    // At a 120° pocket corner the adjacent endpoints each sit R from
+    // the vertex. Its circular segment has a signed height of -R/2.
+    let c=3.0f64.sqrt()
+    let path=[XY{x:0.0,y:0.0},XY{x:10.0,y:0.0},XY{x:15.0,y:5.0*c},XY{x:0.0,y:5.0*c}]
+    let series=ArcSeries {}
+    let points=dogbone_profile(path,2,2.0,mut series)
+    assert series.arc_segments.len()==1 && points.len()==48
+    let mark=series.arc_segments[0]
+    assert mark.arc_spans==44 && (mark.arc_rise+1.0).abs()<TOL
+    assert line_length(points[1],XY{x:8.0,y:0.0})<TOL
+    assert line_length(points[23],path[1])<TOL
+    assert line_length(points[45],XY{x:11.0,y:c})<TOL
+    for i in 1..46u64 { assert (line_length(points[i],XY{x:9.0,y:c})-2.0).abs()<TOL }
+    let file=arcs_dxf(Feature {sketch:true,shape:4,width:15.0,length:4.0*c+2.0,path:points},series.arc_segments)
+    assert !file.is_empty()
+}
+
+test "dogbone rejects tangency at another wall and overlapping cutter disks" {
+    let half=2.0f64.sqrt()
+    for extra in [-0.001f64,0.0,0.001] {
+        // R2 cutter center is (sqrt(2),sqrt(2)). The far edge can
+        // touch the cutter even when the two incident flats survive.
+        let h=half+2.0+extra
+        let one=[XY{x:0.0,y:0.0},XY{x:20.0,y:0.0},XY{x:20.0,y:h},XY{x:0.0,y:h}]
+        let first=ArcSeries {}
+        assert dogbone_profile(one,1,2.0,mut first).is_empty()==(extra<=0.0)
+        let w=2.0*half+4.0+extra
+        let all=[XY{x:0.0,y:0.0},XY{x:w,y:0.0},XY{x:w,y:16.0},XY{x:0.0,y:16.0}]
+        let four=ArcSeries {}
+        assert dogbone_profile(all,0,2.0,mut four).is_empty()==(extra<=0.0)
+    }
+}
+
+test "dogbone skips reentrant corners only in automatic mode and rejects all-acute profiles" {
+    let path=[XY{x:0.0,y:0.0},XY{x:24.0,y:0.0},XY{x:24.0,y:8.0},
+        XY{x:8.0,y:8.0},XY{x:8.0,y:20.0},XY{x:0.0,y:20.0}]
+    let rejected=ArcSeries {}
+    assert dogbone_profile(path,4,1.0,mut rejected).is_empty()
+    let all=ArcSeries {}
+    assert !dogbone_profile(path,0,1.0,mut all).is_empty() && all.arc_segments.len()==5
+    let acute=[XY{x:0.0,y:0.0},XY{x:10.0,y:0.0},XY{x:5.0,y:8.0}]
+    for i in 0..4u64 {
+        let test_arcs=ArcSeries {}
+        assert dogbone_profile(acute,i,1.0,mut test_arcs).is_empty()
+    }
+}

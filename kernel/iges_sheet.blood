@@ -1,0 +1,139 @@
+namespace bloodform
+
+// Type 128 stores knots and weights in parameter space followed by
+// Euclidean control points, U fastest. Only the points have length units.
+priv fn iges_surface_net(row:IgesRow,mm:f64) -> Option<Spline> {
+    let f:view Vec<str>=row.fields
+    if row.kind!=128 || row.form>9 || f.len()<14 { return .None }
+    let nu=iges_uint(f[1])+1
+    let nv=iges_uint(f[2])+1
+    let pu=iges_uint(f[3])
+    let pv=iges_uint(f[4])
+    if nu>256 || nv>256 || nu*nv>4096 || pu<1 || pu>=nu || pu>12 || pv<1 || pv>=nv || pv>12 { return .None }
+    let u_count=nu+pu+1
+    let first=10+u_count+nv+pv+1
+    let count=nu*nv
+    if f.len()!=first+4*count+4 || iges_uint(f[5])!=0 || iges_uint(f[6])!=0 || iges_uint(f[7])>1 ||
+        iges_uint(f[8])!=0 || iges_uint(f[9])!=0 { return .None }
+    let s=Spline {u:KnotAxis {degree:pu,knots:[]},v:KnotAxis {degree:pv,knots:[]},points:[]}
+    for k in 10..first {
+        let t=iges_real(f[k]) ?? { return .None }
+        if k<10+u_count { s.u.knots.push(t) } else { s.v.knots.push(t) }
+    }
+    for k in 0..count {
+        let w=iges_real(f[first+k]) ?? { return .None }
+        if iges_uint(f[7])==1 && k>0 && w!=s.weights[0] { return .None }
+        s.weights.push(w)
+        let p=iges_xyz(row,first+count+3*k,mm) ?? { return .None }
+        s.points.push(p)
+    }
+    if !spline_valid(s,true) || !clamped_axis(s.u) || !clamped_axis(s.v) { return .None }
+    if iges_uint(f[7])==1 { s.weights.clear() }
+    // A smaller active range is itself a second trim. Require an explicit
+    // boundary rather than extending the support beyond that range.
+    let range=[s.u.knots[0],s.u.knots[nu],s.v.knots[0],s.v.knots[nv]]
+    for j in 0..4u64 {
+        let limit=iges_real(f[first+4*count+j]) ?? { return .None }
+        if limit!=range[j] { return .None }
+    }
+    .Some(move s)
+}
+
+priv fn iges_surface_wire(file:IgesFile,key:str,surface:u64,s:Spline,mut used:Set<u64>,mut wire:Vec<TrimUV>) -> bool {
+    let id=iges_id(file,key,142)
+    if id==0 || !used.insert(id) { return false }
+    let row:view IgesRow=file.rows[id/2]
+    let f:view Vec<str>=row.fields
+    // A simultaneous model-space representation would also have to
+    // agree everywhere. Refuse it until that comparison is available.
+    if row.form!=0 || row.matrix!=0 || f.len()!=6 || iges_uint(f[1])>3 || iges_uint(f[2])!=surface ||
+        (!f[4].is_empty() && iges_uint(f[4])!=0) || iges_uint(f[5])>1 { return false }
+    let uv_plane=Plane {n:vec(0.0,0.0,1.0),h:0.0}
+    let points:Vec<Point>=[]
+    if !iges_polyloop(file,f[3],uv_plane,1.0,mut used,mut points) || points.len()>192 { return false }
+    for p in points {
+        if !in_domain(s.u,p.x) || !in_domain(s.v,p.y) { return false }
+        let q=section_unit(s,SliceUV {u:p.x,v:p.y})
+        wire.push(TrimUV {u:q.x,v:q.y})
+    }
+    true
+}
+
+priv fn iges_spline_panel(file:IgesFile,root:u64,mut used:Set<u64>) -> Option<Feature> {
+    let row:view IgesRow=file.rows[root/2]
+    let f:view Vec<str>=row.fields
+    let surface=root
+    if row.kind==144 {
+        if row.form!=0 || f.len()<5 || f.len()>20 || iges_uint(f[2])>1 || iges_uint(f[3])!=f.len()-5 { return .None }
+        surface=iges_id(file,f[1],128)
+        if surface==0 { return .None }
+        used.insert(surface)
+    }
+    let base:view IgesRow=file.rows[surface/2]
+    let s=iges_surface_net(base,file.mm) ?? { return .None }
+    let wires:Vec<Vec<TrimUV>>=[]
+    if row.kind==144 {
+        for k in 4..f.len() {
+            let wire:Vec<TrimUV>=[]
+            if k==4 && iges_uint(f[2])==0 {
+                if !f[4].is_empty() && iges_uint(f[4])!=0 { return .None }
+                if f.len()==5 { break }
+                wire=[TrimUV {u:0.0,v:0.0},TrimUV {u:1.0,v:0.0},TrimUV {u:1.0,v:1.0},TrimUV {u:0.0,v:1.0}]
+            } else if !iges_surface_wire(file,f[k],surface,s,mut used,mut wire) { return .None }
+            wires.push(move wire)
+        }
+    }
+    unit_sheet_axis(mut s.u)
+    unit_sheet_axis(mut s.v)
+    // A support's matrix precedes any placement of the bounded face.
+    for start in [base.matrix,if surface==root { 0u64 } else { row.matrix }] {
+        if start==0 { continue }
+        let chain:Set<u64>=Set.new()
+        let pose=Frame {}
+        if !iges_placement(file,start,mut chain,mut pose) { return .None }
+        for pointer in chain.items_view() { used.insert(pointer) }
+        for p in mut s.points { p=world(pose,p) }
+    }
+    .Some(Feature {datum:54,control_net:.Some(move s),trim_wires:move wires})
+}
+
+// Keep one sheet editable. Several panels must form one complete solid.
+// Account for every directory entry before exposing any partial geometry.
+priv fn iges_spline_document(file:IgesFile) -> str {
+    let supports:Set<u64>=Set.new()
+    for item in file.rows {
+        if item.kind==144 {
+            if item.fields.len()<5 { return "" }
+            let id=iges_id(file,item.fields[1],128)
+            if id==0 { return "" }
+            supports.insert(id)
+        }
+    }
+    let used:Set<u64>=Set.new()
+    let rows:Vec<Feature>=[]
+    let links:Vec<u64>=[]
+    let poles=0u64
+    for i in 0..file.rows.len() {
+        let item:view IgesRow=file.rows[i]
+        let id=2*i+1
+        if item.kind!=144 && (item.kind!=128 || supports.contains(id)) { continue }
+        if rows.len()>=32 || !used.insert(id) { return "" }
+        let panel=iges_spline_panel(file,id,mut used) ?? { return "" }
+        let .Some(net)=panel.control_net else { return "" }
+        poles+=net.points.len()
+        if poles>4096 { return "" }
+        rows.push(move panel)
+        links.push(rows.len())
+    }
+    if rows.is_empty() || used.len()!=file.rows.len() { return "" }
+    let name="Imported sheet"
+    if rows.len()>1 {
+        name="Imported part"
+        rows.push(Feature {shell_kind:16,profiles:move links})
+    }
+    let h=History {}
+    if replay(rows,mut h)!=0 { return "" }
+    let doc=PartDocument {name:move name}
+    if !step_features(rows,mut doc.features) { return "" }
+    std.json.encode(doc)
+}

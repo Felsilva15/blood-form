@@ -24,8 +24,8 @@ test('blank canvas centers world zero and colors planes by their normal in both 
   expect(await center(page)).toEqual(await center(page, '#work'))
   await expect(page.locator('.world-origin text')).toHaveText(['X', 'Y', 'Z'])
   await expect(page.locator('#triad')).toHaveCount(0)
-  await expect(page.locator('footer #coords')).toHaveText(zero)
-  await expect(page.locator('footer #coords')).toBeVisible()
+  await expect(page.locator('#work #coords')).toHaveText(zero)
+  await expect(page.locator('#work #coords')).toBeVisible()
   for (const scheme of ['Light', 'Dark']) {
     await button(page, 'File').click()
     await button(page, 'Appearance').click()
@@ -54,6 +54,35 @@ test('blank canvas centers world zero and colors planes by their normal in both 
   await expect(page.locator('.datum.picked polygon')).toHaveCSS('stroke-width', '2.5px')
 })
 
+test('coordinates stay in the bottom right of the viewport and clear the active tool', async ({ page }) => {
+  const coords = page.locator('#work #coords')
+  await expect(page.locator('footer #coords')).toHaveCount(0)
+  await expect(coords).toHaveCSS('pointer-events', 'none')
+  for (const width of [1440, 1024, 740, 390, 320]) {
+    await page.setViewportSize({ width, height: 770 })
+    await button(page, 'Sketch').click()
+    await button(page, 'Rectangle').click()
+    const work = (await page.locator('#work').boundingBox())!
+    await page.mouse.move(work.x + work.width * 0.8, work.y + work.height * 0.4)
+    await expect(coords).toBeInViewport({ ratio: 1 })
+    const box = (await coords.boundingBox())!
+    expect(work.x + work.width - box.x - box.width).toBeLessThanOrEqual(16)
+    expect(work.y + work.height - box.y - box.height).toBeLessThanOrEqual(16)
+    for (const item of ['#camera', '#properties', '#message', 'footer']) {
+      const other = await page.locator(item).boundingBox()
+      if (!other) continue
+      expect(
+        box.x + box.width <= other.x ||
+          box.x >= other.x + other.width ||
+          box.y + box.height <= other.y ||
+          box.y >= other.y + other.height,
+        item + ' at ' + width,
+      ).toBe(true)
+    }
+    await page.keyboard.press('Escape')
+  }
+})
+
 test('the origin axes follow the camera without intercepting picks', async ({ page }) => {
   const axes = page.locator('.world-origin')
   await expect(axes).toHaveCSS('pointer-events', 'none')
@@ -73,7 +102,7 @@ test('first click snaps to zero and stays anchored through pan until the second 
   const { x, y } = await center(page)
   await page.mouse.move(x + 6, y + 3)
   await expect(page.locator('.sketch-snap')).toBeVisible()
-  await expect(page.locator('footer #coords')).toHaveText(zero)
+  await expect(page.locator('#work #coords')).toHaveText(zero)
   await page.mouse.click(x + 6, y + 3)
   await expect(page.locator('.sketch-anchor')).toBeVisible()
   await expect(page.locator('#message')).toContainText('First point anchored')
@@ -123,11 +152,11 @@ test('a Front sketch can re-anchor and turn off origin snapping', async ({ page 
   expect(sketch.y).toBeLessThan(0)
 })
 
-test('small screens keep world coordinates below the canvas and clear them when the pointer leaves', async ({
+test('small screens show world coordinates over the canvas and clear them when the pointer leaves', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 770 })
-  const coords = page.locator('footer #coords')
+  const coords = page.locator('#work #coords')
   await expect(coords).toBeInViewport({ ratio: 1 })
   await expect.poll(() => center(page)).toEqual(await center(page, '#work'))
   const { x, y } = await center(page)

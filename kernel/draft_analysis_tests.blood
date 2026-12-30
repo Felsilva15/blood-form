@@ -1,0 +1,41 @@
+namespace bloodform
+
+test "draft bands partition every outward surface without partial buffer writes" {
+    let raw=r#"{"features":[{"width":30,"length":20,"depth":10}],"tolerance":0}"#
+    let data=std.bytes.of_str(raw)
+    let out:Vec<u8>=[41,73]
+    let n=draft_analysis(data,mut out)
+    assert n>0 && out[0]==41 && out[1]==73
+    out=Vec.filled<u8>(n.to_u64(),0)
+    assert draft_analysis(data,mut out)==n
+    let text=out.to_str()?
+    assert text.contains("positive") && text.contains("negative") && text.contains("neutral")
+    assert text.contains("2200") && text.contains("1000") && text.contains("600")
+}
+
+test "draft analysis rejects invalid limits, inactive datums and empty parts" {
+    let out:Vec<u8>=[7,3]
+    for raw in [r#"{"features":[{}],"axis":3}"#,r#"{"features":[{}],"tolerance":90}"#,
+        r#"{"features":[{},{"datum":4,"hidden":true}],"reference":2}"#,
+        r#"{"features":[{}],"reference":1}"#,r#"{"features":[]}"#] {
+        assert draft_analysis(std.bytes.of_str(raw),mut out)<0
+        assert out[0]==7 && out[1]==3
+    }
+}
+
+test "construction pull and signed walls update together on the rebuilt geometry" {
+    let f=Feature {width:30.0,length:20.0,depth:10.0}
+    let axis=Feature {datum:4,dir_x:1.0,dir_z:1.0}
+    let q=DraftRequest {features:[f,axis],reference:.Some(2)}
+    let r=DraftReport {}
+    assert analyze_draft(q,mut r)==0
+    assert (r.positive.area-800.0).abs()<TOL && (r.negative.area-800.0).abs()<TOL
+    assert (r.neutral.area-600.0).abs()<TOL && r.neutral.facets==8
+    assert (r.positive.minimum-45.0).abs()<TOL && (r.negative.maximum+45.0).abs()<TOL
+    q.tolerance=45.0
+    assert analyze_draft(q,mut r)==0 && (r.neutral.percent-100.0).abs()<TOL
+    q.features[1].dir_z=0.0
+    q.reverse=true
+    assert analyze_draft(q,mut r)==0 && r.direction.x== -1.0
+    assert (r.neutral.area-1800.0).abs()<TOL
+}

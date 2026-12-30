@@ -1,0 +1,32 @@
+namespace bloodform
+
+priv fn gallery_move_face() -> GalleryCase {
+    GalleryCase {
+        title:"Offset right wall",group:"Body",
+        check:"Moving only the right wall outward 3 mm increases the width from 40 to 43 mm and adds 576 mm³.",
+        input:r#"[{"name":"Base","width":40,"length":24,"depth":8},
+            {"name":"Move face","shell_kind":11,"reference":1,"face":14,"thickness":3}]"#,
+        volume:.Some(8256.0),euler:.Some(2)
+    }
+}
+
+priv fn gallery_replace_face() -> GalleryCase {
+    GalleryCase {
+        title:"Inclined replacement face",group:"Body",
+        check:"A tilted datum sets opposing wall heights to 15 and 9 mm. The 40 × 24 mm footprint stays fixed.",
+        input:r#"[{"name":"Base","width":40,"length":24,"depth":8},
+            {"name":"Front left","datum":3,"x":-20,"y":-12,"z":15},
+            {"name":"Front right","datum":3,"x":20,"y":-12,"z":15},
+            {"name":"Back left","datum":3,"x":-20,"y":12,"z":9},
+            {"name":"Slope","datum":6,"reference":2,"reference_b":3,"reference_c":4},
+            {"name":"Replace face","shell_kind":12,"reference":1,"face":1,"reference_b":5}]"#,
+        volume:.Some(11520.0),euler:.Some(2)
+    }
+}
+
+test "direct face gallery exports editable shifted and inclined blocks" {
+    for c in [gallery_move_face(),gallery_replace_face()] {
+        let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+        assert run.row.status=="pass" && run.row.editable
+    }
+}

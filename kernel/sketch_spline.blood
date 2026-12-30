@@ -1,0 +1,172 @@
+namespace bloodform
+
+// Place the two interior controls at one and two thirds of the chord.
+// In the chord frame the longitudinal coordinate is exactly length*t,
+// so a single span cannot loop back or develop a stationary tangent.
+priv fn spline_handles(a:XY,b:XY,start:f64,end:f64) -> Vec<XY> {
+    let length=line_length(a,b)
+    if length<=TOL { return [] }
+    let dx=b.x-a.x
+    let dy=b.y-a.y
+    let nx= -dy/length
+    let ny=dx/length
+    [a,XY { x:a.x+dx/3.0+nx*start,y:a.y+dy/3.0+ny*start },
+       XY { x:b.x-dx/3.0+nx*end,y:b.y-dy/3.0+ny*end },b]
+}
+
+priv fn sketch_cubic(control:[XY],t:f64) -> XY {
+    let work=[0.0f64,0.0,0.0,0.0]
+    let x=bernstein_value([control[0].x,control[1].x,control[2].x,control[3].x],t,mut work)
+    let y=bernstein_value([control[0].y,control[1].y,control[2].y,control[3].y],t,mut work)
+    XY {x,y}
+}
+
+// The signed distances of the four controls to a straight edge are the
+// Bernstein coefficients of the cubic's distance to that supporting line.
+// Isolate every root, even a tangency between display samples, and retain
+// only intersections inside the finite edge. Adjacent endpoints are legal.
+priv fn spline_clear(seed:[XY],first:u64,control:[XY],curved:[bool]) -> bool {
+    let last=(first+1)%seed.len()
+    for i in 0..seed.len() {
+        if i==first || (!curved.is_empty() && curved[i]) { continue }
+        let j=(i+1)%seed.len()
+        let a=seed[i]
+        let b=seed[j]
+        let length=line_length(a,b)
+        if length<=TOL { return false }
+        let distance:Vec<f64>=[]
+        for p in control { distance.push(turn(a,b,p)/length) }
+        if j==first { distance[0]=0.0 }
+        if i==last { distance[3]=0.0 }
+        for t in polynomial_roots(distance) {
+            if (j==first && t<=EPS) || (i==last && t>=1.0-EPS) { continue }
+            let p=sketch_cubic(control,t)
+            let station=((p.x-a.x)*(b.x-a.x)+(p.y-a.y)*(b.y-a.y))/length
+            if station>= -TOL && station<=length+TOL { return false }
+        }
+    }
+    true
+}
+
+priv const SKETCH_CUBIC_STEPS:u64=48
+
+priv fn spline_profile(seed:[XY],edge:u64,start:f64,end:f64) -> Vec<XY> {
+    if edge==0 || edge>seed.len() || seed.len()+SKETCH_CUBIC_STEPS-1>96 ||
+        !start.is_finite() || !end.is_finite() || start.abs()>10000.0 || end.abs()>10000.0 ||
+        (start==0.0 && end==0.0) { return [] }
+    let first=edge-1
+    let control=spline_handles(seed[first],seed[edge%seed.len()],start,end)
+    if control.is_empty() || !spline_clear(seed,first,control,[]) { return [] }
+    let points:Vec<XY>=[]
+    for i in 0..seed.len() {
+        points.push(seed[i])
+        if i==first {
+            for j in 1..SKETCH_CUBIC_STEPS {
+                points.push(sketch_cubic(control,j.to_f64()/SKETCH_CUBIC_STEPS.to_f64()))
+            }
+        }
+    }
+    // At an exact inflection a sample can lie on its two neighbours'
+    // chord. Omit just that redundant sample, never a source vertex.
+    let unit=unit_path(points)
+    if unit.is_empty() { return [] }
+    let result:Vec<XY>=[]
+    for i in 0..points.len() {
+        if i>first && i<first+SKETCH_CUBIC_STEPS &&
+            turn(unit[i-1],unit[i],unit[(i+1)%unit.len()]).abs()<=EPS { continue }
+        result.push(points[i])
+    }
+    if result.len()<=seed.len() { return [] }
+    result
+}
+
+// Display metadata travels only on materialized sketches. The editable
+// project keeps the two signed handle offsets and a link to the source.
+@derive(Copy,std.Json)
+priv struct SplineContour {
+    spline_edge:u64=0,spline_spans:u64=0
+    spline_a:f64=0.0,spline_b:f64=0.0
+}
+
+priv fn verified_spline(f:Feature,info:SplineContour,mut seed:Vec<XY>) -> bool {
+    let n=f.path.len()
+    let spans=info.spline_spans
+    if !f.sketch || f.shape!=4 || f.polar || f.nx!=1 || f.ny!=1 ||
+        info.spline_edge==0 || info.spline_edge>n || spans<2 || spans>SKETCH_CUBIC_STEPS { return false }
+    let first=info.spline_edge-1
+    if first+spans>n || n<spans+2 { return false }
+    let points=unit_path(f.path)
+    if points.len()!=n { return false }
+    for i in 0..n {
+        points[i].x*=f.width
+        points[i].y*=f.length
+        if i<=first || i>=first+spans { seed.push(points[i]) }
+    }
+    let check=spline_profile(seed,info.spline_edge,info.spline_a,info.spline_b)
+    if check.len()!=n { return false }
+    for i in 0..n { if line_length(check[i],points[i])>TOL { return false } }
+    true
+}
+
+// A clamped degree-three B-spline with knot multiplicity three at each
+// join represents all spans exactly. Unchanged edges use collinear cubic
+// controls. Closing on the original first point preserves one DXF entity.
+priv fn spline_dxf(f:Feature,info:SplineContour) -> str { spline_dxf_at(f,info,[]) }
+
+priv fn spline_dxf_at(f:Feature,info:SplineContour,stations:[Pose]) -> str {
+    let seed:Vec<XY>=[]
+    if !verified_spline(f,info,mut seed) { return "" }
+    let mark=CurveSpan {edge:info.spline_edge,a:info.spline_a,b:info.spline_b}
+    cubic_drawing(f,seed,[mark],stations)
+}
+
+priv fn cubic_drawing(f:Feature,seed:[XY],marks:[CurveSpan],stations:[Pose]) -> str {
+    let out=dxf_header()
+    let count=if stations.is_empty() { 1u64 } else { stations.len() }
+    for j in 0..count {
+        let pose=if stations.is_empty() { placement(f,0) } else { stations[j] }
+        if !spline_entity(seed,marks,pose,mut out) { return "" }
+    }
+    out.push("0\nENDSEC\n0\nEOF\n")
+    out
+}
+
+priv fn spline_entity(seed:[XY],marks:[CurveSpan],pose:Pose,mut out:str) -> bool {
+    let mesh=Mesh {}
+    let weights:Vec<f64>=[]
+    let rational=false
+    let k=0u64
+    for i in 0..seed.len() {
+        let m=CurveSpan {edge:i+1}
+        if k<marks.len() && marks[k].edge==i+1 { m=marks[k]; k+=1 }
+        let a=seed[i]
+        let b=seed[(i+1)%seed.len()]
+        let control:Vec<XY>=[]
+        let weight=1.0
+        if m.rise==0.0 { control=spline_handles(a,b,m.a,m.b) }
+        else {
+            rational=true
+            weight=elevated_chord(a,b,m.rise,mut control)
+        }
+        if control.len()!=4 || weight<=0.0 { return false }
+        for j in 0..3u64 {
+            point(mut mesh,pose,control[j].x,control[j].y,0.0)
+            weights.push(if j==0 { 1.0 } else { weight })
+        }
+    }
+    weights.push(1.0)
+    point(mut mesh,pose,seed[0].x,seed[0].y,0.0)
+    let count=mesh.vertices.len()/3
+    out.push("0\nSPLINE\n100\nAcDbEntity\n8\n0\n100\nAcDbSpline\n210\n0\n220\n0\n230\n1\n")
+    let flags=if rational { 13u32 } else { 9u32 }
+    out.push("70\n$flags\n71\n3\n72\n${count+4}\n73\n$count\n74\n0\n")
+    for i in 0..(seed.len()+1) {
+        let copies=if i==0 || i==seed.len() { 4u64 } else { 3u64 }
+        for _ in 0..copies { out.push("40\n$i\n") }
+    }
+    if rational { for w in weights { out.push("41\n$w\n") } }
+    for i in 0..count {
+        out.push("10\n${mesh.vertices[i*3]}\n20\n${mesh.vertices[i*3+1]}\n30\n0\n")
+    }
+    true
+}

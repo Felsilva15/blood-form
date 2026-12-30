@@ -1,0 +1,92 @@
+namespace bloodform
+
+priv fn corner_stock() -> Vec<Feature> {
+    let guide=Feature {datum:39,rail:[RailSection {x:0.0,y:0.0,z:0.0},RailSection {x:36.0,y:0.0,z:0.0}]}
+    [guide,Feature {datum:27,profiles:[1],dir_y:1.0,dir_z:0.0,depth:12.0},Feature {datum:27,profiles:[1],depth:16.0}]
+}
+
+test "corner strip rolling ball is tangent to both sheets at a constant radius" {
+    let fs=corner_stock()
+    fs.push(Feature {datum:46,profiles:[2,3],sheet_edge:0,radius:3.0})
+    let h=History {}
+    let issue=replay(fs,mut h)
+    assert issue==0 && h.patches.len()==3
+    let s:view Spline=h.patches[2].patch
+    assert !s.weights.is_empty()
+    for i in 0..9u32 {
+        let t=i.to_f64()/8.0
+        for j in 0..17u32 {
+            let sample=trim_point(s,XY {x:t,y:j.to_f64()/16.0})
+            let spoke=sub(sample.point,vec(36.0*t,3.0,3.0))
+            assert (norm(spoke)-3.0).abs()<1e-8 && spoke.x.abs()<1e-8
+            assert norm(cross(unit(spoke),unit(sample.dv)))>0.99999999
+            if j==0 { assert norm(sub(spoke,vec(0.0,0.0,-3.0)))<TOL }
+            if j==16 { assert norm(sub(spoke,vec(0.0,-3.0,0.0)))<TOL }
+        }
+    }
+}
+
+test "corner strip separate setbacks, trimming on each side and untrim" {
+    let fs=corner_stock()
+    fs.push(Feature {datum:47,profiles:[2,3],sheet_edge:0,width:3.0,length:8.0})
+    fs.push(Feature {datum:48,profiles:[2,4]})
+    fs.push(Feature {datum:48,profiles:[3,4]})
+    fs.push(Feature {datum:49,profiles:[5]})
+    let h=History {}
+    assert replay(fs,mut h)==0 && h.patches.len()==6
+    let p=trim_point(h.patches[2].patch,XY {x:0.5,y:0.5})
+    assert norm(sub(p.point,vec(18.0,1.5,4.0)))<TOL
+    let .Some(a)=h.patches[3].domain else { assert false; return }
+    let .Some(b)=h.patches[4].domain else { assert false; return }
+    assert (a.area-0.75).abs()<TOL && (b.area-0.5).abs()<TOL
+    assert h.patches[5].domain is .None
+}
+
+test "corner strip rejects excessive size, tangent or disjoint supports and stale trim sources" {
+    let fs=corner_stock()
+    let f=Feature {datum:46,profiles:[2,3],sheet_edge:0,radius:3.0}
+    fs.push(f.clone())
+    let h=History {}
+    assert replay(fs,mut h)==0
+    fs[3].radius=12.0
+    h=History {}
+    assert replay(fs,mut h)!=0
+    fs[3]=f.clone()
+    fs[3].target_edge=1
+    h=History {}
+    assert replay(fs,mut h)!=0
+    fs[3]=f.clone()
+    fs[2].dir_y=1.0
+    fs[2].dir_z=0.0
+    h=History {}
+    assert replay(fs,mut h)!=0
+    fs=corner_stock()
+    fs.push(Feature {datum:49,profiles:[2]})
+    h=History {}
+    assert replay(fs,mut h)!=0
+}
+
+// A vertical half cylinder meets a flat annulus. The ball center
+// traces a half circle of radius 16 at height 4 above the flange.
+priv fn corner_rim() -> Vec<Feature> {
+    let a=Feature {datum:40,rail:[RailSection {x:20.0,y:0.0,z:0.0},RailSection {x:0.0,y:20.0,z:0.0},RailSection {x: -20.0,y:0.0,z:0.0}]}
+    let b=Feature {datum:40,rail:[RailSection {x:8.0,y:0.0,z:0.0},RailSection {x:0.0,y:8.0,z:0.0},RailSection {x: -8.0,y:0.0,z:0.0}]}
+    [a,b,Feature {datum:27,profiles:[1],depth:15.0},Feature {datum:28,profiles:[1,2]},
+        Feature {datum:46,profiles:[3,4],sheet_edge:4,radius:4.0}]
+}
+
+test "corner strip automatically finds a circular seam and gives a rational torus quarter section" {
+    let fs=corner_rim()
+    let h=History {}
+    assert replay(fs,mut h)==0
+    let s:view Spline=h.patches[2].patch
+    assert s.u.degree==2 && s.v.degree==2 && !s.weights.is_empty()
+    for i in 0..29u32 {
+        for j in 0..11u32 {
+            let p=trim_point(s,XY {x:i.to_f64()/28.0,y:j.to_f64()/10.0}).point
+            let r=(p.x*p.x+p.y*p.y).sqrt()
+            assert r>15.99999 && p.z<4.00001 && p.z> -TOL
+            assert ((r-16.0)*(r-16.0)+(p.z-4.0)*(p.z-4.0)-16.0).abs()<1e-7
+        }
+    }
+}

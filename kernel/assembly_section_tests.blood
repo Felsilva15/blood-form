@@ -1,0 +1,25 @@
+namespace bloodform
+
+test "assembly drawing gives a separate hatch to each member and clips in world coordinates" {
+    let raw=r#"{"features":[{"width":12,"length":8,"depth":4}],
+        "instances":[{"x":0,"y":0,"z":-12,"angle":35},{"x":20,"y":0,"z":-12,"angle":0},
+        {"x":0,"y":0,"z":80,"angle":0,"suppressed":true}],"section":{"axis":2,"percent":25}}"#
+    let data=std.bytes.of_str(raw)
+    let dst:Vec<u8>=[3,4]
+    let size=drawing_dxf(data,mut dst)
+    assert size>0 && dst[0]==3 && dst[1]==4
+    dst=Vec.filled<u8>(size.to_u64(),0)
+    assert drawing_dxf(data,mut dst)==size
+    let text=dst.to_str()?
+    assert text.contains("Z = -11 mm") && text.split("0\nHATCH\n").len()==3
+    assert text.contains("53\n45\n") && text.contains("53\n135\n")
+    assert text.split("97\n1\n330\n").len()==3
+}
+
+test "a section through overlapping material returns no misleading partial hatch" {
+    let data=std.bytes.of_str(r#"{"features":[{"width":10,"length":8,"depth":4}],
+        "instances":[{"x":0,"y":0,"z":0,"angle":0},{"x":5,"y":0,"z":0,"angle":0}],
+        "section":{"axis":2,"percent":50}}"#)
+    let dst:Vec<u8>=[5,7]
+    assert drawing_dxf(data,mut dst)== -90004 && dst[0]==5 && dst[1]==7
+}

@@ -1,0 +1,22 @@
+namespace bloodform
+
+priv fn gallery_body_target() -> GalleryCase {
+    GalleryCase {
+        title:"Selective tooling plates",group:"Body",shells:2,euler:.Some(2),volume:.Some(9408.0),
+        check:"Open Body targets. Both plates use the same sketch. Body 70 has a through slot while body 30 stays solid. Change the lower plate depth from 6 to 8 mm and check both volumes.",
+        input:r#"[
+            {"name":"Plate outline","sketch":true,"width":40,"length":20},
+            {"name":"Lower plate","profile":1,"body_id":30,"depth":6},
+            {"name":"Upper plate","profile":1,"body_id":70,"depth":6,"z":10},
+            {"name":"Upper slot","target_body":70,"cut":true,"through":true,"width":8,"length":4}
+        ]"#
+    }
+}
+
+test "body targeting gallery retains a shared sketch and independent upper slot" {
+    let c=gallery_body_target()
+    let run=gallery_execute(c,"2026-12-30T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && run.row.shells==2
+    let doc=gallery_project(c)
+    assert doc.contains("\"target_body\":70") && doc.contains("\"body_id\":30")
+}

@@ -1,0 +1,165 @@
+namespace bloodform
+
+// Static glTF 2.0, with a single JSON chunk and a single embedded BIN.
+// Counts on both paths include transformed occurrences of shared meshes.
+priv const GLB_TRIANGLES:u64=STL_BINARY_TRIANGLES
+priv const GLB_MAGIC:u32=0x46546c67
+priv const GLB_JSON:u32=0x4e4f534a
+priv const GLB_BIN:u32=0x004e4942
+
+@derive(std.Json)
+priv struct GlbAsset { version:str,minVersion:str="2.0" }
+
+@derive(std.Json)
+priv struct GlbScene { nodes:Vec<u64> }
+
+@derive(std.Json)
+priv struct GlbNode {
+    mesh:Option<u64> = .None
+    children:Option<Vec<u64>> = .None
+    matrix:Option<Vec<f64>> = .None
+    translation:Option<Vec<f64>> = .None
+    rotation:Option<Vec<f64>> = .None
+    scale:Option<Vec<f64>> = .None
+}
+
+@derive(Copy,std.Json)
+priv struct GlbBuffer { byteLength:u64 }
+
+@derive(Copy,std.Json)
+priv struct GlbBufferView {
+    buffer:u64
+    byteOffset:u64=0
+    byteLength:u64
+    byteStride:Option<u64> = .None
+    target:Option<u64> = .None
+}
+
+@derive(std.Json)
+priv struct GlbAccessor {
+    bufferView:u64
+    byteOffset:u64=0
+    componentType:u64
+    normalized:bool=false
+    count:u64
+    r#type:str
+    min:Vec<f64>=[]
+    max:Vec<f64>=[]
+}
+
+@derive(std.Json)
+priv struct GlbMaterial { name:str="" }
+
+@derive(std.Json)
+priv struct GlbPrimitive {
+    attributes:std.json.Value
+    material:Option<u64> = .None
+    indices:Option<u64> = .None
+    mode:u64=4
+}
+
+@derive(std.Json)
+priv struct GlbMesh { primitives:Vec<GlbPrimitive> }
+
+@derive(std.Json)
+priv struct GlbRoot {
+    asset:GlbAsset
+    scene:u64=0
+    scenes:Vec<GlbScene>
+    nodes:Vec<GlbNode>
+    buffers:Vec<GlbBuffer>
+    bufferViews:Vec<GlbBufferView>
+    accessors:Vec<GlbAccessor>
+    meshes:Vec<GlbMesh>
+    materials:Vec<GlbMaterial>=[]
+}
+
+// Bound JSON depth before the typed decoder runs. Refuse payloads that
+// redirect buffer data or change the shape outside the triangle accessors.
+// Quoted values (names, generator, etc.) have no effect on this check.
+priv fn glb_static(data:[u8]) -> bool {
+    let i=0u64
+    let depth=0u64
+    let objects=0u64
+    while i<data.len() {
+        let c=data[i]
+        i+=1
+        if c==123 || c==91 {
+            depth+=1
+            objects+=1
+            if depth>32 || objects>8192 { return false }
+        } else if c==125 || c==93 {
+            if depth==0 { return false }
+            depth-=1
+        } else if c==110 {
+            // Null is not a missing index or transform.
+            return false
+        } else if c==34 {
+            let start=i
+            let escaped=false
+            while i<data.len() && data[i]!=34 {
+                if data[i]==92 { i+=1; escaped=true }
+                i+=1
+            }
+            if i>=data.len() { return false }
+            let stop=i
+            i+=1
+            stl_skip(data,mut i)
+            if i<data.len() && data[i]==58 {
+                if escaped { return false }
+                let key=data[start..stop].to_str() ?? { return false }
+                if key=="uri" || key=="sparse" || key=="extensions" || key=="extensionsRequired" ||
+                    key=="extensionsUsed" || key=="targets" || key=="weights" || key=="skin" ||
+                    key=="skins" || key=="animations" { return false }
+            }
+        }
+    }
+    depth==0
+}
+
+priv fn glb_document(data:[u8]) -> str {
+    if data.len()<32 || data.len()>1000000 || data.len()%4!=0 ||
+        std.bytes.load_u32_le(data,0)!=GLB_MAGIC || std.bytes.load_u32_le(data,4)!=2 ||
+        std.bytes.load_u32_le(data,8).to_u64()!=data.len() ||
+        std.bytes.load_u32_le(data,16)!=GLB_JSON { return "" }
+    let end=20+std.bytes.load_u32_le(data,12).to_u64()
+    if end%4!=0 || end+8>=data.len() || end>262164 ||
+        std.bytes.load_u32_le(data,end+4)!=GLB_BIN ||
+        std.bytes.load_u32_le(data,end).to_u64()!=data.len()-end-8 || !glb_static(data[20..end]) { return "" }
+    let raw=data[20..end].to_str() ?? { return "" }
+    let doc=std.json.decode<GlbRoot>(raw) ?? { return "" }
+    if doc.asset.version!="2.0" || doc.asset.minVersion!="2.0" || doc.buffers.len()!=1 ||
+        doc.scene!=0 || doc.scenes.len()!=1 || doc.nodes.is_empty() || doc.nodes.len()>256 ||
+        doc.meshes.is_empty() || doc.meshes.len()>256 || doc.bufferViews.is_empty() ||
+        doc.accessors.is_empty() || doc.accessors.len()>2048 || doc.bufferViews.len()>2048 { return "" }
+    let n=doc.buffers[0].byteLength
+    let body=data[(end+8)..]
+    if n==0 || n>body.len() || body.len()-n>3 { return "" }
+    for i in n..body.len() { if body[i]!=0 { return "" } }
+    for v in doc.bufferViews {
+        if v.buffer!=0 || v.byteLength==0 || v.byteOffset>=n || v.byteLength>n-v.byteOffset { return "" }
+        if v.byteStride is .Some(s) { if s<4 || s>252 || s%4!=0 { return "" } }
+        if v.target is .Some(t) { if t!=34962 && t!=34963 { return "" } }
+    }
+    // Even a view without an explicit GPU target must keep index data
+    // separate from vertex attributes, including across primitives.
+    let usage=Vec.filled<u32>(doc.bufferViews.len(),0)
+    for a in doc.accessors {
+        let vertex=a.r#type!="SCALAR"
+        if glb_span(doc,a,vertex).is_none() { return "" }
+        let kind=if vertex { 1u32 } else { 2u32 }
+        if usage[a.bufferView]!=0 && usage[a.bufferView]!=kind { return "" }
+        usage[a.bufferView]=kind
+    }
+    let req=SewInput {faces:[]}
+    if !glb_scene(doc,body[..n],mut req) { return "" }
+    mesh_document(req)
+}
+
+@export("cad_import_glb")
+pub fn import_glb(data:[u8],mut out:[u8]) -> u32 {
+    let text=glb_document(data)
+    if text.len()>1000000 { return 0 }
+    if out.len()>=text.len() { std.slice.copy_from(mut out,std.bytes.of_str(text)) }
+    text.len().to_u32()
+}

@@ -67,7 +67,17 @@ priv fn turned_frame(basis:Frame,f:Feature,theta:f64) -> Frame {
     r
 }
 
-priv fn turned_sections(f:Feature,id:u32,angle:f64,mut tool:Vec<Polygon>) -> u32 {
+// A circle turns through a sequence of convex sectors. Center each
+// station on the swept profile so the rail classifier can close its
+// cells without putting the temporary radial faces on the final skin.
+priv fn turn_station(frame:Frame,p:Pose) -> Frame {
+    let r=frame.clone()
+    r.origin=world(frame,vec(p.x,p.y,0.0))
+    r
+}
+
+priv fn turned_sections(f:Feature,id:u32,angle:f64,mut tool:Vec<Polygon>,
+    mut rows:Vec<Frame>,mut offsets:Vec<u64>) -> u32 {
     let pose=placement(f,0)
     let mesh=Mesh {}
     ring(mut mesh,f,pose,0.0,0.0)
@@ -119,6 +129,10 @@ priv fn turned_sections(f:Feature,id:u32,angle:f64,mut tool:Vec<Polygon>) -> u32
     let forward=angle>0.0
     let first=turned_frame(Frame {},f,0.0)
     let prev=first.clone()
+    if f.shape==1 {
+        rows.push(turn_station(first,pose))
+        offsets.push(tool.len())
+    }
     for step in 1..(segments+1) {
         let next=if step==segments && closed { first.clone() }
             else { turned_frame(Frame {},f,angle*step.to_f64()/segments.to_f64()) }
@@ -133,6 +147,10 @@ priv fn turned_sections(f:Feature,id:u32,angle:f64,mut tool:Vec<Polygon>) -> u32
             let k=tool.len()
             poly(mut tool,move wall,id)
             if tool.len()==k { return 31 }
+        }
+        if f.shape==1 {
+            rows.push(turn_station(next,pose))
+            offsets.push(tool.len())
         }
         prev=move next
     }
@@ -181,7 +199,7 @@ priv fn apply_form(mut history:History,f:Feature,id:u32,fs:[Feature],basis:Frame
     let tool:Vec<Polygon>=[]
     let offsets:Vec<u64>=[]
     let code=if f.form>=4 { rail_sections(f,id,rows,mut tool,mut offsets) }
-        else if f.form==1 { turned_sections(f,id,angle,mut tool) }
+        else if f.form==1 { turned_sections(f,id,angle,mut tool,mut rows,mut offsets) }
         else { ruled_sections(f,id,h,mut tool) }
     if code!=0 { return code }
     orient_tool(mut tool,basis)
@@ -190,7 +208,12 @@ priv fn apply_form(mut history:History,f:Feature,id:u32,fs:[Feature],basis:Frame
     let exact=f.form<=3 && history.count==1 && op==0 && form_meridian(mut history.turned,f,basis,h)
     history.turned.available=exact
     let status=if f.form>=4 { apply_rail(mut history.model,move tool,op,f,id,basis,rows,offsets) }
-        else { apply_solid(mut history.model,move tool,op,id) }
+        else if f.form==1 && f.shape==1 {
+            // Cut turns follow the opposite angular sense by default.
+            let sweep=f.clone()
+            sweep.reverse=down
+            apply_rail(mut history.model,move tool,op,sweep,id,basis,rows,offsets)
+        } else { apply_solid(mut history.model,move tool,op,id) }
     if status!=0 { return status }
     if (volume_of(history.model.faces)-before).abs()<1e-9 { history.inactive.push(id) }
     0

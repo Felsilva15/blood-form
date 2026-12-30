@@ -1,0 +1,187 @@
+namespace workbench
+
+priv fn spatial(k:u32) -> bool { (k>=22 && k<=26) || k==62 || open_sketch(k) }
+priv fn spatial_source(k:u32) -> bool { (k>0 && k<=20) || k==35 || k==36 }
+priv fn guide_for_datum(f:Row) -> bool {
+    !f.hidden && spatial(f.datum) && f.datum!=26
+}
+
+priv fn curve_commands(s:State) -> str {
+    let out=open_sketch_commands()
+    out.push(button("airfoil","Insert airfoil",Caption {icon:"sketch",help:"Create an editable profile from Selig or Lednicer coordinates"}))
+    out.push(button("construct62",reference_name(62),Caption {icon:"sketch",help:"Define a guide using X(t), Y(t) and optional Z(t)"}))
+    out.push(tangent_commands(s))
+    out.push(line_tangent_commands(s))
+    for k in 22..27u32 {
+        out.push(button("construct$k",reference_name(k),Caption {icon:"orbit",help:"Create a spatial curve"}))
+    }
+    if !selected(s) { return out }
+    let f:view Row=s.rows[s.selected.to_u64()]
+    if f.hidden { return out }
+    if continuity_available(s) {
+        out.push(button("continuity","Surface continuity",Caption {icon:"cad-measure",help:"Measure gaps, normal angles and curvature differences along two edges"}))
+    }
+    if curvature_available(s) {
+        out.push(button("curvature","Curvature analysis",Caption {icon:"cad-measure",help:"Sample radius and curvature on a guide or linked sheet"}))
+    }
+    if open_sketch(f.datum) {
+        out.push(button("construct52",reference_name(52),Caption {icon:"sketch",help:"Offset this open guide on its sketch plane"}))
+    }
+    if guide_for_datum(f) {
+        for k in [35u32,36] {
+            out.push(button("construct$k",reference_name(k),Caption {icon:reference_icon(k),help:"Choose a fraction of the guide length"}))
+        }
+    }
+    if spatial(f.datum) {
+        out.push(button("curve-dxf","Export curve DXF",Caption {icon:"download",help:"Save this 3D curve in world coordinates"}))
+    }
+    if f.sketch && f.sketch_op!=4 {
+        for row in s.rows {
+            if !guide_for_datum(row) { continue }
+            out.push(button("curve-sweep","Sweep on curve",Caption {icon:"cad-sweep",help:"Sweep this sketch along a 3D guide"}))
+            break
+        }
+    }
+    out
+}
+
+@derive(std.Json)
+priv struct CurveDraft {
+    name:str,datum:u32,reference:u32=0,reference_b:u32=0,support:u32=0
+    width:f64=20.0,length:f64=10.0,pitch:f64=0.0,turns:f64=0.0,rail:Vec<Station>=[]
+}
+
+priv fn curve_draft(s:State,k:u32) -> str {
+    if k>=25 { return curve_tool_draft(s,k) }
+    let count=1u32
+    let a=0u32
+    let b=0u32
+    for j in 0..s.rows.len() {
+        let f:view Row=s.rows[j]
+        if f.datum==k { count+=1 }
+        if spatial_source(f.datum) && !f.hidden { a=b; b=j.to_u32()+1 }
+    }
+    let draft=CurveDraft {name:"${reference_name(k)} $count",datum:k}
+    if k==24 {
+        if a==0 { return r#"{"error":"Create two points, axes or planes for the ends of the bridge."}"# }
+        draft.reference=a
+        draft.reference_b=b
+        draft.width=10.0
+    } else {
+        if s.plane && s.sketch_ref>= -3 && s.sketch_ref<0 { draft.support=(-1-s.sketch_ref).to_u32() }
+        else if selected(s) {
+            let row:view Row=s.rows[s.selected.to_u64()]
+            if !row.hidden && spatial_source(row.datum) { draft.reference=s.selected.to_u32()+1 }
+        }
+        if k==22 { draft.width=40.0; draft.pitch=20.0; draft.turns=1.5 }
+        else { draft.rail=[Station {z:20.0},Station {x:30.0,z:20.0},Station {x:30.0,y:20.0,z:40.0}] }
+    }
+    std.json.encode(draft)
+}
+
+priv fn curve_inputs(s:State,f:Row) -> str {
+    if f.datum>=25 { return curve_tool_editor(s,f) }
+    let out=editor_title(f.name,true)
+    out.push("<div class=\"section\"><div class=\"fields\">")
+    let start=""
+    let end=""
+    if f.datum!=24 {
+        for k in 0..3u32 {
+            start.push(option("${-k.to_i32()}",plane_name(s,-1-k.to_i32()),f.reference==0 && f.support==k))
+        }
+    }
+    for j in 0..s.selected.to_u64() {
+        let row:view Row=s.rows[j]
+        if !spatial_source(row.datum) { continue }
+        start.push(option("${j+1}",row.name,f.reference.to_u64()==j+1))
+        end.push(option("${j+1}",row.name,f.reference_b.to_u64()==j+1))
+    }
+    out.push(select_field("base",SelectLabel {text:"Start",name:"Curve start"},start))
+    if f.datum==22 {
+        out.push(mm(s,"width","Diameter"))
+        out.push(mm(s,"pitch","Pitch"))
+        out.push(field("turns","Turns",Quantity {value:value(s,"turns"),unit:""}))
+    } else if f.datum==23 { out.push(rail_inputs(f)) }
+    else {
+        out.push(select_field("reference_b",SelectLabel {text:"End",name:"Curve end"},end))
+        out.push(mm(s,"width","Start handle"))
+        out.push(mm(s,"length","End handle"))
+    }
+    if f.datum!=23 {
+        out.push("<div class=\"segments\">${segment("flip-plane","Reverse",f.reverse)}</div>")
+    }
+    let note=match f.datum {
+        22=>"Signed pitch controls rise per turn. Reverse changes winding. Use up to two turns."
+        23=>"Two controls and the endpoint are relative to the selected origin."
+        _=>"The handles follow the local Z direction at each end. Reverse flips both tangents."
+    }
+    out.push("</div><p>$note</p></div>")
+    out
+}
+
+@derive(std.Json)
+priv struct GuideDraft { name:str,profile:u32,shape:u32,reference_c:u32,form:u32=4 }
+
+priv fn guide_draft(s:State) -> str {
+    let n=1u32
+    let ref=0u32
+    for j in 0..s.rows.len() {
+        let row:view Row=s.rows[j]
+        if row.form==4 && row.reference_c>0 { n+=1 }
+        if spatial(row.datum) && row.datum!=26 && !row.hidden { ref=j.to_u32()+1 }
+    }
+    if !selected(s) || ref==0 { return r#"{"error":"Select a sketch and create a guide curve."}"# }
+    std.json.encode(GuideDraft {name:"Sweep on curve $n",profile:s.selected.to_u32()+1,shape:s.rows[s.selected.to_u64()].shape,reference_c:ref})
+}
+
+priv fn guide_editor(s:State,f:Row) -> str {
+    let choices=""
+    for j in 0..s.selected.to_u64() {
+        let row:view Row=s.rows[j]
+        if spatial(row.datum) && row.datum!=26 { choices.push(option("${j+1}",row.name,f.reference_c.to_u64()==j+1)) }
+    }
+    let out="<div class=\"fields\">"
+    out.push(select_field("reference_c",SelectLabel {text:"Guide",name:"Guide curve"},choices))
+    out.push(mm(s,"z","Starting offset"))
+    out.push("</div><p>The guide starts at the center of this sketch and follows the curve in world space.</p></div>")
+    out
+}
+
+priv fn curve_mark(s:State) -> str {
+    if s.projected.len()<2 { return "" }
+    let a=s.projected[0]
+    let d="M${a.x} ${a.y}"
+    for j in 1..s.projected.len() {
+        let p=s.projected[j]
+        d.push("L${p.x} ${p.y}")
+    }
+    "<path pointer-events=\"stroke\" fill=\"none\" d=\"$d\"/><circle cx=\"${a.x}\" cy=\"${a.y}\" r=\"3\"/><text x=\"${a.x+6.0}\" y=\"${a.y-6.0}\">${escape(s.name)}</text>"
+}
+
+test "guide tools use existing search and carry a link to the last active curve" {
+    let s=State {region_name:"reference-draft",tool_id:24}
+    assert panel(s).contains("Create two")
+    s.tool_id=22
+    let draft=std.json.decode<CurveDraft>(panel(s))?
+    assert draft.turns==1.5 && draft.pitch==20.0
+    let row=Row {name:"Plate",sketch:true,shape:0,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    s.rows.push(row.clone())
+    row.sketch=false
+    row.datum=23
+    s.rows.push(row)
+    s.selected=0
+    let sweep=std.json.decode<GuideDraft>(guide_draft(s))?
+    assert sweep.reference_c==2 && sweep.profile==1 && curve_commands(s).contains("Sweep on curve")
+    s.selected=1
+    assert curve_commands(s).contains("Export curve DXF")
+}
+
+test "path datums stay contextual to an open guide and use the plane editor" {
+    let row=Row {name:"Helix",datum:22,shape:0,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let s=State {region_name:"reference-draft",selected:0,rows:[row],tool_id:36}
+    assert search(s).contains("Point along path") && search(s).contains("Plane along path")
+    let draft=std.json.decode<ReferenceDraft>(panel(s))?
+    assert draft.reference==1 && draft.datum==36
+    s.rows[0].datum=26
+    assert !search(s).contains("Point along path")
+}

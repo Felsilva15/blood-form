@@ -1,0 +1,111 @@
+namespace bloodform
+
+priv fn bead_stock() -> Feature {
+    Feature {shell_kind:22,width:60.0,length:100.0,depth:22.0,angle:90.0,radius:3.0,thickness:2.0}
+}
+
+priv fn bead_tool() -> Feature {
+    Feature {shell_kind:48,reference:1,width:16.0,length:40.0,depth:3.0,radius:4.0,second:4.0,thickness:2.0}
+}
+
+test "sheet bead keeps normal gauge on 3-4-5 slopes and both crown planes" {
+    let stock=bead_stock()
+    let plain=History {}
+    assert replay([stock.clone()],mut plain)==0
+    // A two millimeter gauge retracts each 3:4 ramp by 2/3 mm.
+    // Integrated gain over 3 mm of rise is the difference of the
+    // mid-height footprints since the two quadratic coefficients agree.
+    let expected=3.0*(12.0*36.0-(12.0-4.0/3.0)*(36.0-4.0/3.0))
+    for d in [3.0f64,-3.0] {
+        let f=bead_tool()
+        f.depth=d
+        let h=History {}
+        assert replay([stock.clone(),f],mut h)==0
+        assert (volume_of(h.model.faces)-volume_of(plain.model.faces)-expected).abs()<1e-6
+        let outside=if d>0.0 { d+2.0 } else { d }
+        assert (h.frames[1].origin.z-outside).abs()<TOL
+    }
+}
+
+test "sheet bead rejects consumed crowns, lost roots and bend tangencies" {
+    let invalid=bead_tool()
+    for k in 0..5u32 {
+        invalid=bead_tool()
+        if k==0 { invalid.radius=8.0 }
+        if k==1 { invalid.depth=0.0 }
+        if k==2 { invalid.second=20.0 }
+        if k==3 { invalid.offset_x=22.0; invalid.thickness=0.0 }
+        if k==4 { invalid.reference=0 }
+        let h=History {}
+        assert replay([bead_stock(),invalid.clone()],mut h)==243
+    }
+}
+
+test "sheet bead survives unfolding and later flat edits without crossing cuts" {
+    let stock=bead_stock()
+    let f=bead_tool()
+    let open=Feature {shell_kind:31,reference:1}
+    let punch=Feature {shape:1,width:4.0,cut:true,through:true,x:17.0}
+    let close=Feature {shell_kind:32,reference:3}
+    let h=History {}
+    assert replay([stock.clone(),f.clone(),open.clone(),punch.clone(),close.clone()],mut h)==0
+    punch.x=0.0
+    h=History {}
+    assert replay([stock,f,open,punch,close],mut h)!=0
+}
+
+test "sheet bead marking follows the developed coordinates and stock volume" {
+    let base=bead_stock()
+    let f=bead_tool()
+    let width=flat_wall(base,0).flat_x
+    let features:Vec<Feature>=[base.clone(),f]
+    let raw=std.json.encode(features)
+    let out=Vec.filled<u8>(4096,0)
+    let n=developed_dxf(std.bytes.of_str(raw),mut out)
+    assert n>0
+    let dxf=out[0..n.to_u64()].to_str()?
+    assert dxf.contains("FORM_UP") && dxf.contains("10\n${width-8.0}\n20\n30.0")
+    let .Some(net)=stock_report(std.bytes.of_str(raw),1) else { assert false; return }
+    let stock=measure_channel(base)
+    assert net.blank_volume==stock.blank_volume && net.folded_volume>stock.folded_volume
+}
+
+test "sheet bead checks opening clearance independently of feature order" {
+    let punch=Feature {shell_kind:30,reference:1,cut:true,through:true,width:4.0,offset_x:11.0}
+    let h=History {}
+    assert replay([bead_stock(),punch.clone(),bead_tool()],mut h)!=0
+    h=History {}
+    assert replay([bead_stock(),bead_tool(),punch.clone()],mut h)!=0
+    h=History {}
+    punch.offset_x=15.0
+    assert replay([bead_stock(),bead_tool(),punch],mut h)==0
+}
+
+test "sheet bead refuses developed output for a flange through cut grazing the crown" {
+    let stock=bead_stock()
+    stock.depth=25.0
+    let bead=bead_tool()
+    bead.depth=14.0
+    let sketch=Feature {sketch:true,reference:1,face:11,shape:1,width:4.0,y: -1.0}
+    let bore=Feature {profile:3,cut:true,through:true}
+    let rows:Vec<Feature>=[stock,bead,sketch,bore]
+    let h=History {}
+    assert replay(rows,mut h)==0
+    let stats=properties(tessellate(h.model.faces),false)
+    assert stats[19]==0.0
+    let out=Vec.filled<u8>(4096,0)
+    let clash=std.json.encode(rows)
+    assert developed_dxf(std.bytes.of_str(clash),mut out)==0
+    // Tangency at z=16 is excluded. Shift along the flange to clear
+    // the crown on either the high or longitudinal side.
+    rows[2].y=0.5
+    let tangent=std.json.encode(rows)
+    assert developed_dxf(std.bytes.of_str(tangent),mut out)==0
+    rows[2].y=0.51
+    let high=std.json.encode(rows)
+    assert developed_dxf(std.bytes.of_str(high),mut out)>0
+    rows[2].y= -1.0
+    rows[2].x=26.0
+    let beyond=std.json.encode(rows)
+    assert developed_dxf(std.bytes.of_str(beyond),mut out)>0
+}

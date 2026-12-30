@@ -1,0 +1,113 @@
+namespace bloodform
+
+test "drawing plot uses true paper coordinates and the printed view scale" {
+    let q=std.json.decode<DrawingRequest>(r#"{"features":[{"width":40,"length":24,"depth":12}],
+        "scale":0.5,"dimensions":true,"frame":{"name":"Fixture","paper":"A4"}}"#)?
+    let page=PlotPage {}
+    assert drawing_page(q,mut page)==0
+    assert page.width==297.0 && page.height==210.0 && page.title=="Fixture"
+    let edge=false
+    let border=false
+    let arrows=0u32
+    let vertical=false
+    for m in page.marks {
+        assert m.a.x>=9.999 && m.a.x<=287.001 && m.a.y>=9.999 && m.a.y<=200.001
+        if m.layer=="TOP_VISIBLE" && ((m.b.x-m.a.x).abs()-20.0).abs()<TOL { edge=true }
+        if m.layer=="FRAME" && norm(sub(m.a,vec(10.0,10.0,0.0)))<TOL && (m.b.x-287.0).abs()<TOL { border=true }
+        if m.kind==1 { arrows+=1 }
+        if m.vertical && m.text=="12" && m.middle && m.align==1 { vertical=true }
+    }
+    assert edge && border && arrows==6 && vertical
+}
+
+test "drawing plot clips diagonal hatching to material and retains hollow sections" {
+    let q=std.json.decode<DrawingRequest>(r#"{"features":[{"width":40,"length":24,"depth":12},
+        {"width":12,"length":8,"cut":true,"through":true}],
+        "section":{"axis":2,"percent":50},"frame":{"name":"Bracket","paper":"Letter"}}"#)?
+    let page=PlotPage {}
+    assert drawing_page(q,mut page)==0
+    let box=empty_box()
+    let count=0u32
+    for m in page.marks {
+        if m.layer=="SECTION_OUTLINE" { grow(mut box,m.a); count+=1 }
+    }
+    assert count==8 && (box.hi.x-box.lo.x-40.0).abs()<TOL
+    let spans=0u32
+    for m in page.marks {
+        if m.layer!="SECTION_HATCH" { continue }
+        let d=sub(m.b,m.a)
+        assert d.x>TOL && (d.y-d.x).abs()<TOL
+        // The open 12 x 8 window starts at (14,8) in this section.
+        let a=sub(m.a,box.lo)
+        let t0=std.num.max(0.0,std.num.max(14.0-a.x,8.0-a.y))
+        let t1=std.num.min(d.x,std.num.min(26.0-a.x,16.0-a.y))
+        assert t0>=t1-TOL
+        spans+=1
+    }
+    assert spans>10
+}
+
+test "drawing plot rejects oversized and unframed sheets without partial output" {
+    let page=PlotPage {title:"original"}
+    assert drawing_page(DrawingRequest {features:[Feature {}]},mut page)==13
+    assert drawing_page(DrawingRequest {features:[Feature {width:280.0}],frame:.Some(DrawingFrame {name:"Stop",paper:"A4"})},mut page)==SHEET_TOO_SMALL
+    assert page.title=="original" && page.marks.is_empty()
+}
+
+test "drawing plot auxiliary view measures the foreshortened envelope and respects roll" {
+    let r=DrawingRequest {features:[Feature {width:40.0,length:24.0,depth:12.0}],scale:0.5,dimensions:true,
+        frame:.Some(DrawingFrame {name:"Fixture",paper:"A4"})}
+    let page=PlotPage {}
+    for roll in [0.0f64,90.0] {
+        assert plot_auxiliary(r,vec(3.0,-4.0,0.0),roll,mut page)==0
+        let box=empty_box()
+        let label=false
+        for m in page.marks {
+            if m.layer=="AUX_VISIBLE" {
+                grow(mut box,m.a)
+                grow(mut box,m.b)
+            }
+            if m.text=="46.4" && m.vertical==(roll==90.0) { label=true }
+        }
+        // Width projected onto (0.8,0.6,0) is 0.8*40 + 0.6*24 = 46.4.
+        let size=sub(box.hi,box.lo)
+        let width=if roll==0.0 { size.x } else { size.y }
+        let height=if roll==0.0 { size.y } else { size.x }
+        assert (width-23.2).abs()<TOL && (height-6.0).abs()<TOL && label
+    }
+    assert plot_auxiliary(r,vec(0.0,0.0,0.0),0.0,mut page)==90015
+    assert plot_auxiliary(r,vec(0.0,0.0,1.0),0.0,mut page)==0
+}
+
+test "drawing plot mixed paper set is atomic and a single image has one page" {
+    let raw=r#"{"features":[{"width":40,"length":24,"depth":12}],"sheets":[
+        {"name":"Base","revision":"A","paper":"A4","scale":1},
+        {"name":"Outline","revision":"B","paper":"Letter","scale":0.5}]}"#
+    let data=std.bytes.of_str(raw)
+    let out:Vec<u8>=[5,6]
+    let n=drawing_plot(data,0,mut out)
+    assert n>2 && out[0]==5 && out[1]==6
+    assert drawing_plot(data,1,mut out)== -13 && drawing_plot(data,2,mut out)== -13
+    assert drawing_plot(std.bytes.of_str(raw.replace("0.5","50")),0,mut out)== -90001
+    assert out[0]==5 && out[1]==6
+    out=Vec.filled<u8>(n.to_u64(),0)
+    assert drawing_plot(data,0,mut out)==n
+    let text=out.to_str()?
+    assert text.contains("/Count 2") && text.contains("(Base)") && text.contains("(Outline)")
+}
+
+test "drawing plot sends a complete mixed-size vector set for browser printing" {
+    let raw=r#"{"features":[{"width":40,"length":24,"depth":12}],"sheets":[
+        {"name":"Base","revision":"A","paper":"A4","scale":1},
+        {"name":"Outline","revision":"B","paper":"Letter","scale":0.5}]}"#
+    let data=std.bytes.of_str(raw)
+    let out:Vec<u8>=[5,6]
+    let n=drawing_plot(data,3,mut out)
+    assert n>2 && out[0]==5 && out[1]==6
+    assert drawing_plot(std.bytes.of_str(raw.replace("0.5","50")),3,mut out)== -90001
+    assert out[0]==5 && out[1]==6
+    out=Vec.filled<u8>(n.to_u64(),0)
+    assert drawing_plot(data,3,mut out)==n
+    let pages=std.json.decode<Vec<str>>(out.to_str()?)?
+    assert pages.len()==2 && pages[0].contains("<title>Base</title>") && pages[1].contains("<title>Outline</title>")
+}

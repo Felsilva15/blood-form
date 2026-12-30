@@ -68,7 +68,7 @@ priv fn prism(f: Feature,p: Pose,h: Span,owner: u32) -> Vec<Polygon> {
     let layers: u32 = if f.bevel == 0.0 { 2 } else if f.cut || f.reference != 0 { 3 } else { 4 }
     let n = (m.vertices.len()/3).to_u32()/layers
     let top = n*(layers-1)
-    if f.shape == 4 {
+    if f.shape == 4 && !dense_convex_outline(f.path) {
         let start = (top*6).to_u64()
         for i in 0..((m.indices.len()-start)/3) {
             let k = start+i*3
@@ -95,4 +95,12 @@ priv fn prism(f: Feature,p: Pose,h: Span,owner: u32) -> Vec<Polygon> {
 }
 priv fn make_tool(f: Feature,id: u32) -> Vec<Polygon> {
     prism(f,placement(f,0),heights(f,0.0,0.0,0.0),id)
+}
+
+priv fn polygon_area_vector(centers:[Point]) -> Point {
+    let area=vec(0.0,0.0,0.0)
+    for i in 1..(centers.len()-1) {
+        area=add(area,cross(sub(centers[i],centers[0]),sub(centers[i+1],centers[0])))
+    }
+    area
 }

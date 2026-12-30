@@ -1,0 +1,179 @@
+namespace bloodform
+
+priv fn step_read_xyz(file:StepInput,id:u64,is_direction:bool,mut p:Point) -> bool {
+    let entry:view StepRecord=file.rows[step_get(file,id)]
+    let form=if is_direction { "DIRECTION('',(?,?,?))" } else { "CARTESIAN_POINT('',(?,?,?))" }
+    if entry.form!=form { return false }
+    let v:view Vec<f64>=entry.values
+    p=vec(v[0],v[1],v[2])
+    if is_direction {
+        if norm(p)<TOL || !norm(p).is_finite() { return false }
+        p=unit(p)
+    } else { p=times(p,file.scale) }
+    query_point(p)
+}
+
+priv fn step_read_vertex(file:StepInput,id:u64,mut p:Point) -> bool {
+    let vertex:view StepRecord=file.rows[step_get(file,id)]
+    vertex.form=="VERTEX_POINT('',#)" && step_read_xyz(file,vertex.ids[0],false,mut p)
+}
+
+priv fn step_read_edge(file:StepInput,id:u64,mut a:Point,mut b:Point) -> bool {
+    let use:view StepRecord=file.rows[step_get(file,id)]
+    if use.form!="ORIENTED_EDGE('',*,*,#,.T.)" && use.form!="ORIENTED_EDGE('',*,*,#,.F.)" { return false }
+    let edge:view StepRecord=file.rows[step_get(file,use.ids[0])]
+    if edge.form!="EDGE_CURVE('',#,#,#,.T.)" && edge.form!="EDGE_CURVE('',#,#,#,.F.)" { return false }
+    let line:view StepRecord=file.rows[step_get(file,edge.ids[2])]
+    if line.form!="LINE('',#,#)" { return false }
+    let v:view StepRecord=file.rows[step_get(file,line.ids[1])]
+    if v.form!="VECTOR('',#,?)" || v.values[0]<=0.0 { return false }
+    let anchor=vec(0.0,0.0,0.0)
+    let axis=anchor
+    if !step_read_vertex(file,edge.ids[0],mut a) || !step_read_vertex(file,edge.ids[1],mut b) ||
+        !step_read_xyz(file,v.ids[0],true,mut axis) || !step_read_xyz(file,line.ids[0],false,mut anchor) { return false }
+    if norm(sub(a,b))<TOL || norm(cross(sub(a,anchor),axis))>TOL ||
+        norm(cross(sub(b,anchor),axis))>TOL || (dot(sub(b,a),axis)>0.0)!=edge.form.ends_with(".T.)") { return false }
+    if use.form.ends_with(".F.)") { let t=a; a=b; b=t }
+    true
+}
+
+priv fn step_plane_check(file:StepInput,id:u64,points:[Point],positive:bool) -> bool {
+    let plane:view StepRecord=file.rows[step_get(file,id)]
+    if plane.form!="PLANE('',#)" { return false }
+    let axis:view StepRecord=file.rows[step_get(file,plane.ids[0])]
+    if axis.form!="AXIS2_PLACEMENT_3D('',#,#,#)" { return false }
+    let p=vec(0.0,0.0,0.0)
+    let n=p
+    let u=p
+    if !step_read_xyz(file,axis.ids[0],false,mut p) || !step_read_xyz(file,axis.ids[1],true,mut n) ||
+        !step_read_xyz(file,axis.ids[2],true,mut u) || norm(cross(u,n))<TOL { return false }
+    let area=0.0
+    for j in 0..points.len() {
+        let a=sub(points[j],p)
+        if dot(a,n).abs()>TOL { return false }
+        area+=dot(n,cross(a,sub(points[(j+1)%points.len()],p)))
+    }
+    area.abs()>TOL*TOL && (area>0.0)==positive
+}
+
+priv fn step_read_ring(file:StepInput,id:u64,mut points:Vec<Point>) -> bool {
+    step_read_loop(file,id,96,mut points)
+}
+
+priv fn step_read_loop(file:StepInput,id:u64,limit:u64,mut points:Vec<Point>) -> bool {
+    let bound:view StepRecord=file.rows[step_get(file,id)]
+    if bound.form!="FACE_OUTER_BOUND('',#,.T.)" && bound.form!="FACE_OUTER_BOUND('',#,.F.)" &&
+        bound.form!="FACE_BOUND('',#,.T.)" && bound.form!="FACE_BOUND('',#,.F.)" { return false }
+    let ring:view StepRecord=file.rows[step_get(file,bound.ids[0])]
+    if ring.ids.len()<3 || ring.ids.len()>limit { return false }
+    let a=vec(0.0,0.0,0.0)
+    if step_list(ring,"POLY_LOOP") {
+        for key in ring.ids {
+            if !step_read_xyz(file,key,false,mut a) { return false }
+            points.push(a)
+        }
+    } else if step_list(ring,"EDGE_LOOP") {
+        let end=a
+        for key in ring.ids {
+            let b=a
+            if !step_read_edge(file,key,mut a,mut b) || (!points.is_empty() && norm(sub(a,end))>TOL) { return false }
+            points.push(a)
+            end=b
+        }
+        if norm(sub(end,points[0]))>TOL { return false }
+    } else { return false }
+    if bound.form.ends_with(".F.)") { points.reverse() }
+    true
+}
+
+priv struct StepPatch { rings:Vec<Vec<Point>>=[] }
+
+// The original dense aperture budget applies only to standalone plates.
+// An assembly may contain such plates among other supported members.
+priv fn step_dense_candidate(file:StepInput) -> bool {
+    file.solids==1 && !file.occurrences && file.open_shell==0 && file.sheet_model==0 &&
+        step_aperture_array(file)
+}
+
+priv fn step_aperture_array(file:StepInput) -> bool {
+    let shell:view StepRecord=file.rows[step_get(file,file.shell)]
+    if shell.ids.len()<5 || shell.ids.len()>512 || !step_list(shell,"CLOSED_SHELL") { return false }
+    let openings=0u64
+    let dense=false
+    let faces:Set<u64>=Set.new()
+    for key in shell.ids {
+        if !faces.insert(key) { return false }
+        let face:view StepRecord=file.rows[step_get(file,key)]
+        let n=face.ids.len()
+        if !face.form.starts_with("FACE(") {
+            if n<2 || file.rows[step_get(file,face.ids[n-1])].form!="PLANE('',#)" { return false }
+            n-=1
+        }
+        if n==0 || n>97 { return false }
+        if n>17 { dense=true }
+        openings+=n-1
+    }
+    dense && openings<=192
+}
+
+priv fn step_read_surface(file:StepInput,id:u64,dense:bool,edge_limit:u64,raw:bool,mut edges:u64,mut patch:StepPatch) -> bool {
+    let face:view StepRecord=file.rows[step_get(file,id)]
+    let bare=face.form.starts_with("FACE(")
+    let count=face.ids.len()
+    if count==0 || (!dense && count>18) { return false }
+    if !bare { count-=1 }
+    if count==0 { return false }
+    let refs="#"
+    for i in 1..count { refs.push(",#") }
+    let forward=face.form.ends_with(".T.)")
+    let sign=if forward { ".T." } else { ".F." }
+    if bare {
+        if face.form!="FACE('',($refs))" { return false }
+    } else if face.form!="ADVANCED_FACE('',($refs),#,$sign)" && face.form!="FACE_SURFACE('',($refs),#,$sign)" {
+        return false
+    }
+    let outer=0u64
+    for j in 0..count {
+        let bound:view StepRecord=file.rows[step_get(file,face.ids[j])]
+        if bound.form.starts_with("FACE_OUTER_BOUND(") {
+            if outer!=0 { return false }
+            outer=j+1
+        }
+    }
+    if count>1 && outer==0 { return false }
+    for k in 0..count {
+        let j=if outer<=1 { k } else if k==0 { outer-1 } else if k==outer-1 { 0u64 } else { k }
+        let bound:view StepRecord=file.rows[step_get(file,face.ids[j])]
+        if bound.ids.len()!=1 { return false }
+        edges+=file.rows[step_get(file,bound.ids[0])].ids.len()
+        if edges>edge_limit { return false }
+        let points:Vec<Point>=[]
+        // A long row of pockets splits the outside contour into hundreds
+        // of collinear edges. Still validate each raw edge in sequence and
+        // cap the number of actual profile corners after simplification.
+        let limit=if dense { 512u64 } else { 1024u64 }
+        if !step_read_loop(file,face.ids[j],limit,mut points) { return false }
+        if !bare && !step_plane_check(file,face.ids[count],points,forward==(k==0)) { return false }
+        let ring=step_corners(points)
+        if ring.len()<3 || (!raw && ring.len()>768) || (dense && ring.len()>96) { return false }
+        if raw { patch.rings.push(move points) } else { patch.rings.push(move ring) }
+    }
+    true
+}
+
+priv fn step_read_shell(file:StepInput,mut patches:Vec<StepPatch>) -> bool {
+    let shell:view StepRecord=file.rows[step_get(file,file.shell)]
+    let dense=step_aperture_array(file)
+    if !dense && (shell.ids.len()<4 || shell.ids.len()>STEP_SHELL_FACES || !step_list(shell,"CLOSED_SHELL")) { return false }
+    let corner_limit=if dense { 3600u64 } else { 5000u64 }
+    let edges=0u64
+    let total=0u64
+    for key in shell.ids {
+        let patch=StepPatch {}
+        if !step_read_surface(file,key,dense,5600,false,mut edges,mut patch) { return false }
+        for ring in patch.rings { total+=ring.len() }
+        if total>corner_limit { return false }
+        patches.push(move patch)
+    }
+    true
+}

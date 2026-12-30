@@ -1,0 +1,50 @@
+namespace bloodform
+
+priv fn gallery_path_flange() -> GalleryCase {
+    // Six quarter circles and 152 mm of straight stock measured between
+    // tangencies. Each window goes in a separate outer return.
+    let strip=2.0*(152.0+24.0*64.0*(PI/128.0).sin())
+    GalleryCase {
+        title:"Double return cable tray",group:"Body",
+        check:"Unfold the tray to find the four windows on the outermost strips. The six bends run the full 96 mm length. Edit the guide to change both rails together.",
+        input:r#"[{"name":"Return profile","datum":39,"support":1,"rail":[
+            {"x":0,"y":0,"z":0},{"x":0,"y":28,"z":0},{"x":20,"y":28,"z":0},{"x":20,"y":10,"z":0}]},
+            {"name":"Tray","width":80,"length":96,"depth":2},
+            {"name":"Cable entries","width":28,"length":18,"cut":true,"through":true,"ny":3,"dy":30},
+            {"name":"Convert stock","shell_kind":33,"reference":3,"radius":3,"edge_fraction":0.4},
+            {"name":"Fold both rails","shell_kind":41,"reference":4,"reference_b":1,"open_face":2},
+            {"name":"Blank","shell_kind":31,"reference":4},
+            {"name":"Clips","width":5,"length":14,"cut":true,"through":true,"nx":2,"dx":174,"ny":2,"dy":64},
+            {"name":"Refold","shell_kind":32,"reference":6}]"#,
+        volume:.Some(96.0*strip-2.0*(28.0*18.0*3.0+5.0*14.0*4.0)),euler:.Some(-12)
+    }
+}
+
+priv fn gallery_pull_handle() -> GalleryCase {
+    // R=2, t=1.5, 3 bends consume six 3.5 mm outside setbacks.
+    let strip=1.5*(60.0+25.0+35.0+16.0-21.0+3.0*2.75*64.0*(PI/128.0).sin())
+    GalleryCase {
+        title:"Folded drawer pull",group:"Body",
+        check:"Edit the three corners of the overhanging grip. Change the K-factor on Convert stock to adjust blank length without moving the folded handle.",
+        input:r#"[{"name":"Backplate","width":60,"length":120,"depth":1.5},
+            {"name":"Mounts","shape":1,"width":6,"x":-18,"ny":2,"dy":92,"cut":true,"through":true},
+            {"name":"Convert stock","shell_kind":33,"reference":2,"radius":2,"edge_fraction":0.42},
+            {"name":"Grip","shell_kind":41,"reference":3,"rail":[
+                {"x":0,"y":25,"z":0},{"x":-35,"y":25,"z":0},{"x":-35,"y":9,"z":0}]}]"#,
+        volume:.Some(120.0*strip-1.5*2.0*9.0*64.0*(PI/64.0).sin()),euler:.Some(-2)
+    }
+}
+
+test "path flange gallery regenerates closed stock and the matching flat outlines" {
+    for c in [gallery_path_flange(),gallery_pull_handle()] {
+        let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+        assert run.row.status=="pass" && run.row.editable && !run.step.is_empty() && !run.stl.is_empty()
+        let out=Vec.filled<u8>(8192,0)
+        let data=std.bytes.of_str(c.input)
+        let n=developed_dxf(data,mut out)
+        assert n>0
+        let dxf=out[..n.to_u64()].to_str()?
+        let count=if c.title=="Folded drawer pull" { 3u64 } else { 6u64 }
+        assert dxf.split("0\nLINE\n").len()==count+1
+    }
+}

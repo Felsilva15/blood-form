@@ -1,0 +1,52 @@
+namespace bloodform
+
+test "compact STL preserves every ordered corner of the bearing housing in a native project" {
+    let run=gallery_execute(gallery_case(0),"2026-01-01T00:00:00.000Z")
+    assert run.stl.len()>1000000 && run.stl.len()<=STL_BINARY_LIMIT
+    let source=Output {box:empty_box()}
+    assert stl_read(run.stl,mut source)
+    let text=stl_document(run.stl)
+    assert !text.is_empty() && text.len()<1000000
+    let doc=std.json.decode<PartDocument>(text)?
+    let fs=std.json.decode<Vec<Feature>>(std.json.encode(doc.features))?
+    assert fs.len()==1 && fs[0].shell_kind==50
+    let data=fs[0].facets ?? { assert false; return }
+    assert data.vertices.is_empty() && data.indices.is_empty()
+    let packed=data.compact ?? { assert false; return }
+    assert compact_size(packed)
+    let body=expand_stock(packed) ?? { assert false; return }
+    assert body.vertices==source.mesh.vertices && body.indices==source.mesh.indices
+    let p=EvaluatedPart {}
+    assert rebuild(fs,false,[],3,0.0,mut p)==0
+    let stats=properties(source,false)
+    assert p.body.mesh.indices.len()==source.mesh.indices.len()
+    for i in 0..11u64 { assert (p.stats[i]-stats[i]).abs()<=1e-7 }
+    assert p.stats[17]==stats[17] && p.stats[18]==stats[18]
+}
+
+test "compact STL requires exact float32 vertices, whole records and unpadded bytes" {
+    assert stock_text(b"Man")=="TWFu"
+    assert stock_text([255,255,254])=="///+"
+    assert stock_bytes("///+")==[255,255,254]
+    assert stock_bytes("///=").is_empty()
+    let out=Output {box:empty_box()}
+    assert stl_read(std.bytes.of_str(stl_test_tetrahedron()),mut out)
+    let packed=compact_stock(out.mesh) ?? { assert false; return }
+    assert compact_size(packed)
+    packed.tri_u16_le.push("AAAA")
+    assert !expand_stock(packed).is_some()
+    out.mesh.vertices[0]=0.1
+    assert !compact_stock(out.mesh).is_some()
+    out.mesh.vertices[0]=0.0
+    out.mesh.indices[0]=65536
+    assert !compact_stock(out.mesh).is_some()
+}
+
+test "compact STL binary capacity does not raise ASCII input limits" {
+    let padded=Vec.filled<u8>(1000001,32)
+    let _=std.slice.copy_from(mut padded[..],std.bytes.of_str(stl_test_tetrahedron()))
+    let out=Output {box:empty_box()}
+    assert stl_read(padded[..1000000],mut out)
+    let fail=Output {box:empty_box()}
+    assert !stl_read(padded,mut fail)
+}

@@ -1,0 +1,95 @@
+namespace bloodform
+
+// Propagate first and second derivatives through the same compiled
+// expression used to sample the guide. A tie in a piecewise operation
+// or a singular derivative is not a measurable curvature.
+@derive(Copy)
+priv struct EquationJet { value:f64,first:f64=0.0,second:f64=0.0 }
+
+priv fn equation_operator(op:u32,a:EquationJet,b:EquationJet) -> Option<EquationJet> {
+    if op==1 || op==2 {
+        let s=if op==1 { 1.0 } else { -1.0 }
+        return .Some(EquationJet {value:a.value+s*b.value,first:a.first+s*b.first,second:a.second+s*b.second})
+    }
+    if op==3 {
+        return .Some(EquationJet {value:a.value*b.value,first:a.first*b.value+a.value*b.first,
+            second:a.second*b.value+2.0*a.first*b.first+a.value*b.second})
+    }
+    if op==4 {
+        if b.value==0.0 { return .None }
+        let q=a.value/b.value
+        let first=(a.first-q*b.first)/b.value
+        return .Some(EquationJet {value:q,first,second:(a.second-2.0*first*b.first-q*b.second)/b.value})
+    }
+    if op==5 || op==6 {
+        if a.value==b.value { return .None }
+        return .Some(if (op==5)==(a.value<b.value) { a } else { b })
+    }
+    if op==7 || op==9 {
+        if op==9 {
+            if b.value==0.0 { return .None }
+            if b.value>0.0 { return .Some(b) }
+        }
+        return .Some(EquationJet {value: -b.value,first: -b.first,second: -b.second})
+    }
+    if op==8 {
+        if b.value<=0.0 { return .None }
+        let v=b.value.sqrt()
+        let first=b.first/(2.0*v)
+        return .Some(EquationJet {value:v,first,second:(b.second-2.0*first*first)/(2.0*v)})
+    }
+    if op!=10 && op!=11 { return .None }
+    let (s,c)=(b.value*(PI/180.0)).sin_cos()
+    let angle=b.first*(PI/180.0)
+    let value=if op==10 { s } else { c }
+    let d=if op==10 { c } else { -s }
+    .Some(EquationJet {value,first:d*angle,second:d*b.second*(PI/180.0)-value*angle*angle})
+}
+
+priv fn equation_jet(p:Formula,t:f64) -> Option<EquationJet> {
+    let stack:Vec<EquationJet>=[]
+    let at=0u64
+    while at<p.code.len() {
+        let op=p.code[at].to_u32()
+        at+=1
+        if op==0 {
+            if at>=p.code.len() { return .None }
+            if p.slots.contains(at) { stack.push(EquationJet {value:t,first:1.0}) }
+            else { stack.push(EquationJet {value:p.code[at]}) }
+            at+=1
+            continue
+        }
+        let b=stack.pop() ?? { return .None }
+        let a=if op<=6 { stack.pop() ?? { return .None } } else { EquationJet {value:0.0} }
+        let next=equation_operator(op,a,b) ?? { return .None }
+        if !next.value.is_finite() || !next.first.is_finite() || !next.second.is_finite() { return .None }
+        stack.push(next)
+    }
+    if stack.len()!=1 || stack[0].value.abs()>10000.0 { return .None }
+    .Some(stack[0])
+}
+
+priv fn equation_probe(fs:[Feature],h:History,index:u64,u:f64,mut result:CurvatureProbe) -> bool {
+    let f:view Feature=fs[index]
+    let base=if f.reference==0 { principal(f.support) } else { h.frames[f.reference-1].clone() }
+    let axes:Vec<Formula>=[]
+    if !equation_program(fs,index.to_u32(),mut axes) { return false }
+    let fraction=if f.reverse { 1.0-u } else { u }
+    let t=(1.0-fraction)*f.t_start+fraction*f.t_end
+    let x=equation_jet(axes[0],t) ?? { return false }
+    let y=equation_jet(axes[1],t) ?? { return false }
+    let z=equation_jet(axes[2],t) ?? { return false }
+    let point=world(base,vec(x.value,y.value,z.value))
+    let slope=direction(base,vec(x.first,y.first,z.first))
+    let second=direction(base,vec(x.second,y.second,z.second))
+    let speed=norm(slope)
+    if speed<1e-14 || !speed.is_finite() { return false }
+    let axis=times(slope,(if f.reverse { -1.0 } else { 1.0 })/speed)
+    let bending=times(cross(axis,second),1.0/(speed*speed))
+    let planar=f.equation_z.is_empty()
+    let k=curvature_zero(if planar { dot(base.n,bending) } else { norm(bending) })
+    if !k.is_finite() || !query_point(point) { return false }
+    result=CurvatureProbe {u,point,axis,signed:planar,k1:k,radius1:curvature_radius(k)}
+    if k!=0.0 { result.direction1=.Some(unit(cross(bending,axis))) }
+    true
+}

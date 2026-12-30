@@ -1,0 +1,27 @@
+namespace bloodform
+
+priv fn gallery_dxf_import() -> GalleryCase {
+    GalleryCase {
+        title:"Imported indexing key",group:"Exchange",
+        check:"Export the off-center profile to DXF and open it as a sketch. The two teeth add 152 mm² to the base. Extrude the outline by 6 mm.",
+        input:r#"[{"name":"Imported sketch","sketch":true,"shape":4,"x":38,"y":-6,"width":34,"length":20,
+            "path":[{"x":21,"y":-16},{"x":55,"y":-16},{"x":55,"y":-8},{"x":45,"y":-8},{"x":45,"y":4},
+                {"x":37,"y":4},{"x":37,"y":-8},{"x":28,"y":-8},{"x":28,"y":0},{"x":21,"y":0}]},
+            {"name":"Raise key","profile":1,"depth":6}]"#,
+        volume:.Some((34.0*8.0+8.0*12.0+7.0*8.0)*6.0),euler:.Some(2)
+    }
+}
+
+test "DXF import gallery key keeps the two teeth through sketch exchange and extrusion" {
+    let c=gallery_dxf_import()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && !gallery_project(c).is_empty()
+    let source=std.json.decode<Vec<Feature>>(c.input)?
+    let rows:Vec<Feature>=[]
+    assert dxf_recover(std.bytes.of_str(sketch(source[0])),mut rows)
+    assert rows.len()==1 && rows[0].path.len()==10
+    for i in 0..10 { assert line_length(rows[0].path[i],source[0].path[i])<TOL }
+    rows.push(source[1].clone())
+    let part=EvaluatedPart {}
+    assert rebuild(rows,false,[],3,0.0,mut part)==0 && (part.stats[0]-2544.0).abs()<TOL
+}

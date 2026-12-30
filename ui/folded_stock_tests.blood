@@ -1,0 +1,22 @@
+namespace workbench
+
+test "folded stock recognition stays in search and separates the estimate from conversion" {
+    let base=Row {name:"Body",shape:0,cut:false,through:false,intersect:false,hidden:false,nx:1,ny:1,polar:false,reference:0,shell_kind:22}
+    let s=State {region_name:"body-draft",has_part:true,rows:[base.clone()],selected:0,tool_id:41}
+    assert search(s).contains("Recognize sheet metal") && !ribbon(s).contains("Recognize sheet metal")
+    s.stock_info=.Some(StockReport {recognized:true,blank_width:94.0,blank_length:80.0,web_width:70.0,
+        thickness:2.0,inside_radius:2.0,k_factor:0.5,straight_length:90.0,allowance:4.0,folded_length:94.0,
+        blank_area:7520.0,blank_volume:15040.0,folded_volume:15040.0,
+        bends:[BendReport {side:"Right",angle:90.0,flange:20.0,allowance:4.0,flat_center:72.0}]})
+    let report=stock_report(s)
+    assert report.contains("Recognized folded stock") && report.contains("estimate") && report.contains("Right bend")
+    base.shell_kind=33
+    base.reference=1
+    base.open_face=2
+    s.rows.push(base)
+    s.selected=1
+    assert inspector(s).contains("Existing bends") && !inspector(s).contains("Inside radius")
+    let commands=search(s)
+    assert commands.contains("Unfold sheet") && commands.contains("Export bend table CSV")
+    assert !commands.contains("Edge flange") && !commands.contains("Sheet bend")
+}

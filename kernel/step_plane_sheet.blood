@@ -1,0 +1,141 @@
+namespace bloodform
+
+// A bounded plane can be rebuilt as a sketch and a linked planar surface.
+// Keep the local plane and use its normal for orientation, including when
+// the face reverses the STEP support.
+priv fn plane_sheet_conic(file:StepInput,loop_row:StepRecord,r:Frame,positive:bool) -> Option<Feature> {
+    let key=0u64
+    let endpoints:Vec<Point>=[]
+    let aligned=true
+    for id in loop_row.ids {
+        let use:view StepRecord=file.rows[step_get(file,id)]
+        let edge:view StepRecord=file.rows[step_get(file,use.ids[0])]
+        let forward=use.form.ends_with(".T.)")==edge.form.ends_with(".T.)")
+        if key!=0 && (edge.ids[2]!=key || aligned!=forward) { return .None }
+        aligned=forward
+        key=edge.ids[2]
+        let a=vec(0.0,0.0,0.0)
+        let first=if use.form.ends_with(".T.)") { 0u64 } else { 1u64 }
+        if !step_read_vertex(file,edge.ids[first],mut a) { return .None }
+        endpoints.push(a)
+    }
+    let curve:view StepRecord=file.rows[step_get(file,key)]
+    if curve.form!="ELLIPSE('',#,?,?)" && curve.form!="CIRCLE('',#,?)" { return .None }
+    let axis=Frame {}
+    if !step_product_frame(file,curve.ids[0],mut axis) || norm(cross(axis.n,r.n))>TOL ||
+        (aligned==positive)!=(dot(axis.n,r.n)>0.0) { return .None }
+    let center=unrotate(r,sub(axis.origin,r.origin))
+    let a=curve.values[0]*file.scale
+    let b=if curve.values.len()==2 { curve.values[1]*file.scale } else { a }
+    if b<0.005 || a<b || a>5000.0 || center.z.abs()>TOL { return .None }
+    for p in endpoints {
+        let v=unrotate(axis,sub(p,axis.origin))
+        let x=v.x/a
+        let y=v.y/b
+        if v.z.abs()>TOL || (x*x+y*y-1.0).abs()>1e-9 { return .None }
+    }
+    if endpoints.len()==2 && norm(sub(endpoints[0],endpoints[1]))<=TOL { return .None }
+    let angle=dot(axis.u,r.v).atan2(dot(axis.u,r.u))*180.0/PI
+    .Some(Feature {sketch:true,reference:1,x:center.x,y:center.y,width:2.0*a,length:2.0*b,
+        angle,shape:if a==b { 1 } else { 5 }})
+}
+
+// Four equal quarter-arcs joined by their tangents define a rounded
+// rectangle. A pair of coincident centers reduces it to a capsule.
+priv fn plane_sheet_radii(file:StepInput,face:StepRecord,r:Frame) -> Option<Feature> {
+    let edges:Vec<StepTrim>=[]
+    let uses=StepTurn {}
+    if !rounded_loop(file,face,r,false,mut uses,mut edges) { return .None }
+    let centers:Vec<Point>=[]
+    let radius=0.0f64
+    let u=r.u
+    for i in 0..edges.len() {
+        let a=edges[i].edge.clone()
+        let b=edges[(i+1)%edges.len()].edge.clone()
+        let line=a.radius==0.0
+        if line && b.radius==0.0 { return .None }
+        let before=if line { unit(sub(a.b,a.a)) } else { unit(cross(r.n,sub(a.b,a.center))) }
+        let after=if b.radius==0.0 { unit(sub(b.b,b.a)) } else { unit(cross(r.n,sub(b.a,b.center))) }
+        if norm(sub(before,after))>TOL || dot(sub(a.a,r.origin),r.n).abs()>TOL { return .None }
+        if line { continue }
+        if radius==0.0 { radius=a.radius; u=unit(sub(a.a,a.center)) }
+        if (a.radius-radius).abs()>TOL || (a.angle-PI*0.5).abs()>TOL { return .None }
+        centers.push(a.center)
+    }
+    if centers.len()!=4 { return .None }
+    let v=cross(r.n,u)
+    let a=sub(centers[0],centers[1])
+    let b=sub(centers[1],centers[2])
+    let center=unrotate(r,sub(times(add(centers[0],centers[2]),0.5),r.origin))
+    if norm(sub(add(centers[2],a),centers[3]))>TOL || norm(sub(a,times(u,norm(a))))>TOL ||
+        norm(sub(b,times(v,norm(b))))>TOL { return .None }
+    let slot=norm(a)<=TOL || norm(b)<=TOL
+    let width=norm(a)+2.0*radius
+    let length=norm(b)+2.0*radius
+    if slot && length>width { u=v; let swap=length; length=width; width=swap }
+    let angle=dot(u,r.v).atan2(dot(u,r.u))*180.0/PI
+    .Some(Feature {sketch:true,reference:1,width,length,angle,x:center.x,y:center.y,
+        shape:if slot { 2 } else { 0 },radius:if slot { 0.0 } else { radius }})
+}
+
+priv fn plane_sheet_loop(file:StepInput,face:StepRecord,support:Frame,r:Frame) -> Option<Feature> {
+    let bound:view StepRecord=file.rows[step_get(file,face.ids[0])]
+    if bound.form!="FACE_OUTER_BOUND('',#,.T.)" && bound.form!="FACE_BOUND('',#,.T.)" &&
+        bound.form!="FACE_OUTER_BOUND('',#,.F.)" && bound.form!="FACE_BOUND('',#,.F.)" { return .None }
+    let ring:view StepRecord=file.rows[step_get(file,bound.ids[0])]
+    if !step_list(ring,"EDGE_LOOP") || ring.ids.is_empty() || ring.ids.len()>96 { return .None }
+    let first=0u64
+    let end=0u64
+    let radii=false
+    let points:Vec<Point>=[]
+    for id in ring.ids {
+        let use:view StepRecord=file.rows[step_get(file,id)]
+        if use.form!="ORIENTED_EDGE('',*,*,#,.T.)" && use.form!="ORIENTED_EDGE('',*,*,#,.F.)" { return .None }
+        let edge:view StepRecord=file.rows[step_get(file,use.ids[0])]
+        if edge.form!="EDGE_CURVE('',#,#,#,.T.)" && edge.form!="EDGE_CURVE('',#,#,#,.F.)" { return .None }
+        let i=if use.form.ends_with(".T.)") { 0u64 } else { 1u64 }
+        if first==0 { first=edge.ids[i] } else if edge.ids[i]!=end { return .None }
+        end=edge.ids[1-i]
+        if ring.ids.len()<=2 { continue }
+        let a=vec(0.0,0.0,0.0)
+        let b=a
+        let j=if edge.form.ends_with(".T.)") { 0u64 } else { 1u64 }
+        if !step_read_vertex(file,edge.ids[j],mut a) || !step_read_vertex(file,edge.ids[1-j],mut b) { return .None }
+        let key=edge.ids[2]
+        let item:view StepRecord=file.rows[step_get(file,key)]
+        if item.form=="CIRCLE('',#,?)" { radii=true; continue }
+        if item.form=="SURFACE_CURVE('',#,(#),.PCURVE_S1.)" || item.form=="SURFACE_CURVE('',#,(#),.CURVE_3D.)" {
+            let x=times(unrotate(support,sub(a,support.origin)),1.0/file.scale)
+            let y=times(unrotate(support,sub(b,support.origin)),1.0/file.scale)
+            if !step_sheet_uv(file,item.ids[1],face.ids[1],x,y) { return .None }
+            key=item.ids[0]
+        }
+        if !step_edge_line(file,file.rows[step_get(file,key)],a,b,false) { return .None }
+        points.push(if i==j { a } else { b })
+    }
+    if end!=first { return .None }
+    let positive=bound.form.ends_with(".T.)")
+    if ring.ids.len()<=2 { return plane_sheet_conic(file,ring,r,positive) }
+    if !positive { points.reverse() }
+    if radii { return plane_sheet_radii(file,face,r) }
+    if !step_plane_check(file,face.ids[1],points,face.form.ends_with(".T.)")) { return .None }
+    let corners=step_corners(points)
+    if corners.len()<3 { return .None }
+    .Some(step_profile(corners,r,1))
+}
+
+priv fn step_plane_sheet(file:StepInput,face:StepRecord,surface:StepRecord) -> str {
+    let support=Frame {}
+    if face.ids.len()!=2 || !step_product_frame(file,surface.ids[0],mut support) { return "" }
+    let n=if face.form.ends_with(".T.)") { support.n } else { times(support.n,-1.0) }
+    let p=support.origin
+    let plane=Feature {datum:5,x:p.x,y:p.y,z:p.z,dir_x:n.x,dir_y:n.y,dir_z:n.z}
+    let r=construction_frame(History {},plane,[],Frame {})
+    if r.error!=0 { return "" }
+    let outline=plane_sheet_loop(file,face,support,r) ?? { return "" }
+    let rows=[move plane,move outline,Feature {datum:21,reference:2}]
+    let h=History {}
+    let doc=PartDocument {name:"Imported sheet"}
+    if replay(rows,mut h)!=0 || h.sheets.len()!=1 || !step_features(rows,mut doc.features) { return "" }
+    std.json.encode(doc)
+}

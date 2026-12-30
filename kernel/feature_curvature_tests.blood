@@ -1,0 +1,64 @@
+namespace bloodform
+
+test "feature curvature uses the circular section, signed normal and zero axial bending" {
+    let rows=[Feature {datum:40,rail:[RailSection{x:20.0,y:0.0,z:0.0},RailSection{x:0.0,y:20.0,z:0.0},
+        RailSection{x: -20.0,y:0.0,z:0.0}]},Feature {datum:27,profiles:[1],depth:10.0},
+        Feature {datum:38,profiles:[2]}]
+    let guide=CurvatureProbe {}
+    assert probe_curvature(rows,0,0.5,0.5,mut guide)==1
+    assert !guide.surface && guide.signed && (guide.k1-0.05).abs()<TOL
+    assert norm(sub(guide.point,vec(0.0,20.0,0.0)))<TOL
+    let side=CurvatureProbe {}
+    assert probe_curvature(rows,1,0.5,0.3,mut side)==1
+    assert side.surface && side.radius1 is .None && ((side.radius2 ?? 0.0)-20.0).abs()<TOL
+    assert norm(sub(side.point,vec(0.0,20.0,3.0)))<TOL && (side.k2+0.05).abs()<TOL
+    assert (side.mean+0.025).abs()<TOL && side.gaussian.abs()<TOL
+    let axis=side.direction1 ?? vec(0.0,0.0,0.0)
+    assert axis.z.abs()>0.99999
+    let back=CurvatureProbe {}
+    assert probe_curvature(rows,2,0.5,0.5,mut back)==1
+    assert (back.k1-0.05).abs()<TOL && back.radius2 is .None && dot(back.axis,side.axis)< -0.99999
+    rows[0].reverse=true
+    let reversed=CurvatureProbe {}
+    assert probe_curvature(rows,0,0.25,0.5,mut reversed)==1 && (reversed.k1+0.05).abs()<TOL
+}
+
+test "feature curvature rejects undefined corners and reports no preferred direction on a flat surface" {
+    let guide=Feature {datum:39,rail:[RailSection {x:0.0,y:0.0,z:0.0},RailSection {x:10.0,y:0.0,z:0.0},
+        RailSection {x:10.0,y:10.0,z:0.0}]}
+    let probe=CurvatureProbe {}
+    assert probe_curvature([guide.clone()],0,0.5,0.0,mut probe)== -3
+    assert probe_curvature([guide.clone()],0,0.3,0.5,mut probe)==1 && probe.radius1 is .None
+    assert probe_curvature([guide.clone()],0,1.1,0.0,mut probe)== -1
+    let _=guide.rail.pop()?
+    let rows=[guide,Feature {datum:27,profiles:[1]}]
+    assert probe_curvature(rows,1,0.5,0.5,mut probe)==1
+    assert probe.surface && probe.direction1 is .None && probe.direction2 is .None
+    assert probe.radius1 is .None && probe.radius2 is .None
+    rows[0].hidden=true
+    assert probe_curvature(rows,1,0.5,0.5,mut probe)==0
+}
+
+test "a C1 seam with different second fundamental forms has no single curvature" {
+    let s=Spline {u:KnotAxis {degree:2,knots:[0.0,0.0,0.0,0.5,0.5,1.0,1.0,1.0]},v:unit_segment(),points:[]}
+    for y in [0.0f64,1.0] {
+        for i in 0..5u64 { s.points.push(vec(i.to_f64(),y,if i==4 { 1.0 } else { 0.0 })) }
+    }
+    let source=LinkedSurface {index:0,patch:move s}
+    let hit=CurvatureProbe {}
+    assert surface_probe(source,0.49,0.5,mut hit)==1 && hit.radius1 is .None
+    assert surface_probe(source,0.51,0.5,mut hit)==1 && hit.k1>0.49
+    assert surface_probe(source,0.5,0.5,mut hit)== -3
+    source.patch.points[4].z=0.0
+    source.patch.points[9].z=0.0
+    assert surface_probe(source,0.5,0.5,mut hit)==1 && hit.direction1 is .None
+}
+
+test "feature curvature output is atomic when absent or undersized" {
+    let out:Vec<u8>=[7,11]
+    let data=std.bytes.of_str(r#"[{"datum":22,"pitch":10,"turns":1,"width":10}]"#)
+    assert feature_curvature(data,0,0.5,0.0,mut out)>2 && out[0]==7 && out[1]==11
+    assert feature_curvature(data,2,0.0,0.0,mut out)==0 && out[0]==7
+    assert feature_curvature(data,0,0.5,2.0,mut out)== -1 && out[0]==7
+    assert feature_curvature([],0,0.5,0.0,mut out)==0 && out[1]==11
+}

@@ -1,0 +1,49 @@
+namespace bloodform
+
+priv fn check_patch_solid(id:u32) {
+    let c=gallery_case(id)
+    let reference=EvaluatedPart {}
+    assert gallery_evaluate(c,mut reference)==0
+    let bytes=Vec.filled<u8>(65536,0)
+    let stamp=b"2026-01-01T00:00:00.000Z"
+    let n=gallery_write_step(c,reference,stamp,mut bytes)
+    assert n>0 && n<65536
+    for _ in 0..2 {
+        let rows:Vec<Feature>=[]
+        assert step_recover(bytes[0..n.to_u64()],mut rows)
+        let size=rows.len()
+        assert size>=5 && rows[size-1].shell_kind==16 && rows[size-1].profiles.len()==size-1
+        let actual=EvaluatedPart {}
+        assert rebuild(rows,false,[],3,0.0,mut actual)==0
+        assert actual.stats.len()==26 && actual.stats[17]==1.0
+        for j in 21..26u64 { assert (actual.stats[j]-reference.stats[j]).abs()<1e-7 }
+        let text=std.json.encode(rows)
+        n=encode_analytic_step(std.bytes.of_str(text),stamp,mut bytes)
+        assert n>0 && n<65536
+    }
+}
+
+test "STEP patch solids recover sewn surfaces with rational and elevated seams" {
+    for id in [171u32,172,173] { check_patch_solid(id) }
+}
+
+test "STEP patch solids recover translated skins and interior wires" {
+    for id in [174u32,175,176] { check_patch_solid(id) }
+}
+
+test "STEP patch solids transform the entire net and reject damaged seams" {
+    for id in [171u32,174] {
+        let run=gallery_execute(gallery_case(id),"2026-01-01T00:00:00.000Z")
+        let rows:Vec<Feature>=[]
+        assert step_recover(run.step,mut rows)
+        let part=EvaluatedPart {}
+        rows[0].x+=0.25
+        assert rebuild(rows,false,[],3,0.0,mut part)!=0
+        rows[0].x-=0.25
+        rows.push(Feature {transform:2,dir_x:1.0,dir_z:0.0})
+        rows.push(Feature {transform:5,dir_x:2.0,dir_y:1.5,dir_z:3.0})
+        assert rebuild(rows,false,[],3,0.0,mut part)==0 && part.stats.len()==26
+        assert (part.stats[21]-9.0*run.part.stats[21]).abs()<1e-7
+        assert (part.stats[23]+2.0*run.part.stats[23]).abs()<1e-7
+    }
+}

@@ -1,0 +1,38 @@
+namespace bloodform
+
+priv fn gallery_drawing_detail() -> GalleryCase {
+    GalleryCase {
+        title:"Locator seat details",group:"Inspection",analytic:true,
+        check:"Open Drawing sheets. Seat detail enlarges the right counterbore four times. Shoulder detail shows a section and a six-times enlargement of the step in the front view.",
+        input:r#"[{"name":"Carrier","width":60,"length":30,"depth":14},
+            {"name":"Left pilot","shell_kind":25,"reference":1,"face":1,"cut":true,"through":true,"width":6,"offset_x":-15},
+            {"name":"Right seat","shell_kind":25,"reference":1,"face":1,"open_face":1,"cut":true,"through":true,
+             "width":6,"length":10,"thickness":3,"offset_x":15}]"#,
+        drawings:[
+            DrawingSpec {name:"Seat detail",revision:"A",paper:"A4",scale:1.0,
+                annotation:.Some(DrawingAnnotation {axis:3,from:2,to:0,upper:0.02,lower:0.0}),
+                detail:.Some(DrawingDetail {view:"Top",u:75.0,v:50.0,diameter:16.0,magnification:4.0})},
+            DrawingSpec {name:"Shoulder detail",revision:"A",paper:"A3",scale:1.0,dimensions:false,
+                section:.Some(DrawingSection {axis:1,percent:50.0}),
+                detail:.Some(DrawingDetail {view:"Front",u:75.0,v:80.0,diameter:12.0,magnification:6.0})}
+        ],
+        volume:.Some(60.0*30.0*14.0-PI*(18.0*14.0+16.0*3.0)),euler:.Some(-2)
+    }
+}
+
+test "gallery locator drawing saves both detail settings and clips the step on the front view" {
+    let c=gallery_drawing_detail()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable
+    let project=gallery_project(c)
+    assert project.contains("drawing_sheets") && project.contains("Shoulder detail") && project.contains("\"magnification\":6")
+    let rows=std.json.decode<Vec<Feature>>(c.input)?
+    let text=""
+    let q=DrawingRequest {features:rows.clone(),detail:c.drawings[1].detail.clone(),section:c.drawings[1].section}
+    assert drawing_sheet(q,mut text)==0
+    assert text.contains("DETAIL B   Front   SCALE 6x") && text.contains("SECTION A-A")
+    assert text.contains("8\nDETAIL_HIDDEN\n") && text.contains("8\nDETAIL_VISIBLE\n")
+    let before=text.clone()
+    q.features[2].thickness=4.0
+    assert drawing_sheet(q,mut text)==0 && text!=before
+}

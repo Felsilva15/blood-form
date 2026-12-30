@@ -1,0 +1,51 @@
+namespace bloodform
+
+// Trim one side of the current solid by a live construction plane. A kept
+// side is a regularized intersection. Its membership must remain available
+// to subsequent Boolean features after the displayed cap has been generated.
+priv fn trim_body(mut h:History,f:Feature,id:u32,fs:[Feature]) -> u32 {
+    if f.reference==0 || f.reference>id.to_u64() || !plane_datum(fs[f.reference-1].datum) { return 94 }
+    if f.open_face<1 || f.open_face>2 || f.support!=0 || f.transform!=0 || f.sketch || f.datum!=0 ||
+        f.thickness!=0.0 || f.cut || f.intersect || f.through || f.reverse || f.symmetric || f.second!=0.0 ||
+        f.nx!=1 || f.ny!=1 || f.polar || f.shape!=0 || f.bevel!=0.0 || f.radius!=0.0 ||
+        f.x!=0.0 || f.y!=0.0 || f.z!=0.0 || f.angle!=0.0 || f.offset_x!=0.0 || f.offset_y!=0.0 ||
+        f.axis_x!=0.0 || f.end_scale!=1.0 || f.turn_degrees!=360.0 || f.edge!=0 ||
+        !f.path.is_empty() || !f.constraints.is_empty() { return 43 }
+    if !treatments(fs,id).is_empty() { return 21 }
+    let frame=h.frames[f.reference-1].clone()
+    if f.hidden || frame.error!=0 {
+        if !f.hidden { h.inactive.push(id) }
+        h.planes.push(h.high)
+        h.frames.push(Frame {error:25})
+        return 0
+    }
+    if h.count>=512 { return 12 }
+    if h.model.faces.is_empty() { return 15 }
+    let n=if f.open_face==1 { frame.n } else { times(frame.n,-1.0) }
+    let divider=Plane {n,h:dot(n,frame.origin)}
+    let halves=Sides {}
+    let negative=EvaluatedPart {}
+    let positive=EvaluatedPart {}
+    let status=checked_split(mut h.model,divider,mut halves,mut negative,mut positive)
+    if status!=0 { return status }
+    for face in mut halves.back {
+        if face.owner==SPLIT_CAP {
+            face.owner=id
+            face.support=support_key(id,1)
+        }
+    }
+    h.model.faces=move halves.back
+    let box=shell_box(h.model.faces)
+    // Outside this box the intersection is empty, even though the plane
+    // itself is infinite. This bound follows any later rigid transform.
+    let cell=Partition {box,convex:true,nodes:[Branch {divider}]}
+    h.model.log.push(Operand {op:2,cells:[move cell]})
+    h.turned.available=false
+    h.rounded.r=0.0
+    h.count+=1
+    h.low=box.lo.z
+    h.high=box.hi.z
+    h.planes.push(h.high)
+    h.frames.push(shifted(Frame {},h.high))
+    0
+}

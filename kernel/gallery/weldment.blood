@@ -1,0 +1,21 @@
+namespace bloodform
+
+priv fn gallery_weldment() -> GalleryCase {
+    GalleryCase {
+        title:"Mitered equipment guard",group:"Body",euler:.Some(0),volume:.Some(6840.0),
+        check:"Three lengths of hollow 12 × 8 × 1 mm tube turn through two planes. Select the member and search for Weldment cut list. The middle piece needs 90 mm of stock for an 80 mm centerline.",
+        input:r#"[{"name":"Foot","datum":3},
+            {"name":"Elbow","datum":3,"z":60},
+            {"name":"Return","datum":3,"x":80,"z":60},
+            {"name":"End","datum":3,"x":80,"y":50,"z":60},
+            {"name":"Guard tubing","shell_kind":36,"profiles":[1,2,3,4],"width":12,"length":8,"thickness":1}]"#
+    }
+}
+
+test "weldment guard is an editable hollow run through four linked points" {
+    let c=gallery_weldment()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && !run.step.is_empty() && !run.stl.is_empty()
+    let doc=gallery_project(c)
+    assert doc.contains("profiles") && doc.contains("shell_kind")
+}

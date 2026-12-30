@@ -1,0 +1,32 @@
+namespace workbench
+
+// A tool can be a search result and a permanent ribbon slot. Its action can
+// change with history, e.g. toggling a prior fold instead of adding another.
+priv struct ToolOption {
+    key:str,title:str,help:str,icon:str="layers",action:str=""
+}
+
+priv fn offered(key:str,title:str,caption:Caption) -> ToolOption {
+    ToolOption {key:key.clone(),title:title.clone(),icon:caption.icon.clone(),help:caption.help.clone()}
+}
+
+priv fn tool_action(tool:ToolOption) -> str {
+    if tool.action.is_empty() { tool.key.clone() } else { tool.action.clone() }
+}
+
+priv fn search_options(tools:[ToolOption]) -> str {
+    let out=""
+    for tool in tools {
+        out.push(button(tool_action(tool),tool.title,Caption {icon:tool.icon.clone(),help:tool.help.clone()}))
+    }
+    out
+}
+
+priv fn ribbon_option(tools:[ToolOption],key:str,label:str,caption:Caption) -> str {
+    for item in tools {
+        if item.key==key {
+            return ribbon_action(tool_action(item),label,Caption {icon:caption.icon.clone(),help:"${item.title} · ${item.help}"},true)
+        }
+    }
+    ribbon_action(key,label,caption,false)
+}

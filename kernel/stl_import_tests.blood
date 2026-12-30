@@ -1,0 +1,99 @@
+namespace bloodform
+
+priv fn stl_test_tetrahedron() -> str {
+    let s="solid tetra 1\r\n"
+    s.push("facet normal 0 0 -1 outer loop vertex 0 0 0 vertex 0 6 0 vertex 8 0 0 endloop endfacet\n")
+    s.push("facet normal 0 -1 0 outer loop vertex 0 0 0 vertex 8 0 0 vertex 0 0 5 endloop endfacet\n")
+    s.push("facet normal -1 0 0 outer loop vertex 0 0 0 vertex 0 0 5 vertex 0 6 0 endloop endfacet\n")
+    s.push("facet normal 0 0 0 outer loop vertex 0 0 5 vertex 8 0 0 vertex 0 6 0 endloop endfacet\n")
+    s.push("endsolid tetra 1\n")
+    s
+}
+
+test "STL reader sews one complete ASCII shell and infers omitted normals" {
+    let text=stl_test_tetrahedron()
+    for s in [text.clone(),text.replace("8 ","+8.0e0\t").replace("facet ","FACET ").replace("endsolid tetra 1","endsolid")] {
+        let out=Output {box:empty_box()}
+        assert stl_read(std.bytes.of_str(s),mut out)
+        assert out.mesh.indices.len()==12 && out.mesh.vertices.len()==12
+        assert (signed_volume(out.mesh.vertices,out.mesh.indices)-40.0).abs()<1e-9
+    }
+}
+
+test "STL reader rejects partial solids, broken loops, moved vertices, collapsed triangles and inconsistent normals" {
+    let text=stl_test_tetrahedron()
+    for s in [text.replace("endsolid tetra 1",""),text.replace("endsolid tetra 1","endsolid bad"),
+        text.replace("endloop",""),text.replace("endfacet","endfacet unexpected"),
+        text.replace("vertex 8 0 0 endloop","vertex 8 0 1e-9 endloop"),
+        text.replace("vertex 8 0 0","vertex 0 0 0"),text.replace("8 0","NaN 0"),
+        text.replace("0 0 -1","0 0 1"),text.replace("0 -1 0","1 -1 0"),"$text$text"] {
+        assert s!=text
+        let out=Output {box:empty_box()}
+        assert !stl_read(std.bytes.of_str(s),mut out)
+    }
+}
+
+priv fn stl_test_box() -> Vec<u8> {
+    let f=Feature {width:40.0,length:20.0,depth:5.0}
+    let part=extrude(f,placement(f,0),heights(f,0.0,0.0,0.0))
+    let data=Vec.filled<u8>(684,0)
+    assert encode_stl(part.vertices,part.indices,mut data)==684
+    data
+}
+
+test "STL reader distinguishes binary solids by count and exact length and respects output capacity" {
+    let data=stl_test_box()
+    let _=std.slice.copy_from(mut data[..80],b"solid binary box")
+    let out=Output {box:empty_box()}
+    assert stl_read(data,mut out)
+    assert out.mesh.indices.len()==36 && out.mesh.vertices.len()==24
+    assert (signed_volume(out.mesh.vertices,out.mesh.indices)-4000.0).abs()<1e-9
+    let bytes:Vec<u8>=[37,46]
+    let n=import_stl(data,mut bytes)
+    assert n>100 && bytes[0]==37 && bytes[1]==46
+    bytes=Vec.filled<u8>(n.to_u64(),0)
+    assert import_stl(data,mut bytes)==n
+    let doc=std.json.decode<PartDocument>(bytes.to_str()?)?
+    assert doc.name=="Imported mesh" && !doc.features.is_empty()
+}
+
+test "STL reader refuses binary truncation, count overflow and nonfinite fields without writing a partial project" {
+    let data=stl_test_box()
+    let bytes:Vec<u8>=[37,46]
+    for end in [0u64,5,80,83,84,633,634,683] { assert import_stl(data[..end],mut bytes)==0 }
+    for at in [80u64,84,96,128+500] {
+        let bad=data.clone()
+        word(mut bad,at,0xffffffff)
+        assert import_stl(bad,mut bytes)==0
+    }
+    data.push(1)
+    assert import_stl(data,mut bytes)==0
+    assert bytes[0]==37 && bytes[1]==46
+}
+test "large STL opens a sealed sphere and an almost one megabyte hollow shaft without losing facets" {
+    for id in [92u32,112] {
+        let run=gallery_execute(gallery_case(id),"2026-01-01T00:00:00.000Z")
+        assert run.stl.len()>700000 && run.stl.len()<=1000000
+        let source=Output {box:empty_box()}
+        assert stl_read(run.stl,mut source)
+        let doc=std.json.decode<PartDocument>(stl_document(run.stl))?
+        let fs=std.json.decode<Vec<Feature>>(std.json.encode(doc.features))?
+        assert fs.len()==1 && fs[0].shell_kind==50
+        let p=EvaluatedPart {}
+        assert rebuild(fs,false,[],3,0.0,mut p)==0
+        let stats=properties(source,false)
+        assert p.body.mesh.indices.len()==source.mesh.indices.len()
+        for i in 0..11u64 { assert (p.stats[i]-stats[i]).abs()<=1e-7 }
+        assert p.stats[17]==stats[17] && p.stats[18]==stats[18]
+    }
+}
+
+test "STL reader forbids a pinched cavity even when all directed edges pair" {
+    let inside="facet normal 0 0 0 outer loop vertex 0 0 0 vertex 2 1 1 vertex 1 1 1 endloop endfacet\n"
+    inside.push("facet normal 0 0 0 outer loop vertex 0 0 0 vertex 1 1 1 vertex 1 2 1 endloop endfacet\n")
+    inside.push("facet normal 0 0 0 outer loop vertex 0 0 0 vertex 1 2 1 vertex 2 1 1 endloop endfacet\n")
+    inside.push("facet normal 0 0 0 outer loop vertex 1 2 1 vertex 1 1 1 vertex 2 1 1 endloop endfacet\n")
+    let text=stl_test_tetrahedron().replace("endsolid","${inside}endsolid")
+    let out=Output {box:empty_box()}
+    assert !stl_read(std.bytes.of_str(text),mut out)
+}

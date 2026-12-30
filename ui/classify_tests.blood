@@ -1,0 +1,29 @@
+namespace workbench
+
+test "point classification belongs to Model command search only" {
+    let s=State {region_name:"search",has_part:true}
+    assert panel(s).contains("Classify points")
+    assert !ribbon(s).contains("Classify points")
+    s.preview=true
+    assert !panel(s).contains("Classify points")
+    s.preview=false
+    s.assembly=true
+    assert !panel(s).contains("Classify points")
+}
+
+test "preserve point order, reject partial selections and escape custom names" {
+    let point=Row {name:"P <1>",datum:3,shape:0,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let s=State {region_name:"classify-picks",has_part:true,rows:[point.clone(),point.clone()],picks:[1,0]}
+    assert panel(s)=="[1,0]"
+    s.issues=[25,0]
+    assert panel(s)=="[]"
+    s.issues=[]
+    s.rows[0].datum=1
+    assert panel(s)=="[]"
+    s.picks=[1]
+    s.region_name="classify-points"
+    s.classified=[-1.0, -1.0, -5.0,0.0,6.0,0.0]
+    let report=panel(s)
+    assert report.contains("P &lt;1&gt;") && report.contains("Inside") && report.contains("−1.0000 mm")
+    assert report.contains("−5.0000") && report.contains("Faceted")
+}

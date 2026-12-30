@@ -188,3 +188,32 @@ test('rotating a circular section stores an analytic ring torus with two periodi
   )
   assert.equal(engine.build([circle, turn, feature({ shape: 1, width: 1, depth: 1, x: 50 })])!.analytic, null)
 })
+
+test('slender circular turns preserve sections and Boolean membership at sector boundaries', () => {
+  const major = 21.086
+  const minor = 1.124818
+  const circle = feature({ shape: 1, width: 2 * minor, x: 1 + major, y: 3, sketch: true, support: 1 })
+  const half = feature({ width: 25, length: 50, depth: 20, x: 13.5, y: 5, z: -7 })
+  const halfVolume = 25 * 50 * 20
+  for (const reverse of [false, true]) {
+    const turn = feature({ form: 1, profile: 1, axis_x: 1, z: -5, reverse })
+    const rows = [circle, turn]
+    const original = engine.build(rows)!
+    const volume = 2 * Math.PI ** 2 * major * minor ** 2
+    near(original.analytic!.volume, volume)
+    const recovered = readProject(engine.importStep(engine.step(original)))
+    near(engine.build(recovered.features)!.analytic!.volume, volume)
+    for (const axis of [0, 1, 2]) {
+      const section = engine.section(rows, axis, 50)!
+      near(section.volume, original.volume / 2)
+      assert.equal(section.topology.shells, 1)
+    }
+    const cut = engine.build([half, circle, { ...turn, profile: 2, cut: true }])!
+    near(cut.volume, halfVolume - original.volume / 2)
+    const keep = engine.build([half, circle, { ...turn, profile: 2, intersect: true }])!
+    near(keep.volume, original.volume / 2)
+    near(engine.combine([half], rows, 'cut').volume, cut.volume)
+    assert.equal(cut.topology.voids, 0)
+    assert.equal(keep.topology.voids, 0)
+  }
+})

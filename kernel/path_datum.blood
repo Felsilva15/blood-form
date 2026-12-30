@@ -1,0 +1,110 @@
+namespace bloodform
+
+priv fn path_reference(k:u32) -> bool { k==35 || k==36 }
+
+priv fn path_reference_issue(f:Feature,index:u64) -> u32 {
+    if f.reference==0 || f.reference>index || f.reference_b!=0 || f.reference_c!=0 ||
+        f.face!=0 || f.edge!=0 || f.support!=0 || f.sketch || f.profile!=0 || f.transform!=0 ||
+        f.dress!=0 || f.shell_kind!=0 || f.form!=0 || f.cut || f.intersect || f.symmetric || f.through ||
+        f.second!=0.0 || f.bevel!=0.0 || f.draft!=0.0 || f.polar || f.nx!=1 || f.ny!=1 ||
+        f.pattern_guide!=0 || f.x!=0.0 || f.y!=0.0 || f.z!=0.0 || f.angle!=0.0 || f.shape!=0 ||
+        f.pitch!=0.0 || f.turns!=0.0 || f.radius!=0.0 || f.keep || f.equal || f.axis_x!=0.0 ||
+        f.end_scale!=1.0 || f.offset_x!=0.0 || f.offset_y!=0.0 || f.turn_degrees!=360.0 ||
+        !f.path.is_empty() || !f.constraints.is_empty() || !f.profiles.is_empty() || !f.rail.is_empty() ||
+        (f.datum==35 && f.reverse) { return 98 }
+    0
+}
+
+priv fn guide_derivative(p:[Point],t:f64) -> Point {
+    let w=1.0-t
+    let a=times(sub(p[1],p[0]),3.0*w*w)
+    let b=times(sub(p[2],p[1]),6.0*t*w)
+    add(add(a,b),times(sub(p[3],p[2]),3.0*t*t))
+}
+
+// Invert distance on the source curve. A parameter fraction is generally
+// different from an arc-length fraction, even on a straight cubic.
+priv fn guide_integral(p:[Point],nodes:[QuadStation],lo:f64,hi:f64) -> f64 {
+    let sum=0.0f64
+    for sample in nodes { sum+=sample.w*norm(guide_derivative(p,lo+sample.x*(hi-lo))) }
+    sum*(hi-lo)
+}
+
+priv fn guide_length(p:[Point],nodes:[QuadStation],lo:f64,hi:f64,whole:f64,depth:u32) -> f64 {
+    let mid=0.5*(lo+hi)
+    let left=guide_integral(p,nodes,lo,mid)
+    let right=guide_integral(p,nodes,mid,hi)
+    if (whole-left-right).abs()<=1e-11+1e-13*whole { return left+right }
+    if depth>=20 { return -1.0 }
+    let a=guide_length(p,nodes,lo,mid,left,depth+1)
+    let b=guide_length(p,nodes,mid,hi,right,depth+1)
+    if a<0.0 || b<0.0 { -1.0 } else { a+b }
+}
+
+priv fn guide_parameter(p:[Point],fraction:f64) -> f64 {
+    if fraction==0.0 || fraction==1.0 { return fraction }
+    let nodes=gauss_stations(8)
+    let total=guide_length(p,nodes,0.0,1.0,guide_integral(p,nodes,0.0,1.0),0)
+    if total<=0.0 { return -1.0 }
+    let target=total*fraction
+    let lo=0.0f64
+    let hi=1.0f64
+    for _ in 0..50 {
+        let mid=(lo+hi)*0.5
+        let length=guide_length(p,nodes,0.0,mid,guide_integral(p,nodes,0.0,mid),0)
+        if length<0.0 { return -1.0 }
+        if length<target { lo=mid } else { hi=mid }
+    }
+    (lo+hi)*0.5
+}
+
+priv fn guide_station(h:History,fs:[Feature],f:Feature) -> Frame {
+    let j=f.reference-1
+    let guide:view Feature=fs[j]
+    let bad=Frame {error:98}
+    if !curve_datum(guide.datum) || guide.datum==26 { return bad }
+    let r=h.frames[j].clone()
+    if r.error!=0 { return r }
+    let fraction=f.edge_fraction
+    if guide.datum==22 {
+        let base=if guide.reference==0 { principal(guide.support) } else { h.frames[guide.reference-1].clone() }
+        let radius=guide.width*0.5
+        let phase=if guide.reverse { -2.0*PI } else { 2.0*PI }
+        let turns=guide.turns*fraction
+        let (s,c)=(phase*turns).sin_cos()
+        r.origin=world(base,vec(radius*c,radius*s,guide.pitch*turns))
+        r.n=unit(direction(base,vec(-phase*radius*s,phase*radius*c,guide.pitch)))
+        r.u=direction(base,vec(c,s,0.0))
+    } else {
+        let path=for curve in h.curves { if curve.index==j { break curve.clone() } } else { return bad }
+        if guide.datum==62 { equation_station(path.points,fraction,mut r) }
+        else if open_sketch(guide.datum) && path.controls.is_empty() {
+            planar_station(path,fraction,mut r)
+        } else if guide.datum==25 {
+            if path.points.len()!=2 { return bad }
+            r.origin=add(path.points[0],times(sub(path.points[1],path.points[0]),fraction))
+        } else {
+            let p=path.controls[..]
+            if p.len()!=4 { return bad }
+            let t=guide_parameter(p,fraction)
+            if t<0.0 { return bad }
+            let w=1.0-t
+            let a=add(times(p[0],w*w*w),times(p[1],3.0*w*w*t))
+            r.origin=add(a,add(times(p[2],3.0*w*t*t),times(p[3],t*t*t)))
+            // Transport the original sketch X along successive tangents.
+            // The final origin and normal use the actual curve parameter.
+            for i in 1..49u64 {
+                let at=std.num.min(t,i.to_f64()/48.0)
+                let tangent=unit(guide_derivative(p,at))
+                if dot(r.n,tangent)<= -0.999999 { return bad }
+                r.u=unit(transport(r.u,r.n,tangent))
+                r.n=tangent
+                if at==t { break }
+            }
+        }
+    }
+    if f.reverse { r.n=times(r.n,-1.0) }
+    r.v=unit(cross(r.n,r.u))
+    r.u=cross(r.v,r.n)
+    r
+}

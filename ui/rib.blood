@@ -1,0 +1,41 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct RibDraft {
+    name:str,shell_kind:u32=9,reference:u32,face:u32
+    length:f64=10.0,depth:f64=5.0,thickness:f64=1.0
+}
+
+priv fn rib_draft(s:State,name:str) -> str {
+    if s.picks.len()!=1 || !s.face_selected || s.face_owner<0 || s.face_code==0 {
+        return r#"{"error":"Select one planar face for the rib first."}"#
+    }
+    std.json.encode(RibDraft { name:name.clone(),reference:s.face_owner.to_u32()+1,face:s.face_code })
+}
+
+priv fn rib_editor(s:State,f:Row) -> str {
+    let support=escape(face_name(s,f.reference.to_i32()-1,f.face))
+    let out="<div class=\"section\"><div class=\"reference\">${glyph("plane")}$support</div><div class=\"fields\">"
+    out.push(mm(s,"length","Length"))
+    out.push(mm(s,"depth","Height"))
+    out.push(mm(s,"thickness","Thickness"))
+    out.push(field("angle","Direction",Quantity {value:value(s,"angle"),unit:"°"}))
+    out.push(mm(s,"offset_x","Along"))
+    out.push(mm(s,"offset_y","Offset"))
+    out.push("</div><p>Direction runs from the tall end to the tip. Along shifts the rib in that direction. Offset moves it across the run.</p></div>")
+    out
+}
+
+test "rib is search only and preserves the picked face on its generating feature" {
+    let s=State {region_name:"body-draft",tool_id:13,has_part:true}
+    assert body_commands(true,true).contains("Rib") && !body_commands(false,true).contains("Rib")
+    assert panel(s).contains("one planar face")
+    s.face_selected=true
+    s.picks=[2]
+    s.face_owner=2
+    s.face_code=1011
+    let draft=std.json.decode<RibDraft>(panel(s))?
+    assert draft.reference==3 && draft.face==1011 && draft.shell_kind==9
+    s.picks.push(1)
+    assert panel(s).contains("one planar face")
+}

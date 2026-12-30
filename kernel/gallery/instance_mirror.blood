@@ -1,0 +1,25 @@
+namespace bloodform
+
+priv fn gallery_instance_mirror() -> GalleryCase {
+    GalleryCase {
+        title:"Opposed fork jaws",group:"Motion",kind:.Assembly,
+        check:"The left jaw pivots 15°. A YZ placement mirror turns the other jaw to 165° and preserves both mounting sockets.",
+        input:r#"{"features":[
+            {"name":"Jaw blank","width":30,"length":16,"depth":5},
+            {"name":"Fork opening","cut":true,"through":true,"width":12,"length":8,"x":9},
+            {"name":"Square socket","cut":true,"through":true,"width":5,"length":5,"x":-7}],
+            "instances":[
+            {"x":0,"y":0,"z":0,"angle":0,"fixed":true,"suppressed":true},
+            {"x":-24,"y":0,"z":0,"angle":0,"parent":1,"mate":1,"spin":15},
+            {"x":0,"y":0,"z":0,"angle":0,"parent":2,"mate":9,"mirror_axis":1,"mirror_offset":0,"mirror_heading":1}]}"#,
+        volume:.Some(2.0*5.0*(30.0*16.0-12.0*8.0-5.0*5.0)),shells:2,euler:.Some(0),
+        last_pose:[24.0,0.0,0.0,165.0]
+    }
+}
+
+test "mirror jaw gallery verifies the heading, solid exports and editable mirror link" {
+    let c=gallery_instance_mirror()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && !run.step.is_empty() && !run.stl.is_empty()
+    assert gallery_project(c).contains("mirror_axis")
+}

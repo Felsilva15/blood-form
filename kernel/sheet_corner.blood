@@ -1,0 +1,143 @@
+namespace bloodform
+
+// Both edge charts run in the same direction along V start. The contact
+// points lie inside the faces, with the ball center toward the other face.
+priv struct CornerSection {
+    a:XY,b:XY,first:Point,last:Point,middle:Point,weight:f64
+    center:Point
+}
+
+priv fn corner_setback(s:Spline,t:f64,origin:Point,d:f64) -> Option<XY> {
+    // Setbacks are chord distances. Bracket the first crossing along
+    // the transverse isocurve, refusing a reversal before reaching it.
+    let lo=0.0f64
+    let prev=0.0f64
+    for j in 1..33u32 {
+        let hi=j.to_f64()/32.0
+        let reach=norm(sub(trim_point(s,XY {x:t,y:hi}).point,origin))
+        if reach<=prev { return .None }
+        if reach>=d {
+            for _ in 0..40u32 {
+                let v=(lo+hi)*0.5
+                if norm(sub(trim_point(s,XY {x:t,y:v}).point,origin))<d { lo=v }
+                else { hi=v }
+            }
+            if hi>=1.0-1e-8 { return .None }
+            let p=XY {x:t,y:hi}
+            if (norm(sub(trim_point(s,p).point,origin))-d).abs()>TOL { return .None }
+            return .Some(p)
+        }
+        lo=hi
+        prev=reach
+    }
+    .None
+}
+
+priv fn corner_offset(s:Spline,uv:XY,d:f64) -> SplineSample {
+    let p=offset_sample(s,trim_knot(s.u,uv.x),trim_knot(s.v,uv.y),d)
+    p.du=times(p.du,slice_extent(s.u))
+    p.dv=times(p.dv,slice_extent(s.v))
+    p
+}
+
+// Fix u on A. Solve A(u,v)+ra*Na = B(w,z)+rb*Nb for v,w,z.
+// Use analytic normal derivatives and reject focal points on either side.
+// Smaller radii act as predictors to stay on the branch of the common edge.
+priv fn roll_corner(a:Spline,b:Spline,t:f64,ra:f64,rb:f64) -> Option<CornerSection> {
+    let x=XY {x:t,y:0.0}
+    let y=x
+    let center=vec(0.0,0.0,0.0)
+    for stage in 1..5u32 {
+        let k=stage.to_f64()*0.25
+        let done=for _ in 0..18u32 {
+            let p=corner_offset(a,x,k*ra)
+            let q=corner_offset(b,y,k*rb)
+            if !regular_normal(p) || !regular_normal(q) { return .None }
+            let delta=sub(q.point,p.point)
+            if norm(delta)<1e-10 {
+                center=p.point
+                break true
+            }
+            let n=cross(q.du,q.dv)
+            let det=dot(p.dv,n)
+            if det.abs()<1e-10*norm(p.dv)*norm(n) { return .None }
+            let step=dot(delta,n)/det
+            let along=dot(cross(delta,p.dv),q.dv)/det
+            let across=dot(cross(p.dv,delta),q.du)/det
+            let amount=0.25f64/std.num.max(0.25,std.num.max(step.abs(),std.num.max(along.abs(),across.abs())))
+            x.y=std.num.clamp(x.y+amount*step,0.0,1.0)
+            y.x=std.num.clamp(y.x+amount*along,0.0,1.0)
+            y.y=std.num.clamp(y.y+amount*across,0.0,1.0)
+        } else { false }
+        if !done { return .None }
+    }
+    if x.y<=1e-8 || x.y>=1.0-1e-8 || y.y<=1e-8 || y.y>=1.0-1e-8 { return .None }
+    let first=trim_point(a,x).point
+    let last=trim_point(b,y).point
+    let e=sub(first,center)
+    let g=sub(last,center)
+    let c=dot(unit(e),unit(g))
+    if c<= -0.99999 || c>=0.99999 { return .None }
+    // Intersection of the two endpoint tangent lines of the circular arc.
+    let middle=add(center,times(add(e,g),1.0/(1.0+c)))
+    .Some(CornerSection {a:x,b:y,first,last,middle,center,weight:((1.0+c)*0.5).sqrt()})
+}
+
+priv fn corner_at(f:Feature,a:Spline,b:Spline,t:f64) -> Option<CornerSection> {
+    let p=trim_point(a,XY {x:t,y:0.0})
+    let q=trim_point(b,XY {x:t,y:0.0})
+    if !regular_normal(p) || !regular_normal(q) || norm(sub(p.point,q.point))>TOL ||
+        dot(unit(p.du),unit(q.du))<1.0-1e-8 { return .None }
+    let na=unit(cross(p.du,p.dv))
+    let nb=unit(cross(q.du,q.dv))
+    if dot(na,nb).abs()>0.99999 { return .None }
+    if f.datum==47 {
+        let x=corner_setback(a,t,p.point,f.width) ?? { return .None }
+        let y=corner_setback(b,t,q.point,f.length) ?? { return .None }
+        let first=trim_point(a,x).point
+        let last=trim_point(b,y).point
+        return .Some(CornerSection {a:x,b:y,first,last,middle:times(add(first,last),0.5),center:p.point,weight:1.0})
+    }
+    let da=if dot(na,q.dv)>0.0 { f.radius } else { -f.radius }
+    let db=if dot(nb,p.dv)>0.0 { f.radius } else { -f.radius }
+    roll_corner(a,b,t,da,db)
+}
+
+priv fn arc_knots() -> KnotAxis {
+    KnotAxis {degree:2,knots:[0.0,0.0,0.0,1.0,1.0,1.0]}
+}
+
+priv fn corner_section_curve(c:CornerSection,round:bool) -> Spline {
+    if !round { return Spline {u:unit_segment(),points:[c.first,c.last]} }
+    Spline {u:arc_knots(),points:[c.first,c.middle,c.last],weights:[1.0,c.weight,1.0]}
+}
+
+// For straight generators that retain a constant setback, there can
+// be an exact tensor solution. The middle row is the common boundary.
+// This covers extruded corners and circular edges of revolution.
+priv fn corner_ruled(a:Spline,b:Spline,c:CornerSection,round:bool) -> Option<Spline> {
+    if a.v.degree!=1 || b.v.degree!=1 || axis_count(a.v)!=2 || axis_count(b.v)!=2 ||
+        !sheet_same_axis(a.u,b.u) { return .None }
+    let n=axis_count(a.u)
+    let net=Spline {u:a.u.clone(),v:if round { arc_knots() } else { unit_segment() },points:[]}
+    for j in 0..3u64 {
+        if j==1 && !round { continue }
+        for i in 0..n {
+            let p=a.points[i]
+            let w=spline_weight(a,i)
+            if norm(sub(p,b.points[i]))>TOL || w!=spline_weight(a,n+i) ||
+                w!=spline_weight(b,i) || w!=spline_weight(b,n+i) { return .None }
+            let pt=if j==0 { add(p,times(sub(a.points[n+i],p),c.a.y)) }
+                else if j==2 { add(p,times(sub(b.points[n+i],p),c.b.y)) } else { p }
+            net.points.push(pt)
+            net.weights.push(if j==1 { w*c.weight } else { w })
+        }
+    }
+    .Some(move net)
+}
+
+priv fn sheet_same_axis(a:KnotAxis,b:KnotAxis) -> bool {
+    if a.degree!=b.degree || a.knots.len()!=b.knots.len() { return false }
+    for i in 0..a.knots.len() { if a.knots[i]!=b.knots[i] { return false } }
+    true
+}

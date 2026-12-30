@@ -1,0 +1,182 @@
+namespace bloodform
+
+// Parameterize the whole stroke by displacement from the stored pose.
+// A positive-overlap interval is open at either contact.  Every candidate
+// must still pass the regular interference test before it can be reported.
+@derive(Copy)
+priv struct ContactWindow { low:f64,high:f64,first:u32,second:u32 }
+
+priv fn contact_slab(low:f64,high:f64,at:f64,speed:f64,mut span:Span) -> bool {
+    if speed.abs()<1e-14 { return at>low+TOL && at<high-TOL }
+    let a=(low-at)/speed
+    let b=(high-at)/speed
+    span.low=std.num.max(span.low,std.num.min(a,b))
+    span.high=std.num.min(span.high,std.num.max(a,b))
+    span.high-span.low>TOL
+}
+
+// Orthogonal projection onto the line of relative motion avoids subtracting
+// two large roots of the quadratic when a small radius is far from the start.
+priv fn contact_radius(delta:Point,v:Point,r:f64,mut span:Span) -> bool {
+    let speed2=dot(v,v)
+    if speed2<1e-28 { return norm(delta)<r }
+    let center= -dot(delta,v)/speed2
+    let offset=add(delta,times(v,center))
+    let square=r*r-dot(offset,offset)
+    if square<=0.0 { return false }
+    let half=(square/speed2).sqrt()
+    span.low=std.num.max(span.low,center-half)
+    span.high=std.num.min(span.high,center+half)
+    span.high-span.low>TOL
+}
+
+priv fn radial_windows(delta:Point,v:Point,outer:f64,bore:f64,mut span:Span,mut ranges:Vec<Span>) {
+    if !contact_radius(delta,v,outer,mut span) { return }
+    let empty=Span {low:span.low,high:span.high}
+    if bore>0.0 && contact_radius(delta,v,bore,mut empty) {
+        if empty.low-span.low>TOL { ranges.push(Span {low:span.low,high:empty.low}) }
+        if span.high-empty.high>TOL { ranges.push(Span {low:empty.high,high:span.high}) }
+    } else { ranges.push(Span {low:span.low,high:span.high}) }
+}
+
+// Parallel circular solids require both an axial and a radial intersection.
+// A through bore can split a single pass into two disjoint collision windows.
+priv fn round_windows(a:Meridian,b:Meridian,pose:Frame,v:Point,mut span:Span,mut ranges:Vec<Span>) -> bool {
+    if !a.available || !b.available || !a.reliefs.is_empty() || !b.reliefs.is_empty() { return false }
+    let delta=sub(world(pose,b.axis.origin),a.axis.origin)
+    if a.ball>0.0 && b.ball>0.0 {
+        radial_windows(delta,v,a.ball+b.ball,std.num.max(a.inner_ball-b.ball,b.inner_ball-a.ball),mut span,mut ranges)
+        return true
+    }
+    if a.bands.len()!=1 || b.bands.len()!=1 || a.cavity || b.cavity { return false }
+    let axis=direction(pose,b.axis.n)
+    let n=a.axis.n
+    if norm(cross(axis,n))>1e-12 { return false }
+    let x=a.bands[0]
+    let y=b.bands[0]
+    if x.outer!=x.end || y.outer!=y.end { return false }
+    let sign=dot(axis,n)
+    let low=x.low-std.num.max(sign*y.low,sign*y.high)
+    let high=x.high-std.num.min(sign*y.low,sign*y.high)
+    if contact_slab(low,high,dot(delta,n),dot(v,n),mut span) {
+        radial_windows(cross(delta,n),cross(v,n),x.outer+y.outer,std.num.max(x.inner-y.outer,y.inner-x.outer),mut span,mut ranges)
+    }
+    true
+}
+
+priv struct ContactHull { points:Vec<Point>=[],normals:Vec<Point>=[],edges:Vec<Point>=[] }
+
+priv fn contact_direction(mut directions:Vec<Point>,axis:Point) {
+    if norm(axis)<1e-12 { return }
+    let n=unit(axis)
+    for v in directions { if norm(cross(n,v))<1e-12 { return } }
+    directions.push(n)
+}
+
+// Use the actual boundary, never a filled bounding box. Every vertex must
+// lie behind every oriented face plane. Larger and nonconvex meshes retain
+// the discrete checks instead of silently treating voids as filled stock.
+priv fn contact_hull(faces:[Polygon]) -> ContactHull {
+    if faces.len()>128 { return ContactHull {} }
+    let hull=ContactHull {}
+    for face in faces {
+        contact_direction(mut hull.normals,face.plane.n)
+        for i in 0..face.pts.len() {
+            let p=face.pts[i]
+            let q=face.pts[(i+1)%face.pts.len()]
+            contact_direction(mut hull.edges,sub(p,q))
+            let found=for old in hull.points { if norm(sub(old,p))<1e-11 { break true } } else { false }
+            if !found { hull.points.push(p) }
+            if hull.points.len()>128 || hull.edges.len()>32 || hull.normals.len()>32 { return ContactHull {} }
+        }
+    }
+    for face in faces {
+        for p in hull.points {
+            if dot(face.plane.n,p)>face.plane.h+TOL { return ContactHull {} }
+        }
+    }
+    move hull
+}
+
+priv fn contact_axis(a:[Point],b:[Point],axis:Point,v:Point,mut span:Span) -> bool {
+    if norm(axis)<1e-12 { return true }
+    let n=unit(axis)
+    let low=1e30f64
+    let high= -1e30f64
+    let bottom=1e30f64
+    let top= -1e30f64
+    for p in a { let k=dot(p,n); low=std.num.min(low,k); high=std.num.max(high,k) }
+    for p in b { let k=dot(p,n); bottom=std.num.min(bottom,k); top=std.num.max(top,k) }
+    contact_slab(low-top,high-bottom,0.0,dot(v,n),mut span)
+}
+
+// Under pure translation each separating axis is constant and each
+// interval endpoint is affine. Intersect both sets of face normals and
+// every nonparallel pair of edges for the full swept separating-axis test.
+priv fn hull_window(a:ContactHull,b:ContactHull,pose:Frame,v:Point,mut span:Span) -> bool {
+    if a.points.is_empty() || b.points.is_empty() { return false }
+    let moved:Vec<Point>=[]
+    for p in b.points { moved.push(world(pose,p)) }
+    for n in a.normals { if !contact_axis(a.points,moved,n,v,mut span) { return false } }
+    for n in b.normals { if !contact_axis(a.points,moved,direction(pose,n),v,mut span) { return false } }
+    for first in a.edges {
+        for second in b.edges {
+            if !contact_axis(a.points,moved,cross(first,direction(pose,second)),v,mut span) { return false }
+        }
+    }
+    true
+}
+
+priv fn moving_windows(rows:[MateInput],poses:[Instance],owners:[u32],moving:[bool],parts:[InspectedPart],
+    distance:Point,current:f64,low:f64,high:f64) -> Vec<ContactWindow> {
+    let hulls:Vec<ContactHull>=[]
+    for part in parts { hulls.push(contact_hull(part.history.model.faces)) }
+    let windows:Vec<ContactWindow>=[]
+    for i in 0..poses.len() {
+        if poses[i].suppressed { continue }
+        let x=if owners.is_empty() { i.to_u32() } else { owners[i] }
+        let base=occurrence_frame(poses[i])
+        for j in i+1..poses.len() {
+            if poses[j].suppressed { continue }
+            let y=if owners.is_empty() { j.to_u32() } else { owners[j] }
+            if moving[x]==moving[y] { continue }
+            let v=unrotate(base,if moving[y] { distance } else { times(distance,-1.0) })
+            let pose=relative_frame(base,occurrence_frame(poses[j]))
+            let a=rows[i].component
+            let b=rows[j].component
+            let span=Span {low:low-current,high:high-current}
+            let ranges:Vec<Span>=[]
+            if !round_windows(parts[a].history.turned,parts[b].history.turned,pose,v,mut span,mut ranges) {
+                if hull_window(hulls[a],hulls[b],pose,v,mut span) { ranges.push(move span) }
+            }
+            for range in ranges {
+                windows.push(ContactWindow {low:current+range.low,high:current+range.high,first:x+1,second:y+1})
+            }
+        }
+    }
+    move windows
+}
+
+// Only one independent translation and its rigid descendants move. Undo
+// stored spin to recover the direction of planar and pin-slot coordinates.
+// Linked outputs and mirror operations require different motion bounds.
+priv fn contact_windows(q:SweepRequest,study:MotionStudy) -> Vec<ContactWindow> {
+    if q.axis==0 { return [] }
+    let rows=q.assembly.instances[..]
+    let moving=Vec.filled<bool>(rows.len(),false)
+    for i in 0..rows.len() {
+        let p:view MateInput=rows[i]
+        if p.mate==9 || (p.driver==q.driver.to_u64()+1 && p.link_source==q.axis+1) { return [] }
+        moving[i]=i==q.driver.to_u64() || (p.parent!=0 && moving[p.parent-1])
+    }
+    let driver:view MateInput=rows[q.driver]
+    let pose=study.poses[q.driver]
+    let at=motion_value(pose,q.axis+1)
+    let axis=spun_connector(joint_frame(driver,occurrence_frame(pose)),-pose.spin)
+    let distance=if q.axis==2 { axis.v } else if driver.mate==5 || driver.mate==6 { axis.u } else { axis.n }
+    if study.nested {
+        let placed=nested_poses(study.plan,study.poses)
+        return moving_windows(study.plan.flat.instances,placed,study.plan.owners,moving,study.parts,distance,at,study.low,study.high)
+    }
+    moving_windows(rows,study.poses,[],moving,study.parts,distance,at,study.low,study.high)
+}

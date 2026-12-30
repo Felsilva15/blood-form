@@ -1,0 +1,118 @@
+namespace bloodform
+
+// Lay the frame on a complete rectangular support. Test the area against
+// the bounding rectangle so an interrupted floor cannot be spanned by a
+// wall or silently covered by a pilot. Follow the first full-length side
+// direction in the support winding so the named posts rotate with it.
+priv fn housing_floor(faces:[Polygon],key:u32,mut frame:Frame) -> Option<XY> {
+    let area=support_area(faces,key)
+    let origin=frame.clone()
+    let source=for i in 0..faces.len() { if faces[i].support==key { break i } } else { return .None }
+    let points=faces[source].pts[..]
+    if points.len()>96 { return .None }
+    for i in 0..points.len() {
+        let u=unit(sub(points[i],points[(i+1)%points.len()]))
+        let v=cross(origin.n,u)
+        let b=empty_box()
+        for face in faces {
+            if face.support!=key { continue }
+            for p in face.pts {
+                let delta=sub(p,origin.origin)
+                grow(mut b,vec(dot(delta,u),dot(delta,v),0.0))
+            }
+        }
+        let w=b.hi.x-b.lo.x
+        let l=b.hi.y-b.lo.y
+        if (w*l-area).abs()>TOL*std.num.max(w,l) { continue }
+        frame.u=u
+        frame.v=v
+        frame.origin=add(origin.origin,add(times(u,(b.lo.x+b.hi.x)/2.0),times(v,(b.lo.y+b.hi.y)/2.0)))
+        return .Some(XY {x:w,y:l})
+    }
+    .None
+}
+
+// The heel follows the drafted inner wall. The span across the rib is
+// half the wall at its foot and narrows by the rule draft on both sides.
+priv fn housing_rib(t:f64,heel:f64,height:f64,inset:f64,id:u32) -> Vec<Polygon> {
+    let x=t/4.0
+    let tip=heel-2.0*t
+    let a=vec(-x,heel,0.0)
+    let b=vec(-x,tip,0.0)
+    let c=vec(x,tip,0.0)
+    let d=vec(x,heel,0.0)
+    let e=vec(-x+inset,heel+inset,height)
+    let g=vec(x-inset,heel+inset,height)
+    let tool:Vec<Polygon>=[]
+    poly(mut tool,[e,b,c,g],id)
+    poly(mut tool,[a,e,g,d],id)
+    poly(mut tool,[a,b,e],id)
+    poly(mut tool,[d,g,c],id)
+    poly(mut tool,[d,c,b,a],id)
+    if tool.len()!=5 { return [] }
+    tool[0].support=support_key(id,1)
+    tool[4].support=support_key(id,2)
+    tool
+}
+
+priv fn housing_join(mut model:Model,move tool:Vec<Polygon>,frame:Frame,key:u32,id:u32,cap:u32) -> bool {
+    if tool.is_empty() { return false }
+    let area=support_area(tool,support_key(id,2))
+    if cap!=1 {
+        for face in mut tool {
+            face.support=if face.support==support_key(id,1) { support_key(id,cap) } else { 0 }
+        }
+    }
+    orient_tool(mut tool,frame)
+    merge_on_face(mut model,move tool,key,area,false,43)==0
+}
+
+// The support supplies the floor. Every clearance is checked at the
+// widest section of the neighboring envelopes, including both hook tips.
+// Build on a temporary model so a failed seat cannot leave partial ribs.
+priv fn molded_housing(mut h:History,f:Feature,id:u32,basis:Frame) -> u32 {
+    let key=support_key((f.reference-1).to_u32(),f.face)
+    let r=basis.clone()
+    let size=housing_floor(h.model.faces,key,mut r) ?? { return 43 }
+    let t=f.thickness
+    let gap=f.second
+    let height=f.depth
+    let inset=draft_inset(f)
+    let post_height=height-t-gap
+    if t<0.01 || gap<0.01 || t/2.0-inset<0.01-TOL || post_height<0.01 || height>10000.0 { return 43 }
+    let x=size.x/2.0-t
+    let y=size.y/2.0-t
+    let radius=f.width/2.0+t
+    let bx=x-radius-t-gap
+    let by=y-radius-t-gap
+    let latch=x-gap-t/2.0
+    if bx-radius-t/4.0<gap-TOL || by-radius-f.length/2.0<gap-TOL ||
+        latch-t-t/4.0<gap-TOL || 2.0*(y-2.0*t)<gap-TOL { return 43 }
+
+    let model=h.model.clone()
+    let rim=Feature {open_face:1,width:size.x,length:size.y,depth:height,thickness:t}
+    if !housing_join(mut model,molding_rim(rim,id,inset),r,key,id,1) { return 43 }
+    for i in 0..2u32 {
+        let direction=if i==0 { 1.0 } else { -1.0 }
+        let center=r.clone()
+        center.u=times(r.u,direction)
+        center.v=times(r.v,direction)
+        if !housing_join(mut model,housing_rib(t,y,height/2.0,inset/2.0,id),center,key,id,41+i) { return 43 }
+        let beam=Feature {open_face:3,width:f.length,length:t/2.0,depth:height,second:t,thickness:t}
+        center.origin=world(r,vec(direction*latch,0.0,0.0))
+        center.u=times(center.u,-1.0)
+        center.v=times(center.v,-1.0)
+        if !housing_join(mut model,molding_snap(beam,id,inset),center,key,id,31+i) { return 43 }
+    }
+    let post=Feature {width:f.width,thickness:t,depth:post_height}
+    for i in 0..4u32 {
+        let center=r.clone()
+        center.origin=world(r,vec(if i==0 || i==3 { bx } else { -bx },if i<2 { by } else { -by },0.0))
+        if !housing_join(mut model,molding_rim(post,id,inset*post_height/height),center,key,id,21+i) { return 43 }
+    }
+    if properties(tessellate(model.faces),false).is_empty() { return 43 }
+    h.model=move model
+    h.count+=1
+    finish_on_face(mut h,id)
+    0
+}

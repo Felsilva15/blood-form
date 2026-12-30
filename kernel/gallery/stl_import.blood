@@ -1,0 +1,35 @@
+namespace bloodform
+
+// Two triangular caps, three pairs of wall triangles. The file is
+// independent of the binary STL writer used for gallery downloads.
+priv fn gallery_stl_import() -> GalleryCase {
+    let source=r#"solid stop wedge
+facet normal 0 0 -1 outer loop vertex 0 0 0 vertex 0 9 0 vertex 12 0 0 endloop endfacet
+facet normal 0 0 1 outer loop vertex 0 0 10 vertex 12 0 10 vertex 0 9 10 endloop endfacet
+facet normal 0 -1 0 outer loop vertex 0 0 0 vertex 12 0 0 vertex 12 0 10 endloop endfacet
+facet normal 0 -1 0 outer loop vertex 0 0 0 vertex 12 0 10 vertex 0 0 10 endloop endfacet
+facet normal 0.6 0.8 0 outer loop vertex 12 0 0 vertex 0 9 0 vertex 0 9 10 endloop endfacet
+facet normal 0.6 0.8 0 outer loop vertex 12 0 0 vertex 0 9 10 vertex 12 0 10 endloop endfacet
+facet normal -1 0 0 outer loop vertex 0 9 0 vertex 0 0 0 vertex 0 0 10 endloop endfacet
+facet normal -1 0 0 outer loop vertex 0 9 0 vertex 0 0 10 vertex 0 9 10 endloop endfacet
+endsolid stop wedge"#
+    let doc=std.json.decode<PartDocument>(stl_document(std.bytes.of_str(source))) ?? { return GalleryCase {} }
+    let input=std.json.encode(doc.features)
+    GalleryCase {
+        title:"STL stop wedge",group:"Exchange",input:move input,
+        check:"Open the STL to recover the 12 × 9 mm triangular sketch. Change the extrusion from 10 to 15 mm for a volume of 810 mm³.",
+        volume:.Some(540.0),euler:.Some(2)
+    }
+}
+
+test "STL reader gallery wedge reopens its binary export with an editable extrusion" {
+    let c=gallery_stl_import()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && !gallery_project(c).is_empty()
+    let doc=std.json.decode<PartDocument>(stl_document(run.stl))?
+    let rows=std.json.decode<Vec<Feature>>(std.json.encode(doc.features))?
+    assert rows.len()==2 && rows[0].sketch && rows[0].path.len()==3 && rows[1].profile==1
+    rows[1].depth=15.0
+    let p=EvaluatedPart {}
+    assert rebuild(rows,false,[],3,0.0,mut p)==0 && (p.stats[0]-810.0).abs()<TOL
+}

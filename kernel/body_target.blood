@@ -1,0 +1,187 @@
+namespace bloodform
+
+// One partition log per editable body. Frames, sketches, feature owners
+// and edge sets stay in the common timeline. Swap only the model and its
+// geometric caches when evaluating a row that addresses a named body.
+priv struct BodyScope {
+    id:u32,source:u64
+    model:Model=Model {}
+    low:f64=0.0,high:f64=0.0
+    turned:Meridian=Meridian {}
+    corners:CornerPrism=CornerPrism {}
+    pair:RoundPair=RoundPair {}
+    rounded:BallBox=BallBox {}
+    blend:BallBlend=BallBlend {}
+    drill:Drilled=Drilled {}
+    sewn:PatchSolid=PatchSolid {}
+    pattern:Option<GuidePattern>=.None
+}
+
+@derive(Copy,std.Json)
+priv struct BodyMeasure {
+    id:u32,source:u64,volume:f64,area:f64,centroid:Point
+}
+
+priv fn swap_scope(mut h:History,k:u64) {
+    std.mem.swap(mut h.model,mut h.scopes[k].model)
+    std.mem.swap(mut h.low,mut h.scopes[k].low)
+    std.mem.swap(mut h.high,mut h.scopes[k].high)
+    std.mem.swap(mut h.turned,mut h.scopes[k].turned)
+    std.mem.swap(mut h.corners,mut h.scopes[k].corners)
+    std.mem.swap(mut h.pair,mut h.scopes[k].pair)
+    std.mem.swap(mut h.rounded,mut h.scopes[k].rounded)
+    std.mem.swap(mut h.blend,mut h.scopes[k].blend)
+    std.mem.swap(mut h.drill,mut h.scopes[k].drill)
+    std.mem.swap(mut h.sewn,mut h.scopes[k].sewn)
+    std.mem.swap(mut h.pattern,mut h.scopes[k].pattern)
+}
+
+// Return a one-based slot, zero for the default body or an out-of-range
+// value for broken links. Even a hidden creator reserves its own ID.
+priv fn select_scope(mut h:History,f:Feature,fs:[Feature],i:u64) -> u64 {
+    let invalid=h.scopes.len()+1
+    let target=f.target_body
+    if f.body_id!=0 || target!=0 {
+        if f.sketch || f.datum!=0 || f.dress!=0 || (f.shell_kind!=0 && f.shell_kind!=50 && !(f.shell_kind==24 && target!=0)) { return invalid }
+        if f.body_id!=0 {
+            if f.cut || f.intersect { return invalid }
+            let found=false
+            for scope in h.scopes {
+                if scope.id==f.body_id { return invalid }
+                if scope.id==target { found=true }
+            }
+            if f.transform==0 {
+                if target!=0 { return invalid }
+            } else if !found || !f.keep || (f.transform!=1 && f.transform!=2) { return invalid }
+            h.scopes.push(BodyScope {id:f.body_id,source:i+1})
+            return h.scopes.len()
+        }
+    } else if f.reference>0 && f.reference<=i && (f.sketch || f.datum!=0 || f.face!=0) {
+        // Read-only geometry on a named support uses that support's model.
+        let p:view Feature=fs[f.reference-1]
+        target=if p.body_id!=0 { p.body_id } else { p.target_body }
+    }
+    if target==0 { return 0 }
+    for k in 0..h.scopes.len() { if h.scopes[k].id==target { return k+1 } }
+    invalid
+}
+
+priv fn record_body(mut h:History,id:u32,source:u64) -> bool {
+    let body=tessellate(h.model.faces)
+    let stats=properties(body,false)
+    if stats.is_empty() { return false }
+    if h.capture_exchange {
+        let shape=ExportShape {mesh:move body.mesh}
+        let _=analytic_source(mut h,mut shape.source)
+        h.exchange.push(move shape)
+    }
+    h.measures.push(BodyMeasure {id,source,volume:stats[0],area:stats[1],centroid:vec(stats[8],stats[9],stats[10])})
+    true
+}
+
+// The assembled part must still be a closed manifold. Opposing skins
+// might meet along a single edge or enclose one another without any
+// shared vertices. Use the clearance solver to check the ambiguous pairs.
+priv fn separate_bodies(a:[Polygon],b:[Polygon]) -> u32 {
+    if disjoint(shell_box(a),shell_box(b)) { return 0 }
+    let first=GapBoundary {}
+    let second=GapBoundary {}
+    if !prepare_gap(a,mut first) || !prepare_gap(b,mut second) { return 33 }
+    let gap=Gap {squared:4.0*TOL*TOL}
+    let code=boundary_gap(first,second,Frame {},Frame {},mut gap)
+    if code!=0 { return code }
+    if gap.squared<=TOL*TOL { 33 } else { 0 }
+}
+
+priv fn collect_bodies(mut h:History) -> u32 {
+    let active=if h.model.faces.is_empty() { 0u64 } else { 1u64 }
+    let first=0u64
+    if h.capture_bodies && active!=0 && !record_body(mut h,0,0) { return 33 }
+    for i in 0..h.scopes.len() {
+        if h.scopes[i].model.faces.is_empty() { continue }
+        if h.capture_bodies {
+            swap_scope(mut h,i)
+            let ok=record_body(mut h,h.scopes[i].id,h.scopes[i].source)
+            swap_scope(mut h,i)
+            if !ok { return 33 }
+        }
+        if active==0 { first=i+1 }
+        active+=1
+    }
+    if first>0 { swap_scope(mut h,first-1) }
+    if active<=1 { return 0 }
+    // Rebuild independent membership cells from the finished boundaries.
+    // Concatenating old logs would allow a subtractive or intersecting tool
+    // on the last body to change sections and cuts through earlier bodies.
+    let cells:Vec<Partition>=[build_partition(h.model.faces)]
+    if cells[0].nodes.is_empty() { return 12 }
+    for slot in mut h.scopes {
+        if slot.model.faces.is_empty() { continue }
+        if h.model.faces.len()+slot.model.faces.len()>100000 { return 12 }
+        let code=separate_bodies(h.model.faces,slot.model.faces)
+        if code!=0 { return code }
+        let cell=build_partition(slot.model.faces)
+        if cell.nodes.is_empty() { return 12 }
+        cells.push(move cell)
+        h.model.faces.append_move(std.mem.take(mut slot.model.faces))
+    }
+    h.model.log=[Operand {op:0,cells:move cells}]
+    h.turned=Meridian {available:false}
+    h.corners=CornerPrism {}
+    h.pair=RoundPair {}
+    h.rounded=BallBox {}
+    h.blend=BallBlend {}
+    h.drill=Drilled {}
+    h.sewn=PatchSolid {}
+    h.pattern=.None
+    0
+}
+
+@export("cad_body_report")
+pub fn body_report(data:[u8],mut out:[u8]) -> i32 {
+    if data.len()>1048576 { return -12 }
+    let text=data.to_str() ?? { return -13 }
+    let fs=std.json.decode<Vec<Feature>>(text) ?? { return -13 }
+    let history=History {capture_bodies:true}
+    let code=replay(fs,mut history)
+    if code!=0 { return -code.to_i32() }
+    let bytes=std.json.encode(history.measures)
+    if bytes.len()>out.len() { return bytes.len().to_i32() }
+    std.slice.copy_from(mut out,std.bytes.of_str(bytes)).to_i32()
+}
+
+// Keep body identities on a move. On a paste a copied creator and all
+// copied consumers share one fresh identity, independent of row numbers.
+priv fn timeline_bodies(q:TimelineInput,order:[u64],links:[u64],mut patches:Vec<HistoryPatch>) -> str {
+    let reserved:Set<u32>=Set.new()
+    if q.destination_bodies.len()>128 { return "Too many destination features." }
+    for key in q.destination_bodies { reserved.insert(key) }
+    for row in q.features { reserved.insert(row.body_id) }
+    let fresh=1u32
+    let ids:Map<u32,u32>=Map.new()
+    for i in 0..order.len() {
+        let step=order[i]
+        let row:view Feature=q.features[step-1]
+        if q.paste && row.body_id!=0 {
+            while reserved.contains(fresh) { fresh+=1 }
+            patches[i].body_id=.Some(fresh)
+            ids.insert(row.body_id,fresh)
+            fresh+=1
+        }
+        let key=row.target_body
+        if key==0 { continue }
+        let creator=for j in 0..(step-1) {
+            if q.features[j].body_id==key { break j+1 }
+        } else { 0u64 }
+        if creator==0 || links[creator]==0 || links[creator]>=links[step] {
+            return "Keep step $step after the creator of body $key. Copy both together between parts."
+        }
+        if q.paste {
+            if ids.lookup(key) is .Some(id) { patches[i].target_body=.Some(id) }
+            else if creator>q.destination_bodies.len() || q.destination_bodies[creator-1]!=key {
+                return "Copy the creator of body $key with its target steps."
+            }
+        }
+    }
+    ""
+}

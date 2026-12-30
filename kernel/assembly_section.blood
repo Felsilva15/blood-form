@@ -1,0 +1,147 @@
+namespace bloodform
+
+priv const OVERLAPPING_SECTION:u32=90004
+
+// Compare only material triangles, before scale and paper translation.
+// The outward edge normals of both convex caps supply the separating axes.
+// Touching edges have no area in common. A bore contains no cap triangles.
+@derive(Copy)
+priv struct CutTriangle { a:XY,b:XY,c:XY }
+
+priv struct MemberCap {
+    bounds:Bounds=empty_box()
+    triangles:Vec<CutTriangle>=[]
+}
+
+priv fn outside_cut_edge(a:XY,b:XY,t:CutTriangle) -> bool {
+    let limit=TOL*line_length(a,b)
+    turn(a,b,t.a)<=limit && turn(a,b,t.b)<=limit && turn(a,b,t.c)<=limit
+}
+
+priv fn clear_of_cap(a:CutTriangle,b:CutTriangle) -> bool {
+    outside_cut_edge(a.a,a.b,b) || outside_cut_edge(a.b,a.c,b) || outside_cut_edge(a.c,a.a,b)
+}
+
+priv fn cut_vertex(body:Output,k:u64,r:Frame) -> XY {
+    let p=unrotate(r,sub(at3(body.mesh.vertices,body.mesh.indices[k]),r.origin))
+    XY {x:p.x,y:p.y}
+}
+
+priv fn check_member_caps(body:Output,r:Frame,mut previous:Vec<MemberCap>,mut work:u64) -> u32 {
+    let cap=MemberCap {}
+    for i in 0..body.owners.len() {
+        if body.owners[i]!=SPLIT_CAP { continue }
+        let t=CutTriangle {a:cut_vertex(body,3*i,r),b:cut_vertex(body,3*i+1,r),c:cut_vertex(body,3*i+2,r)}
+        if turn(t.a,t.b,t.c)<=0.0 { return 94 }
+        for q in [t.a,t.b,t.c] { grow(mut cap.bounds,vec(q.x,q.y,0.0)) }
+        cap.triangles.push(t)
+    }
+    for old in previous {
+        if disjoint(cap.bounds,old.bounds) { continue }
+        for a in cap.triangles {
+            for b in old.triangles {
+                work+=1
+                if work>20000000 { return 12 }
+                if !clear_of_cap(a,b) && !clear_of_cap(b,a) { return OVERLAPPING_SECTION }
+            }
+        }
+    }
+    previous.push(move cap)
+    0
+}
+
+// The assembly plane may miss this member or pass through the space
+// between its separate bodies. Preserve whole shells on the retained side
+// even when no hatch belongs to this member. A face exactly on the plane
+// belongs to the side opposite its outward normal.
+priv fn member_half(source:Model,r:Frame,mut body:Output,mut crossed:bool) -> u32 {
+    let h=dot(r.origin,r.n)
+    let back:Vec<Polygon>=[]
+    for face in source.faces {
+        let low=false
+        let high=false
+        for p in face.pts {
+            let d=dot(r.n,p)-h
+            if d< -TOL { low=true }
+            if d>TOL { high=true }
+        }
+        if low && high { crossed=true; break }
+        if low || (!high && dot(face.plane.n,r.n)>0.0) { back.push(face.clone()) }
+    }
+    if !crossed {
+        if back.is_empty() { return 0 }
+        body=tessellate(back)
+        // A cut through existing vertices may divide the member without
+        // splitting any individual polygon. Open halves still need caps.
+        if !properties(body,false).is_empty() { return 0 }
+        crossed=true
+    }
+    let model=source.clone()
+    let halves=Sides {}
+    let negative=EvaluatedPart {}
+    let positive=EvaluatedPart {}
+    let code=checked_split(mut model,Plane {n:r.n,h},mut halves,mut negative,mut positive)
+    if code!=0 { return code }
+    body=move negative.body
+    0
+}
+
+// Transform the common cutting frame into each leaf's local coordinates.
+// All contours are then expressed in the same 2D coordinates, independent
+// of nesting, orientation and the part used as the assembly's root.
+priv fn member_cuts(doc:Assembly,poses:[Instance],r:Frame,mut work:u64,mut cut:DrawingCut,
+    mut kept:Output) -> u32 {
+    let parts:Vec<InspectedPart>=[]
+    let code=inspected_parts(doc.features,doc.components,doc.instances,mut parts)
+    if code!=0 { return code }
+    let caps:Vec<MemberCap>=[]
+    for i in 0..poses.len() {
+        if poses[i].suppressed { continue }
+        let local=relative_frame(occurrence_frame(poses[i]),r)
+        let source:view Model=parts[doc.instances[i].component].history.model
+        let body=Output {box:empty_box()}
+        let crossed=false
+        let status=member_half(source,local,mut body,mut crossed)
+        if status!=0 { return status }
+        if body.mesh.indices.is_empty() { continue }
+        if body.mesh.indices.len()+kept.mesh.indices.len()>150000 { return 12 }
+        if crossed {
+            let curves=SectionCurves {origin:local.origin,u:local.u,v:local.v,normal:local.n}
+            if !section_cap_loops(body,local,mut curves) { return 94 }
+            let error=check_member_caps(body,local,mut caps,mut work)
+            if error!=0 { return error }
+            cut.loops.append_move(move curves.loops)
+            let box=caps[caps.len()-1].bounds
+            let size=sub(box.hi,box.lo)
+            cut.members.push(HatchGroup {end:cut.loops.len(),span:std.num.max(size.x,size.y)})
+        }
+        // Splits omit editable face keys. Combine only like data so that
+        // even uncut neighbors participate in visibility as standalone solids.
+        body.supports.clear()
+        append_occurrence(body,poses[i],i.to_u32(),mut kept)
+    }
+    if cut.loops.is_empty() { return 94 }
+    0
+}
+
+priv fn assembly_cut(doc:Assembly,poses:[Instance],section:DrawingSection,bounds:Bounds,scale:f64,
+    mut work:u64,mut cut:DrawingCut) -> u32 {
+    if section.axis>2 { return 13 }
+    if !section.percent.is_finite() || section.percent<=0.0 || section.percent>=100.0 { return 20 }
+    let base=principal(2-section.axis)
+    let station=add(bounds.lo,times(sub(bounds.hi,bounds.lo),section.percent/100.0))
+    let r=shifted(base,dot(station,base.n))
+    let kept=Output {box:empty_box()}
+    if has_nested(doc.components) {
+        let plan=NestedPlan {}
+        let status=nested_plan(doc,mut plan)
+        if status!=0 { return status }
+        let placed=nested_poses(plan,poses)
+        let code=member_cuts(plan.flat,placed,r,mut work,mut cut,mut kept)
+        if code!=0 { return code }
+    } else {
+        let code=member_cuts(doc,poses,r,mut work,mut cut,mut kept)
+        if code!=0 { return code }
+    }
+    project_cut(kept,kept.owners,r,section,bounds,scale,mut work,mut cut)
+}

@@ -1,0 +1,49 @@
+namespace workbench
+
+priv fn component_ribbon(s:State) -> str {
+    let tools=component_options(s)
+    let edit=ribbon_option(tools,"open-component","Open copy",Caption {icon:"open",help:"Select an embedded component"})
+    edit.push(ribbon_option(tools,"replace-component","Replace",Caption {icon:"cad-insert",help:"Select the instance to replace"}))
+    edit.push(ribbon_option(tools,"update-component","Update",Caption {icon:"cad-assembly",help:"Select an embedded component to update from a tab"}))
+    let link=ribbon_option(tools,"link-component","Link tab",Caption {icon:"cad-link",help:"Select an embedded component to link to a source tab"})
+    link.push(ribbon_option(tools,"open-linked","Source",Caption {icon:"launch",help:"Select a linked component with an available source"}))
+    link.push(ribbon_option(tools,"refresh-linked","Refresh",Caption {icon:"history",help:"Open the linked source to refresh its instances"}))
+    link.push(ribbon_option(tools,"relink-component","Relink",Caption {icon:"links",help:"Select a saved link to choose a new source"}))
+    link.push(ribbon_option(tools,"unlink-component","Unlink",Caption {icon:"cad-trim",help:"Select a linked component to keep an independent copy"}))
+    let repeat=!s.preview && has_active_geometry(s) && s.rows.len()<32
+    let pattern=ribbon_action("linear-instances","Linear",Caption {icon:"cad-pattern",help:"Linear instance pattern · Repeat along one or two axes"},repeat)
+    pattern.push(ribbon_action("circular-instances","Circular",Caption {icon:"cad-revolve",help:"Circular instance pattern · Rotate copies about a parallel axis"},repeat))
+    pattern.push(ribbon_action("mirror-instance","Mirror",Caption {icon:"cad-mirror",help:"Mirror instance · Reflect a placed component"},mirror_source(s)!=0))
+    let count=0u64
+    for row in s.rows { if !row.hidden { count+=1 } }
+    let plates=ribbon_action("finger-joint","Fingers",Caption {icon:"cad-join",help:"Finger joint · Place two plates to interlock their edges"},!s.preview && count>=2)
+    plates.push(ribbon_action("tab-slot","Tab & slot",Caption {icon:"cad-cope",help:"Tab and slot · Place two plates to fit matching tabs and slots"},!s.preview && count>=2))
+    let out=command_group("Component",edit)
+    out.push(command_group("Source links",link))
+    out.push(command_group("Repeat",pattern))
+    out.push(command_group("Plate joints",plates))
+    out
+}
+
+priv fn motion_ribbon(s:State) -> str {
+    let active=!s.preview && has_active_geometry(s)
+    let links=motion_link_options(s)
+    let mechanisms=linkage_options(s)
+    let joint=ribbon_action("as-built-joint","As-built",Caption {icon:"cad-mate",help:"As-built joint · Keep the current placement and choose a joint axis"},active)
+    joint.push(ribbon_action("rigid-group","Group",Caption {icon:"cad-assembly",help:"Rigid group · Fix free members to an anchor"},active))
+    joint.push(ribbon_action("release-rigid-group","Release",Caption {icon:"cad-transform",help:"Release rigid group at its current pose"},active))
+    let motion=ribbon_option(links,"motion-link","Link motion",Caption {icon:"cad-link",help:"Select a driven joint with an earlier driver"})
+    motion.push(ribbon_option(links,"remove-motion-link","Unlink",Caption {icon:"links",help:"Select a linked joint to remove the motion link"}))
+    motion.push(ribbon_option(mechanisms,"four-bar","Four-bar",Caption {icon:"cad-join",help:"Select a grounded crank or an output rocker"}))
+    motion.push(ribbon_option(mechanisms,"slider-crank","Slider crank",Caption {icon:"cad-transform",help:"Select a grounded crank or an output rocker"}))
+    motion.push(ribbon_option(mechanisms,"cam-follower","Cam",Caption {icon:"cad-revolve",help:"Select a rotating cam on a fixed parent"}))
+    motion.push(ribbon_option(mechanisms,"dissolve-linkage","Dissolve",Caption {icon:"cad-trim",help:"Select a linkage member to free it at the solved pose"}))
+    let travel=ribbon_action("joint-sweep","Sweep",Caption {icon:"cad-sweep-joint",help:"Joint sweep · Test travel and report interference"},active)
+    travel.push(ribbon_action("joint-limits","Limits",Caption {icon:"cad-measure",help:"Find joint limits on either side of the current pose"},active))
+    travel.push(ribbon_action("joint-dynamics","Dynamics",Caption {icon:"cad-parameters",help:"Joint dynamics · Set effort, speed, drag and load"},active))
+    travel.push(ribbon_action("reach-point","Reach",Caption {icon:"aim",help:"Reach point · Solve a joint position for a world point"},active))
+    let out=command_group("Joints",joint)
+    out.push(command_group("Linkages",motion))
+    out.push(command_group("Travel",travel))
+    out
+}

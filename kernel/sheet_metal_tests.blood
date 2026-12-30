@@ -1,0 +1,41 @@
+namespace bloodform
+
+test "sheet metal bends are tangent to the web and maintain flange thickness" {
+    let f=Feature {shell_kind:22,width:60.0,length:100.0,depth:25.0,angle:90.0,second:18.0,draft:90.0,
+        thickness:2.0,radius:3.0,edge_fraction:0.4}
+    let h=History {}
+    assert replay([f.clone()],mut h)==0
+    let b=shell_box(h.model.faces)
+    assert norm(sub(b.lo,vec(-35.0,-50.0,0.0)))<TOL
+    assert norm(sub(b.hi,vec(35.0,50.0,30.0)))<TOL
+    assert norm(sub(h.frames[0].origin,vec(0.0,0.0,2.0)))<TOL
+    let exact=200.0*(103.0+4.0*PI)
+    assert (volume_of(h.model.faces)/exact-1.0).abs()<0.00002
+    let data=std.bytes.of_str(std.json.encode(f))
+    let short:Vec<u8>=[17]
+    assert dxf(data,mut short)==0 && short[0]==17
+    let out=Vec.filled<u8>(4096,0)
+    let n=dxf(data,mut out)
+    assert n>0
+    let text=out[0..n.to_u64()].to_str() ?? ""
+    assert text.split("BEND_UP").len()==3
+}
+
+test "sheet metal checks the opposite bend sector and the full folded section" {
+    let f=Feature {shell_kind:22,width:0.5,length:100.0,depth:3.0,angle:170.0,second:0.25,draft:170.0,
+        thickness:2.0,radius:3.0}
+    assert flange_hits_bend(f,sheet_fold(f,false),sheet_fold(f,true))
+    let h=History {}
+    assert replay([f.clone()],mut h)==143
+    assert h.model.faces.is_empty()
+    f.draft= -170.0
+    assert !flange_hits_bend(f,sheet_fold(f,false),sheet_fold(f,true))
+    assert replay([f.clone()],mut h)==0
+    assert volume_of(h.model.faces)>0.0
+    f.second=0.0
+    assert sheet_metal_issue(f)==43
+    f.draft=0.0
+    assert sheet_metal_issue(f)==0
+    f.thickness=0.0
+    assert sheet_metal_issue(f)==43
+}

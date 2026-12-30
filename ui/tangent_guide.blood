@@ -1,0 +1,134 @@
+namespace workbench
+
+priv fn tangent_source(s:State,i:u64,kind:u32) -> bool {
+    let f:view Row=s.rows[i]
+    if kind==58 { return open_sketch(f.datum) }
+    if f.sketch { return f.shape==1 && f.nx==1 && f.ny==1 && !f.polar }
+    let j=i
+    while s.rows[j].datum==52 {
+        let ref=s.rows[j].reference.to_u64()
+        if ref==0 || ref>j { return false }
+        j=ref-1
+    }
+    s.rows[j].datum==40 || s.rows[j].datum==58
+}
+
+@derive(Copy)
+priv struct TangentPicks { source:u32=0, point:u32=0 }
+
+priv fn tangent_picks(s:State,k:u32) -> TangentPicks {
+    let picks=TangentPicks {}
+    if s.preview || s.assembly || !selected(s) { return picks }
+    for i in 0..s.rows.len() {
+        if i.to_i32()!=s.selected && !s.picks.contains(i.to_i32()) { continue }
+        let row:view Row=s.rows[i]
+        if row.hidden || (i<s.issues.len() && s.issues[i]!=0) { continue }
+        if tangent_source(s,i,k) {
+            if picks.source!=0 { return TangentPicks {} }
+            picks.source=i.to_u32()+1
+        } else if reference_icon(row.datum)=="aim" {
+            if picks.point!=0 { return TangentPicks {} }
+            picks.point=i.to_u32()+1
+        }
+    }
+    picks
+}
+
+priv fn tangent_commands(s:State) -> str {
+    let out=""
+    if tangent_picks(s,58).source!=0 {
+        out.push(button("construct58","Tangent arc",Caption {icon:"sketch",help:"Continue from either guide end to a point in the sketch plane"}))
+    }
+    if tangent_picks(s,59).source!=0 {
+        out.push(button("construct59","Tangent line",Caption {icon:"sketch",help:"Link an exterior point to a circular arc or circle sketch"}))
+    }
+    out
+}
+
+@derive(std.Json)
+priv struct TangentDraft {name:str,datum:u32,reference:u32,reference_b:u32,rail:Vec<Station>}
+@derive(std.Json)
+priv struct TangentTarget {reference_b:u32,rail:Vec<Station>}
+
+priv fn tangent_offsets(kind:u32,point:u32) -> Vec<Station> {
+    if point!=0 { return [] }
+    [Station {x:20.0,y:if kind==58 { 20.0 } else { 0.0 }}]
+}
+
+priv fn tangent_draft(s:State,k:u32) -> str {
+    let picks=tangent_picks(s,k)
+    if picks.source==0 { return "{}" }
+    let n=1u32
+    for row in s.rows { if row.datum==k { n+=1 } }
+    std.json.encode(TangentDraft {name:"${reference_name(k)} $n",datum:k,reference:picks.source,
+        reference_b:picks.point,rail:tangent_offsets(k,picks.point)})
+}
+
+priv fn tangent_target(s:State) -> str {
+    if !selected(s) { return "{}" }
+    let f:view Row=s.rows[s.selected.to_u64()]
+    if f.datum!=58 && f.datum!=59 { return "{}" }
+    let id=s.tool_id.to_u32()
+    if id!=0 && (id.to_u64()>s.selected.to_u64() || reference_icon(s.rows[id-1].datum)!="aim") { return "{}" }
+    std.json.encode(TangentTarget {reference_b:id,rail:tangent_offsets(f.datum,id)})
+}
+
+priv fn tangent_editor(s:State,f:Row) -> str {
+    let arc=f.datum==58
+    let guides=""
+    let points=option("0","Local distances",f.reference_b==0)
+    for i in 0..s.selected.to_u64() {
+        let row:view Row=s.rows[i]
+        let source=f.reference.to_u64()==i+1
+        let target=f.reference_b.to_u64()==i+1
+        if tangent_source(s,i,f.datum) && (!row.hidden || source) {
+            guides.push(option("${i+1}",row.name,source))
+        }
+        if reference_icon(row.datum)=="aim" && (!row.hidden || target) {
+            points.push(option("${i+1}",row.name,target))
+        }
+    }
+    let out=editor_title(f.name,true)
+    out.push("<div class=\"section\"><div class=\"fields\">")
+    out.push(select_field("base",SelectLabel {text:"Guide",name:"Guide curve"},guides))
+    let label=if arc { "End point" } else { "Exterior point" }
+    out.push(select_field("tangent-point",SelectLabel {text:label.clone(),name:label.clone()},points))
+    if f.rail.len()==1 {
+        out.push(field("rail.0.x","Along tangent",Quantity {value:"${f.rail[0].x}",unit:"mm"}))
+        out.push(field("rail.0.y","Left offset",Quantity {value:"${f.rail[0].y}",unit:"mm"}))
+    }
+    let flip=if arc { "From start" } else { "Other tangent" }
+    out.push("<div class=\"segments\">${segment("flip-plane",flip,f.reverse)}</div></div>")
+    let note=if f.reference_b!=0 { "The point must lie on the guide plane." }
+        else if arc { "Measure from the selected end along the outgoing tangent and to its left. A negative distance along the tangent gives a major arc." }
+        else { "Measure from the arc start or the circle’s positive X point, along the tangent and to its left." }
+    out.push("<p>$note</p>")
+    if !arc { out.push("<p>The contact must lie on the selected arc. Try the other tangent if one falls outside.</p>") }
+    out.push("</div>")
+    out
+}
+
+test "tangent guide commands follow guide types and optional point picks" {
+    let row=Row {name:"Master",shape:0,datum:39,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let s=State {region_name:"reference-draft",tool_id:58,rows:[row.clone()],selected:0}
+    assert search(s).contains("Tangent arc") && !search(s).contains("Tangent line")
+    assert panel(s).contains("\"datum\":58") && panel(s).contains("\"y\":20.0")
+    row.datum=3
+    s.rows.push(row.clone())
+    s.selected=1
+    s.picks=[0,1]
+    assert panel(s).contains("\"reference_b\":2") && panel(s).contains("\"rail\":[]")
+    s.rows[0].datum=40
+    s.tool_id=59
+    assert search(s).contains("Tangent line") && panel(s).contains("\"datum\":59")
+    row.datum=59
+    row.reference=1
+    row.reference_b=2
+    s.rows.push(row.clone())
+    s.selected=2
+    assert reference_editor(s,row).contains("Other tangent")
+    s.region_name="tangent-target"
+    s.tool_id=0
+    assert panel(s).contains("\"reference_b\":0") && panel(s).contains("\"x\":20.0")
+    assert surface_input(58) && spatial(59)
+}

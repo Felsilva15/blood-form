@@ -1,0 +1,63 @@
+namespace bloodform
+
+// A quarter of a 5 unit radius cylinder with non-unit U,V ranges.
+// The UV triangle has half the parameter area. Only model coordinates
+// take the file scale, so the half-station remains on a 10 mm radius.
+priv fn iges_cylinder_sheet() -> IgesFile {
+    let file=IgesFile {mm:2.0}
+    for line in [
+        "128,2,1,2,1,0,0,0,0,0,2,2,2,5,5,5,-1,-1,1,1,1,0.7071067811865476,1,1,0.7071067811865476,1,5,0,0,5,5,0,0,5,0,5,0,6,5,5,6,0,5,6,2,5,-1,1",
+        "110,2,-1,0,5,-1,0","110,5,-1,0,2,1,0","110,2,1,0,2,-1,0",
+        "102,3,3,5,7","142,0,1,9,0,1","144,1,1,0,11"
+    ] {
+        let fields=line.split(",")
+        file.rows.push(IgesRow {kind:iges_uint(fields[0]),form:0,matrix:0,fields:move fields})
+    }
+    file
+}
+
+test "IGES spline recovers a rational quarter cylinder and normalized oblique trim" {
+    let text=iges_model(iges_cylinder_sheet())
+    assert !text.is_empty()
+    let doc=std.json.decode<PartDocument>(text)?
+    let h=History {}
+    assert sheet_history(std.bytes.of_str(std.json.encode(doc.features)),mut h) && h.patches.len()==1
+    let sheet=h.patches.pop()?
+    let .Some(d)=sheet.domain else { assert false;return }
+    assert (d.area-0.5).abs()<1e-9 && inside_trim(d,TrimUV {u:0.8,v:0.8})== -1
+    let p=trim_point(sheet.patch,XY {x:0.5,y:0.25}).point
+    assert norm(sub(p,vec(50.0f64.sqrt(),50.0f64.sqrt(),3.0)))<1e-8
+}
+
+test "IGES spline writer preserves an independent roof and walls through a reflected transform" {
+    let fs=std.json.decode<Vec<Feature>>(wedge_net())?
+    fs.push(Feature {transform:2,dir_x:1.0,dir_z:0.0})
+    fs.push(Feature {transform:5,dir_x:2.0,dir_y:1.5,dir_z:3.0})
+    let raw=std.json.encode(fs)
+    let stamp=b"2026-01-01T00:00:00.000Z"
+    let bytes=Vec.filled<u8>(65536,0)
+    let n=sheet_iges(std.bytes.of_str(raw),4294967295,stamp,mut bytes)
+    assert n>0 && n<65536
+    let doc=std.json.decode<PartDocument>(iges_document(bytes[..n.to_u64()]))?
+    assert doc.features.len()==6
+    let data=std.json.encode(doc.features)
+    let part=EvaluatedPart {}
+    assert evaluate_build(std.bytes.of_str(data),mut part)==0
+    assert part.stats[17]==1.0 && (part.stats[21]-1080.0).abs()<1e-7 && (part.stats[23]+4.16).abs()<1e-7
+}
+
+test "IGES spline refuses unsupported model curves, bad ranges, dangling trims and malformed weights" {
+    for test_case in [0u64,1,2,3,4,5,6] {
+        let file=iges_cylinder_sheet()
+        match test_case {
+            0=>{ file.rows[0].fields[20]="0" }
+            1=>{ file.rows[0].fields[7]="1" }
+            2=>{ file.rows[5].fields[4]="3" }
+            3=>{ file.rows[0].fields[44]="2.1" }
+            4=>{ file.rows[6].fields[4]="13" }
+            5=>{ file.rows[2].fields[4]="2.5" }
+            _=>{ file.rows[0].fields[5]="1" }
+        }
+        assert iges_model(file).is_empty()
+    }
+}

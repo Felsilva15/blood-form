@@ -1,0 +1,119 @@
+namespace bloodform
+
+// A link attaches to its moved connector. Zero URDF displacements
+// reproduce the saved assembly, including nonzero authored drives.
+priv fn robot_origin(r:Frame) -> str {
+    let p=times(r.origin,0.001)
+    let a=Instance {x:0.0,y:0.0,z:0.0,angle:0.0}
+    read_orientation(mut a,r)
+    let scale=PI/180.0
+    "<origin xyz=\"${p.x} ${p.y} ${p.z}\" rpy=\"${a.angle_x*scale} ${a.angle_y*scale} ${a.angle*scale}\"/>"
+}
+
+// Coordinate IDs 1, 2 and 3 match motion_axis and transmit_motion.
+// Coordinate zero is a rigid connection, including a world placement.
+priv fn robot_axes(kind:u32) -> Vec<u32> {
+    match kind {
+        0|15=>[0u32]
+        1|7=>[1u32]
+        2|8=>[2u32]
+        3|6=>[2u32,1]
+        4=>[1u32,2]
+        5=>[2u32,3,1]
+        _=>[]
+    }
+}
+
+priv fn robot_joint_name(id:u64,kind:u32,axis:u32) -> str {
+    if axis==3 { return "joint_${id}_cross" }
+    if axis==2 && kind!=2 && kind!=8 { return "joint_${id}_travel" }
+    "joint_$id"
+}
+
+priv fn robot_factor(axis:u32) -> f64 { if axis==1 { PI/180.0 } else { 0.001 } }
+
+// The static offsets and driver zero are already in the exported pose.
+// Only the differential ratio remains, converted to m and rad.
+priv fn robot_mimic(items:[MateInput],id:u64,axis:u32) -> str {
+    let p:view MateInput=items[id-1]
+    let driver=p.driver
+    let source=p.link_source
+    let ratio=p.ratio
+    if p.mate==4 && axis==2 {
+        source=1
+        driver=id
+        ratio=p.lead/360.0
+    } else if p.mate==7 || p.mate==8 {
+        source=1
+        if p.mate==8 { ratio=p.lead/360.0 }
+    } else if axis!=p.link_target { return "" }
+    let joint=robot_joint_name(driver,items[driver-1].mate,source)
+    let k=ratio*robot_factor(axis)/robot_factor(source)
+    "<mimic joint=\"$joint\" multiplier=\"$k\" offset=\"0\"/>"
+}
+
+priv fn robot_limits(p:MateInput,pose:Instance,axis:u32,mut modern:bool) -> str {
+    let low=if axis==1 { p.spin_min } else if axis==2 { p.travel_min } else { p.cross_min }
+    let high=if axis==1 { p.spin_max } else if axis==2 { p.travel_max } else { p.cross_max }
+    let value=motion_value(pose,axis)
+    let scale=robot_factor(axis)
+    let lower=(low-value)*scale
+    let upper=(high-value)*scale
+    if p.mate==4 && axis==2 {
+        let a=(p.spin_min-pose.spin)*p.lead/360000.0
+        let b=(p.spin_max-pose.spin)*p.lead/360000.0
+        lower=std.num.min(a,b)
+        upper=std.num.max(a,b)
+    }
+    let text="<limit lower=\"$lower\" upper=\"$upper\""
+    let drag=""
+    let capped=false
+    for spec in p.dynamics {
+        if spec.axis+1!=axis { continue }
+        if spec.effort is .Some(e) { text.push(" effort=\"$e\"") }
+        if spec.velocity is .Some(v) { text.push(" velocity=\"$v\"") }
+        capped=spec.effort.is_some() && spec.velocity.is_some()
+        if spec.damping is .Some(d) { drag.push(" damping=\"$d\"") }
+        if spec.friction is .Some(f) { drag.push(" friction=\"$f\"") }
+    }
+    // Version 1.2 permits omission of unspecified effort and speed.
+    if !capped { modern=true }
+    text.push("/>")
+    if !drag.is_empty() { text.push("<dynamics$drag/>") }
+    text
+}
+
+priv fn robot_joints(items:[MateInput],poses:[Instance],i:u64,mut xml:str,mut modern:bool) {
+    let p:view MateInput=items[i]
+    let id=i+1
+    let parent=if p.parent==0 { "world" } else { "link_${p.parent}" }
+    let from=if p.parent==0 { Frame {} } else {
+        joint_frame(items[p.parent-1],occurrence_frame(poses[p.parent-1]))
+    }
+    let pose:view Instance=poses[i]
+    let connector=joint_frame(p,occurrence_frame(pose))
+    let axes=robot_axes(p.mate)
+    for j in 0..axes.len() {
+        let axis=axes[j]
+        let name=robot_joint_name(id,p.mate,axis)
+        let kind=if axis==0 { "fixed" } else if axis==1 { "revolute" } else { "prismatic" }
+        let intermediate=j+1<axes.len()
+        let child=if intermediate { "datum_${id}_$j" } else { "link_$id" }
+        if intermediate { xml.push("  <link name=\"$child\"/>\n") }
+        // A pin or plane translates along the axes of its unspun frame.
+        // On a screw, the slide follows the spin around the same Z axis.
+        let to=if intermediate && axis!=1 { spun_connector(connector,-pose.spin) } else { connector.clone() }
+        let origin=robot_origin(relative_frame(from,to))
+        xml.push("  <joint name=\"$name\" type=\"$kind\">\n")
+        xml.push("    <parent link=\"$parent\"/><child link=\"$child\"/>$origin\n")
+        if axis!=0 {
+            let direction=if axis==3 { "0 1 0" } else if axis==2 && (p.mate==5 || p.mate==6 || p.mate==8) { "1 0 0" } else { "0 0 1" }
+            let limits=robot_limits(p,pose,axis,mut modern)
+            let mimic=robot_mimic(items,id,axis)
+            xml.push("    <axis xyz=\"$direction\"/>$limits$mimic\n")
+        }
+        xml.push("  </joint>\n")
+        from=move to
+        parent=move child
+    }
+}

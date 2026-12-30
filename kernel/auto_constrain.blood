@@ -1,0 +1,205 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct AutoRequest {
+    features:Vec<Feature>,index:u64
+    distance:f64=0.25,angle:f64=2.0,groups:u32=7
+}
+
+@derive(Copy, std.Json)
+priv struct AutoRelation { kind:u32,a:u64,b:u64,c:u64=0,d:u64=0 }
+
+@derive(std.Json)
+priv struct AutoResult {
+    path:Vec<XY>=[]
+    additions:Vec<AutoRelation>=[]
+    report:SketchReport=SketchReport {}
+    max_shift:f64=0.0
+    limited:bool=false
+}
+
+@export("cad_auto_constrain")
+pub fn auto_constrain(data:[u8],mut out:[u8]) -> i32 {
+    auto_response(data,mut out)
+}
+
+priv struct Inference {
+    index:u64
+    seed:Feature
+    original:Vec<XY>
+    solved:Vec<XY>
+    limit:f64
+    report:SketchReport=SketchReport {}
+    max_shift:f64=0.0
+    budget:u32=24
+    limited:bool=false
+}
+
+// Profile coordinates are recentered on the bounding box on every solve.
+// Measure actual movement in that frame, including a resize before the
+// first constraint. Pinned coordinates stay in the original solver frame.
+priv fn displayed_contour(f:Feature) -> Vec<XY> {
+    let path=unit_path(f.path)
+    for p in mut path { p.x*=f.width; p.y*=f.length }
+    path
+}
+
+priv fn auto_response(data:[u8],mut out:[u8]) -> i32 {
+    let raw=data.to_str() ?? { return -13 }
+    let req=std.json.decode<AutoRequest>(raw) ?? { return -13 }
+    let result=AutoResult {}
+    let status=infer_constraints(req,mut result)
+    if status!=0 { return -status.to_i32() }
+    let text=std.json.encode(result)
+    if out.len()<text.len() { return text.len().to_i32() }
+    std.slice.copy_from(mut out,std.bytes.of_str(text)).to_i32()
+}
+
+priv fn infer_constraints(req:AutoRequest,mut result:AutoResult) -> u32 {
+    if req.index>=req.features.len() || req.groups==0 || req.groups>7 ||
+        !req.distance.is_finite() || req.distance<0.0 || req.distance>5.0 ||
+        !req.angle.is_finite() || req.angle<0.0 || req.angle>10.0 { return 35 }
+    let features:Vec<Feature>=[]
+    let links:Vec<BoundDimension>=[]
+    let status=resolve_dimensions(req.features,mut features,mut links)
+    if status!=0 { return status }
+    for link in links {
+        if link.index==req.index && (link.key=="width" || link.key=="length") { return 77 }
+    }
+    let seed=features[req.index].clone()
+    if seed.hidden || !seed.sketch || seed.sketch_op!=0 || seed.shape!=4 || seed.datum!=0 ||
+        seed.profile!=0 || seed.dress!=0 || seed.shell_kind!=0 || seed.transform!=0 ||
+        seed.path.len()<3 || seed.path.len()>96 { return 35 }
+    let solved=seed.clone()
+    let error=solve_profile(mut solved)
+    if error!=0 { return error }
+    let check=issue(solved,req.index)
+    if check!=0 { return check }
+    let points=displayed_contour(solved)
+    if points.len()!=solved.path.len() { return 17 }
+    let prior=seed.constraints.len()
+    if prior==0 {
+        seed.path=points.clone()
+        solved.path=points.clone()
+    }
+    let state=Inference { index:req.index,seed:move seed,original:move points,solved:move solved.path,limit:req.distance }
+    if !sketch_rank(state.solved,state.seed.path,state.seed.constraints,mut state.report) { return 36 }
+    // Detect from the unmodified contour. Axis alignments take priority,
+    // then relative directions, then equal lengths. Earlier families can
+    // make later candidates dependent even if the initial shape was skew.
+    let sine=(req.angle*PI/180.0).sin()
+    for group in [1u32,2u32,4u32] {
+        if (req.groups/group)%2==0 { continue }
+        let candidates=auto_candidates(state.original,group,sine+1e-12,req.distance)
+        auto_batch(mut state,candidates)
+    }
+    for r in state.seed.constraints[prior..state.seed.constraints.len()] {
+        result.additions.push(AutoRelation {kind:r.kind,a:r.a,b:r.b,c:r.c,d:r.d})
+    }
+    result.path=move state.seed.path
+    result.report=move state.report
+    result.max_shift=state.max_shift
+    result.limited=state.limited
+    0
+}
+
+// Only one best earlier match per edge per family. Prefer the earliest
+// label on a tie so proposals remain deterministic in symmetric patterns.
+priv fn auto_candidates(path:[XY],group:u32,sine:f64,distance:f64) -> Vec<SketchConstraint> {
+    let proposals:Vec<SketchConstraint>=[]
+    let n=path.len()
+    for a in 0..n {
+        let b=(a+1)%n
+        let length=line_length(path[a],path[b])
+        if length<1e-7 { continue }
+        let x=(path[b].x-path[a].x)/length
+        let y=(path[b].y-path[a].y)/length
+        if group==1 {
+            if y.abs()<=sine && y.abs()*length<=2.0*distance+EPS {
+                proposals.push(SketchConstraint {kind:1,a,b,c:0,d:0})
+            } else if x.abs()<=sine && x.abs()*length<=2.0*distance+EPS {
+                proposals.push(SketchConstraint {kind:2,a,b,c:0,d:0})
+            }
+            continue
+        }
+        let best=1e10
+        let match_rule=SketchConstraint {kind:0,a,b}
+        for c in 0..a {
+            let d=(c+1)%n
+            let other=line_length(path[c],path[d])
+            if other<1e-7 { continue }
+            let kind=9u32
+            let residual=(length-other).abs()
+            if group==2 {
+                let u=(path[d].x-path[c].x)/other
+                let v=(path[d].y-path[c].y)/other
+                let cross=(x*v-y*u).abs()
+                let dot=(x*u+y*v).abs()
+                if cross<=sine && d!=a && b!=c { residual=cross; kind=7 }
+                else if dot<=sine { residual=dot; kind=8 }
+                else { continue }
+            } else if residual>distance+EPS || residual>0.03*std.num.min(length,other) { continue }
+            if residual<best {
+                best=residual
+                match_rule=SketchConstraint {kind,a,b,c,d}
+            }
+        }
+        if match_rule.kind!=0 { proposals.push(match_rule) }
+    }
+    proposals
+}
+
+// Test as a batch first. Split only failed batches, bounding expensive
+// nonlinear solves for highly constrained or nearly degenerate profiles.
+priv fn auto_batch(mut state:Inference,candidates:[SketchConstraint]) {
+    if candidates.is_empty() { return }
+    let base=state.seed.constraints.len()
+    if base>=192 || state.budget==0 { state.limited=true; return }
+    let all=state.seed.constraints.clone()
+    for rule in candidates { all.push(rule) }
+    let estimate=SketchReport {}
+    if !sketch_rank(state.solved,state.seed.path,all,mut estimate) { return }
+    let rows:Vec<SketchConstraint>=[]
+    for i in 0..candidates.len() {
+        if estimate.redundant.contains(base+i) { continue }
+        if base+rows.len()>=192 { state.limited=true; break }
+        rows.push(candidates[i])
+    }
+    if rows.is_empty() { return }
+    state.budget-=1
+    if auto_accept(mut state,rows) || rows.len()==1 { return }
+    let half=rows.len()/2
+    auto_batch(mut state,rows[0..half])
+    auto_batch(mut state,rows[half..rows.len()])
+}
+
+priv fn auto_accept(mut state:Inference,rows:[SketchConstraint]) -> bool {
+    let trial=state.seed.clone()
+    for r in rows { trial.constraints.push(r) }
+    if solve_profile(mut trial)!=0 || issue(trial,state.index)!=0 { return false }
+    let after=displayed_contour(trial)
+    let n=state.original.len()
+    if after.len()!=n { return false }
+    let maximum=0.0
+    for a in 0..n {
+        let b=(a+1)%n
+        let c=(a+2)%n
+        let p=state.original[a]
+        let q=state.original[b]
+        if turn(p,q,state.original[c])*turn(after[a],after[b],after[c])<=0.0 ||
+            (q.x-p.x)*(after[b].x-after[a].x)+(q.y-p.y)*(after[b].y-after[a].y)<=0.0 { return false }
+        maximum=std.num.max(maximum,line_length(p,after[a]))
+        if maximum>state.limit+1e-9 { return false }
+    }
+    let report=SketchReport {}
+    if !sketch_rank(trial.path,state.seed.path,trial.constraints,mut report) ||
+        report.rank!=state.report.rank+rows.len() { return false }
+    // A formerly dependent authored row could gain rank at the new
+    // solution. Do not let that disguise a dependent new suggestion.
+    for i in report.redundant { if i>=state.seed.constraints.len() { return false } }
+    state.report=move report
+    state.seed.constraints=move trial.constraints
+    state.solved=move trial.path
+    state.max_shift=maximum
+    true
+}

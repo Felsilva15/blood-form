@@ -1,0 +1,168 @@
+namespace bloodform
+
+// Retain the original input dimensions in every downloadable example.
+// The expected measurements are independent of the model's triangulation.
+priv fn gallery_references(id:u32) -> GalleryCase {
+    match id {
+        217=>GalleryCase {
+            title:"Rolled mounting foot",group:"Construction",check:"The line between the two anchors sets the extrusion direction. A 30° roll rotates the footprint.",
+            input:r#"[{"name":"Foot","datum":3,"x":5,"z":2},
+                {"name":"Tip","datum":3,"x":17,"y":9,"z":22},
+                {"name":"Centerline","datum":4,"reference":1,"reference_b":2},
+                {"name":"Fixture frame","datum":5,"reference":3,"angle":30},
+                {"name":"Footprint","sketch":true,"reference":4,"width":28,"length":12},
+                {"name":"Raise foot","profile":5,"depth":8}]"#,
+            volume:.Some(2688.0),euler:.Some(2)
+        }
+        218=>GalleryCase {
+            title:"Three-point saddle",group:"Construction",check:"Three mounts locate the sketch plane. A through slot removes a rectangular region from the tilted blank.",
+            input:r#"[{"name":"Left","datum":3},{"name":"Right","datum":3,"x":30,"z":8},
+                {"name":"Rear","datum":3,"y":24,"z":-7},{"name":"Saddle plane","datum":6,"reference":1,"reference_b":2,"reference_c":3},
+                {"name":"Blank","sketch":true,"reference":4,"width":40,"length":26},{"name":"Stock","profile":5,"depth":7},
+                {"name":"Window","sketch":true,"reference":4,"width":22,"length":10},{"name":"Cut","profile":7,"cut":true,"through":true}]"#,
+            volume:.Some(5740.0),euler:.Some(0)
+        }
+        219=>GalleryCase {
+            title:"Averaged locating pin",group:"Construction",check:"Intersect three planes and an axis with a midplane. Average both points to center a 6 × 6 × 18 pin.",
+            input:r#"[{"name":"Limit","datum":1,"z":24},{"name":"Center","datum":7,"reference_b":1},
+                {"name":"Side","datum":1,"support":2,"z":8},{"name":"Guide","datum":8,"reference":3,"support_b":1},
+                {"name":"Lower","datum":13,"reference":4,"reference_b":2},{"name":"Upper","datum":9,"reference":1,"support_b":1,"reference_c":3},
+                {"name":"Midpoint","datum":10,"reference":5,"reference_b":6},{"name":"Key","sketch":true,"reference":7,"width":6,"length":6},
+                {"name":"Pin","profile":8,"depth":18}]"#,
+            volume:.Some(648.0),euler:.Some(2)
+        }
+        220=>GalleryCase {
+            title:"Clocked vane",group:"Construction",check:"Two axes meet at the hub. A radial point clocks the blade plane and the hub locates a perpendicular foot.",
+            input:r#"[{"name":"Rotor","datum":4},{"name":"Cross shaft","datum":4,"dir_x":1,"dir_z":0},
+                {"name":"Hub","datum":14,"reference":1,"reference_b":2},{"name":"Guide","datum":3,"x":4,"y":3},
+                {"name":"Radial","datum":11,"reference":1,"reference_b":4},{"name":"Foot","datum":12,"reference":1,"reference_b":3},
+                {"name":"Base","sketch":true,"reference":6,"width":42,"length":36},{"name":"Flange","profile":7,"depth":4},
+                {"name":"Blade","sketch":true,"reference":5,"width":24,"length":32,"x":12},{"name":"Vane","profile":9,"depth":3,"symmetric":true}]"#,
+            volume:.Some(42.0*36.0*4.0+20.0*32.0*3.0),euler:.Some(2)
+        }
+        221=>GalleryCase {
+            title:"Reflected jaw pair",group:"Construction",check:"Reflect across the datum normal, rotate the pair about a linked axis and scale around a fixed pivot.",
+            input:r#"[{"name":"Jaw","width":8,"length":24,"depth":10,"x":12},
+                {"name":"Mirror normal","datum":4,"dir_x":1,"dir_z":0},{"name":"Match","transform":2,"reference":2,"keep":true},
+                {"name":"Hinge","datum":4},{"name":"Swing","transform":1,"angle":25,"reference":4},
+                {"name":"Center","datum":3},{"name":"Enlarge","transform":3,"factor":1.25,"reference":6}]"#,
+            volume:.Some(7500.0),shells:2,euler:.Some(4)
+        }
+        222=>GalleryCase {
+            title:"Skew centerlines",group:"Construction",check:"The two shafts cross in projection only. Their axes share no point.",
+            input:r#"[{"name":"Block"},{"name":"Vertical","datum":4},{"name":"Cross","datum":4,"dir_x":1,"dir_z":0,"y":4},
+                {"name":"Crossing","datum":14,"reference":2,"reference_b":3}]"#,
+            error:470,reason:"The axes are 4 mm apart."
+        }
+        223=>GalleryCase {
+            title:"Ratio-driven wedge",group:"Constraints",check:"A right angle, signed 12 mm height and a 4 to 5 length ratio give a 216 mm² trapezoid.",
+            input:r#"[{"name":"Taper","sketch":true,"shape":4,"path":[{"x":0,"y":0},{"x":20,"y":0},{"x":18,"y":10},{"x":1,"y":11}],
+                "constraints":[{"kind":5,"a":0},{"kind":5,"a":1},{"kind":13,"a":0,"b":1,"c":1,"d":2,"value":90},
+                    {"kind":16,"a":2,"b":0,"c":1,"value":12},{"kind":7,"a":0,"b":1,"c":2,"d":3},
+                    {"kind":17,"a":2,"b":3,"c":0,"d":1,"value":0.8}]},{"name":"Raise","profile":1,"depth":5}]"#,
+            volume:.Some(1080.0),euler:.Some(2)
+        }
+        224=>GalleryCase {
+            title:"Centered keyway",group:"Constraints",check:"The shoulder edges share one line. The lower corners mirror about the line connecting the notch midpoints.",
+            input:r#"[{"name":"Keyway","sketch":true,"shape":4,"path":[{"x":-12,"y":0},{"x":12,"y":0},{"x":12,"y":14},
+                {"x":4,"y":14},{"x":4,"y":8},{"x":0,"y":8},{"x":0,"y":6},{"x":-4,"y":6},{"x":-4,"y":14},{"x":-12,"y":14}],
+                "constraints":[{"kind":14,"a":2,"b":3,"c":8,"d":9},{"kind":15,"a":0,"b":1,"c":5,"d":6}]},
+                {"name":"Key","profile":1,"depth":6}]"#,
+            volume:.Some((24.0*14.0-4.0*6.0-4.0*8.0)*6.0),euler:.Some(2)
+        }
+        225=>GalleryCase {
+            title:"Redundant datum dimension",group:"Constraints",check:"Two pins and two lengths fully define a 3-4-5 triangle. Its horizontal base adds a redundant equation.",
+            input:r#"[{"name":"Triangle","sketch":true,"shape":4,"path":[{"x":0,"y":0},{"x":3,"y":0},{"x":3,"y":4}],
+                "constraints":[{"kind":5,"a":0},{"kind":5,"a":1},{"kind":1,"a":0,"b":1},
+                    {"kind":3,"a":1,"b":2,"value":4},{"kind":3,"a":2,"b":0,"value":5}]},{"name":"Prism","profile":1,"depth":10}]"#,
+            volume:.Some(60.0),euler:.Some(2),check_rank:true
+        }
+        226=>GalleryCase {
+            title:"Eccentric screw stack",group:"Motion",kind:.Assembly,
+            check:"A 450° turn on a 4 mm lead raises the second hub by 5 mm. The cylindrical follower adds another quarter turn.",
+            input:r#"{"features":[{"name":"Hub","shape":1,"width":32,"depth":4,"x":6}],
+                "instances":[{"x":0,"y":0,"z":0,"angle":0,"fixed":true},
+                {"x":0,"y":0,"z":4,"angle":0,"parent":1,"mate":4,"spin":450,"spin_min":0,"spin_max":720,"lead":4},
+                {"x":0,"y":0,"z":4,"angle":0,"parent":2,"mate":3,"spin":90,"travel":5,"travel_min":0,"travel_max":10}]}"#,
+            volume:.Some(3072.0*PI),analytic:true,shells:3,euler:.Some(6),last_pose:[0.0,0.0,18.0,540.0]
+        }
+        227=>GalleryCase {
+            title:"Sliding index arms",group:"Motion",kind:.Assembly,check:"A revolute pivot turns a planar slide by 90°. The third arm advances along the slot in the rotated frame.",
+            input:r#"{"features":[{"name":"Arm","width":36,"length":8,"depth":3,"x":12}],
+                "instances":[{"x":0,"y":0,"z":0,"angle":0,"fixed":true},
+                {"x":0,"y":0,"z":4,"angle":0,"parent":1,"mate":1,"spin":90},
+                {"x":0,"y":0,"z":4,"angle":0,"parent":2,"mate":5,"travel":20,"cross_travel":4,"spin":-90},
+                {"x":0,"y":0,"z":4,"angle":0,"parent":3,"mate":6,"travel":18,"spin":45}]}"#,
+            volume:.Some(3456.0),shells:4,euler:.Some(8),last_pose:[14.0,20.0,12.0,45.0]
+        }
+        228=>GalleryCase {
+            title:"Slider interference",group:"Motion",kind:.Assembly,check:"With the slide at 4 mm of travel, 5 × 10 × 6 mm of stock overlaps. Both occurrences remain intact.",
+            input:r#"{"features":[{"name":"Block","width":20,"length":10,"depth":10}],
+                "instances":[{"x":0,"y":0,"z":0,"angle":0,"fixed":true},
+                {"x":15,"y":0,"z":0,"angle":0,"parent":1,"mate":2,"travel":4}]}"#,
+            volume:.Some(4000.0),shells:2,euler:.Some(4),overlap:.Some(300.0)
+        }
+        229=>GalleryCase {
+            title:"Travel past the stop",group:"Motion",kind:.Assembly,check:"Refuse an 11 mm slide with a 10 mm upper stop.",
+            input:r#"{"features":[{"name":"Block"}],"instances":[{"x":0,"y":0,"z":0,"angle":0},
+                {"x":30,"y":0,"z":0,"angle":0,"parent":1,"mate":2,"travel":11,"travel_max":10}]}"#,
+            error:67,reason:"Travel exceeds the upper limit."
+        }
+        230=>GalleryCase {
+            title:"Machining allowance",group:"Stock",check:"A millimeter on every side makes an 8 × 10 × 12 rectangular blank around the part.",
+            input:r#"[{"name":"Part","width":6,"length":8,"depth":10},{"name":"Stock","shell_kind":5,"thickness":1}]"#,
+            volume:.Some(960.0),euler:.Some(2)
+        }
+        231=>GalleryCase {
+            title:"Round bar allowance",group:"Stock",check:"The four corners span a 10 mm circle. Add 1 mm radial and axial allowance for a 12 mm bar.",
+            input:r#"[{"name":"Part","width":6,"length":8,"depth":10},{"name":"Bar","shell_kind":8,"thickness":1}]"#,
+            volume:.Some(432.0*PI),euler:.Some(2),analytic:true
+        }
+        232=>GalleryCase {
+            title:"Angled inspection fixture",group:"Construction",check:"A straight top edge and the parallel axis of the right-hand face determine a plane. The slot follows a point along the top edge.",
+            input:r#"[{"name":"Base","width":48,"length":20,"depth":12},
+                {"name":"Guide","datum":15,"reference":1,"edge":3},
+                {"name":"Station","datum":16,"reference":1,"edge":3,"edge_fraction":0.25},
+                {"name":"Side normal","datum":4,"reference":1,"face":14},
+                {"name":"Guide plane","datum":20,"reference":2,"reference_b":4},
+                {"name":"Slot outline","sketch":true,"reference":3,"width":6,"length":16},
+                {"name":"Slot","profile":6,"cut":true,"through":true}]"#,
+            volume:.Some(48.0*20.0*12.0-6.0*8.0*12.0),euler:.Some(2)
+        }
+        233=>GalleryCase {
+            title:"Tangent machining flat",group:"Construction",check:"A tangent sketch at the midpoint of a cylindrical stock cuts a shallow flat on one side.",
+            input:r#"[{"name":"Bar","shape":1,"width":28,"depth":36},
+                {"name":"Center","datum":17,"reference":1},{"name":"Spindle","datum":18,"reference":1},
+                {"name":"Tangent","datum":19,"reference":1,"angle":45},
+                {"name":"Cutter","sketch":true,"reference":4,"width":32,"length":22},
+                {"name":"Flat","profile":5,"cut":true,"depth":3}]"#,
+            euler:.Some(2)
+        }
+        234=>GalleryCase {
+            title:"Transverse round stock",group:"Stock",check:"An X-directed cylinder surrounds the rectangular cross-section with zero extra allowance.",
+            input:r#"[{"name":"Part","width":20,"length":6,"depth":8},{"name":"Bar","shell_kind":6}]"#,
+            volume:.Some(500.0*PI),euler:.Some(2),analytic:true
+        }
+        235=>GalleryCase {
+            title:"Y spindle setup",group:"Stock",check:"An off-center part needs a 10 mm diameter blank extending 24 mm along Y.",
+            input:r#"[{"name":"Part","width":8,"length":24,"depth":6,"x":6,"y":15,"z":-8},{"name":"Bar","shell_kind":7}]"#,
+            volume:.Some(600.0*PI),euler:.Some(2),analytic:true
+        }
+        241=>GalleryCase {
+            title:"Indexed scale",group:"Patterns",check:"A 270° arc has twelve equal intervals. Both ends of the partial guide receive a mark.",
+            input:r#"[{"name":"Scale","shape":1,"sketch":true,"width":52},
+                {"name":"Ticks","width":2,"length":9,"depth":4,"pattern_guide":1,"pattern_follow":true,
+                    "pattern_start":37.5,"pattern_span":-75,"nx":13}]"#,
+            volume:.Some(936.0),euler:.Some(26),shells:13
+        }
+        242=>GalleryCase {
+            title:"Perimeter sockets",group:"Patterns",check:"Twelve pockets follow the four sides of a rectangular path. The closing station is counted once.",
+            input:r#"[{"name":"Blank","width":56,"length":34,"depth":6},
+                {"name":"Path","sketch":true,"shape":4,"width":40,"length":20,
+                    "path":[{"x":0,"y":0},{"x":40,"y":0},{"x":40,"y":20},{"x":0,"y":20}]},
+                {"name":"Openings","width":6,"length":2,"cut":true,"through":true,"pattern_guide":2,"pattern_follow":true,"nx":12}]"#,
+            volume:.Some((56.0*34.0-12.0*6.0*2.0)*6.0),euler:.Some(-22)
+        }
+        _=>GalleryCase {}
+    }
+}

@@ -1,0 +1,56 @@
+namespace bloodform
+
+// A minor arc occupies its supporting circle on the positive side of
+// its chord in local coordinates. Normalize the residual to a length
+// so that near-tangent contact uses the same tolerance for every radius.
+priv fn arc_level(arc:ChordArc,p:XY) -> f64 {
+    circle_residual(arc,chord_xy(arc,p))/(2.0*(arc.height+arc.drop))
+}
+
+priv fn on_arc_side(arc:ChordArc,p:XY) -> bool {
+    let q=chord_xy(arc,p)
+    q.y>= -TOL && q.x>= -TOL && q.x<=arc.span+TOL
+}
+
+// A rational parameter from -1 to 1 sweeps the first circle between
+// the two endpoints, through zero at the midpoint. After multiplying by
+// 1+t², the other circle's equation is quadratic, even for shallow arcs.
+priv fn arc_hit(u:ChordArc,v:ChordArc,s:f64) -> bool {
+    if s< -1.0-EPS || s>1.0+EPS { return false }
+    let t=s*(2.0*u.height/u.span)
+    let offset=2.0*(u.height+u.drop)*t/(1.0+t*t)
+    on_arc_side(v,chord_sample(u,u.span/2.0+offset,u.height-t*offset))
+}
+
+priv fn disjoint_arcs(u:ChordArc,v:ChordArc,shared:f64) -> bool {
+    let end=chord_sample(u,u.span,0.0)
+    let middle=chord_sample(u,u.span/2.0,u.height)
+    let q=2.0*u.height/u.span
+    let left=(1.0+q*q)*arc_level(v,u.start)
+    let right=(1.0+q*q)*arc_level(v,end)
+    let c=arc_level(v,middle)
+    let a=(right+left)/2.0-c
+    let b=(right-left)/2.0
+    if a.abs()<=TOL && b.abs()<=TOL {
+        if c.abs()>TOL { return true }
+        // Same circle. Overlap requires a non-shared endpoint or the
+        // interior of an arc to lie on the other side's circular interval.
+        return !on_arc_side(v,middle) &&
+            (shared== -1.0 || !on_arc_side(v,u.start)) && (shared==1.0 || !on_arc_side(v,end)) &&
+            (shared==1.0 || !on_arc_side(u,v.start)) && (shared== -1.0 || !on_arc_side(u,chord_sample(v,v.span,0.0)))
+    }
+    if shared!=0.0 {
+        // Adjacent arcs always have a known root at their common vertex.
+        // Deflate that root before looking for a second contact.
+        if a.abs()<=EPS { return true }
+        let other= -b/a-shared
+        return (other-shared).abs()<=EPS || !arc_hit(u,v,other)
+    }
+    if a.abs()<=EPS { return !arc_hit(u,v,-c/b) }
+    let discriminant=b*b-4.0*a*c
+    if discriminant< -4.0*a.abs()*TOL { return true }
+    let root=std.num.max(discriminant,0.0).sqrt()
+    let factor= -0.5*(if b>=0.0 { b+root } else { b-root })
+    if factor==0.0 { return !arc_hit(u,v,0.0) }
+    !arc_hit(u,v,factor/a) && !arc_hit(u,v,c/factor)
+}

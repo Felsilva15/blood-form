@@ -1,0 +1,36 @@
+namespace bloodform
+
+// Orthographic projection drops the normal coordinate in the target's
+// orthonormal basis. Keep source vertex order even for opposite normals.
+priv fn project_profile(mut f:Feature,points:[XY],previous:[Feature],frames:[Frame]) -> bool {
+    if f.guide_edge!=0 || f.sketch_offset!=0.0 || f.reference_b>previous.len() || f.support_b>2 ||
+        frames.len()!=previous.len() || (f.reference_b!=0 && f.support_b!=0) { return false }
+    let source:view Feature=previous[f.reference-1]
+    let from:view Frame=frames[f.reference-1]
+    let target=principal(f.support_b)
+    if f.reference_b!=0 {
+        let plane:view Feature=previous[f.reference_b-1]
+        if !plane_datum(plane.datum) { return false }
+        target=frames[f.reference_b-1].clone()
+        if target.error!=0 && target.error!=25 { return false }
+        if plane.hidden || target.error==25 { f.hidden=true }
+    }
+    // A suppressed upstream plane also disables a projection onto a
+    // different, still active target. Keep the recipe for reactivation.
+    if from.error!=0 && from.error!=25 { return false }
+    if from.error==25 { f.hidden=true }
+    if dot(from.n,target.n).abs()<=TOL { return false }
+    let (s,c)=(source.angle*PI/180.0).sin_cos()
+    for p in points {
+        let q=vec(source.x+c*p.x-s*p.y,source.y+s*p.x+c*p.y,0.0)
+        let local=unrotate(target,sub(world(from,q),target.origin))
+        f.path.push(XY { x:local.x,y:local.y })
+    }
+    // A resolved sketch uses the target as its support. The original
+    // document retains both links for future edits and dependency checks.
+    f.reference=f.reference_b
+    f.support=f.support_b
+    f.reference_b=0
+    f.support_b=0
+    true
+}

@@ -1,0 +1,64 @@
+namespace bloodform
+
+test "mixed inspection distinguishes coincident placement from identical solids" {
+    let doc=std.bytes.of_str(r#"{"features":[{"width":10,"length":10,"depth":10}],
+        "components":[{"features":[{"width":2,"length":2,"depth":2,"z":4}]}],
+        "instances":[{"x":0,"y":0,"z":0,"angle":0},{"x":0,"y":0,"z":0,"angle":0,"component":1}]}"#)
+    let out=Vec.filled<f64>(8,17.0)
+    assert interference(doc,mut out)==0 && out[0]==1.0
+    assert (out[3]-8.0).abs()<TOL
+    assert clearance(doc,1,0,mut out)==0 && out[0]==0.0 && out[7]==0.0
+    assert out[1]==out[4] && out[2]==out[5] && out[3]==out[6] && out[3]>=4.0 && out[3]<=6.0
+}
+
+test "mixed inspection checks the concentric shaft inside the bore analytically" {
+    let doc=std.bytes.of_str(r#"{"features":[{"shape":8,"width":20,"length":10,"depth":10}],
+        "components":[{"features":[{"shape":1,"width":6,"depth":6}]}],
+        "instances":[{"x":0,"y":0,"z":0,"angle":0},{"x":0,"y":0,"z":2,"angle":0,"component":1}]}"#)
+    let out=Vec.filled<f64>(8,17.0)
+    assert interference(doc,mut out)==0 && out[0]==0.0
+    assert clearance(doc,0,1,mut out)==0 && out[7]==1.0
+    assert (out[0]-2.0).abs()<TOL && (out[1]-5.0).abs()<TOL && (out[4]-3.0).abs()<TOL
+    assert clearance(doc,1,0,mut out)==0 && out[7]==1.0
+    assert (out[0]-2.0).abs()<TOL && (out[1]+3.0).abs()<TOL && (out[4]+5.0).abs()<TOL
+}
+
+test "mixed inspection computes child world poses without a base solid" {
+    let doc=std.bytes.of_str(r#"{"features":[],
+        "components":[{"features":[{"shape":1,"width":8,"depth":10}]},{"features":[{"shape":1,"width":4,"depth":4}]}],
+        "instances":[{"x":12,"y":2,"z":1,"angle":90,"suppressed":true},
+            {"x":0,"y":0,"z":0,"angle":0,"component":1,"parent":1},
+            {"x":9,"y":0,"z":2,"angle":0,"component":2,"parent":1},
+            {"x":0,"y":0,"z":2,"angle":0,"component":2,"parent":1}]}"#)
+    let out=Vec.filled<f64>(8,17.0)
+    assert interference(doc,mut out)==0 && out[0]==1.0 && out[1]==1.0 && out[2]==3.0
+    assert (out[3]-16.0*PI).abs()<TOL
+    assert clearance(doc,1,2,mut out)==0 && out[7]==1.0
+    assert (out[0]-3.0).abs()<TOL && (out[2]-6.0).abs()<TOL && (out[5]-9.0).abs()<TOL
+}
+
+test "mixed inspection refuses missing source IDs without returning a default part or a partial report" {
+    let doc=std.bytes.of_str(r#"{"features":[{}],"instances":[{"x":0,"y":0,"z":0,"angle":0},
+        {"x":0,"y":0,"z":0,"angle":0},{"x":0,"y":0,"z":0,"angle":0,"component":1}]}"#)
+    let out=Vec.filled<f64>(8,17.0)
+    assert interference(doc,mut out)!=0 && out[0]==17.0
+    assert clearance(doc,0,2,mut out)!=0 && out[0]==17.0 && out[7]==17.0
+}
+
+test "mixed inspection uses the sphere radius with the opposing analytic cylindrical surface" {
+    let doc=std.bytes.of_str(r#"{"features":[{"shape":1,"width":10,"depth":12}],
+        "components":[{"features":[{"shape":7,"width":4}]}],
+        "instances":[{"x":0,"y":0,"z":0,"angle":0},{"x":6,"y":8,"z":4,"angle":0,"component":1}]}"#)
+    let out=Vec.filled<f64>(8,17.0)
+    assert clearance(doc,0,1,mut out)==0 && out[7]==1.0
+    assert (out[0]-3.0).abs()<TOL && (out[1]-3.0).abs()<TOL && (out[2]-4.0).abs()<TOL
+    assert (out[4]-4.8).abs()<TOL && (out[5]-6.4).abs()<TOL && (out[6]-6.0).abs()<TOL
+}
+
+test "mixed inspection rejects an active source containing only a sketch" {
+    let doc=std.bytes.of_str(r#"{"features":[{}],"components":[{"features":[{"sketch":true}]}],
+        "instances":[{"x":0,"y":0,"z":0,"angle":0},{"x":0,"y":0,"z":0,"angle":0,"component":1}]}"#)
+    let out=Vec.filled<f64>(8,17.0)
+    assert interference(doc,mut out)==15 && out[0]==17.0
+    assert clearance(doc,0,1,mut out)==15 && out[0]==17.0
+}

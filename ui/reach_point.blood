@@ -1,0 +1,73 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct ReachChange { index:u32,key:str,before:f64,value:f64 }
+@derive(std.Json)
+priv struct ReachSummary { position:Witness,changes:Vec<ReachChange> }
+
+priv fn reach_dialog(s:State) -> str {
+    let out=heading("Reach point")
+    let choices=""
+    for i in 0..s.rows.len() {
+        let row:view Row=s.rows[i]
+        if row.hidden || row.parent==0 { continue }
+        choices.push(option("$i","${i+1} · ${row.name}",s.selected==i.to_i32()))
+    }
+    if choices.is_empty() {
+        out.push("<p>Choose an active instance connected to a moving mate.</p>")
+        out.push(push_button("type=\"button\" id=\"cancel\" class=\"primary\"","Done"))
+        return out
+    }
+    out.push("<form><div class=\"fields\">")
+    out.push(select_field("occurrence",SelectLabel {text:"Instance",name:"Instance"},choices))
+    out.push("</div><p>Local point on the instance (mm). Zero uses its origin.</p>")
+    for frame in ["Local","World"] {
+        if frame=="World" { out.push("<p>Target in assembly coordinates (mm)</p>") }
+        out.push("<div class=\"fields\">")
+        for axis in ["X","Y","Z"] {
+            let label="$frame $axis"
+            let input=entry(label,Entry {attrs:"name=\"$frame$axis\" type=\"number\" min=\"-10000\" max=\"10000\" step=\"any\" required",value:"0"})
+            out.push("<label>${label_text(label)}<span class=\"field\">$input</span></label>")
+        }
+        out.push("</div>")
+    }
+    out.push("<p>Solve up to 24 upstream coordinates within their limits. This checks the final pose only. Use Check interference to test for overlaps.</p>")
+    out.push("<div id=\"reach-report\" aria-live=\"polite\"></div>${form_actions("Done","Solve position")}</form>")
+    out
+}
+
+priv fn reach_summary(s:State) -> str {
+    let .Some(result)=s.reach else { return "" }
+    let p=result.position
+    let out="<div class=\"stat\">World point (mm)<b>${coordinate_number(p.x)}, ${coordinate_number(p.y)}, ${coordinate_number(p.z)}</b></div>"
+    if result.changes.is_empty() {
+        out.push("<p>Already at the target.</p>")
+        return out
+    }
+    for d in result.changes {
+        let label=if d.key=="spin" { "spin" } else if d.key=="travel" { "travel" } else { "cross travel" }
+        let axis=if d.key=="spin" { 0u32 } else { 1u32 }
+        out.push("<div class=\"stat\">Instance ${d.index+1} $label<b>${sweep_value(d.before,axis)} → ${sweep_value(d.value,axis)}</b></div>")
+    }
+    out.push(push_button("type=\"button\" id=\"apply-reach\"","Apply pose"))
+    out
+}
+
+test "reach point stays in assembly search and selects the chosen active follower" {
+    let s=State {region_name:"search",selected:1}
+    assert !search(s).contains("Reach point")
+    s.assembly=true
+    assert search(s).contains("Reach point") && !ribbon(s).contains("Reach point")
+    assert !reach_dialog(s).contains("Solve position")
+    let row=Row {name:"Base",shape:9,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    s.rows.push(row.clone())
+    row.parent=1; row.mate=1; row.name="Arm <2>"
+    s.rows.push(row.clone())
+    row.hidden=true; row.name="Ghost"
+    s.rows.push(row)
+    let form=reach_dialog(s)
+    assert form.contains("Arm &lt;2&gt;") && !form.contains("Ghost") && !form.contains("Base")
+    assert form.contains("Local X") && form.contains("World Z") && form.contains("Solve position") && !form.contains("Apply pose")
+    s.preview=true
+    assert !search(s).contains("Reach point")
+}

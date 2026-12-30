@@ -1,0 +1,97 @@
+namespace bloodform
+
+priv fn svg_geometry(t:SvgTag,m:SvgMap,mut rows:Vec<Feature>) -> bool {
+    if t.name=="path" {
+        let path=t.fields.lookup("d") ?? { return false }
+        return svg_path_data(path,m,mut rows)
+    }
+    if t.name=="line" {
+        let x1=svg_dim(t,"x1",0.0) ?? { return false }
+        let y1=svg_dim(t,"y1",0.0) ?? { return false }
+        let x2=svg_dim(t,"x2",0.0) ?? { return false }
+        let y2=svg_dim(t,"y2",0.0) ?? { return false }
+        let a=svg_map(m,XY{x:x1,y:y1})
+        let b=svg_map(m,XY{x:x2,y:y2})
+        return svg_guide([SvgSegment{a,b}],mut rows)
+    }
+    if t.name=="polygon" || t.name=="polyline" {
+        let points=t.fields.lookup("points") ?? { return false }
+        let list=svg_list(points,194)
+        if list.len()<4 || list.len()%2!=0 { return false }
+        let edges:Vec<SvgSegment>=[]
+        let a=svg_map(m,XY{x:list[0],y:list[1]})
+        for i in 1..(list.len()/2) {
+            let b=svg_map(m,XY{x:list[2*i],y:list[2*i+1]})
+            edges.push(SvgSegment {a,b})
+            a=b
+        }
+        return svg_edges(edges,t.name=="polygon",mut rows)
+    }
+    let (u,v)=svg_axes(m)
+    let square=(m.a*m.c+m.b*m.d).abs()<=1e-11*u*v
+    let f=Feature {sketch:true,angle:m.b.atan2(m.a)*180.0/PI}
+    let p=XY{x:0.0,y:0.0}
+    if t.name=="rect" {
+        let x=svg_dim(t,"x",0.0) ?? { return false }
+        let y=svg_dim(t,"y",0.0) ?? { return false }
+        let w=svg_dim(t,"width",0.0) ?? { return false }
+        let h=svg_dim(t,"height",0.0) ?? { return false }
+        let rx=svg_dim(t,"rx",0.0) ?? { return false }
+        let ry=svg_dim(t,"ry",rx) ?? { return false }
+        if !t.fields.contains("rx") { rx=ry }
+        if w<=0.0 || h<=0.0 || rx<0.0 || ry<0.0 { return false }
+        f.width=w*u
+        f.length=h*v
+        p=svg_map(m,XY{x:x+w*0.5,y:y+h*0.5})
+        if rx>0.0 && ry>0.0 {
+            let a=std.num.min(rx,w*0.5)*u
+            let b=std.num.min(ry,h*0.5)*v
+            if !square || (a-b).abs()>EPS { return false }
+            f.radius=std.num.min(a,b)
+            if (f.length-2.0*f.radius).abs()<EPS && f.width>=f.length {
+                f.shape=2
+                f.radius=0.0
+            }
+        } else if !square {
+            let corners:Vec<Point>=[]
+            for q in [XY{x,y},XY{x:x+w,y},XY{x:x+w,y:y+h},XY{x,y:y+h}] {
+                corners.push(svg_point(svg_map(m,q)))
+            }
+            rows.push(step_profile(corners,Frame {},0))
+            return true
+        }
+    } else if t.name=="circle" || t.name=="ellipse" {
+        if !square { return false }
+        let x=svg_dim(t,"cx",0.0) ?? { return false }
+        let y=svg_dim(t,"cy",0.0) ?? { return false }
+        let r=svg_dim(t,"r",0.0) ?? { return false }
+        let rx=svg_dim(t,"rx",r) ?? { return false }
+        let ry=svg_dim(t,"ry",r) ?? { return false }
+        if rx<=0.0 || ry<=0.0 { return false }
+        p=svg_map(m,XY{x,y})
+        f.width=2.0*rx*u
+        f.length=2.0*ry*v
+        f.shape=if (f.width-f.length).abs()<EPS { 1u32 } else { 5u32 }
+        if f.shape==1 { f.angle=0.0 }
+    } else { return false }
+    f.x=p.x
+    f.y=p.y
+    if issue(f,0)!=0 { return false }
+    rows.push(move f)
+    true
+}
+
+priv fn svg_recover(data:[u8],mut rows:Vec<Feature>) -> bool {
+    svg_markup(data,mut rows) && imported_profile_valid(rows)
+}
+
+@export("cad_import_svg")
+pub fn import_svg(data:[u8],mut out:[u8]) -> u32 {
+    let rows:Vec<Feature>=[]
+    if !svg_recover(data,mut rows) { return 0 }
+    let doc=imported_profile_document(rows,true)
+    if doc.features.len()!=rows.len() { return 0 }
+    let text=std.json.encode(doc)
+    if out.len()>=text.len() { std.slice.copy_from(mut out,std.bytes.of_str(text)) }
+    text.len().to_u32()
+}

@@ -51,6 +51,6 @@ priv fn ball_join_solid(mut file:StepFile,p:RoundPair,j:Junction) -> u64 {
         else { annulus(mut file,mut faces,p.frame,b,a,lens) }
     } else if a.z<b.z { round_wall(mut file,mut faces,p.frame,a,b,lens) }
     else { round_wall(mut file,mut faces,p.frame,b,a,!lens) }
-    let shell=step_entity(mut file,"CLOSED_SHELL('',($faces))")
-    step_entity(mut file,"MANIFOLD_SOLID_BREP('Solid 1',#$shell)")
+    let shell=step_closed_shell(mut file,faces)
+    step_brep(mut file,shell,1,"")
 }

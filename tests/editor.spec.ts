@@ -68,6 +68,97 @@ async function openAssembly(page: Page) {
   await switchWorkspace(page, 'Assemble')
 }
 const stored = (page: Page) => page.evaluate(() => JSON.parse(localStorage.getItem('bloodform:document:1')!))
+test('Extrude opens before drawing and carries a new sketch into the depth preview', async ({ page }) => {
+  await button(page, 'Front').click()
+  await button(page, 'Extrude').click()
+  const panel = page.locator('#properties')
+  await expect(panel).toBeVisible()
+  await expect(panel.locator('.editor-title')).toContainText('Extrude')
+  await expect(button(page, 'Accept')).toBeDisabled()
+  await page.keyboard.press('Enter')
+  await panel.getByRole('button', { name: 'New sketch' }).click()
+  await button(page, 'Rectangle').click()
+  await expect(page.locator('#view-name')).toHaveText('Front')
+  await page.mouse.click(620, 315)
+  await page.mouse.click(920, 510)
+  await accept(page)
+  await expect(field(page, 'Depth')).toBeVisible()
+  await expect(panel).toContainText('Sketch 1')
+  await accept(page)
+  await expect(page.locator('#parts .count')).toHaveText('1')
+  expect((await stored(page)).features[0].support).toBe(1)
+})
+
+test('Extrude can pick an existing sketch from its panel, canvas or tree after deselection', async ({
+  page,
+}) => {
+  await button(page, 'Sketch').click()
+  await button(page, 'Circle').click()
+  await page.mouse.click(740, 395)
+  await page.mouse.click(812, 395)
+  await accept(page)
+  await page.reload()
+  const sketch = await stored(page)
+  for (const choice of [
+    page.locator('#properties [data-act=pick-profile0]'),
+    page.locator('[data-region="0"]'),
+    page.locator('#tree').getByRole('button', { name: 'Sketch 1', exact: true }),
+  ]) {
+    await page.keyboard.press('Escape')
+    await button(page, 'Extrude').click()
+    await expect(button(page, 'Accept')).toBeDisabled()
+    await choice.click()
+    await expect(field(page, 'Depth')).toBeVisible()
+    await page.keyboard.press('Escape')
+    expect(await stored(page)).toEqual(sketch)
+  }
+  await page.keyboard.press('e')
+  await expect(page.locator('#properties')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#properties')).toBeHidden()
+})
+
+test('Extrude opens directly after accepting a sketch without picking the region again', async ({ page }) => {
+  await button(page, 'Sketch').click()
+  await button(page, 'Rectangle').click()
+  await page.mouse.click(620, 315)
+  await page.mouse.click(920, 510)
+  await accept(page)
+  await button(page, 'Extrude').click()
+  await expect(field(page, 'Depth')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.locator('[data-region="0"]')).toHaveClass(/picked/)
+  await page.keyboard.press('e')
+  await field(page, 'Depth').fill('2')
+  await accept(page)
+  await expect(page.locator('#parts .count')).toHaveText('1')
+  expect((await stored(page)).features[1]).toMatchObject({ profile: 1, depth: 50.8 })
+
+  // Editing a sketch already used by a solid must leave the solid accessible.
+  await button(page, 'Sketch 1').dblclick()
+  await accept(page)
+  await expect(page.locator('[data-region="0"]')).toHaveCount(0)
+  await expect(page.locator('#tree .row')).toHaveCount(2)
+})
+
+test('accepting a sketch from another ribbon category returns to Model with the profile selected', async ({
+  page,
+}) => {
+  await button(page, 'Front').click()
+  await page.getByRole('tab', { name: 'Insert', exact: true }).click()
+  await page.keyboard.press('s')
+  await button(page, 'Circle').click()
+  await page.mouse.click(740, 395)
+  await page.mouse.click(812, 395)
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('tab', { name: 'Model' })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.locator('[data-region="0"]')).toHaveClass(/picked/)
+  await button(page, 'Extrude').click()
+  await expect(field(page, 'Depth')).toBeVisible()
+  await accept(page)
+  await expect(page.locator('#parts .count')).toHaveText('1')
+})
+
 test('accept sketch, select region, live inch extrusion, history and linked assembly', async ({ page }) => {
   await draw(page)
   const extrusion = button(page, 'Extrude 1')

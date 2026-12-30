@@ -1,0 +1,217 @@
+namespace bloodform
+
+// Trace the two rails of each side panel. A station is complete only
+// when consecutive panels agree on their shared vertex and every edge
+// arrives on the same parallel plane, strictly beyond the last one.
+priv fn transition_ring(patches:[StepPatch],ring:[Point],axis:Point) -> Vec<Point> {
+    let next:Vec<Point>=[]
+    let h=0.0
+    let end=ring[0]
+    for i in 0..ring.len() {
+        let a=ring[i]
+        let b=ring[(i+1)%ring.len()]
+        let found=false
+        for k in 0..patches.len() {
+            if patches[k].rings.len()!=1 || patches[k].rings[0].len()!=4 { continue }
+            let wall:view Vec<Point>=patches[k].rings[0]
+            for j in 0..4u64 {
+                if norm(sub(wall[j],a))>TOL { continue }
+                let step=if norm(sub(wall[(j+1)%4],b))<=TOL { 1u64 }
+                    else if norm(sub(wall[(j+3)%4],b))<=TOL { 3u64 } else { continue }
+                let p=wall[(j+4-step)%4]
+                let q=wall[(j+2)%4]
+                let d=dot(sub(p,a),axis)
+                if d<=TOL { continue }
+                if i==0 { h=d }
+                if found || (d-h).abs()>TOL || (dot(sub(q,b),axis)-h).abs()>TOL ||
+                    (i>0 && norm(sub(end,p))>TOL) { return [] }
+                next.push(p)
+                end=q
+                found=true
+            }
+        }
+        if !found { return [] }
+    }
+    if norm(sub(end,next[0]))>TOL { return [] }
+    next
+}
+
+priv fn transition_matches(sketch:Feature,frame:Frame,z:f64,inset:f64,points:[Point]) -> bool {
+    let mesh=Mesh {}
+    ring(mut mesh,sketch,placement(sketch,0),z,inset)
+    let cycle:Vec<Point>=[]
+    for i in 0..(mesh.vertices.len()/3) { cycle.push(world(frame,at3(mesh.vertices,i.to_u32()))) }
+    step_ring_match(points,cycle,vec(0.0,0.0,0.0))
+}
+
+// Equal signed setbacks of the walls of a rectangle or regular polygon
+// are editable through Draft. Check both generated profiles, so a shear,
+// shifted section or nonuniform scaling cannot be mistaken for a draft.
+priv fn transition_draft(base:[Point],tip:[Point],frame:Frame,mut rows:Vec<Feature>) -> bool {
+    let count=base.len()
+    if count>64 { return false }
+    let center=vec(0.0,0.0,0.0)
+    for p in base { center=add(center,p) }
+    center=times(center,1.0/count.to_f64())
+    let local=unrotate(frame,sub(center,frame.origin))
+    let id=rows.len()-2
+    let f=Feature {sketch:true,reference:id,x:local.x,y:local.y,z:local.z}
+    let inset=0.0
+    let edge=vec(0.0,0.0,0.0)
+    if count==4 {
+        let i=if norm(sub(base[1],base[0]))>=norm(sub(base[2],base[1])) { 0u64 } else { 1u64 }
+        edge=sub(base[i+1],base[i])
+        f.width=norm(edge)
+        f.length=norm(sub(base[i+2],base[i+1]))
+        inset=0.5*(f.width-norm(sub(tip[i+1],tip[i])))
+    } else {
+        f.shape=3
+        f.sides=count
+        edge=sub(base[0],center)
+        f.width=2.0*norm(edge)
+        f.length=f.width
+        let ratio=norm(sub(tip[1],tip[0]))/norm(sub(base[1],base[0]))
+        inset=norm(edge)*(1.0-ratio)*(PI/count.to_f64()).cos()
+    }
+    if inset.abs()<=TOL { return false }
+    f.angle=dot(edge,frame.v).atan2(dot(edge,frame.u))*180.0/PI
+    let depth=rows[id+1].depth
+    if !transition_matches(f,frame,f.z,0.0,base) ||
+        !transition_matches(f,frame,f.z+depth,inset,tip) { return false }
+    rows[id]=move f
+    rows[id+1].draft=inset.atan2(depth)*180.0/PI
+    true
+}
+
+// Solve in the sketch frame about its actual bounding-box center.
+// A single uniform scale must reproduce every corner of the new station.
+priv fn transition_station(base:[Point],ring:[Point],frame:Frame,profile:Feature) -> Option<RailSection> {
+    let length=0.0
+    let scale=0.0
+    for i in 1..base.len() {
+        let d=norm(sub(base[i],base[0]))
+        if d>length {
+            length=d
+            scale=norm(sub(ring[i],ring[0]))/d
+        }
+    }
+    if length<=TOL || scale<=0.0 { return .None }
+    if (scale-1.0).abs()*length<=TOL { scale=1.0 }
+    for i in 1..base.len() {
+        if norm(sub(sub(ring[i],ring[0]),times(sub(base[i],base[0]),scale)))>TOL { return .None }
+    }
+    let center=world(frame,vec(profile.x,profile.y,profile.z))
+    let delta=sub(sub(ring[0],center),times(sub(base[0],center),scale))
+    let shift=unrotate(frame,delta)
+    .Some(RailSection {x:shift.x,y:shift.y,z:shift.z,scale})
+}
+
+priv fn transition_openings(patches:[StepPatch],a:u64,b:u64,axis:Point,depth:f64,spans:u64,mut rows:Vec<Feature>) -> bool {
+    let cuts:Vec<StepOpening>=[]
+    let root=rows.len()
+    let expected=2+patches[a].rings[0].len()*spans
+    for side in [b,a] {
+        let into=if side==b { times(axis,-1.0) } else { axis }
+        for j in 1..patches[side].rings.len() {
+            let hole:view Vec<Point>=patches[side].rings[j]
+            let d=step_depth(patches,hole[..],into)
+            if d<=TOL || d>depth+TOL { return false }
+            let through=(d-depth).abs()<=TOL
+            if side==a && through { continue }
+            if cuts.len()>=16 { return false }
+            expected+=hole.len()
+            if !through { expected+=1 }
+            cuts.push(StepOpening {face:side,ring:j,center:hole[0],depth:d,through})
+        }
+    }
+    if expected!=patches.len() || !step_pocket_rows(patches,mut cuts,a,axis,mut rows) { return false }
+    if spans>1 {
+        // A multi-section end frame moves with the last rail station.
+        // Keep straight openings in the original sketch coordinates.
+        let top=rows[root-2].z+depth
+        for i in root..rows.len() {
+            if rows[i].sketch && rows[i].reference==root {
+                rows[i].reference=root-2
+                rows[i].z=top
+            }
+        }
+    }
+    true
+}
+
+priv fn transition_from(patches:[StepPatch],a:u64,axis:Point,mut rows:Vec<Feature>) -> bool {
+    let base:view Vec<Point>=patches[a].rings[0]
+    let tip:Vec<Point>=patches[a].rings[0].clone()
+    let rail:Vec<RailSection>=[]
+    if !step_seed(base[..],axis,mut rows) { return false }
+    let id=rows.len()-1
+    let frame=if id==1 { Frame {} } else { construction_frame(History {},rows[0],[],Frame {}) }
+    let spans=0u64
+    let b=patches.len()
+    while b==patches.len() {
+        if spans>=64 { return false }
+        spans+=1
+        tip=transition_ring(patches,tip,axis)
+        if tip.is_empty() { return false }
+        let depth=dot(axis,sub(tip[0],base[0]))
+        rows[id].depth=depth
+        b=for i in 0..patches.len() {
+            if i!=a && step_ring_match(tip,patches[i].rings[0],vec(0.0,0.0,0.0)) { break i }
+        } else { patches.len() }
+        let direct=b<patches.len() && spans==1
+        if direct && transition_draft(base[..],tip,frame,mut rows) { break }
+        let .Some(s)=transition_station(base[..],tip,frame,rows[id-1]) else { return false }
+        if direct {
+            if s.scale==1.0 && s.x.abs()<=TOL && s.y.abs()<=TOL { return false }
+            rows[id].form=if s.scale==1.0 { 2 } else { 3 }
+            rows[id].offset_x=s.x
+            rows[id].offset_y=s.y
+            rows[id].end_scale=s.scale
+        } else { rail.push(s) }
+    }
+    if spans>1 {
+        rows[id].form=5
+        rows[id].rail=move rail
+    }
+    let height=rows[id].depth
+    transition_openings(patches,a,b,axis,height,spans,mut rows)
+}
+
+// A transition has two parallel end polygons and one quadrilateral per
+// edge per interval. The caller checks the entire replayed boundary.
+priv fn step_transition(patches:[StepPatch],mut rows:Vec<Feature>) -> bool {
+    if patches.len()<5 || patches.len()>192 { return false }
+    let holes=for patch in patches { if patch.rings.len()>1 { break true } } else { false }
+    let best= -1.0
+    for a in 0..patches.len() {
+        let base:view Vec<Point>=patches[a].rings[0]
+        let n=base.len()
+        if n<3 || n>96 || (!holes && (patches.len()-2)%n!=0) { continue }
+        let sum=vec(0.0,0.0,0.0)
+        for i in 1..(n-1) {
+            sum=add(sum,cross(sub(base[i],base[0]),sub(base[i+1],base[0])))
+        }
+        if norm(sum)<=TOL*TOL { continue }
+        let axis=unit(sum)
+        // Break ties on vertical sections using the Front and Right
+        // conventions. A cap's own winding points out of the solid.
+        let sign=if axis.z.abs()>1e-12 { axis.z }
+            else if axis.y.abs()>1e-12 { -axis.y } else { axis.x }
+        if sign<0.0 { axis=times(axis,-1.0) }
+        if axis.z.abs()<=best { continue }
+        let bottom=true
+        for patch in patches {
+            for p in patch.rings[0] {
+                if dot(axis,sub(p,base[0]))< -TOL { bottom=false; break }
+            }
+            if !bottom { break }
+        }
+        if !bottom { continue }
+        let candidate:Vec<Feature>=[]
+        if transition_from(patches,a,axis,mut candidate) {
+            best=axis.z.abs()
+            rows=move candidate
+        }
+    }
+    best>=0.0
+}

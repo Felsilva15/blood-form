@@ -1,0 +1,31 @@
+namespace bloodform
+
+test "drawing section links both outer and hole boundary paths atomically" {
+    let input=std.bytes.of_str(r#"{"scale":0.5,"dimensions":true,"section":{"axis":2,"percent":50},
+        "features":[{"width":40,"length":24,"depth":12},{"width":12,"length":8,"cut":true,"through":true}]}"#)
+    let out:Vec<u8>=[4,21]
+    let size=drawing_dxf(input,mut out)
+    assert size>0 && out[0]==4 && out[1]==21
+    out=Vec.filled<u8>(size.to_u64(),0)
+    assert drawing_dxf(input,mut out)==size
+    let sheet=out.to_str()?
+    let data=sheet.split("2\nENTITIES\n")[1]
+    assert data.split("0\nLWPOLYLINE\n").len()==3 && data.split("0\nHATCH\n").len()==2
+    assert data.contains("71\n1\n91\n2\n") && data.contains("92\n3\n") && data.contains("92\n2\n")
+    assert data.split("97\n1\n330\n").len()==3 && data.split("102\n{ACAD_REACTORS\n").len()==3
+    assert data.contains("SECTION A-A") && data.contains("Z = 6 mm")
+    assert !data.contains("8\nSECTION_BEYOND\n")
+}
+
+test "drawing section rejects invalid stations and missing cuts before writing" {
+    let out:Vec<u8>=[9,11]
+    for raw in [
+        r#"{"features":[{}],"section":{"axis":3,"percent":40}}"#,
+        r#"{"features":[{}],"section":{"axis":2,"percent":0}}"#,
+        r#"{"features":[{}],"section":{"axis":1,"percent":100}}"#,
+        r#"{"features":[{"width":10,"x":-20},{"width":10,"x":20}],"section":{"axis":0,"percent":50}}"#
+    ] {
+        assert drawing_dxf(std.bytes.of_str(raw),mut out)<0
+        assert out[0]==9 && out[1]==11
+    }
+}

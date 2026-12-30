@@ -1,0 +1,162 @@
+namespace bloodform
+
+// A constant normal displacement is generally not a rational spline.
+// Interpolate the analytic samples in one parameter at a time. Center each
+// column first so a translated sheet does not lose the displacement.
+priv fn offset_columns(grid:Spline,t:[f64]) -> Vec<Spline> {
+    let n=t.len()
+    let width=grid.points.len()/n
+    let stride=n+3*width
+    let a=Vec.filled<f64>(stride*n,0.0)
+    for j in 0..n {
+        let row=spline_basis(grid.v,t[j])
+        let denom=0.0f64
+        for i in 0..row.b.len() {
+            let value=row.b[i]*spline_weight(grid,(row.first+i)*width)
+            a[j*stride+row.first+i]=value
+            denom+=value
+        }
+        for i in 0..row.b.len() { a[j*stride+row.first+i]/=denom }
+        for i in 0..width {
+            write_xyz(mut a,j*stride+n+3*i,sub(grid.points[j*width+i],grid.points[i]))
+        }
+    }
+    if !skin_solve(mut a,n,stride) { return [] }
+    let result=Spline {u:grid.u.clone(),v:grid.v.clone(),points:[],weights:grid.weights.clone()}
+    for j in 0..n {
+        for i in 0..width {
+            let k=j*stride+n+3*i
+            result.points.push(add(grid.points[i],vec(a[k],a[k+1],a[k+2])))
+        }
+    }
+    [move result]
+}
+
+// In a linked revolution the weights vary only along the angular axis.
+// A normal displacement commutes with that rotation. Retain its rational
+// arc basis and interpolate the varying meridian, even after transposition.
+priv fn offset_stations(k:KnotAxis,angular:bool,steps:u64,mut t:Vec<f64>) -> KnotAxis {
+    if angular {
+        for i in 0..axis_count(k) {
+            let sum=0.0f64
+            for j in 1..(k.degree+1) { sum+=k.knots[i+j] }
+            t.push(sum/k.degree.to_f64())
+        }
+        return k.clone()
+    }
+    for i in 0..(steps+1) { t.push(grid_parameter(k,i,steps)) }
+    skin_axis(t,3)
+}
+
+priv fn offset_grid(s:Spline,z:f64,steps:u64) -> Vec<Spline> {
+    let us:Vec<f64>=[]
+    let vs:Vec<f64>=[]
+    let width=axis_count(s.u)
+    let angular_u=spline_weight(s,0)!=spline_weight(s,1)
+    let angular_v=spline_weight(s,0)!=spline_weight(s,width)
+    if angular_u && angular_v { return [] }
+    let grid=Spline {u:offset_stations(s.u,angular_u,steps,mut us),
+        v:offset_stations(s.v,angular_v,steps,mut vs),points:[]}
+    if axis_count(grid.u)!=us.len() || axis_count(grid.v)!=vs.len() { return [] }
+    for j in 0..vs.len() {
+        for i in 0..us.len() {
+            let p=offset_sample(s,us[i],vs[j],z)
+            if !regular_normal(p) || !query_point(p.point) { return [] }
+            grid.points.push(p.point)
+            if angular_u { grid.weights.push(s.weights[i]) }
+            if angular_v { grid.weights.push(s.weights[j*width]) }
+        }
+    }
+    let columns=offset_columns(grid,vs)
+    let net=columns.pop() ?? { return [] }
+    let rows=offset_columns(transpose_net(net),us)
+    let fitted=rows.pop() ?? { return [] }
+    [transpose_net(fitted)]
+}
+
+// Check both sides of every original interior knot, including seams in
+// rational surfaces of revolution. A local focal crossing can reverse both
+// principal directions and leave the cross product looking regular.
+priv fn offset_agrees(s:Spline,fitted:Spline,z:f64) -> bool {
+    let us=sheet_axis(s.u,24)
+    let vs=sheet_axis(s.v,24)
+    if us.len()<2 || vs.len()<2 || us.len()*vs.len()>2048 { return false }
+    let columns=sheet_probes(s.u,us)
+    let rows=sheet_probes(s.v,vs)
+    if columns.is_empty() || rows.is_empty() { return false }
+    let zero=vec(0.0,0.0,0.0)
+    let span=Span {low:0.0,high:z}
+    let node=SheetNode {point:zero,n:zero}
+    for v in rows {
+        let t=spline_basis(fitted.v,v.t)
+        for u in columns {
+            if sheet_vertex(s,u,v,span,mut node)!=0 { return false }
+            let fitted_pt=spline_sample(fitted,spline_basis(fitted.u,u.t),t)
+            if !regular_normal(fitted_pt) || norm(sub(fitted_pt.point,add(node.point,times(node.n,z))))>0.003 ||
+                dot(node.n,unit(cross(fitted_pt.du,fitted_pt.dv)))<0.99995 { return false }
+        }
+    }
+    true
+}
+
+priv fn fit_offset_sheet(s:Spline,z:f64) -> Vec<Spline> {
+    // Also reject intersections across the swept band, not just at the
+    // endpoint. This check uses the analytic normal field before fitting.
+    let band=Output {box:empty_box()}
+    let q=ThickenRequest {surface:s.clone(),thickness:z}
+    let span=Span {low:std.num.min(0.0,z),high:std.num.max(0.0,z)}
+    if sheet_rectangle(q,span,mut band)!=0 { return [] }
+    for steps in [6u64,12,24] {
+        let candidates=offset_grid(s,z,steps)
+        let patch=candidates.pop() ?? { return [] }
+        if offset_agrees(s,patch,z) && patch_exportable(patch) { return [move patch] }
+    }
+    []
+}
+
+// An exact normal reversal exchanges U and V, including the weights and
+// knot axes. Restore wire winding without moving the trim's frame anchor.
+priv fn transformed_chart(r:TrimRegion,flip:bool) -> TrimRegion {
+    if !flip { return r.clone() }
+    let domain=TrimRegion {origin:transpose_chart(r.origin,true),extent:transpose_chart(r.extent,true),area:r.area}
+    for ring in r.wires {
+        let wire:Vec<XY>=[]
+        for i in 0..ring.len() { wire.push(transpose_chart(ring[(ring.len()-i)%ring.len()],true)) }
+        domain.wires.push(move wire)
+    }
+    domain
+}
+
+priv fn displaced_sheet(mut h:History,f:Feature,id:u32,fs:[Feature]) -> Frame {
+    let bad=Frame {error:55}
+    let row=f.profiles[0]-1
+    if !surface_datum(fs[row].datum) { return bad }
+    if f.hidden || h.frames[row].error!=0 { return Frame {error:25} }
+    let index=for i in 0..h.patches.len() {
+        if h.patches[i].index.to_u64()==row { break i }
+    } else { return bad }
+    let flip=f.datum==38
+    let source:view LinkedSurface=h.patches[index]
+    let patch=if flip { transpose_net(source.patch) } else {
+        let candidates=fit_offset_sheet(source.patch,f.z)
+        candidates.pop() ?? { return bad }
+    }
+    let uv=XY {x:0.0,y:0.0}
+    let result=LinkedSurface {index:id,patch:move patch}
+    if source.domain is .Some(r) {
+        let domain=transformed_chart(r,flip)
+        for ring in domain.wires {
+            for i in 0..ring.len() {
+                if lift_trim(result.patch,ring[i],ring[(i+1)%ring.len()]).is_empty() { return bad }
+            }
+        }
+        uv=domain.wires[0][0]
+        result.domain=.Some(move domain)
+    }
+    let start=trim_point(result.patch,uv)
+    if !regular_normal(start) { return bad }
+    let u=unit(start.du)
+    let n=unit(cross(u,start.dv))
+    h.patches.push(move result)
+    Frame {origin:start.point,u,v:cross(n,u),n}
+}

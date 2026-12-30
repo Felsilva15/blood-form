@@ -1,0 +1,221 @@
+namespace workbench
+
+// Only labels and eligibility travel to the workbench. The host snapshots
+// the chosen tab at acceptance so unrelated documents stay independent.
+@derive(Copy,std.Json)
+priv struct ComponentRow { component:u32=0,suppressed:bool=false }
+
+@derive(std.Json)
+priv struct PartLabel {
+    name:str,material:str
+    tab:i32= -1
+    empty:bool=false
+    nested:bool=false
+    linked_tab:i32= -1
+    saved_link:bool=false
+    missing_link:bool=false
+    stale_link:bool=false
+    instances:Vec<ComponentRow>=[]
+    components:Vec<PartLabel>=[]
+}
+
+// A mixed assembly can have an empty Model workspace if all of its active
+// placements refer to embedded components. Suppressed datums remain usable.
+priv fn empty_source_guard(s:State) -> str {
+    for row in s.rows {
+        if row.component==0 && !row.hidden { return "Part 1 is in use. Suppress or replace its instances in Assemble first." }
+    }
+    "ok"
+}
+
+priv fn can_insert(p:PartLabel) -> bool { p.tab>=0 && !p.empty && !p.nested }
+
+// Boolean tools still require a single part. The assembly picker can also
+// snapshot a tab whose active members all reference embedded sources.
+priv fn can_embed(p:PartLabel) -> bool {
+    if can_insert(p) { return true }
+    if p.tab<0 || !p.nested { return false }
+    for row in p.instances { if !row.suppressed { return true } }
+    false
+}
+
+priv fn part_choices(s:State) -> str {
+    if s.rows.len()>=32 { return "<p>The assembly has reached its limit of 32 instances.</p>" }
+    let out=""
+    if s.has_part { out.push(button("pick-part","Part 1",Caption { icon:"box", help:"Insert a linked instance" })) }
+    for i in 0..s.components.len() {
+        let p:view PartLabel=s.components[i]
+        out.push(control("class=\"link-row\" data-act=\"pick-part${i+1}\" title=\"Reuse component ${i+1} · ${escape(source_material(p))}\"",
+            p.name,Control { lead:glyph("box"),ellipsis:true,tail:badge("${i+1}") }))
+    }
+    if s.components.len()<32 {
+        let available=false
+        for p in s.open_parts {
+            if !can_embed(p) { continue }
+            if !available { out.push("<div class=\"sub\">From open tabs</div>"); available=true }
+            let description=if p.nested { "Subassembly" } else { p.material.clone() }
+            out.push(control("class=\"link-row\" data-act=\"pick-tab${p.tab}\" title=\"Embed a copy from tab ${p.tab+1} · ${escape(description)}\"",
+                p.name,Control { lead:glyph("cad-solid"),ellipsis:true,tail:badge("Tab ${p.tab+1}") }))
+        }
+    }
+    if out.is_empty() { return "<p>Choose Design → Model and make a solid first. You can also open a part in another tab.</p>" }
+    out
+}
+
+priv fn component_commands(s:State) -> str { search_options(component_options(s)) }
+
+priv fn component_options(s:State) -> Vec<ToolOption> {
+    if !s.assembly || s.preview || !selected(s) { return [] }
+    let out=[offered("replace-component","Replace component",Caption {icon:"box",help:"Change only the selected instance"})]
+    if s.rows[s.selected.to_u64()].component!=0 {
+        let id=s.rows[s.selected.to_u64()].component.to_u64()
+        if id>s.components.len() { return out }
+        let p:view PartLabel=s.components[id-1]
+        let source=p.linked_tab
+        if source>=0 || p.saved_link {
+            if source>=0 {
+                out.push(offered("open-linked","Open linked tab",Caption {icon:"open",help:"Edit the source in tab ${source+1}"}))
+                out.push(offered("refresh-linked","Refresh linked component",Caption {icon:"links",help:"Replace all instances with the current copy in tab ${source+1}"}))
+            } else if !p.missing_link {
+                out.push(offered("open-linked","Reopen linked tab",Caption {icon:"open",help:"Open the saved source in this browser"}))
+            }
+            if p.saved_link {
+                out.push(offered("relink-component","Relink component",Caption {icon:"links",help:"Choose a different source for all instances"}))
+            }
+            out.push(offered("unlink-component","Unlink component",Caption {icon:"links",help:"Keep this copy and stop following the source"}))
+            return out
+        }
+        let label=if !s.components[id-1].instances.is_empty() { "Open subassembly" } else { "Open component in Part Studio" }
+        out.push(offered("open-component",label,Caption {icon:"open",help:"Edit an independent copy in a tab"}))
+        out.push(offered("update-component","Update component from tab",Caption {icon:"links",help:"Refresh all instances of one embedded component"}))
+        out.push(offered("link-component","Link component to tab",Caption {icon:"links",help:"Follow edits to a source while both tabs stay open"}))
+    }
+    out
+}
+
+priv fn component_editor(s:State) -> str {
+    let relink=s.name=="relink-component"
+    let link=s.name=="link-component" || relink
+    let update=s.name=="update-component" || link
+    let title=if relink { "Relink component" } else if link { "Link component to tab" } else if update { "Update component from tab" } else { "Replace component" }
+    let out=heading(title)
+    let options=""
+    if s.assembly && selected(s) && !s.preview {
+        let item:view Row=s.rows[s.selected.to_u64()]
+        if item.component.to_u64()>s.components.len() { return out }
+        if link && item.component!=0 {
+            let p:view PartLabel=s.components[item.component-1]
+            if relink {
+                let issue=saved_link_status(s.components[item.component-1..item.component])
+                if issue!="ok" { out.push("<p>${escape(issue)}</p>") }
+            }
+            out.push("<p>Replace all instances of ${escape(p.name)} and follow edits in the chosen tab. A saved link keeps its source in this browser after closing or reloading. Downloads always contain a snapshot.</p>")
+        } else if update && item.component!=0 {
+            out.push("<p>Update all instances of ${escape(s.components[item.component-1].name)}. Placements and mates stay in this assembly.</p>")
+        } else if !update {
+            out.push("<p>Change the source for ${escape(item.name)} only. Its placement and mate stay the same.</p>")
+            if s.has_part && item.component!=0 { options.push(option("0","Part 1",false)) }
+            for i in 0..s.components.len() {
+                if i+1==item.component.to_u64() { continue }
+                options.push(option("${i+1}","${s.components[i].name} · Component ${i+1}",false))
+            }
+        }
+        if (update && item.component!=0) || (!update && s.components.len()<32) {
+            for p in s.open_parts {
+                if can_embed(p) { options.push(option("t${p.tab}","${p.name} · Tab ${p.tab+1}",false)) }
+            }
+        }
+    }
+    if options.is_empty() {
+        out.push("<p>Open a part or assembly in another tab first.</p>")
+        out.push(push_button("type=\"button\" id=\"cancel\" class=\"primary\"","Done"))
+    } else {
+        out.push("<form><div class=\"fields\">")
+        out.push(select_field("target",SelectLabel {text:"Source",name:"Source part"},options))
+        if link {
+            let duration=option("open","While both tabs are open",!relink)
+            duration.push(option("saved","Across sessions in this browser",relink))
+            out.push(select_field("duration",SelectLabel {text:"Follow",name:"Link duration"},duration))
+        }
+        out.push("</div><div role=\"alert\"></div>${form_actions("Cancel",if relink { "Relink all" } else if link { "Link all" } else if update { "Update all" } else { "Replace" })}</form>")
+    }
+    out
+}
+
+priv struct BillItem { name:str,material:str,qty:u32 }
+
+// Group by local slot path, never by display name. Repeated occurrences
+// multiply the child quantities while suppressed parents add no rows.
+priv fn bill_items(p:PartLabel,path:str,qty:u32,mut items:Vec<BillItem>) {
+    if p.instances.is_empty() {
+        items.push(BillItem {name:path.clone(),material:p.material.clone(),qty})
+        return
+    }
+    for id in 0..(p.components.len()+1) {
+        let count=0u32
+        for row in p.instances { if !row.suppressed && row.component.to_u64()==id { count+=qty } }
+        if count==0 { continue }
+        if id==0 { items.push(BillItem {name:"$path / Part 1",material:p.material.clone(),qty:count}) }
+        else {
+            let child:view PartLabel=p.components[id-1]
+            bill_items(child,"$path / ${child.name}",count,mut items)
+        }
+    }
+}
+
+priv fn source_material(p:PartLabel) -> str {
+    if p.instances.is_empty() { return p.material.clone() }
+    let items:Vec<BillItem>=[]
+    bill_items(p,p.name,1,mut items)
+    if items.is_empty() { return "—" }
+    for item in items { if item.material!=items[0].material { return "Mixed" } }
+    items[0].material.clone()
+}
+
+priv fn materials(s:State,csv:bool) -> str {
+    let out=if csv { "Item,Part,Material,Quantity\r\n" } else { "<div class=\"stat\"><b>Item</b><b>Qty</b></div>" }
+    let items:Vec<BillItem>=[]
+    for id in 0..(s.components.len()+1) {
+        let qty=0u32
+        for f in s.rows { if f.component.to_u64()==id && !f.hidden { qty+=1 } }
+        if qty==0 && !s.components.is_empty() { continue }
+        if id==0 { items.push(BillItem {name:"Part 1",material:s.name.clone(),qty}) }
+        else { bill_items(s.components[id-1],s.components[id-1].name,qty,mut items) }
+    }
+    for i in 0..items.len() {
+        let row:view BillItem=items[i]
+        if csv { out.push("${i+1},${csv_text(row.name)},${csv_text(row.material)},${row.qty}\r\n") }
+        else {
+            out.push("<div class=\"stat\">${escape(row.name)}<b>${row.qty}</b></div><div class=\"stat\">Material<b>${escape(row.material)}</b></div>")
+        }
+    }
+    out
+}
+
+test "assembly sources exclude inactive and empty projects and escape tab labels" {
+    let s=State {region_name:"properties",mode:"Insert",assembly:true,preview:true}
+    s.open_parts.push(PartLabel{name:"A & B",material:"Steel",tab:2})
+    s.open_parts.push(PartLabel{name:"Child",material:"Steel",tab:1,nested:true})
+    s.open_parts.push(PartLabel{name:"Empty",material:"Steel",tab:0,empty:true})
+    let html=part_choices(s)
+    assert html.contains("A &amp; B") && html.contains("pick-tab2")
+    assert !html.contains("Child") && !html.contains("Empty")
+    s.name="pick-tab"
+    assert permit(s)=="ok"
+    s.name="replace-component"
+    assert permit(s)!="ok"
+}
+
+
+test "assembly source accepts an active group, expands quantities and retains mixed materials" {
+    let s=State {region_name:"properties",mode:"Insert",assembly:true,preview:true}
+    let group=std.json.decode<PartLabel>(r#"{"name":"Arm","material":"Steel","nested":true,"tab":2,"instances":[{},{"component":1},{"component":1},{"component":1,"suppressed":true}],"components":[{"name":"Pin","material":"Brass"}]}"#)?
+    s.open_parts.push(group.clone())
+    assert part_choices(s).contains("pick-tab2")
+    assert !can_insert(group)
+    s.components.push(move group)
+    s.rows.push(Row {name:"Arm 1",component:1,shape:9,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0})
+    s.rows.push(Row {name:"Arm 2",component:1,shape:9,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0})
+    let csv=materials(s,true)
+    assert csv.contains("Arm / Part 1,Steel,2") && csv.contains("Arm / Pin,Brass,4")
+}

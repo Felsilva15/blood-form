@@ -1,0 +1,43 @@
+namespace bloodform
+
+// After multiplying through by both denominators the difference on
+// each knot span has degree at most p+q. Compare at p+q+1 stations on
+// each span, including narrow spans between nonuniform knots.
+priv fn common_seam(a:Spline,b:Spline) -> bool {
+    let start=0.0f64
+    let count=a.u.degree+b.u.degree
+    while start<1.0 {
+        let end=std.num.min(next_seam_knot(a.u,start),next_seam_knot(b.u,start))
+        if end<=start { return false }
+        for i in 0..(count+1) {
+            let t=if i==count { end } else { start+(end-start)*i.to_f64()/count.to_f64() }
+            let p=XY {x:t,y:0.0}
+            if norm(sub(trim_point(a,p).point,trim_point(b,p).point))>TOL { return false }
+        }
+        start=end
+    }
+    true
+}
+
+priv fn auto_seam(h:History,mut f:Feature) -> bool {
+    let a=comparison_edge(h,(f.profiles[0]-1).to_u32(),0,false) ?? { return false }
+    let b=comparison_edge(h,(f.profiles[1]-1).to_u32(),0,false) ?? { return false }
+    let found=false
+    for i in 0..4u32 {
+        let p=trim_point(a,corner_uv(XY {x:0.0,y:0.0},i,false)).point
+        let q=trim_point(a,corner_uv(XY {x:1.0,y:0.0},i,false)).point
+        for j in 0..4u32 {
+            for flip in [false,true] {
+                if norm(sub(p,trim_point(b,corner_uv(XY {x:0.0,y:0.0},j,flip)).point))>TOL ||
+                    norm(sub(q,trim_point(b,corner_uv(XY {x:1.0,y:0.0},j,flip)).point))>TOL { continue }
+                if !common_seam(sheet_chart(a,i,false,false),sheet_chart(b,j,flip,false)) { continue }
+                if found { return false }
+                f.sheet_edge=i
+                f.target_edge=j
+                f.reverse=flip
+                found=true
+            }
+        }
+    }
+    found
+}

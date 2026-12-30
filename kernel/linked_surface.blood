@@ -1,0 +1,167 @@
+namespace bloodform
+
+// An editable, open sheet keeps its construction in feature history. Cache
+// the exact control net only in the current evaluation for drawing and STEP.
+priv struct LinkedSurface { index:u32,patch:Spline,domain:Option<TrimRegion> = .None,rails:Vec<Vec<XY>>=[] }
+
+priv fn surface_datum(k:u32) -> bool { (k>=27 && k<=34) || k==37 || k==38 || k==54 || k==63 || k==64 || sheet_edit(k) }
+priv fn surface_source(k:u32) -> bool { k==23 || k==24 || k==25 || k==62 || open_sketch(k) }
+
+priv fn surface_issue(f:Feature,index:u64) -> u32 {
+    if f.reference>index || f.reference_b!=0 || f.reference_c!=0 || (f.support!=0 && (f.datum!=34 || f.support>2)) || f.face!=0 ||
+        f.edge!=0 || f.profile!=0 || f.sketch || f.sketch_op!=0 || f.dress!=0 || f.form!=0 ||
+        f.transform!=0 || f.shell_kind!=0 || f.cut || f.intersect || f.through || f.symmetric ||
+        f.nx!=1 || f.ny!=1 || f.polar || f.keep || f.equal || f.second!=0.0 || f.bevel!=0.0 ||
+        f.draft!=0.0 || (f.datum!=51 && f.datum!=54 && f.datum!=55 && (f.x!=0.0 || f.y!=0.0 || (f.datum!=37 && f.z!=0.0))) || f.angle!=0.0 || f.pitch!=0.0 ||
+        f.turns!=0.0 || f.thickness!=0.0 || !f.constraints.is_empty() || !f.rail.is_empty() ||
+        !f.path.is_empty() || (f.datum!=27 && f.datum!=30 && f.datum!=34 && f.datum!=63 && !sheet_edit(f.datum) && f.reverse) { return 55 }
+    if f.datum==37 && (!f.z.is_finite() || f.z.abs()<0.01 || f.z.abs()>10000.0) { return 55 }
+    let n=f.profiles.len()
+    if f.datum==63 {
+        if !mid_skin_links(f,index) { return 55 }
+    } else if f.datum==54 {
+        let .Some(net)=f.control_net else { return 55 }
+        if n!=0 || !query_point(vec(f.x,f.y,f.z)) || !source_net_valid(net) { return 55 }
+    } else if sheet_edit(f.datum) {
+        if !sheet_edit_valid(f) { return 55 }
+    } else if f.datum==32 {
+        if n<3 || n>16 { return 55 }
+    } else {
+        let count=match f.datum { 27|30|34|37|38=>1u64,28|29|64=>2u64,33=>6u64,_=>4u64 }
+        if n!=count { return 55 }
+    }
+    let seen:Set<u64>=Set.new()
+    for p in f.profiles {
+        if p==0 || p>index || !seen.insert(p) { return 55 }
+    }
+    if f.datum!=34 && (f.reference!=0)!=(f.datum==30) { return 55 }
+    if f.datum==30 {
+        if !f.turn_degrees.is_finite() || f.turn_degrees<0.1 || f.turn_degrees>=360.0 { return 55 }
+    } else if f.turn_degrees!=360.0 { return 55 }
+    if f.datum==27 {
+        let d=vec(f.dir_x,f.dir_y,f.dir_z)
+        if !query_point(d) || norm(d)<TOL || !f.depth.is_finite() || f.depth<0.01 || f.depth>10000.0 { return 55 }
+    } else if f.dir_x!=0.0 || f.dir_y!=0.0 || f.dir_z!=1.0 { return 55 }
+    0
+}
+
+priv fn spatial_section(path:SpatialCurve) -> Spline {
+    if path.arc is .Some(arc) { return open_arc_section(arc) }
+    if path.controls.is_empty() { return chain_section(path.points) }
+    // A single cubic Bézier span is a clamped degree-three B-spline.
+    let axis=KnotAxis {degree:3,knots:[0.0,0.0,0.0,0.0,1.0,1.0,1.0,1.0]}
+    Spline {u:move axis,points:path.controls.clone()}
+}
+
+priv fn linked_surface(mut h:History,f:Feature,id:u32,fs:[Feature],axis:Frame) -> Frame {
+    let bad=Frame {error:55}
+    if f.datum==64 { return join_trimmed_surface(mut h,f,id,fs) }
+    if f.datum==63 { return solid_midsurface(mut h,f,id,fs) }
+    if f.datum==54 {
+        if f.hidden { return Frame {error:25} }
+        let .Some(net)=f.control_net else { return bad }
+        let surface=net.clone()
+        for i in 0..surface.points.len() {
+            surface.points[i]=add(surface.points[i],vec(f.x,f.y,f.z))
+        }
+        if !f.trim_wires.is_empty() {
+            return record_wire_trim(mut h,id,move surface,f.trim_wires,false)
+        }
+        return record_surface(mut h,id,move surface)
+    }
+    if sheet_edit(f.datum) { return edit_sheet(mut h,f,id,fs) }
+    if f.datum==37 || f.datum==38 { return displaced_sheet(mut h,f,id,fs) }
+    if f.datum==34 { return trim_linked_surface(mut h,f,id,fs,axis) }
+    if f.reference!=0 && !axis_datum(fs[f.reference-1].datum) { return bad }
+    let inactive=f.hidden || axis.error!=0
+    for p in f.profiles {
+        if !surface_source(fs[p-1].datum) { return bad }
+        if h.frames[p-1].error!=0 { inactive=true }
+    }
+    if inactive { return Frame {error:25} }
+    let sections:Vec<Spline>=[]
+    for p in f.profiles {
+        for path in h.curves {
+            if path.index==p-1 {
+                if path.closed { return bad }
+                sections.push(spatial_section(path))
+                break
+            }
+        }
+    }
+    if sections.len()!=f.profiles.len() { return bad }
+    let operation=match f.datum { 27=>"extrude",28=>"ruled",29=>"translate",30=>"revolve",31=>"coons",32=>"skin",_=>"network" }
+    let request=PatchBuild {op:move operation,sections:move sections}
+    let sign=if f.reverse { -1.0 } else { 1.0 }
+    if f.datum==27 { request.direction=times(unit(vec(f.dir_x,f.dir_y,f.dir_z)),f.depth*sign) }
+    if f.datum==30 {
+        request.origin=axis.origin
+        request.direction=axis.n
+        request.degrees=f.turn_degrees*sign
+    }
+    let patches=build_patch(request)
+    let patch=patches.pop() ?? { return bad }
+    record_surface(mut h,id,move patch)
+}
+
+priv fn record_surface(mut h:History,id:u32,move patch:Spline) -> Frame {
+    let bad=Frame {error:55}
+    if !patch_exportable(patch) { return bad }
+    let corner=patch_sample(patch,PatchSeed {t:0.0,u:0.0,v:0.0})
+    if !regular_normal(corner) { return bad }
+    let u=unit(corner.du)
+    let n=unit(cross(u,corner.dv))
+    h.patches.push(LinkedSurface {index:id,patch:move patch})
+    Frame {origin:corner.point,u,v:cross(n,u),n}
+}
+
+@derive(std.Json)
+priv struct PatchView { index:u32,nu:u64=0,nv:u64=0,trimmed:bool=false,wire_sizes:Vec<u32>=[],traces:Vec<Vec<f64>>=[] }
+
+@export("cad_patch_wires")
+pub fn patch_wires(data:[u8],mut out:[u8]) -> u32 {
+    let h=History {}
+    if !sheet_history(data,mut h) { return 0 }
+    let views:Vec<PatchView>=[]
+    for surface in h.patches {
+        let wire=PatchView {index:surface.index,nu:axis_count(surface.patch.u),nv:axis_count(surface.patch.v)}
+        if surface.domain is .Some(r) {
+            wire.trimmed=true
+            trimmed_traces(surface.patch,r,mut wire)
+            views.push(move wire)
+            continue
+        }
+        for along_u in [true,false] {
+            for j in 0..5u64 {
+                let fixed=j.to_f64()/4.0
+                let pts:Vec<f64>=[]
+                for k in 0..25u64 {
+                    let t=k.to_f64()/24.0
+                    let u=if along_u { t } else { fixed }
+                    let v=if along_u { fixed } else { t }
+                    let p=patch_sample(surface.patch,PatchSeed {t:0.0,u,v}).point
+                    pts.push(p.x)
+                    pts.push(p.y)
+                    pts.push(p.z)
+                }
+                wire.traces.push(move pts)
+            }
+        }
+        views.push(move wire)
+    }
+    let text=std.json.encode(views)
+    if text.len()>out.len() { return text.len().to_u32() }
+    std.slice.copy_from(mut out,std.bytes.of_str(text)).to_u32()
+}
+
+test "a surface retains the exact endpoint tangent plane and refuses a collapsed span" {
+    let c=Feature {datum:23,rail:[RailSection{x:5.0,y:0.0,z:0.0},RailSection{x:10.0,y:0.0,z:0.0},RailSection{x:15.0,y:0.0,z:0.0}]}
+    let fs=[c,Feature {datum:27,profiles:[1],depth:10.0}]
+    let h=History {}
+    assert replay(fs,mut h)==0 && h.patches.len()==1 && h.model.faces.is_empty()
+    assert norm(sub(h.frames[1].n,vec(0.0,-1.0,0.0)))<TOL
+    fs[1].dir_z=0.0
+    fs[1].dir_x=1.0
+    let bad=History {}
+    assert replay(fs,mut bad)==255
+}

@@ -1,0 +1,204 @@
+namespace bloodform
+
+// 42 bridge between two sheets, 43 match a boundary to another sheet,
+// 44 interpolate corresponding positions, 45 continue a boundary span.
+priv fn sheet_edit(k:u32) -> bool { (k>=42 && k<=51) || k==55 }
+
+priv fn sheet_edit_valid(f:Feature) -> bool {
+    let auto=(f.datum==46 || f.datum==47) && f.sheet_edge==4
+    if (!auto && f.sheet_edge>3) || f.target_edge>3 || f.continuity>2 || f.target_continuity>2 ||
+        !f.tension.is_finite() || f.tension<0.001 || f.tension>100.0 ||
+        !f.target_tension.is_finite() || f.target_tension<0.001 || f.target_tension>100.0 { return false }
+    if f.datum!=42 && (f.target_continuity!=1 || f.target_tension!=1.0) { return false }
+    if f.datum>=50 {
+        if f.profiles.len()!=1 || f.reverse || f.sheet_edge!=1 || f.target_edge!=0 { return false }
+        if f.datum==50 { return true }
+        let d=vec(f.x,f.y,f.z)
+        if f.datum==55 {
+            return f.continuity==1 && f.pole_u>=1 && f.pole_v>=1 && f.pole_u<=256 && f.pole_v<=256 &&
+                query_point(d) && norm(d)<=10000.0 && (norm(d)>TOL || (f.tension-1.0).abs()>1e-12)
+        }
+        return query_point(d) && norm(d)>TOL && norm(d)<=10000.0 &&
+            f.offset_x>0.0 && f.offset_x<1.0 && f.offset_y>0.0 && f.offset_y<1.0
+    }
+    if f.datum>=46 {
+        if f.continuity!=1 || f.tension!=1.0 { return false }
+        if f.datum>=48 {
+            let count=if f.datum==48 { 2u64 } else { 1u64 }
+            return !f.reverse && f.sheet_edge==1 && f.target_edge==0 && f.profiles.len()==count
+        }
+        if f.profiles.len()!=2 { return false }
+        if f.datum==46 { return f.radius.is_finite() && f.radius>=0.01 && f.radius<=10000.0 }
+        return f.width.is_finite() && f.length.is_finite() && f.width>=0.01 && f.length>=0.01 &&
+            f.width<=10000.0 && f.length<=10000.0
+    }
+    if f.datum==45 { return f.profiles.len()==1 && !f.reverse && f.target_edge==0 && f.continuity==1 }
+    if f.datum==44 && (f.sheet_edge!=1 || f.continuity!=1 || f.tension!=1.0 ||
+        f.edge_fraction<=0.0 || f.edge_fraction>=1.0) { return false }
+    f.profiles.len()==2
+}
+
+// Express a selected edge as v=0. Its inward coordinate is then +v.
+// Sides 0,1 are V start/end and 2,3 are U start/end.
+priv fn sheet_chart(s:Spline,edge:u32,flip:bool,undo:bool) -> Spline {
+    let net=if edge>=2 && !undo { transpose_net(s) } else { s.clone() }
+    if edge%2==1 { net=transpose_net(reverse_rows(transpose_net(net))) }
+    if flip { net=reverse_rows(net) }
+    if edge>=2 && undo { transpose_net(net) } else { move net }
+}
+
+priv fn sheet_elevate(mut s:Spline,p:u64) -> bool {
+    while s.u.degree<p {
+        let raised=elevate_rows(s)
+        s=raised.pop() ?? { return false }
+    }
+    true
+}
+
+// Refine whole tensor rows together. Reweighting individual rows would
+// preserve their boundary curves but change the transverse derivatives.
+priv fn sheet_refine(mut s:Spline,axis:KnotAxis) -> bool {
+    let n=axis_count(axis)
+    for i in (axis.degree+1)..n {
+        let t=axis.knots[i]
+        if t==axis.knots[i-1] { continue }
+        let have=knot_count(s.u,t)
+        let want=knot_count(axis,t)
+        if have>=want { continue }
+        let count=axis_count(s.u)+want-have
+        if count>256 || count*axis_count(s.v)>16384 { return false }
+        for _ in have..want { s=insert_once(s,t) }
+    }
+    spline_valid(s,true)
+}
+
+priv fn sheet_common(mut a:Spline,mut b:Spline) -> bool {
+    if !skin_interval(mut b.u,a.u.knots[0],a.u.knots[axis_count(a.u)]) ||
+        !sheet_elevate(mut a,b.u.degree) || !sheet_elevate(mut b,a.u.degree) { return false }
+    // Reject almost coincident, unequal knots before inserting either.
+    for x in a.u.knots { for y in b.u.knots { if x!=y && (x-y).abs()<1e-12 { return false } } }
+    sheet_refine(mut a,b.u) && sheet_refine(mut b,a.u) && axis_count(a.u)==axis_count(b.u)
+}
+
+@derive(Copy)
+priv struct ProjectivePole { xyz:Point,w:f64 }
+
+priv fn weighted_control(s:Spline,i:u64) -> ProjectivePole {
+    let w=spline_weight(s,i)
+    ProjectivePole {xyz:times(s.points[i],w),w}
+}
+
+priv fn pole_delta(a:ProjectivePole,b:ProjectivePole,factor:f64) -> ProjectivePole {
+    ProjectivePole {xyz:times(sub(b.xyz,a.xyz),factor),w:(b.w-a.w)*factor}
+}
+
+priv fn pole_step(a:ProjectivePole,d:ProjectivePole,factor:f64) -> ProjectivePole {
+    ProjectivePole {xyz:add(a.xyz,times(d.xyz,factor)),w:a.w+d.w*factor}
+}
+
+priv fn real_control(h:ProjectivePole) -> Pole {
+    if h.w<=0.0 { return Pole {p:h.xyz,w:0.0} }
+    Pole {p:times(h.xyz,1.0/h.w),w:h.w}
+}
+
+priv fn set_sheet_pole(mut s:Spline,i:u64,h:ProjectivePole) -> bool {
+    if !h.w.is_finite() || h.w<1e-8 || h.w>1e8 { return false }
+    let c=real_control(h)
+    if !query_point(c.p) { return false }
+    s.points[i]=c.p
+    if !s.weights.is_empty() { s.weights[i]=c.w }
+    true
+}
+
+// Transfer a clamped boundary and its first two transverse derivatives.
+// Inward directions oppose one another at a join. The first derivative
+// therefore scales by -t and the second by t². Along the seam the common
+// U basis also matches the tangential and mixed partials at every point.
+priv fn match_rows(mut dest:Spline,source:Spline,order:u32,t:f64) -> bool {
+    let n=axis_count(source.u)
+    let p=source.v.degree
+    let q=dest.v.degree
+    let a=source.v.knots[p+1]-source.v.knots[p]
+    let b=dest.v.knots[q+1]-dest.v.knots[q]
+    for i in 0..n {
+        let h0=weighted_control(source,i)
+        if !set_sheet_pole(mut dest,i,h0) { return false }
+        if order==0 { continue }
+        let h1=weighted_control(source,n+i)
+        let first=pole_delta(h0,h1,p.to_f64()/a)
+        let c1=pole_step(h0,first,-t*b/q.to_f64())
+        if !set_sheet_pole(mut dest,n+i,c1) { return false }
+        if order==1 { continue }
+        let next=if p==1 { first } else {
+            let a2=source.v.knots[p+2]-source.v.knots[2]
+            pole_delta(h1,weighted_control(source,2*n+i),p.to_f64()/a2)
+        }
+        let second=pole_delta(first,next,(p-1).to_f64()/a)
+        let b2=dest.v.knots[q+2]-dest.v.knots[2]
+        let c2=pole_step(pole_step(c1,first,-t*b2/q.to_f64()),second,t*t*b*b2/(q*(q-1)).to_f64())
+        if !set_sheet_pole(mut dest,2*n+i,c2) { return false }
+    }
+    true
+}
+
+priv fn transition_sheet(f:Feature,mut a:Spline,mut b:Spline) -> Option<Spline> {
+    if !sheet_common(mut a,mut b) { return .None }
+    let count=axis_count(a.u)
+    let weighted= !a.weights.is_empty() || !b.weights.is_empty()
+    if f.datum==43 {
+        // Preserve the opposite edge and its derivatives by raising
+        // the cross degree until the two boundary stencils are disjoint.
+        let across=transpose_net(a)
+        if !sheet_elevate(mut across,1+2*f.continuity.to_u64()) { return .None }
+        let net=transpose_net(across)
+        if weighted && net.weights.is_empty() { net.weights=Vec.filled<f64>(net.points.len(),1.0) }
+        if !match_rows(mut net,b,f.continuity,f.tension) { return .None }
+        return .Some(sheet_chart(net,f.sheet_edge,false,true))
+    }
+    let q=1+f.continuity.to_u64()+f.target_continuity.to_u64()
+    let knots=Vec.filled<f64>(q+1,0.0)
+    for _ in 0..(q+1) { knots.push(1.0) }
+    let net=Spline {u:a.u.clone(),v:KnotAxis {degree:q,knots:move knots},
+        points:Vec.filled<Point>(count*(q+1),vec(0.0,0.0,0.0))}
+    if weighted { net.weights=Vec.filled<f64>(net.points.len(),1.0) }
+    if !match_rows(mut net,b,f.target_continuity,f.target_tension) { return .None }
+    net=sheet_chart(net,1,false,false)
+    if !match_rows(mut net,a,f.continuity,f.tension) { return .None }
+    .Some(move net)
+}
+
+priv fn edit_sheet(mut h:History,f:Feature,id:u32,fs:[Feature]) -> Frame {
+    let bad=Frame {error:55}
+    let inactive=f.hidden
+    for ref in f.profiles {
+        if !surface_datum(fs[ref-1].datum) { return bad }
+        if h.frames[ref-1].error!=0 { inactive=true }
+    }
+    if inactive { return Frame {error:25} }
+    if f.datum>=46 && f.datum<=49 { return corner_feature(mut h,f,id,fs) }
+    let patches:Vec<Spline>=[]
+    for i in 0..f.profiles.len() {
+        let edge=if i==1 { f.target_edge } else if f.datum==44 || f.datum>=50 { 0u32 } else { f.sheet_edge }
+        for entry in h.patches {
+            if entry.index.to_u64()!=f.profiles[i]-1 { continue }
+            if entry.domain is .Some(_) { return bad }
+            patches.push(sheet_chart(entry.patch,edge,i==1 && f.reverse,false))
+            break
+        }
+    }
+    if patches.len()!=f.profiles.len() { return bad }
+    let patch=if f.datum>=50 {
+            let source=patches.pop() ?? { return bad }
+            if f.datum==55 {
+                if !edit_pole(mut source,f) { return bad }
+                move source
+            } else { fair_sheet(f,mut source) ?? { return bad } }
+        } else if f.datum==45 { extend_sheet_span(f,patches[0]) ?? { return bad } }
+        else {
+            let b=patches.pop() ?? { return bad }
+            let a=patches.pop() ?? { return bad }
+            if f.datum==44 { middle_sheet(f,mut a,mut b) ?? { return bad } }
+            else { transition_sheet(f,mut a,mut b) ?? { return bad } }
+        }
+    record_surface(mut h,id,move patch)
+}

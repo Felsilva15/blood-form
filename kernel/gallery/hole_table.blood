@@ -1,0 +1,39 @@
+namespace bloodform
+
+priv fn gallery_hole_table() -> GalleryCase {
+    let (s,c)=(41.0*PI/180.0).sin_cos()
+    let conical=3.0*c/s
+    let mounts=4.0*3.25*3.25*14.0
+    let counterbore=16.0*7.0+7.5*7.5*4.0
+    let countersink=9.0*(14.0-conical)+conical*(9.0+18.0+36.0)/3.0
+    GalleryCase {
+        title:"Bridge drill schedule",group:"Inspection",analytic:true,
+        check:"Export Drill setup from Drawing sheets. Six labels identify four mounting holes, a blind counterbore and an 82-degree through countersink. Change the mounting pitch and export again to update the table and the Mounting fit callout at column 2, row 2.",
+        input:r#"[{"name":"Bridge","width":112,"length":64,"depth":14},
+            {"name":"Mounting holes","shape":1,"width":6.5,"cut":true,"through":true,"nx":2,"ny":2,"dx":80,"dy":40},
+            {"name":"Blind register","shell_kind":25,"reference":1,"face":1,"open_face":1,"cut":true,
+             "width":8,"length":15,"thickness":4,"depth":11,"offset_x":-18},
+            {"name":"Flush screw","shell_kind":25,"reference":1,"face":1,"open_face":2,"cut":true,
+             "width":6,"length":12,"angle":82,"through":true,"offset_x":18}]"#,
+        drawings:[
+            DrawingSpec {name:"Drill setup",revision:"A",paper:"A3",scale:1.0,
+                section:.Some(DrawingSection {axis:0,percent:3800.0/112.0}),
+                hole_table:.Some(DrawingHoleTable {view:"Top",x:.Some(242.0),y:.Some(175.0)})},
+            DrawingSpec {name:"Center coordinates",revision:"A",paper:"A3",scale:1.5,dimensions:false,
+                hole_table:.Some(DrawingHoleTable {view:"Top",datum:"Center",units:"in",sort:"Diameter"})},
+            DrawingSpec {name:"Mounting fit",revision:"A",paper:"A3",scale:1.0,
+                annotation:.Some(DrawingAnnotation {axis:3,from:2,to:0,rim:.Some(1),upper:0.03,lower:0.01,
+                    pattern:.Some(DimensionPattern {column:2,row:2,polar:false})})}
+        ],
+        volume:.Some(112.0*64.0*14.0-PI*(mounts+counterbore+countersink)),euler:.Some(-8)
+    }
+}
+
+test "gallery drill setup exports two datum systems on the same plate" {
+    let c=gallery_hole_table()
+    assert gallery_frame_check(c)
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable
+    let project=gallery_project(c)
+    assert project.contains("Drill setup") && project.contains("hole_table") && project.contains("Diameter")
+}

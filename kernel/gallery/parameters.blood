@@ -1,0 +1,22 @@
+namespace bloodform
+
+priv fn gallery_parameters() -> GalleryCase {
+    GalleryCase {
+        title:"Driven inspection window",group:"History",kind:.Build,
+        check:"One 80 mm span sets the plate, thickness, window and eccentricity. Editing span regenerates all three features.",
+        input:r#"[{"name":"Plate outline","sketch":true,"parameters":"let span = 80\nwidth = span\nlength = span / 2"},
+            {"name":"Plate stock","profile":1,"parameters":"depth = span / 10"},
+            {"name":"Inspection window","cut":true,"through":true,"parameters":"let slot = span / 4\nwidth = slot\nlength = slot - 5\nx = span / 8"}]"#,
+        volume:.Some((80.0*40.0-20.0*15.0)*8.0),euler:.Some(0)
+    }
+}
+
+test "parameter gallery resolves the editable dimensions before replay and export" {
+    let c=gallery_parameters()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable
+    assert !run.step.is_empty() && !run.stl.is_empty()
+    let text=gallery_project(c)
+    assert text.contains("let span = 80") && text.contains(r#""width":80"#) && text.contains(r#""depth":8"#)
+    assert text.contains(r#""length":15"#) && text.contains(r#""x":10"#)
+}

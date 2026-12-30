@@ -5,7 +5,7 @@ namespace workbench
 @derive(std.Json)
 priv struct CaseRow {
     title:str, group:str, status:str, note:str, check:str
-    preview:bool=false, solid:bool=false, editable:bool=false, analytic:bool=false, spline:bool=false
+    preview:bool=false, solid:bool=false, editable:bool=false, analytic:bool=false, spline:bool=false, mixed:bool=false
     volume:f64=0.0,area:f64=0.0,shells:u64=0,triangles:u64=0,euler:i64=0
     reference_volume:Option<f64> = .None,reference_euler:Option<i64> = .None
     recipe:str="",sheet:bool=false,surface:bool=false
@@ -59,7 +59,7 @@ priv fn gallery_file_kind(row:CaseRow,ext:str) -> u32 {
     match ext {
         "step" if row.solid || row.sheet=>1
         "stl" if row.solid=>2
-        "bloodform" if row.solid && row.editable=>3
+        "bloodform" if (row.solid || row.sheet) && row.editable=>3
         _=>0
     }
 }
@@ -113,7 +113,7 @@ priv fn case_detail(row:CaseRow) -> str {
     let out="<div class=\"case-view\">$image$close</div><div class=\"info\">${case_badge(row.status)}${heading(row.title)}"
     out.push("<p>${escape(row.check)}</p><p class=\"note\">${escape(row.note)}</p>")
     if row.solid {
-        let basis=if row.spline { "Integrated NURBS" } else if row.analytic { "Analytic" } else { "Faceted" }
+        let basis=if row.mixed { "Mixed" } else if row.spline { "Integrated NURBS" } else if row.analytic { "Analytic" } else { "Faceted" }
         out.push("<dl><div><dt>Boundary</dt><dd>$basis</dd></div><div><dt>Volume · mm³</dt><dd>${gallery_measure(row.volume)}</dd></div>")
         out.push("<div><dt>Area · mm²</dt><dd>${gallery_measure(row.area)}</dd></div><div><dt>Shells</dt><dd>${row.shells}</dd></div>")
         out.push("<div><dt>Euler characteristic</dt><dd>${row.euler}</dd></div><div><dt>Triangles</dt><dd>${row.triangles}</dd></div></dl>")
@@ -127,14 +127,15 @@ priv fn case_detail(row:CaseRow) -> str {
         out.push(disclosure("class=\"recipe\"","Case input",false))
         out.push("<pre>${escape(row.recipe)}</pre></details>")
     }
-    if gallery_file_kind(row,"stl")!=0 {
+    if gallery_file_kind(row,"step")!=0 {
+        if !row.solid {
+            out.push("<p class=\"reference\">STEP contains the open surface. Section lines are shown for inspection only.</p>")
+        }
         out.push("<footer>")
         if gallery_file_kind(row,"bloodform")!=0 { out.push(push_button("data-key=\"file\" data-file=\"bloodform\"","Save project")) }
-        out.push("${push_button("data-key=\"file\" data-file=\"step\"","Save STEP")}${push_button("data-key=\"file\" data-file=\"stl\"","Save STL")}</footer>")
-    }
-    if !row.solid && gallery_file_kind(row,"step")!=0 {
-        out.push("<p class=\"reference\">STEP contains the open surface. Section lines are shown for inspection only.</p>")
-        out.push("<footer>${push_button("data-key=\"file\" data-file=\"step\"","Save STEP")}</footer>")
+        out.push(push_button("data-key=\"file\" data-file=\"step\"","Save STEP"))
+        if gallery_file_kind(row,"stl")!=0 { out.push(push_button("data-key=\"file\" data-file=\"stl\"","Save STL")) }
+        out.push("</footer>")
     } else if row.surface { out.push("<p class=\"reference\">STEP export is unavailable for this surface.</p>") }
     out.push("</div>")
     out

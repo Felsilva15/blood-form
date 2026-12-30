@@ -1,0 +1,46 @@
+namespace bloodform
+
+// The document's part occupies slot zero. A component keeps coordinates in
+// its own model space. Mate placements are applied only between occurrences.
+priv fn inspect_source(features:[Feature],components:[ComponentPart],slot:u64,mut history:History) -> u32 {
+    if slot==0 { return replay(features,mut history) }
+    if slot>components.len() { return 13 }
+    replay(components[slot-1].features,mut history)
+}
+
+priv struct InspectedPart {
+    history:History=History {}
+    bounds:Bounds=empty_box()
+    volume:f64=0.0
+}
+
+// Evaluate a source once no matter how often it occurs in the assembly.
+// Keep the assembly triangle limit cumulative across independent meshes.
+priv fn inspected_parts(features:[Feature],components:[ComponentPart],instances:[MateInput],
+    mut parts:Vec<InspectedPart>) -> u32 {
+    let counts=Vec.filled<u64>(components.len()+1,0)
+    for item in instances {
+        if item.component>=counts.len() { return 13 }
+        if !item.suppressed { counts[item.component]+=1 }
+    }
+    let indices=0u64
+    for id in 0..counts.len() {
+        let part=InspectedPart {}
+        if counts[id]!=0 {
+            let code=inspect_source(features,components,id,mut part.history)
+            if code!=0 { return code }
+            if part.history.model.faces.is_empty() { return 15 }
+            let body=tessellate(part.history.model.faces)
+            indices+=body.mesh.indices.len()*counts[id]
+            if indices>3000000 { return 12 }
+            let stats=properties(body,false)
+            if stats.is_empty() { return 33 }
+            let exact:Vec<f64>=[]
+            history_measures(part.history,[],false,mut exact)
+            part.volume=if exact.is_empty() { stats[0] } else { exact[0] }
+            part.bounds=body.box
+        }
+        parts.push(move part)
+    }
+    0
+}

@@ -1,0 +1,79 @@
+namespace bloodform
+
+// Product names are metadata only. Entity numbers determine ownership. Use
+// ISO 10303-21's doubled quotes/backslashes and extended Unicode directives.
+priv fn product_literal(label:str) -> str {
+    let bytes:Vec<u8>=[]
+    let hex="0123456789ABCDEF"
+    for c in label.chars() {
+        if c>=32 && c<=126 {
+            if c==39 || c==92 { bytes.push(c.to_u8()) }
+            bytes.push(c.to_u8())
+        } else {
+            let wide=c>65535
+            let prefix=if wide { "\\X4\\" } else { "\\X2\\" }
+            for ch in std.bytes.of_str(prefix) { bytes.push(ch) }
+            let div=if wide { 268435456u32 } else { 4096u32 }
+            while div>0 {
+                bytes.push(hex.byte(((c/div)%16).to_u64()))
+                div/=16
+            }
+            for ch in std.bytes.of_str("\\X0\\") { bytes.push(ch) }
+        }
+    }
+    bytes[..].to_str() ?? ""
+}
+
+priv fn product_scalar(mut bytes:Vec<u8>,c:u32) -> bool {
+    if c<32 || (c>=127 && c<160) || (c>=55296 && c<=57343) || c>1114111 { return false }
+    if c<128 { bytes.push(c.to_u8()); return true }
+    if c>=65536 {
+        bytes.push((240+c/262144).to_u8())
+        bytes.push((128+(c/4096)%64).to_u8())
+    } else if c>=2048 { bytes.push((224+c/4096).to_u8()) }
+    if c>=2048 { bytes.push((128+(c/64)%64).to_u8()) }
+    else { bytes.push((192+c/64).to_u8()) }
+    bytes.push((128+c%64).to_u8())
+    true
+}
+
+priv fn product_name(input:[u8]) -> str {
+    let i=0u64
+    let bytes:Vec<u8>=[]
+    let units=0u64
+    while i<input.len() {
+        let c=input[i]
+        if c==92 && i+3<input.len() && input[i+1]==88 && (input[i+2]==50 || input[i+2]==52) && input[i+3]==92 {
+            let width=if input[i+2]==50 { 4u64 } else { 8u64 }
+            i+=4
+            while true {
+                if i+4>input.len() { return "" }
+                if input[i]==92 && input[i+1]==88 && input[i+2]==48 && input[i+3]==92 { i+=4; break }
+                if i+width>input.len() { return "" }
+                let number=0u32
+                for j in i..(i+width) {
+                    let x=input[j].to_u32()
+                    if x>=48 && x<=57 { number=number*16+(x-48) }
+                    else if x>=65 && x<=70 { number=number*16+(x-55) }
+                    else if x>=97 && x<=102 { number=number*16+(x-87) }
+                    else { return "" }
+                }
+                if !product_scalar(mut bytes,number) { return "" }
+                units+=if number>65535 { 2 } else { 1 }
+                i+=width
+            }
+        } else {
+            if c==39 || c==92 {
+                if i+1>=input.len() || input[i+1]!=c { return "" }
+                i+=1
+            }
+            if c<32 || c>126 { return "" }
+            bytes.push(c)
+            units+=1
+            i+=1
+        }
+        if units>64 { return "" }
+    }
+    let result=bytes[..].to_str() ?? { return "" }
+    result.trim()
+}

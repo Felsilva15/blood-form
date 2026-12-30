@@ -1,0 +1,61 @@
+namespace workbench
+
+priv fn spline_command() -> str {
+    button("sketch-tool6","Bézier spline",Caption { icon:"sketch",help:"Curve one edge with two signed handle offsets" })
+}
+
+priv fn spline_tool_fields(s:State,edges:str) -> str {
+    let out=select_field("guide_edge",SelectLabel { text:"Spline edge",name:"Spline edge" },edges)
+    let f:view Row=s.rows[s.selected.to_u64()]
+    out.push(spline_endpoint(s,f,true))
+    out.push(spline_endpoint(s,f,false))
+    if f.spline_tangent!=0 || f.curve_tangent!=0 || f.slope_start is .Some(_) || f.slope_end is .Some(_) {
+        out.push("<p>Slopes are signed angles from the chord. Change or release endpoint constraints in Search commands.</p>")
+        return out
+    }
+    out.push("<p>Handles sit one third and two thirds along the edge. Positive offsets bend left, negative right. Use opposite signs for an S bend.</p>")
+    out
+}
+
+test "spline search opens two editable handle offsets and offers the closing edge" {
+    let seed=Row { name:"Outline",shape:4,sketch:true,reference:0,cut:false,through:false,hidden:false,
+        intersect:false,polar:false,nx:1,ny:1,path:[Corner{x:0.0,y:0.0},Corner{x:24.0,y:0.0},Corner{x:0.0,y:10.0}] }
+    let s=State { region_name:"search",selected:0,rows:[seed],tool_id:6 }
+    assert sketch_tool_commands(s).contains("Bézier spline")
+    let draft=std.json.decode<SketchToolDraft>(sketch_tool_draft(s))?
+    assert draft.reference==1 && draft.guide_edge==1 && draft.sketch_op==6
+    assert draft.spline_start!=0.0 && draft.spline_end!=0.0
+    s.rows.push(Row { name:"Spline",shape:4,sketch:true,reference:1,cut:false,through:false,hidden:false,
+        intersect:false,polar:false,nx:1,ny:1,sketch_op:6,guide_edge:3 })
+    s.selected=1
+    let markup=inspector(s)
+    assert markup.contains("Start handle") && markup.contains("End handle") && markup.contains("3 → 1")
+    assert sketch_tool_commands(s).contains(arc_command()) && sketch_tool_commands(s).contains(spline_command())
+    s.tool_id=4
+    assert sketch_tool_draft(s)=="{}"
+}
+
+test "mixed sketch drafts reserve earlier edges and leave unrelated tools hidden" {
+    let seed=Row { name:"Layout",shape:4,sketch:true,reference:0,cut:false,through:false,hidden:false,
+        intersect:false,polar:false,nx:1,ny:1,path:[Corner{x:0.0,y:0.0},Corner{x:24.0,y:0.0},Corner{x:0.0,y:10.0}] }
+    let arc=seed.clone()
+    arc.reference=1
+    arc.sketch_op=5
+    arc.guide_edge=1
+    let cubic=arc.clone()
+    cubic.reference=2
+    cubic.sketch_op=6
+    cubic.guide_edge=3
+    let s=State { region_name:"search",selected:2,rows:[seed,arc,cubic],tool_id:6 }
+    let commands=sketch_tool_commands(s)
+    assert commands.contains("Three-point arc") && commands.contains("Bézier spline")
+    assert !commands.contains("Offset sketch") && !commands.contains("Mirror sketch")
+    let next=std.json.decode<SketchToolDraft>(sketch_tool_draft(s))?
+    assert next.reference==3 && next.guide_edge==2
+    let f=s.rows[2].clone()
+    f.guide_edge=2
+    f.reference=3
+    s.rows.push(f)
+    s.selected=3
+    assert sketch_tool_commands(s)==""
+}

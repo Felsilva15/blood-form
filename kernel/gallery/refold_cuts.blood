@@ -1,0 +1,38 @@
+namespace bloodform
+
+priv fn gallery_refold_cuts() -> GalleryCase {
+    let strip=2.0*(60.0+25.0+18.0)+8.0*128.0*(PI/128.0).sin()
+    let area=16.0*(PI/64.0).sin()*(2.0*36.0+16.0)+40.0+192.0
+    GalleryCase {
+        title:"Refolded latch carrier",group:"Body",
+        check:"Select Refold and choose Unfold sheet to inspect the cut blank. Restore the bends to see two round holes on the right, one slot on the left and two windows in the web.",
+        input:r#"[{"name":"Carrier","shell_kind":22,"width":60,"length":100,"depth":25,"angle":90,"second":18,
+            "draft":90,"thickness":2,"radius":3,"edge_fraction":0.4},
+            {"name":"Blank","shell_kind":31,"reference":1},
+            {"name":"Fasteners","shape":1,"width":6,"cut":true,"through":true,"x":45,"ny":2,"dy":44},
+            {"name":"Guide slot","shape":2,"width":14,"length":4,"angle":90,"cut":true,"through":true,"x":-45},
+            {"name":"Windows","width":8,"length":12,"cut":true,"through":true,"nx":2,"dx":20},
+            {"name":"Refold","shell_kind":32,"reference":2}]"#,
+        volume:.Some(100.0*strip-2.0*area),euler:.Some(-8)
+    }
+}
+
+test "Refold gallery checks linked flat openings, developed export and net report" {
+    let c=gallery_refold_cuts()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && !run.step.is_empty() && !run.stl.is_empty()
+    assert gallery_project(c).contains(r#""shell_kind":32"#)
+    let out=Vec.filled<u8>(4096,0)
+    let size=developed_dxf(std.bytes.of_str(c.input),mut out)
+    assert size>0
+    let text=out[..size.to_u64()].to_str()?
+    assert text.split("0\nCIRCLE\n").len()==3 && text.split("0\nLWPOLYLINE\n").len()==5
+    let stock=stock_report(std.bytes.of_str(c.input),5) ?? measure_channel(Feature {})
+    assert stock.opening_count==5 && (stock.opening_area-232.0-22.0*PI).abs()<1e-7
+    let fs=std.json.decode<Vec<Feature>>(c.input)?
+    fs[2].x=33.0
+    let h=History {}
+    assert replay(fs,mut h)==643
+    let rejected=std.json.encode(fs)
+    assert developed_dxf(std.bytes.of_str(rejected),mut out)==0 && stock_report(std.bytes.of_str(rejected),5) is .None
+}

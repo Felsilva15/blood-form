@@ -1,0 +1,60 @@
+namespace workbench
+
+priv fn compare_dialog(s:State) -> str {
+    let out=heading("Compare parts")
+    let choices=""
+    for p in s.open_parts {
+        if can_insert(p) { choices.push(option("tab:${p.tab}","${p.name} · tab ${p.tab+1}",false)) }
+    }
+    // A prefix is a read-only history snapshot. Never replace the live
+    // workbench document with a rollback to perform this measurement.
+    for j in 1..s.rows.len() {
+        let i=s.rows.len()-j-1
+        let f:view Row=s.rows[i]
+        if f.hidden || f.datum!=0 || f.sketch { continue }
+        choices.push(option("row:${i+1}","After ${f.name} · step ${i+1}",false))
+    }
+    if choices.is_empty() {
+        out.push("<p>Open a second part or add a solid feature to compare with an earlier step.</p>")
+        out.push(push_button("type=\"button\" id=\"cancel\" class=\"primary\"","Done"))
+        return out
+    }
+    out.push("<form><div class=\"fields\">")
+    out.push(select_field("compare",SelectLabel {text:"Reference",name:"Reference part"},choices))
+    out.push("</div><p>Compare ${escape(s.document_name)} with the reference at their saved positions. Both use the same world origin.</p>")
+    out.push("<div id=\"compare-report\" aria-live=\"polite\"></div>${form_actions("Done","Compare")}</form>")
+    out
+}
+
+priv fn comparison_value(label:str,value:f64) -> str {
+    let quantity=if value!=0.0 && value.abs()<0.0001 {
+        if value<0.0 { "&gt;−0.0001" } else { "&lt;0.0001" }
+    } else { coordinate_number(value) }
+    "<div class=\"stat\">$label<b>$quantity mm³</b></div>"
+}
+
+priv fn comparison_report(s:State) -> str {
+    if s.comparison.len()!=7 { return "" }
+    let out=""
+    let labels=["Reference","Current","Shared","Removed","Added","Net change"]
+    for i in 0..labels.len() {
+        out.push(comparison_value(labels[i],s.comparison[i]))
+    }
+    if s.comparison[6]==1.0 { out.push("<p>Analytic volumes for both parts and their intersection.</p>") }
+    else { out.push("<p>Faceted volumes. Curved surfaces can differ from analytic measurements.</p>") }
+    out
+}
+
+test "part comparison is a read-only search tool with named tabs and feature steps" {
+    let s=State {region_name:"search",has_part:true}
+    assert panel(s).contains("Compare parts") && !ribbon(s).contains("Compare parts")
+    s.region_name="compare-parts"
+    assert panel(s).contains("Open a second part")
+    s.open_parts.push(PartLabel {name:"First <part>",material:"Steel",tab:2})
+    s.open_parts.push(PartLabel {name:"Subassembly",material:"Steel",tab:3,nested:true})
+    let html=panel(s)
+    assert html.contains("First &lt;part&gt;") && !html.contains("Subassembly")
+    s.region_name="compare-report"
+    s.comparison=[20.0,15.0,12.0,8.0,3.0,-5.0,0.0]
+    assert panel(s).contains("Removed") && panel(s).contains("Faceted") && panel(s).contains("−5")
+}

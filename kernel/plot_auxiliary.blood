@@ -1,0 +1,66 @@
+namespace bloodform
+
+priv const BAD_PROJECTION:u32=90015
+
+// Look toward the model from the supplied normal. Keep world Z upright
+// on an inclined view and use world Y on the poles. A positive roll turns
+// the projected drawing counterclockwise about the paper normal.
+priv fn auxiliary_frame(normal:Point,roll:f64) -> Option<Frame> {
+    let length=norm(normal)
+    if !length.is_finite() || length<TOL || !roll.is_finite() || roll.abs()>360.0 { return .None }
+    let n=unit(normal)
+    let up=if norm(vec(n.x,n.y,0.0))>TOL { vec(0.0,0.0,1.0) } else { vec(0.0,1.0,0.0) }
+    let right=unit(cross(up,n))
+    let (s,c)=(roll*PI/180.0).sin_cos()
+    let u=sub(times(right,c),times(cross(n,right),s))
+    .Some(relative_frame(Frame {u,v:cross(n,u),n},Frame {}))
+}
+
+priv fn plot_auxiliary(r:DrawingRequest,normal:Point,roll:f64,mut page:PlotPage) -> u32 {
+    let pose=auxiliary_frame(normal,roll) ?? { return BAD_PROJECTION }
+    let frame=r.frame ?? { return 13 }
+    let paper=paper_span(frame.paper) ?? { return 13 }
+    if !r.scale.is_finite() || r.scale<0.001 || r.scale>100.0 { return 13 }
+    let body=Output {box:empty_box()}
+    let mesh=Incidence {}
+    let cut=DrawingCut {}
+    let annotations:Vec<SheetDimension>=[]
+    let holes=HoleSchedule {}
+    let work=0u64
+    let status=drawing_mesh(r,mut body,mut work,mut cut,mut annotations,mut holes,mut mesh)
+    if status!=0 { return status }
+    let strokes:Vec<DrawingStroke>=[]
+    let code=drawing_view(body,mesh,pose,r.hidden,mut work,mut strokes)
+    if code!=0 { return code }
+    let envelope=empty_box()
+    for stroke in strokes {
+        grow(mut envelope,stroke.a)
+        grow(mut envelope,stroke.b)
+    }
+    let size=sub(envelope.hi,envelope.lo)
+    let w=r.scale*size.x
+    let h=r.scale*size.y
+    if w<TOL || h<TOL { return BAD_PROJECTION }
+    if r.dimensions {
+        annotations.push(SheetDimension {index:1,first:vec(0.0,h,0.0),last:vec(w,h,0.0),outward:vec(0.0,1.0,0.0),value:size.x})
+        annotations.push(SheetDimension {index:2,first:vec(0.0,0.0,0.0),last:vec(0.0,h,0.0),outward:vec(-1.0,0.0,0.0),value:size.y})
+    }
+    let box=dimension_bounds(w,h,annotations)
+    let y=box.lo.y-7.0
+    let label="AUXILIARY VIEW"
+    grow(mut box,vec(w*0.5-24.0,y-2.0,0.0))
+    grow(mut box,vec(w*0.5+24.0,y-2.0,0.0))
+    let fit=frame_layout(frame,mut box)
+    if fit!=0 { return fit }
+    let ink=PlotPage {width:paper.x,height:paper.y,title:frame.name.clone()}
+    let file=""
+    frame_geometry(mut file,mut ink,box,frame,r.scale,false)
+    for d in annotations { dimension_block(mut file,mut ink,d) }
+    view_text(mut file,mut ink,0,w*0.5,y,label)
+    for stroke in strokes {
+        drawing_line(mut file,mut ink,"AUX",stroke,envelope.lo,vec(0.0,0.0,0.0),r.scale,0,"")
+    }
+    plot_origin(mut ink,box.lo)
+    page=move ink
+    0
+}

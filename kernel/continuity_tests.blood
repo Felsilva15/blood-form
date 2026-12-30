@@ -1,0 +1,29 @@
+namespace bloodform
+
+test "sheet continuity separates gap, kink and normal curvature despite unequal transverse spacing" {
+    let a=Spline {u:unit_segment(),v:unit_segment(),points:[
+        vec(0.0,0.0,0.0),vec(10.0,0.0,0.0),vec(0.0,2.0,0.0),vec(10.0,2.0,0.0)]}
+    // z=3v², y=−6v so the transverse normal curvature is 1/6 per mm.
+    let b=Spline {u:unit_segment(),v:KnotAxis {degree:2,knots:[0.0,0.0,0.0,1.0,1.0,1.0]},
+        points:[vec(0.0,0.0,0.0),vec(10.0,0.0,0.0),vec(1.0,-3.0,0.0),
+            vec(11.0,-3.0,0.0),vec(2.0,-6.0,3.0),vec(12.0,-6.0,3.0)]}
+    b=insert_once(b,0.27)
+    let .Some(e)=edge_comparison(a,b) else { assert false; return }
+    assert e.samples==34 && e.gap<TOL && e.angle<TOL && (e.bend-1.0/6.0).abs()<TOL
+    for p in mut b.points { p.z=p.y+1.0 }
+    let .Some(k)=edge_comparison(a,b) else { assert false; return }
+    assert (k.gap-1.0).abs()<TOL && (k.angle-45.0).abs()<TOL && k.bend<TOL
+    for p in mut b.points { p.y=0.0; p.z=0.0 }
+    assert edge_comparison(a,b) is .None
+}
+
+test "sheet continuity measures developed quintic seams against the original skins" {
+    for k in [42u32,43u32] {
+        let h=History {}
+        let c=gallery_sheet_join(k)
+        assert sheet_history(std.bytes.of_str(c.input),mut h)
+        let a=sheet_chart(h.patches[2].patch,1,false,false)
+        let .Some(e)=edge_comparison(a,h.patches[1].patch) else { assert false; return }
+        assert e.samples==17 && e.gap<TOL && e.angle<TOL && e.bend<TOL
+    }
+}

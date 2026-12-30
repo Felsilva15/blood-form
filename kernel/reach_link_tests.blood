@@ -1,0 +1,38 @@
+namespace bloodform
+
+test "reach point follows a complete screw turn through a linked revolute without editing the follower" {
+    let rows:Vec<MateInput>=[
+        MateInput {x:0.0,y:0.0,z:0.0,angle:0.0,fixed:true},
+        MateInput {x:0.0,y:0.0,z:0.0,angle:0.0,parent:1,mate:1,spin_min: -1080.0,spin_max:1080.0},
+        MateInput {x:0.0,y:0.0,z:0.0,angle:0.0,parent:1,mate:4,lead:6.0,driver:2,
+            link_source:1,link_target:1,ratio:1.0,spin_min: -1080.0,spin_max:1080.0}
+    ]
+    let q=ReachRequest {items:move rows,index:2,local:vec(10.0,0.0,0.0),target:vec(10.0,0.0,6.0)}
+    let report=ReachReport {}
+    assert reach_solve(mut q,mut report)==0
+    assert report.changes.len()==1 && report.changes[0].index==1 && report.changes[0].key=="spin"
+    assert (q.items[1].spin-360.0).abs()<1e-6 && q.items[2].spin==0.0
+    assert norm(sub(report.position,q.target))<1e-7
+}
+
+test "reach point resolves a narrow linked stop inside the nominal derivative step" {
+    let rows:Vec<MateInput>=[
+        MateInput {x:0.0,y:0.0,z:0.0,angle:0.0,fixed:true},
+        MateInput {x:0.0,y:0.0,z:0.0,angle:0.0,parent:1,mate:2},
+        MateInput {x:0.0,y:0.0,z:0.0,angle:0.0,parent:1,mate:2,driver:2,
+            link_source:2,link_target:2,ratio:10000.0,travel_min:0.0,travel_max:0.05}
+    ]
+    let q=ReachRequest {items:move rows,index:2,local:vec(0.0,0.0,0.0),target:vec(0.0,0.0,0.025)}
+    for z in [0.025f64,0.05,0.0] {
+        let report=ReachReport {}
+        q.target.z=z
+        assert reach_solve(mut q,mut report)==0
+        assert report.changes.len()==1 && report.changes[0].index==1 && report.changes[0].key=="travel"
+        assert (q.items[1].travel*10000.0-z).abs()<1e-7 && q.items[2].travel==0.0
+    }
+    let before=std.json.encode(q.items)
+    let refused=ReachReport {}
+    q.target.z=0.0501
+    assert reach_solve(mut q,mut refused)==106 && refused.changes.is_empty()
+    assert std.json.encode(q.items)==before
+}

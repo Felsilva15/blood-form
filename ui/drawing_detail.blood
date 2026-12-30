@@ -1,0 +1,31 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct DrawingDetail {
+    view:str="None",u:f64=50.0,v:f64=0.0,diameter:f64=10.0,magnification:f64=2.0
+}
+
+priv fn detail_fields(sheet:DrawingSheet) -> str {
+    let d=sheet.detail.clone() ?? DrawingDetail {}
+    let options=""
+    for view in ["None","Front","Top","Right"] {
+        options.push(option(view,view,d.view==view))
+    }
+    let out=select_field("detail_view",SelectLabel {text:"Detail view",name:"Detail view"},options)
+    let hidden=if sheet.detail.is_some() { "" } else { " hidden" }
+    out.push("<div data-detail$hidden class=\"fields\">")
+    out.push(field("detail_u","Center from left",Quantity {value:"${d.u}",unit:"%"}))
+    out.push(field("detail_v","Center from bottom",Quantity {value:"${d.v}",unit:"%"}))
+    out.push(field("detail_diameter","Detail diameter",Quantity {value:"${d.diameter}",unit:"mm"}))
+    out.push(field("detail_zoom","Magnification",Quantity {value:"${d.magnification}",unit:"×"}))
+    out.push("<p>Detail B follows the selected view. Set the diameter in model millimeters. Magnification multiplies the sheet scale.</p></div>")
+    out
+}
+
+priv fn detail_error(d:DrawingDetail) -> str {
+    if d.view!="Top" && d.view!="Front" && d.view!="Right" { return "Choose a parent view for Detail B." }
+    if d.u<0.0 || d.u>100.0 || d.v<0.0 || d.v>100.0 { return "Use detail positions from 0 to 100 percent." }
+    if d.diameter<0.01 || d.diameter>10000.0 { return "Use a detail diameter from 0.01 to 10,000 mm." }
+    if d.magnification<=1.0 || d.magnification>100.0 { return "Use a magnification above 1 and up to 100." }
+    ""
+}

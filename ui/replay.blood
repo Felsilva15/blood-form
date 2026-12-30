@@ -1,0 +1,72 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct ReplayList { version:u32,actions:Vec<Map<str,std.json.Value>> }
+@derive(std.Json)
+priv struct ReplayAction { op:str,target:u32,params:Map<str,std.json.Value> }
+@derive(std.Json)
+priv struct ReplayEdit { op:str,target:u32,params:str }
+@derive(std.Json)
+priv struct ReplayPlan { error:str="",edits:Vec<ReplayEdit>=[] }
+
+priv fn replay_plan(raw:str) -> ReplayPlan {
+    let bad=ReplayPlan {error:"Use version 1 with an actions array of 1 to 128 edits."}
+    if raw.len()>16384 { return ReplayPlan {error:"Keep the JSON file under 16 KiB."} }
+    let input=std.json.decode<ReplayList>(raw) ?? { return bad }
+    let fields=std.json.decode<Map<str,std.json.Value>>(raw) ?? { return bad }
+    if fields.len()!=2 || input.version!=1 || input.actions.is_empty() || input.actions.len()>128 { return bad }
+    let plan=ReplayPlan {}
+    let assembly=false
+    for i in 0..input.actions.len() {
+        let issue=ReplayPlan {error:"Check action ${i+1}. Use op, target and a params object."}
+        let row:view Map<str,std.json.Value>=input.actions[i]
+        if row.len()!=3 { return issue }
+        let action=std.json.decode<ReplayAction>(std.json.encode(row)) ?? { return issue }
+        let target=action.target
+        if assembly && action.op!="insert" && action.op!="instance" {
+            return ReplayPlan {error:"Place all instance edits after the part edits."}
+        }
+        let valid=match action.op {
+            "add"=>target==0
+            "set"=>target>0 && target<=128 && !action.params.is_empty()
+            "remove"=>target>0 && target<=128 && action.params.is_empty()
+            "material"=>target==0 && action.params.len()==1 && action.params.contains("material")
+            "insert"=>{ assembly=true; target==1 }
+            "instance"=>{ assembly=true; target>0 && target<=32 && !action.params.is_empty() }
+            _=>false
+        }
+        if !valid { return ReplayPlan {error:"Invalid operation or target in action ${i+1}."} }
+        plan.edits.push(ReplayEdit {op:action.op.clone(),target,params:std.json.encode(action.params)})
+    }
+    move plan
+}
+
+priv fn replay_dialog(s:State) -> str {
+    let out=heading("Replay actions")
+    out.push("<p>Open a local JSON file or enter a list of edits. Preview the result before applying it to this project.</p>")
+    out.push("<form id=\"action-editor\">")
+    out.push(entry("Action list",Entry {multiline:true,attrs:"spellcheck=\"false\" rows=\"7\" maxlength=\"16384\"",
+        value:s.query.clone(),placeholder:r#"{"version":1,"actions":[{"op":"set","target":1,"params":{"width":40}}]}"#}))
+    out.push("<input hidden type=\"file\" accept=\".json\" aria-label=\"Open action list\">")
+    out.push("<div class=\"group\">${push_button("type=\"button\" id=\"action-open\"","Open actions")}")
+    out.push("${push_button("type=\"submit\"","Preview actions")}</div>")
+    out.push("<div role=\"alert\"></div><div id=\"action-preview\"></div>")
+    out.push("<div class=\"group\">${push_button("type=\"button\" id=\"cancel\"","Cancel")}</div></form>")
+    out
+}
+
+priv fn replay_preview(s:State) -> str {
+    let out=rule()
+    let mode=if s.assembly { "Assemble" } else { "Model" }
+    let count=if s.tool_id==1 { "1 edit" } else { "${s.tool_id} edits" }
+    out.push("<div class=\"stat\">Preview · $mode<b>$count</b></div>")
+    if !s.placements.is_empty() {
+        out.push("<canvas aria-label=\"Proposed model\"></canvas>")
+        out.push("<div class=\"stat\">Volume<b>${gallery_measure(s.placements[0])} mm³</b></div>")
+    } else { out.push("<p>No active solid in this view.</p>") }
+    out.push("<p>Apply the full list in one undo step.</p><div class=\"group\">")
+    out.push(push_button("type=\"button\" id=\"action-save\"","Save actions"))
+    out.push(control("type=\"button\" id=\"action-apply\" class=\"primary\"","Apply actions",Control {variant:.Default}))
+    out.push("</div>")
+    out
+}

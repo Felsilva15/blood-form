@@ -1,0 +1,47 @@
+namespace bloodform
+
+test "member cope subtracts the flange rebates from the actual blank and follows a web edit" {
+    let data=r#"[{"name":"Column","shell_kind":36,"open_face":3,"width":12,"length":12,"thickness":2,
+        "rail":[{"x":0,"y":0,"z":0},{"x":0,"y":0,"z":80}]},
+        {"name":"Tie","shell_kind":36,"open_face":5,"width":6,"length":10,"reference_b":1,
+         "rail":[{"x":-30,"y":0,"z":40},{"x":0,"y":0,"z":40}]}]"#
+    let rows=std.json.decode<Vec<Feature>>(data)?
+    let h=History {}
+    assert replay(rows,mut h)==0
+    // Two 6 × 1 rebates plus the 1 × 8 strip against the web, 6 deep.
+    // Column area 64, plus blank volume 1800 - (12 + 8) × 6.
+    assert (volume_of(h.model.faces)-6800.0).abs()<TOL
+    let run=WeldRun {}
+    assert weld_layout(h,rows,rows[1],mut run)==0
+    let report=weld_list(rows[1],run,1,"Steel")
+    assert report.rows.len()==1 && (report.rows[0].stock-29.0).abs()<TOL
+    assert (report.rows[0].volume-1680.0).abs()<TOL
+    let piece=tessellate(weld_piece(run,0,1))
+    let stats=properties(piece,false)
+    assert stats[19]==2.0 && (stats[0]-1680.0).abs()<TOL
+    rows[0].thickness=3.0
+    let rebuilt=History {}
+    assert replay(rows,mut rebuilt)==0
+    let wider=WeldRun {}
+    assert weld_layout(rebuilt,rows,rows[1],mut wider)==0
+    let list=weld_list(rows[1],wider,1,"Steel")
+    // Width in the web gap drops to 6, stem setback grows to 1.5.
+    assert (list.rows[0].stock-28.5).abs()<TOL
+    assert (list.rows[0].volume-1602.0).abs()<TOL
+}
+
+test "member cope refuses a miss, a buried start or a self link" {
+    let a=Feature {shell_kind:36,open_face:5,width:8.0,length:16.0,rail:[
+        RailSection {x:0.0,y:0.0,z:0.0},RailSection {x:0.0,y:0.0,z:60.0}]}
+    let b=Feature {shell_kind:36,open_face:5,width:6.0,length:10.0,reference_b:1,rail:[
+        RailSection {x:-30.0,y:0.0,z:20.0},RailSection {x:-6.0,y:0.0,z:20.0}]}
+    let h=History {}
+    assert replay([a.clone(),b.clone()],mut h)==244
+    b.rail[1].x=0.0
+    b.rail[0].x= -3.0
+    let buried=History {}
+    assert replay([a.clone(),b.clone()],mut buried)==244
+    b.reference_b=2
+    let bad=History {}
+    assert replay([a,b],mut bad)==244
+}

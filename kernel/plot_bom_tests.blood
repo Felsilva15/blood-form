@@ -1,0 +1,116 @@
+namespace bloodform
+
+priv fn bom_fixture(raw:str) -> DrawingRequest {
+    let r=std.json.decode<DrawingRequest>(raw) ?? DrawingRequest {features:[]}
+    r.frame=.Some(DrawingFrame {name:"Bushings",paper:"A4"})
+    r
+}
+
+test "assembly parts plot links visible annuli to the right table rows through motion and suppression" {
+    let raw=gallery_assembly_section().input
+    // The 0.5 mm move stays inside the bore's 1 mm radial clearance.
+    let shifted=raw.replace(r#""x":17"#,r#""x":17.5"#)
+    let hidden=shifted.replace(r#""x":-17"#,r#""x":-17,"suppressed":true"#)
+    let fixtures=[raw,shifted,hidden]
+    for change in 0..fixtures.len() {
+        let r=bom_fixture(fixtures[change])
+        let page=PlotPage {}
+        assert plot_bom(r,vec(0.0,0.0,1.0),0.0,mut page)==0
+        let box=empty_box()
+        let tips:Vec<Point>=[]
+        let labels:Vec<str>=[]
+        let cells:Vec<str>=[]
+        let bushing_rows=0u64
+        for m in page.marks {
+            if m.layer=="BOM_VISIBLE" { grow(mut box,m.a); grow(mut box,m.b) }
+            if m.layer=="BOM_LEADERS" && m.kind==1 { tips.push(m.a) }
+            if m.layer=="BOM_BALLOONS" && m.kind==3 { labels.push(m.text.clone()) }
+            if m.layer=="BOM_TABLE" && m.kind==3 {
+                if m.text=="Bushing" { bushing_rows+=1 }
+                if m.text=="1" || m.text=="2" || m.text=="3" { cells.push(m.text.clone()) }
+            }
+        }
+        let count=if change==2 { 2u64 } else { 3u64 }
+        assert (box.hi.x-box.lo.x-58.0).abs()<TOL && (box.hi.y-box.lo.y-32.0).abs()<TOL
+        assert labels.len()==count && tips.len()==count && cells.len()==count && bushing_rows==count-1
+        for i in 0..count {
+            let p=sub(tips[i],box.lo)
+            let x=p.x-29.0
+            let y=p.y-16.0
+            let item=if i==1 && change==2 { 3u64 } else { i+1 }
+            assert labels[i]=="$item" && cells[i]==labels[i]
+            if item==1 {
+                assert x.abs()<=27.0 && y.abs()<=14.0 && (x.abs()-17.0)*(x.abs()-17.0)+y*y>64.0
+            } else {
+                let offset=if item==2 { -17.0 } else if change==0 { 17.0 } else { 17.5 }
+                let radius=((x-offset)*(x-offset)+y*y).sqrt()
+                assert radius>4.9 && radius<6.1
+            }
+        }
+        assert !plot_svg(page).is_empty() && !plot_pdf([page.clone()]).is_empty()
+    }
+}
+
+test "assembly parts plot rejects tied depths and a hidden member without partial ink" {
+    let data=r#"{"features":[{"width":12,"length":12,"depth":4}],
+        "instances":[{"x":0,"y":0,"z":0,"angle":0},{"x":0,"y":0,"z":8,"angle":0}]}"#
+    let page=PlotPage {title:"Unchanged"}
+    let top=vec(0.0,0.0,1.0)
+    assert plot_bom(bom_fixture(data),top,0.0,mut page)==90016
+    assert plot_bom(bom_fixture(data.replace(r#""z":8"#,r#""z":0"#)),top,0.0,mut page)==90016
+    assert page.title=="Unchanged" && page.marks.is_empty()
+    assert plot_bom(bom_fixture(data),vec(0.0,-1.0,0.0),90.0,mut page)==0
+}
+
+test "assembly parts plot refuses incompatible settings and overfull tables" {
+    let r=bom_fixture(gallery_assembly_section().input)
+    let page=PlotPage {title:"Original"}
+    let n=vec(1.0,-1.0,1.0)
+    r.dimensions=true
+    assert plot_bom(r,n,0.0,mut page)==90016
+    r.dimensions=false
+    r.instances=.None
+    assert plot_bom(r,n,0.0,mut page)==90016
+    r.features=[Feature {width:2.0,length:2.0,depth:2.0}]
+    let items:Vec<MateInput>=[]
+    for i in 0..25u64 { items.push(MateInput {x:i.to_f64()*3.0,y:0.0,z:0.0,angle:0.0}) }
+    r.instances=.Some(move items)
+    assert plot_bom(r,n,0.0,mut page)==90016
+    assert page.title=="Original" && page.marks.is_empty()
+    assert plot_bom(bom_fixture(gallery_assembly_section().input),n,0.0,mut page)==0
+}
+
+test "assembly parts plot marks outer groups and keeps balloons outside ink" {
+    let page=PlotPage {}
+    let r=bom_fixture(gallery_nested_assembly().input)
+    assert plot_bom(r,vec(1.0,-1.0,1.0),20.0,mut page)==0
+    let trucks=0u32
+    let circles:Vec<Point>=[]
+    let box=empty_box()
+    for m in page.marks {
+        if m.layer=="BOM_TABLE" && m.text=="Truck" { trucks+=1 }
+        if m.layer=="BOM_BALLOONS" && m.kind==2 {
+            assert m.a.x>19.0 && m.a.x<278.0 && m.a.y>35.0 && m.a.y<191.0
+            circles.push(m.a)
+        }
+        if m.layer=="BOM_VISIBLE" { grow(mut box,m.a); grow(mut box,m.b) }
+    }
+    assert trucks==2 && circles.len()==3
+    for i in 0..circles.len() {
+        let p=circles[i]
+        assert p.x+4.5<box.lo.x || p.x-4.5>box.hi.x || p.y+4.5<box.lo.y || p.y-4.5>box.hi.y
+        for j in 0..i { assert norm(sub(p,circles[j]))>9.0 }
+    }
+}
+
+test "assembly parts plot routes reject crossings, tangencies and colliding labels" {
+    let a=Balloon {tip:vec(0.0,0.0,0.0),center:vec(12.0,18.0,0.0)}
+    let b=Balloon {tip:vec(12.0,0.0,0.0),center:vec(0.0,18.0,0.0)}
+    let c=Balloon {tip:vec(30.0,0.0,0.0),center:vec(32.0,18.0,0.0)}
+    assert !balloon_clear(b,[a]) && balloon_clear(c,[a])
+    b.center=vec(20.0,18.0,0.0)
+    assert !balloon_clear(b,[a])
+    b.tip=a.center
+    b.center=vec(22.0,32.0,0.0)
+    assert !balloon_clear(b,[a])
+}

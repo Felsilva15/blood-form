@@ -83,6 +83,7 @@ const larger = q.offsetSurfaceMesh(shell, 24, 4, 0.25)
 | Method | Construction |
 | --- | --- |
 | `ruledSurface(a, b)` | Joins corresponding points by straight generators. The cross parameter V runs from 0 to 1 and can be rational if the section weights differ |
+| `networkSurface(sections)` | [Curve mesh](linked-surfaces.md) from three rows and three columns of clamped, nonrational splines, normalized to [0, 1]. All nine start, midpoint and end crossings must match |
 | `coonsSurface(bottom, top, left, right)` | Blends four boundary curves in homogeneous coordinates. Bottom and top follow increasing U. Left and right follow increasing V |
 | `extrudeSurface(profile, direction)` | Translates the profile along the supplied displacement vector as V goes from 0 to 1 |
 | `translationSurface(profile, rail)` | Adds the rail displacement from its starting point with fixed profile orientation. The rail supplies the V domain |
@@ -187,9 +188,15 @@ Use an open, clamped patch accepted by the trim validator and 1–64 steps. The 
 
 ## Solid classification and clearance
 
+In **Model**, select a construction point in the feature tree. Hold Shift to add more points, then use **Search commands → Classify points**. The read-only report lists points in selection order and gives the classification, signed distance and closest boundary coordinates in millimeters. A faceted result approximates curved faces. Close the report with Done or Escape.
+
+Blood resolves linked and offset points in the current part's world coordinates. The entire selection must consist of distinct, active construction points. A suppressed point or a point with a missing support cannot be measured. Reopen the report after an edit to evaluate the updated points.
+
+In the **Bushing inspection points** gallery project, select Bore center, Linked midpoint and Rim point. The bore center is in air, 2 mm from the inner wall. The midpoint is 1 mm inside the material. The rim point lies exactly on the outer wall.
+
 Call `q.solidPoint(features, { x, y, z })` to locate a point relative to a part. The returned `signedDistance` is negative inside material, positive outside and zero within 10⁻⁸ mm of the boundary. The `classification` is `inside`, `outside` or `boundary`. The result includes one nearest world-space point in `closest`. More than one nearest point can exist.
 
-For a batch, `q.solidPoints(features, points)` replays the source once for 1–4,096 points. The [Blood implementation](../kernel/solid_query.blood) uses the analytic supports of the recognized body when `analytic` is true. These include rotational sections, rounded blocks, drilled plates, and eligible pairs of cylinders or spheres. Otherwise it tests the closest points on the closed triangle boundary and sums the oriented shell angles. The faceted batch limit is 20 million triangle-point pairs. Voids and through holes are outside the material. Queries take one part history and exclude assembly placements.
+For a batch, `q.solidPoints(features, points)` replays the source once for 1–4,096 points. The [Blood implementation](../kernel/solid_query.blood) uses the analytic supports of the recognized body when `analytic` is true. These include rotational sections, rounded blocks, drilled plates, [extrusions with corner radii](fillet-prism.md) and eligible pairs of cylinders or spheres with sharp or [finished seams](seam-finishes.md). Otherwise it tests the closest points on the closed triangle boundary and sums the oriented shell angles. The faceted batch limit is 20 million triangle-point pairs. Voids and through holes are outside the material. Queries take one part history and exclude assembly placements.
 
 ## Finding patch intersections without seeds
 

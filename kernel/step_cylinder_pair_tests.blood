@@ -1,0 +1,35 @@
+namespace bloodform
+
+test "STEP cylinder pair reads both major caps, a lens, a crescent and inclined unequal radii" {
+    for id in [13u32,14,15,16,71,72] {
+        let run=gallery_execute(gallery_case(id),"2026-01-01T00:00:00.000Z")
+        assert run.row.status=="pass" && run.part.stats.len()==26
+        let rows:Vec<Feature>=[]
+        assert step_recover(run.step,mut rows)
+        assert rows.len()>=2 && rows[0].shape==1 && rows[1].shape==1
+        assert rows[1].cut==(id==15 || id==72)
+        assert rows[1].intersect==(id==14 || id==16)
+        let p=EvaluatedPart {}
+        assert rebuild(rows,false,[],3,0.0,mut p)==0 && p.stats.len()==26
+        assert p.stats[17]==1.0 && p.stats[18]==0.0 && p.stats[19]==2.0
+        for i in 21..26u64 { assert (p.stats[i]-run.part.stats[i]).abs()<1e-6 }
+        rows[0].depth*=1.5
+        rows[1].depth*=1.5
+        let deeper=EvaluatedPart {}
+        assert rebuild(rows,false,[],3,0.0,mut deeper)==0 && deeper.stats.len()==26
+        assert (deeper.stats[21]-1.5*run.part.stats[21]).abs()<1e-6
+    }
+}
+
+test "STEP cylinder pair will not turn an incomplete two-arc cap or unshared generator into a solid" {
+    for id in [13u32,14,15,16] {
+        let run=gallery_execute(gallery_case(id),"2026-01-01T00:00:00.000Z")
+        let text=run.step.to_str()?
+        for bad in [text.replace("CIRCLE(","ELLIPSE("),text.replace("LINE(","MISSING_LINE("),
+            text.replace("FACE_OUTER_BOUND(","FACE_BOUND("),text.replace("PLANE(","OTHER_PLANE(")] {
+            assert bad!=text
+            let bytes:Vec<u8>=[42,18]
+            assert import_step(std.bytes.of_str(bad),mut bytes)==0 && bytes[0]==42 && bytes[1]==18
+        }
+    }
+}

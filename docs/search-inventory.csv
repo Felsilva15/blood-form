@@ -1,0 +1,320 @@
+Command,Action,Observed in,Example,Selection,State,Command help
+3D spline,construct23,Model,,,,Create a spatial curve
+Accessibility analysis,access-analysis,Model,3MF detent ladder,Profile plane,,Find overhangs and blocked walls from a tool direction
+Align body,modify26,Model,3MF detent ladder,Profile plane,,Map the part from one plane or coordinate system to another
+Arc radius,arc-radius,Sketch edit,Arched end stop,Rounded nose,Edit linked sketch,Set or release the true radius of the selected arc
+Arrange drawing views,arrange-drawing,"Model, Assemble",3MF detent ladder,Profile plane,,Preview a new layout for drawing views at the chosen scale
+As-built joint,as-built-joint,Assemble,,,,Keep an existing placement and choose a joint origin and axis
+Assembly configurations,assembly-configurations,Assemble,,,,"Save and restore placements, mates and materials"
+Auto constrain,auto-constrain,"Model, Sketch",3MF detent ladder,Imported sketch,,Review suggested constraints on the closed polyline before applying them
+Average point,construct10,Model,,,,Create a sketch reference
+Axis and plane intersection,construct13,Model,,,,Create a sketch reference
+Axis of revolution,construct18,Model,,,,Create a sketch reference
+Axis through edge,construct15,Model,,,,Create a sketch reference
+Axis through two planes,construct8,Model,,,,Create a sketch reference
+Bézier spline,sketch-tool6,Model,3MF detent ladder,Imported sketch,,Curve one edge with two signed handle offsets
+Bill of materials,bom,Assemble,,,,Bill of materials for active instances
+Blend surface,surface42,Model,,,,"Bridge two sheet edges with position, tangent or curvature control"
+Block,add0,Model,,,,Insert Block
+Body targets,body-targets,Model,3MF detent ladder,Profile plane,,"Create or edit a body from a sketch, change the target of an existing step or inspect volumes"
+Boundary fill,modify50,Model,3MF detent ladder,Profile plane,,Pick enclosed solid cells by interior points
+Bounding box,modify9,Model,,,,Edit the current solid
+Bounding cylinder X,modify10,Model,,,,Edit the current solid
+Bounding cylinder Y,modify11,Model,,,,Edit the current solid
+Bounding cylinder Z,modify12,Model,,,,Edit the current solid
+Bridge curve,construct24,Model,,,,Create a spatial curve
+Cam follower,cam-follower,Assemble,Articulated probe arm,Shoulder <2>,,Drive a guided roller or knife edge from this rotating cam
+Cell Grid,modify46,Model,3MF detent ladder,Profile plane,,"Cut honeycomb, square or triangular cells on one planar face"
+Center rectangle,sketch9,"Model, Sketch",,,,Center rectangle from a center and corner
+Chamfer,chamfer,"Model, Sketch edit",,,,Chamfer selected edges with a shared distance
+Check interference,interference,Assemble,,,,Measure overlapping instances
+Circle,sketch1,"Model, Sketch",,,,Circle from center and radius
+Circular instance pattern,circular-instances,Assemble,,,,Repeat a source about a parallel Z axis
+Classify points,classify-points,Model,,,,Inspect construction points relative to the solid
+Closed structural member,modify45,Model,,,,"Mitered frame on a polygonal sketch, selected points or XYZ stations"
+Combine parts,modify24,Model,3MF detent ladder,Profile plane,,"Join, cut or intersect with a part from another tab"
+Common tangent,construct60,Model,Conical seat bevel,Outside arc,,Join two circles or arcs with an external or internal tangent
+Compare parts,compare-parts,Model,3MF detent ladder,Profile plane,,"Measure added, removed and shared material"
+Compute all,compute-all,Model,3MF detent ladder,Profile plane,,Rebuild the current history and check references
+Cone,add6,Model,,,,Insert Cone
+Constraint · Angle between edges,constraint-value13,Sketch,3MF detent ladder,Imported sketch,,Turn from 1 → 2 to 2 → 3 in degrees. Positive turns counterclockwise.
+Constraint · Collinear edges,constraint14,Sketch,3MF detent ladder,Imported sketch,,Keep 1 → 2 and 2 → 3 on the same infinite line.
+Constraint · Edge direction,constraint-value4,Sketch,3MF detent ladder,Imported sketch,,"Angle of 1 → 2 in degrees, counterclockwise from the positive X axis."
+Constraint · Edge length ratio,constraint-value17,Sketch,3MF detent ladder,Imported sketch,,Length of 1 → 2 divided by the length of 2 → 3.
+Constraint · Horizontal distance,constraint-value10,Sketch,3MF detent ladder,Imported sketch,,Change in X along 1 → 2 in mm. Positive points right.
+Constraint · Point to line distance,constraint-value16,Sketch,3MF detent ladder,Imported sketch,,Distance from vertex 1 to the line 2 → 3 in mm. Positive is left of the line.
+Constraint · Symmetry about edge,constraint15,Sketch,3MF detent ladder,Imported sketch,,Mirror vertices 1 and 2 across the line 2 → 3.
+Constraint · Vertical distance,constraint-value11,Sketch,3MF detent ladder,Imported sketch,,Change in Y along 1 → 2 in mm. Positive points up.
+Constraint diagnostics · Degrees of freedom,sketch-diagnostics,"Sketch, Sketch edit",3MF detent ladder,Imported sketch,,Show remaining motions and locally dependent constraints
+Construction axis,construct4,Model,,,,Create a sketch reference
+Construction point,construct3,Model,,,,Create a sketch reference
+Convert to sheet metal,modify41,Model,3MF detent ladder,Profile plane,,Use a plate or folded channel as sheet stock
+Coordinate system,construct5,Model,,,,Create a sketch reference
+Copy features,copy-features,Model,3MF detent ladder,Profile plane,,Copy selected history steps in build order
+Corner radii,corner-radii,Model,3MF detent ladder,Extrude,,Round individual corners of the selected extrusion
+Counterbore,modify28,Model,3MF detent ladder,Profile plane,,Drill inward from the selected planar face
+Countersink,modify29,Model,3MF detent ladder,Profile plane,,Drill inward from the selected planar face
+Curvature analysis,curvature,Model,Anticlastic panel,Crown,,Sample radius and curvature on a guide or linked sheet
+Curve mesh,surface33,Model,,,,Build a linked surface from open 3D curves
+Curve tangent at end,curve-tangent2,Sketch edit,Contoured lever blank,Lower flank,Edit linked sketch,Match the drawing direction of the curve on edge 2
+Curve tangent at start,curve-tangent1,Sketch edit,Contoured lever blank,Upper flank,Edit linked sketch,Match the drawing direction of the curve on edge 2
+Cylinder,add1,Model,,,,Insert Cylinder
+Deboss,modify15,Model,,,,Edit the current solid
+Delete face,modify19,Model,,,,Edit the current solid
+Design agent,agent,"Model, Sketch, Sketch edit, Assemble",,,,Toggle design agent
+Dimensions,dims,Sketch,3MF detent ladder,Imported sketch,,Show or hide sketch dimensions
+Dissolve cam follower,dissolve-linkage,Assemble,Roller cam slide,Roller <6>,,Keep the current follower position as a free placement
+Dissolve four-bar linkage,dissolve-linkage,Assemble,Four-bar crank rocker,Connecting rod <3>,,Keep the current coupler and rocker as free placements
+Dissolve slider-crank linkage,dissolve-linkage,Assemble,Offset slider crank,Connecting rod <5>,,Keep the current rod and carriage as free placements
+Dogbone relief,sketch-tool14,Model,3MF detent ladder,Imported sketch,,Clear a pocket corner with a circular cutter
+Dome,modify51,Model,3MF detent ladder,Profile plane,,Raise an elliptic or spherical crown from one exposed planar face
+Draft analysis,draft-analysis,Model,3MF detent ladder,Profile plane,,Inspect surface areas along a pull direction
+Draft faces,modify54,Model,3MF detent ladder,Profile plane,,Taper planar walls around a neutral plane
+Drawing sheets,drawing-sheets,"Model, Assemble",,,,Manage named DXF sheets with borders and title blocks
+Drawing templates,drawing-templates,"Model, Assemble",,,,Reuse saved sheet layouts across projects in this browser
+Edge flange,modify42,Model,Converted instrument bracket,Convert,"After conversion, before bending",Add a bend and flange beyond a free edge
+Edit surface pole,surface55,Model,,,,Move a spline control point or change its weight
+Ellipse,sketch5,"Model, Sketch",,,,Ellipse from opposite corners of a bounding box
+Elliptical prism,add5,Model,,,,Insert Elliptical prism
+Emboss,modify14,Model,,,,Edit the current solid
+Equation curve,construct62,Model,,,,"Define a guide using X(t), Y(t) and optional Z(t)"
+Exploded view,explode,Assemble,,,,Temporarily separate assembled instances
+Export 3MF,3mf,"Model, Assemble",3MF detent ladder,Profile plane,,3D printing model in millimeters
+Export 3MF assembly,assembly-3mf,Assemble,Articulated probe arm,Part 1 <1>,,"Keep named components, repeated meshes and solved placements"
+Export bend table CSV,bend-csv,Model,Converted instrument bracket,Extension,,Download bend positions and allowances
+Export body,body-export,Model,3MF detent ladder,Profile plane,,"Save a selected body as STEP, STL, IGES, OBJ, GLB or 3MF"
+Export BOM CSV,bom-export,Assemble,,,,Download the bill of materials
+Export curve DXF,curve-dxf,Model,Anticlastic panel,Crown,,Save this 3D curve in world coordinates
+Export cut list CSV,weld-csv,Model,Coped column tie,Column,,Download weldment stock lengths and compound cuts
+Export developed DXF,developed-dxf,Model,Converted instrument bracket,Convert,,Include openings and all active bends
+Export drawing DXF,drawing-dxf,"Model, Assemble",3MF detent ladder,Profile plane,,"Front, top and right views of the current part or assembly"
+Export drawing PDF,drawing-pdf,"Model, Assemble",3MF detent ladder,Profile plane,,One page per sheet at actual paper size
+Export drawing PNG,drawing-png,"Model, Assemble",3MF detent ladder,Profile plane,,A drawing image at six pixels per millimeter
+Export drawing SVG,drawing-svg,"Model, Assemble",3MF detent ladder,Profile plane,,A vector drawing in millimeters
+Export flat pattern DXF,flat-dxf,Model,Four-ear mounting channel,Channel,,Develop the selected sheet feature before later cuts or transforms
+Export GLB,glb,"Model, Assemble",3MF detent ladder,Profile plane,,Binary glTF triangle mesh in meters
+Export IGES,iges,"Model, Assemble",3MF detent ladder,Profile plane,,Sewn spline panels or faceted solids in millimeters
+Export instance placements CSV,placement-export,Assemble,Articulated probe arm,Part 1 <1>,,Download world positions and mate links
+Export OBJ,obj,"Model, Assemble",3MF detent ladder,Profile plane,,Wavefront triangle mesh in millimeters
+Export profile SVG,svg,Model,3MF detent ladder,Imported sketch,,Save the selected profile in millimeters
+Export section DXF,section-dxf,Model,3MF detent ladder,Profile plane,,Save closed cut contours in the section plane
+Export STEP assembly,assembly-step,Assemble,Articulated probe arm,Part 1 <1>,,Preserve active subassemblies and part placements
+Export surface IGES,sheet-iges,Model,Anticlastic panel,Panel,,Download the selected spline sheet with its trim loops
+Export surface STEP,sheet-step,Model,Anticlastic panel,Panel,,Download the selected open sheet
+Export URDF,assembly-urdf,Assemble,Articulated probe arm,Part 1 <1>,,"Robot links, joint frames, mass properties and meshes in a ZIP archive"
+Extend corner,sketch-tool8,Model,3MF detent ladder,Imported sketch,,Remove a flat by extending its neighboring edges
+Extend surface,construct32,Model,,,,Expand or shrink a planar boundary
+Extend surface edge,surface45,Model,,,,Continue a spline sheet past one boundary
+Extract midsurface,modify59,Model,3MF detent ladder,Profile plane,,Place a sheet halfway between parallel faces of a constant-thickness solid
+Extrude,extrude,"Model, Sketch edit",,,,Extrude a sketch region (E)
+Extrude to reference,extrude-limit,Model,3MF detent ladder,Imported sketch,,End at a parallel plane or point
+Fair surface,surface50,Model,,,,Smooth an interior control net with boundary constraints
+Fastened mate,fasten,Assemble,,,,Fastened mate with an earlier origin
+Fill surface,surface31,Model,,,,Build a linked surface from open 3D curves
+Fillet,fillet,"Model, Sketch edit",,,,Fillet selected edges with a shared radius
+Find identical copies,identical-copies,Assemble,,,,Select shared sources and geometrically matching parts
+Find joint limits,joint-limits,Assemble,,,,Find interference on either side of the current pose
+Finger joint,finger-joint,Assemble,Articulated probe arm,Part 1 <1>,,Interlock plate edges with alternating fingers
+Finish with auto constraints,auto-finish,Sketch,3MF detent ladder,Imported sketch,,Review suggested constraints and finish the sketch in one step
+Fit,fit,"Model, Sketch, Sketch edit, Assemble",,,,Fit view
+Fix / Unfix,fix,Assemble,,,,Fix or unfix the selected instance
+Four-bar linkage,four-bar,Assemble,Articulated probe arm,Shoulder <2>,,Add a coupler and rocker to this grounded input
+Helix,construct22,Model,,,,Create a spatial curve
+Hole,hole,"Model, Sketch edit",,,,Pick a point for a through hole (D)
+Hole on face,modify27,Model,3MF detent ladder,Profile plane,,Drill inward from the selected planar face
+Hollow body,modify4,Model,,,,Edit the current solid
+Insert,insert,Assemble,,,,Insert a part from this document or an open tab
+Insert airfoil,airfoil,Model,,,,Create an editable profile from Selig or Lednicer coordinates
+Inspect occurrence,inspect-occurrence,Assemble,Articulated probe arm,Part 1 <1>,,Measure one instance and its nested parts at their assembled positions
+Intersection curve,construct25,Model,,,,Create a spatial curve
+Isolate,isolate,Assemble,,,,Isolate the selected instance
+Isometric,home,"Model, Sketch, Sketch edit, Assemble",,,,Isometric view
+Join trimmed surfaces,surface64,Model,,,,Join adjacent trims on the same spline support
+Joint dynamics,joint-dynamics,Assemble,,,,"Set effort, speed and drag or study the response of a loaded joint"
+Joint sweep,joint-sweep,Assemble,,,,Sample joint limits and check assembly interference
+Linear body pattern,body-linear,Model,Mirrored locator set,Blank,,Create independently editable bodies at a signed pitch
+Linear instance pattern,linear-instances,Assemble,,,,Repeat a source on one or two local vectors
+Link component to tab,link-component,Assemble,Articulated probe arm,Shoulder <2>,,Follow edits to a source while both tabs stay open
+Link sketch geometry,sketch-tool15,Model,3MF detent ladder,Imported sketch,,"Constrain a copy to a projected vertex, line or circle from another sketch"
+Lip groove,modify34,Model,3MF detent ladder,Profile plane,,Cut a mating recess around a rectangular island
+Locating lip,modify33,Model,3MF detent ladder,Profile plane,,Raise a rectangular rim
+Loft,form3,Model,,,,Loft the selected sketch
+Loft through sketches,modify30,Model,,,,Connect independent closed sketches on parallel planes
+Mass properties,mass,"Model, Sketch, Sketch edit, Assemble",,,,"Show volume, mass and center"
+Match curvature at end,curve-curvature2,Sketch edit,Contoured lever blank,Lower flank,Edit linked sketch,Match tangent direction and signed curvature at edge 2
+Match curvature at start,curve-curvature1,Sketch edit,Contoured lever blank,Upper flank,Edit linked sketch,Match tangent direction and signed curvature at edge 2
+Match surface,surface43,Model,,,,Fit one sheet edge to another and preserve the opposite edge
+Measure,measure,"Model, Sketch edit, Assemble",,,,Measure two points (M)
+Midplane,construct7,Model,,,,Create a sketch reference
+Midpoint rectangle,sketch-tool12,Model,Averaged locating pin,Limit,,Center a rectangle between two opposite corners
+Midsurface,surface44,Model,,,,Interpolate corresponding points of two sheets
+Minimum distance (clearance),clearance,Assemble,,,,Measure two instances
+Mirror body,modify6,Model,,,,Edit the current solid
+Mirror body copies,body-mirror,Model,Mirrored locator set,Blank,,Reflect a named body into a separate body
+Mirror instance,mirror-instance,Assemble,Articulated probe arm,Part 1 <1>,,Reflect an instance placement about a local plane
+Mirror sketch,sketch-tool2,Model,3MF detent ladder,Imported sketch,,Reflect a linked copy across a source edge
+Molded boss,modify32,Model,3MF detent ladder,Profile plane,,Raise a hollow screw post
+Molded housing,modify62,Model,3MF detent ladder,Profile plane,,"Fit walls, screw bosses, ribs and latches to a rectangular face"
+Morph surface,surface51,Model,,,,Move an interior sheet point while holding its edges
+Motion link,motion-link,Assemble,Articulated probe arm,Elbow <3>,,Drive this joint from another mate's spin or travel
+Move body,modify5,Model,,,,Edit the current solid
+Move face,modify16,Model,,,,Edit the current solid
+Move features,move-features,Model,3MF detent ladder,Profile plane,,Move a group of features in one step
+Multi-face shell,modify25,Model,3MF detent ladder,Profile plane,,Hollow a convex solid through two or more faces
+Multi-section loft,form5,Model,,,,Multi-section loft the selected sketch
+Named views,named,"Model, Assemble",,,,Remember this camera
+Normal to,normal,Sketch,3MF detent ladder,Imported sketch,,Look normal to sketch (N)
+Normal to plane,normal,"Model, Sketch, Sketch edit, Assemble",,,,Normal view
+Occurrence appearance,occurrence-appearance,Assemble,Articulated probe arm,Part 1 <1>,,Override the display finish of one instance
+Offset body,modify1,Model,,,,Edit the current solid
+Offset curve,construct52,Model,Cam indexing template,Travel,,Offset this open guide on its sketch plane
+Offset sketch,sketch-tool1,Model,3MF detent ladder,Imported sketch,,Create a linked polyline at a signed distance
+Offset surface,construct31,Model,,,,Copy a sheet along its normals
+Open arc,construct40,Model,,,,Create a planar guide from XY coordinates or selected points
+Open component in Part Studio,open-component,Assemble,Articulated probe arm,Shoulder <2>,,Edit an independent copy in a tab
+Open line,construct139,Model,,,,Draw a planar segment from two points
+Open linked tab,open-linked,Assemble,Articulated probe arm,Shoulder <2>,Linked source open,Edit the source in tab 2
+Open polyline,construct39,Model,,,,Create a planar guide from XY coordinates or selected points
+Open spline,construct41,Model,,,,Create a planar guide from XY coordinates or selected points
+Open STEP assembly,open-step-assembly,"Model, Assemble",,,,Keep nested products and shared sources
+Open subassembly,open-component,Assemble,Bushing rails and spare,Guide rail <1>,,Edit an independent copy in a tab
+Open tool 2 in Part Studio,open-tool,Model,Cast locator insert,Fill cavity,,Edit the saved tool as an independent part
+Open tool 3 in Part Studio,open-tool-b,Model,Opposed fixture jaws,Select diagonal jaws,,Edit a copy of the third tool
+Open tool in Part Studio,open-tool,Model,Blended twin cam,Round the waist,,Edit the saved tool as an independent part
+Parameters,parameters,Model,,,,Link feature dimensions with expressions
+Part configurations,configurations,Model,,,,Save or apply named dimensions and suppression
+Paste features,paste-features,Model,3MF detent ladder,Extrude,After Copy features,Append the copied steps to this part
+Path flange,modify49,Model,Converted instrument bracket,Convert,"After conversion, before bending",Bend a converted sheet along a polyline or a series of corners
+Path sweep,form4,Model,,,,Path sweep the selected sketch
+Pattern,array,"Model, Sketch edit",,,,Pattern a feature in a grid or circle
+Pattern on path,path-pattern,Model,3MF detent ladder,Extrude,,Space copies along an earlier sketch
+Pattern sketch,sketch-tool4,Model,3MF detent ladder,Imported sketch,,Create linked grid or circular copies
+Pipe,modify53,Model,Anticlastic panel,Crown,,Sweep a hollow tube or solid rod along the selected guide
+Planar surface,construct21,Model,,,,Bound a planar sheet with one closed sketch
+Plane,datum,"Model, Sketch edit",,,,Create an offset or angled plane
+Plane along path,construct36,Model,Anticlastic panel,Crown,,Choose a fraction of the guide length
+Plane normal to axis at point,construct12,Model,,,,Create a sketch reference
+Plane through axis and point,construct11,Model,,,,Create a sketch reference
+Plane through two axes,construct20,Model,,,,Create a sketch reference
+Plastic rule,modify37,Model,,,,"Set shared molded wall thickness, draft and clearance"
+Play history,play-history,Model,3MF detent ladder,Profile plane,,Preview the build one feature at a time
+Pocket,pocket,"Model, Sketch edit",,,,Pocket a sketch region or draw on a planar face
+Pocket to reference,pocket-limit,Model,3MF detent ladder,Imported sketch,,Cut to a parallel plane or point
+Point along edge,construct16,Model,,,,Create a sketch reference
+Point along path,construct35,Model,Anticlastic panel,Crown,,Choose a fraction of the guide length
+Point through three planes,construct9,Model,,,,Create a sketch reference
+Point through two axes,construct14,Model,,,,Create a sketch reference
+Polygon,sketch3,"Model, Sketch",,,,Draw a regular polygon
+Polygon prism,add3,Model,,,,Insert Polygon prism
+Polyline,sketch4,"Model, Sketch",,,,Polyline with a closed region
+Press Pull,modify47,Model,3MF detent ladder,Profile plane,,"Raise or lower a planar face, or fillet selected edges (Q)"
+Principal moments of inertia,inertia,"Model, Assemble",3MF detent ladder,Profile plane,,Inspect mass distribution and principal axes
+Print drawing sheets,drawing-print,"Model, Assemble",3MF detent ladder,Profile plane,,Print at the sheet scale
+Project sketch,sketch-tool3,Model,3MF detent ladder,Imported sketch,,Project the selected outline onto a plane
+Reach point,reach-point,Assemble,,,,Move an instance point to world coordinates using its joints
+Recognize sheet metal,recognize-sheet,Model,3MF detent ladder,Profile plane,,Measure a plate or folded channel without editing the part
+Rectangle,sketch0,"Model, Sketch",,,,Rectangle from opposite corners
+Reducer sweep,form7,Model,3MF detent ladder,Imported sketch,,Change section size along a mitered path
+Refold sheet,modify39,Model,Double return cable tray,Clips,Before refolding,Apply flat through cuts to the folded sheet
+Refold sheet,suppress,Model,Double return cable tray,Refold,Suppressed final fold or unfold,Restore the bends with the flat edits
+Refold with bend reliefs,modify61,Model,Relieved hinge rail,Hinge window,Before refolding,Fold across rectangular windows and end notches
+Refresh linked component,refresh-linked,Assemble,Articulated probe arm,Shoulder <2>,Linked source open,Replace all instances with the current copy in tab 2
+Release rigid group,release-rigid-group,Assemble,,,,Free rigid members at their current world poses
+Relink component,relink-component,Assemble,Articulated probe arm,Shoulder <2>,Linked source open,Choose a different source for all instances
+Remove,delete,Assemble,,,,Remove selected instance
+Remove curvature match at end,curve-curvature2,Sketch edit,Fairing rib,Left fairing,Edit linked sketch,Keep the tangent direction
+Remove curvature match at start,curve-curvature1,Sketch edit,Fairing rib,Right fairing,Edit linked sketch,Keep the tangent direction
+Remove curve tangent at end,curve-tangent2,Sketch edit,Fairing rib,Left fairing,Edit linked sketch,Match the drawing direction of the curve on edge 1
+Remove curve tangent at start,curve-tangent1,Sketch edit,Fairing rib,Right fairing,Edit linked sketch,Match the drawing direction of the curve on edge 1
+Remove motion link,remove-motion-link,Assemble,Synchronized clamp,Jaw <5>,,Keep the current mate and its solved position
+Remove tangent at end,arc-tangent2,Sketch edit,Tangent nose plate,Tangent nose,Edit linked sketch,Match the direction of line 2 at the curve end
+Remove tangent at end,spline-tangent2,Sketch edit,Flared casting shoe,Tangent shoe,Edit linked sketch,Match the direction of line 2 at the curve end
+Remove tangent at start,arc-tangent1,Sketch edit,Tangent nose plate,Tangent nose,Edit linked sketch,Match the direction of line 4 at the curve start
+Remove tangent at start,spline-tangent1,Sketch edit,Flared casting shoe,Tangent shoe,Edit linked sketch,Match the direction of line 4 at the curve start
+Reopen linked tab,open-linked,Assemble,Articulated probe arm,Shoulder <2>,Linked source closed,Open the saved source in this browser
+Replace component,replace-component,Assemble,Articulated probe arm,Part 1 <1>,,Change only the selected instance
+Replace face,modify17,Model,,,,Edit the current solid
+Replay actions,replay-actions,"Model, Assemble",,,,Preview a local JSON list of part or instance edits
+Rest pad,modify36,Model,3MF detent ladder,Profile plane,,Add a raised support pad
+Reverse normals,surface38,Model,,,,Flip the normal field of a linked sheet
+Revolve,form1,Model,,,,Revolve the selected sketch
+Rib,modify13,Model,,,,Edit the current solid
+Rigid group,rigid-group,Assemble,,,,Capture free members relative to an earlier anchor
+Roll to start,history-start,Model,3MF detent ladder,Profile plane,,Inspect the model before its first step
+Rollback history,history,Model,,,,Preview earlier geometry
+Round block,modify8,Model,,,,Edit the current solid
+Round center point,construct17,Model,,,,Create a sketch reference
+Ruled surface,surface28,Model,,,,Build a linked surface from open 3D curves
+Scale body,modify7,Model,,,,Edit the current solid
+Scale by axis,modify57,Model,3MF detent ladder,Profile plane,,Apply nonuniform scale factors about one pivot
+Screw sweep,form6,Model,,,,Screw sweep the selected sketch
+Section,section,"Model, Sketch edit",,,,Section with a custom plane and export either side
+Section properties,section-properties,Model,3MF detent ladder,Profile plane,,"Area, centroid and second moments of area"
+Sew sheets,modify21,Model,,,,Close planar sheets into a solid
+Sheet bead,modify56,Model,Four-ear mounting channel,Channel,,Stamp a raised or recessed stiffener on the flat web
+Sheet bend,modify43,Model,Converted instrument bracket,Convert,"After conversion, before bending",Bend part of the existing blank into a flange
+Sheet metal channel,modify22,Model,,,,Bend one or two flanges from a flat web
+Sheet metal properties,sheet-stock,Model,Converted instrument bracket,Convert,,Measure stock through this feature
+Sheet perforation,modify31,Model,Four-ear mounting channel,Channel,,Punch a grid or staggered rows in one flat wall before bending
+Sheet tab,modify58,Model,Four-ear mounting channel,Channel,,Extend a wall at one end with optional mounting holes
+Shell,modify2,Model,,,,Edit the current solid
+Show all,show-all,Assemble,,,,Show all instances
+Show dependencies,dependencies,Model,,,,Inspect feature references
+Sketch,sketch,"Model, Sketch edit",,,,Sketch on a planar face or reference plane (S)
+Sketch fillet,sketch-tool9,Model,3MF detent ladder,Imported sketch,,Round a vertex with an arc tangent to both edges
+Sketch regions,sketch-regions,Model,,,,Combine closed sketches into material regions and openings
+Slider-crank linkage,slider-crank,Assemble,Articulated probe arm,Shoulder <2>,,Add a connecting rod and guided carriage to this crank
+Slot,add2,Model,,,,Insert Slot
+Slot,sketch2,"Model, Sketch",,,,Draw a slot
+Snap fit,modify35,Model,3MF detent ladder,Profile plane,,Add a cantilever with a retaining hook
+Sphere,add7,Model,,,,Insert Sphere
+Spline end slope,spline-slope2,Sketch edit,Contoured lever blank,Lower flank,Edit linked sketch,Set or release the exiting angle relative to the chord
+Spline start slope,spline-slope1,Sketch edit,Contoured lever blank,Lower flank,Edit linked sketch,Set or release the entering angle relative to the chord
+Split body into parts,split-parts,Model,3MF detent ladder,Profile plane,,Open each side of the selected plane in a new Part Studio
+Split face,modify52,Model,3MF detent ladder,Profile plane,,"Divide selected faces with a plane, sketch, guide or another face"
+Structural member,modify44,Model,,,,"Weldment on a polyline, selected points or XYZ stations"
+Surface chamfer,surface47,Model,,,,Connect two setbacks from a shared sheet edge
+Surface continuity,continuity,Model,Conical seat bevel,Wall,,"Measure gaps, normal angles and curvature differences along two edges"
+Surface extrude,surface27,Model,,,,Build a linked surface from open 3D curves
+Surface fillet,surface46,Model,,,,Roll a constant radius along a shared sheet edge
+Surface loft,surface32,Model,,,,Build a linked surface from open 3D curves
+Surface revolve,surface30,Model,,,,Build a linked surface from open 3D curves
+Surface sweep,surface29,Model,,,,Build a linked surface from open 3D curves
+Sweep,form2,Model,,,,Sweep the selected sketch
+Sweep on curve,curve-sweep,Model,Half-ring pull,Grip section,,Sweep this sketch along a 3D guide
+Tab and slot,tab-slot,Assemble,Articulated probe arm,Part 1 <1>,,Fit plate tabs into matching through slots
+Tangent arc,construct58,Model,Cam indexing template,Travel,,Continue from either guide end to a point in the sketch plane
+Tangent at end,arc-tangent2,Sketch edit,Arched end stop,Rounded nose,Edit linked sketch,Match the direction of line 2 at the curve end
+Tangent at end,spline-tangent2,Sketch edit,Contoured lever blank,Upper flank,Edit linked sketch,Match the direction of line 4 at the curve end
+Tangent at point,construct61,Model,Adjustable V locator,Gauge,,Start a line at a fraction of a curve or a linked path point
+Tangent at start,arc-tangent1,Sketch edit,Arched end stop,Rounded nose,Edit linked sketch,Match the direction of line 4 at the curve start
+Tangent at start,spline-tangent1,Sketch edit,Contoured lever blank,Lower flank,Edit linked sketch,Match the direction of line 4 at the curve start
+Tangent line,construct59,Model,Adjustable V locator,Gauge,,Link an exterior point to a circular arc or circle sketch
+Tangent plane,construct19,Model,,,,Create a sketch reference
+Text,modify18,Model,,,,Edit the current solid
+Thicken face,modify3,Model,,,,Edit the current solid
+Thicken surface,modify20,Model,,,,Thicken a planar or curved sheet into a solid
+Thread,modify40,Model,3MF detent ladder,Profile plane,,Cut a helical groove on a shaft or inside a bore
+Three-point arc,sketch-tool5,Model,3MF detent ladder,Imported sketch,,Bend a polyline edge through a midpoint offset
+Three-point circle,sketch-tool10,Model,Averaged locating pin,Limit,,Fit a circle through three construction points
+Three-point plane,construct6,Model,,,,Create a sketch reference
+Three-point rectangle,sketch-tool13,Model,Averaged locating pin,Limit,,Set a base and locate the opposite edge in space
+Three-tangent circle,sketch-tool17,Model,3MF detent ladder,Imported sketch,,Fit a circle to three straight segments
+Transform,edit,Assemble,,,,Transform the selected instance
+Transform face,modify48,Model,3MF detent ladder,Profile plane,,Rotate or shift the rim of a planar face
+Trim body,modify23,Model,3MF detent ladder,Profile plane,,Keep one side of the selected plane
+Trim corner,sketch-tool7,Model,3MF detent ladder,Imported sketch,,Cut the end corner of a polyline edge at two distances
+Trim sheet,surface34,Model,,,,Keep one side of a linked surface cut by a plane
+Trim to transition,surface48,Model,,,,Cut a support sheet at the boundary of a fillet or chamfer
+Trim UV boundary,wire-trim,Model,,,,Create or edit an outer loop and openings on the selected sheet
+Tube,add8,Model,,,,Insert Tube
+Two-point slot,sketch-tool11,Model,Averaged locating pin,Limit,,Set the end centers with two construction points
+Two-tangent circle,sketch-tool16,Model,3MF detent ladder,Imported sketch,,Set a radius and touch two straight segments
+Unfold sheet,modify38,Model,Converted instrument bracket,Plate,,Develop the converted sheet and openings
+Unfold sheet,suppress,Model,Double return cable tray,Refold,,Suppress Refold to recover the cut blank
+Unlink component,unlink-component,Assemble,Articulated probe arm,Shoulder <2>,Linked source open,Keep this copy and stop following the source
+Untrim surface,surface49,Model,,,,Recover a complete supporting surface
+Update component from tab,update-component,Assemble,Articulated probe arm,Shoulder <2>,,Refresh all instances of one embedded component
+Web,modify55,Model,3MF detent ladder,Profile plane,,Grow reinforcing walls normal to open sketch lines
+Weldment cut list,weld-cut-list,Model,Coped column tie,Column,,"Miter angles, stock lengths and individual STEP pieces"
+Wrap curve,construct26,Model,,,,Create a spatial curve

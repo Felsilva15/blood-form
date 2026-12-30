@@ -1,7 +1,7 @@
 namespace bloodform
 
 @derive(std.Json)
-priv struct SolidPointRequest { features:Vec<Feature>, points:Vec<Point> }
+priv struct SolidPointRequest { features:Vec<Feature>, points:Vec<Point>=[], picks:Vec<u32>=[] }
 
 @derive(Copy)
 priv struct NearestBoundary {
@@ -130,27 +130,47 @@ priv fn evaluate_solid_points(data:[u8],mut out:[f64]) -> u32 {
     if data.len()>1048576 { return 0 }
     let raw=data.to_str() ?? { return 0 }
     let q=std.json.decode<SolidPointRequest>(raw) ?? { return 0 }
-    let count=q.points.len()
+    if !q.points.is_empty() && !q.picks.is_empty() { return 0 }
+    let count=q.points.len()+q.picks.len()
     if count==0 || count>4096 || out.len()<6*count { return 0 }
     for p in q.points { if !query_point(p) { return 0 } }
     let history=History {}
     if replay(q.features,mut history)!=0 || history.model.faces.is_empty() { return 0 }
+    // Pick IDs are zero-based feature rows, not the local XYZ values shown
+    // in the editor. Resolve every datum from this replay before testing any.
+    if !q.picks.is_empty() {
+        let used=Vec.filled<bool>(q.features.len(),false)
+        for id in q.picks {
+            if id>=q.features.len() || used[id] || !point_datum(q.features[id].datum) { return 0 }
+            let frame:view Frame=history.frames[id]
+            if frame.error!=0 || !query_point(frame.origin) { return 0 }
+            used[id]=true
+            q.points.push(frame.origin)
+        }
+    }
     let body=tessellate(history.model.faces)
     let mesh=Incidence {}
     let shells:Vec<Shell>=[]
     let v=body.mesh.vertices[..]
     let ids=body.mesh.indices[..]
     if !boundary_shells(v,ids,[],mut mesh,mut shells) { return 0 }
-    let drilled=!history.drill.holes.is_empty()
+    let drilled=machined(history.drill)
     let rounded=history.rounded.r>0.0
     let paired=history.pair.d>0.0
-    let analytic=history.turned.available || drilled || rounded || paired
+    let prism=!history.corners.edges.is_empty()
+    let blended=!history.blend.edges.is_empty()
+    let analytic=history.turned.available || drilled || rounded || paired || prism || blended
     if !analytic && mesh.normals.len()*count>20000000 { return 0 }
-    if !paired && !rounded && !drilled && analytic && history.turned.ball==0.0 && history.turned.torus_major==0.0 &&
+    if !prism && !blended && !paired && !rounded && !drilled && analytic && history.turned.ball==0.0 && history.turned.torus_major==0.0 &&
         history.turned.bands.is_empty() { return 0 }
     for i in 0..count {
         let p=q.points[i]
-        let hit=if paired { pair_query(p,history.pair) } else if rounded { box_query(p,history.rounded) } else if drilled { drilled_query(p,history.drill) } else if analytic { meridian_query(p,history.turned) }
+        let hit=if prism { prism_query(history.corners,p) }
+            else if blended { blend_query(history.blend,p) }
+            else if paired { pair_query(p,history.pair) }
+            else if rounded { box_query(p,history.rounded) }
+            else if drilled { drilled_query(p,history.drill) }
+            else if analytic { meridian_query(p,history.turned) }
             else { facet_query(p,v,ids,mesh,shells) }
         if !hit.squared.is_finite() || hit.squared>=1e50 { return 0 }
         let sign=if hit.squared<=TOL*TOL { 0.0f64 } else if hit.inside { -1.0f64 } else { 1.0f64 }

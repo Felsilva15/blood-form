@@ -1,0 +1,114 @@
+namespace bloodform
+
+// The neutral component pose is still expressed in the parent frame.
+// These optional millimeter and degree offsets locate a second frame on
+// the component, so rotation around a bore need not move the part origin
+// to that bore. A zero connector retains the original placement path.
+priv fn has_joint_frame(p:MateInput) -> bool {
+    p.joint_x!=0.0 || p.joint_y!=0.0 || p.joint_z!=0.0 ||
+        p.joint_rx!=0.0 || p.joint_ry!=0.0 || p.joint_rz!=0.0
+}
+
+priv fn valid_joint_frame(p:MateInput) -> bool {
+    if !has_joint_frame(p) { return true }
+    if p.mate<1 || p.mate>6 { return false }
+    for v in [p.joint_x,p.joint_y,p.joint_z,p.joint_rx,p.joint_ry,p.joint_rz] {
+        if !v.is_finite() || v.abs()>10000.0 { return false }
+    }
+    true
+}
+
+priv fn joint_frame(p:MateInput,body:Frame) -> Frame {
+    if !has_joint_frame(p) { return body.clone() }
+    let local=Instance {x:p.joint_x,y:p.joint_y,z:p.joint_z,angle:p.joint_rz,angle_x:p.joint_rx,angle_y:p.joint_ry}
+    in_parent(body,occurrence_frame(local))
+}
+
+// Move the connector and carry the component's fixed transform from it.
+// Travel uses the unspun frame, including for a pin-slot. Inverting the
+// same operation allows reparenting a driven joint without a pose jump.
+priv fn joint_motion(p:MateInput,pose:Instance,body:Frame,inverse:bool) -> Frame {
+    let start=joint_frame(p,body)
+    let end=if inverse { spun_connector(start,-pose.spin) } else { spun_connector(start,pose.spin) }
+    let delta=if inverse { times(mate_displacement(p,pose,end),-1.0) } else { mate_displacement(p,pose,start) }
+    if pose.spin==0.0 {
+        let moved=body.clone()
+        moved.origin=add(body.origin,delta)
+        return moved
+    }
+    end.origin=add(start.origin,delta)
+    in_parent(end,relative_frame(start,body))
+}
+
+@derive(std.Json)
+priv struct AsBuiltRequest {
+    items:Vec<MateInput>,anchor:u32,index:u32,mate:u32,space:u32=0
+    joint_x:f64=0.0,joint_y:f64=0.0,joint_z:f64=0.0
+    joint_rx:f64=0.0,joint_ry:f64=0.0,joint_rz:f64=0.0
+}
+
+priv fn as_built_set(mut q:AsBuiltRequest) -> u32 {
+    let i=q.index.to_u64()
+    let a=q.anchor.to_u64()
+    if a>=i || i>=q.items.len() || q.space>2 || q.mate<1 || q.mate>6 { return 112 }
+    let before:Vec<Instance>=[]
+    let status=mate_positions(q.items,mut before)
+    if status!=0 { return status }
+    let row=q.items[i].clone()
+    if q.items[a].suppressed || row.suppressed || row.parent!=0 || row.mate!=0 || !rigid_settings(row) { return 112 }
+    capture_mate(mut row,before[i],before[a],a+1,q.mate)
+    row.joint_x=q.joint_x
+    row.joint_y=q.joint_y
+    row.joint_z=q.joint_z
+    row.joint_rx=q.joint_rx
+    row.joint_ry=q.joint_ry
+    row.joint_rz=q.joint_rz
+    if !valid_joint_frame(row) { return 2 }
+    if q.space!=0 {
+        // Inputs in the anchor or assembly frame are converted once.
+        // The local frame then follows every change to the parent pose.
+        let frame=if q.space==1 { occurrence_frame(before[a]) } else { Frame {} }
+        let local=relative_frame(occurrence_frame(before[i]),joint_frame(row,frame))
+        let rotation=before[i].clone()
+        read_orientation(mut rotation,local)
+        row.joint_x=local.origin.x
+        row.joint_y=local.origin.y
+        row.joint_z=local.origin.z
+        row.joint_rx=rotation.angle_x
+        row.joint_ry=rotation.angle_y
+        row.joint_rz=rotation.angle
+        if !valid_joint_frame(row) { return 2 }
+    }
+    let after=q.items.clone()
+    after[i]=move row
+    let error=check_capture(before,after)
+    if error!=0 { return error }
+    q.items=move after
+    0
+}
+
+@derive(std.Json)
+priv struct AsBuiltPlacement {
+    x:f64,y:f64,z:f64,angle:f64,angle_x:f64,angle_y:f64,parent:u64,mate:u32
+    joint_x:f64,joint_y:f64,joint_z:f64,joint_rx:f64,joint_ry:f64,joint_rz:f64
+    @std.Json(omit_empty) component:Option<u64>=.None
+}
+
+// Return only the new moving row. Keep all other mates and the embedded
+// component library intact, even when the edited occurrence is nested.
+@export("cad_as_built")
+pub fn as_built(data:[u8],mut out:[u8]) -> i32 {
+    if data.len()>2097152 { return -12 }
+    let text=data.to_str() ?? { return -13 }
+    let q=std.json.decode<AsBuiltRequest>(text) ?? { return -13 }
+    let error=as_built_set(mut q)
+    if error!=0 { return -error.to_i32() }
+    let r:view MateInput=q.items[q.index]
+    let result=AsBuiltPlacement {x:r.x,y:r.y,z:r.z,angle:r.angle,angle_x:r.angle_x,angle_y:r.angle_y,
+        parent:r.parent,mate:r.mate,joint_x:r.joint_x,joint_y:r.joint_y,joint_z:r.joint_z,
+        joint_rx:r.joint_rx,joint_ry:r.joint_ry,joint_rz:r.joint_rz}
+    if r.component!=0 { result.component=.Some(r.component) }
+    let bytes=std.json.encode(result)
+    if bytes.len()>out.len() { return bytes.len().to_i32() }
+    std.slice.copy_from(mut out,std.bytes.of_str(bytes)).to_i32()
+}

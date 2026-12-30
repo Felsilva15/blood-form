@@ -1,0 +1,113 @@
+namespace bloodform
+
+// STEP uses raw knot coordinates. An authored trim follows the source
+// across changes to its knot interval, like the existing plane trim.
+priv fn record_wire_trim(mut h:History,id:u32,move surface:Spline,wires:[Vec<TrimUV>],normalized:bool) -> Frame {
+    let bad=Frame {error:55}
+    let data=TrimInput {surface:move surface,loops:[]}
+    for wire in wires {
+        let ring:Vec<TrimUV>=[]
+        for uv in wire {
+            if normalized {
+                if uv.u<0.0 || uv.u>1.0 || uv.v<0.0 || uv.v>1.0 { return bad }
+                ring.push(TrimUV {u:trim_knot(data.surface.u,uv.u),v:trim_knot(data.surface.v,uv.v)})
+            } else { ring.push(uv) }
+        }
+        data.loops.push(move ring)
+    }
+    let regions=make_region(data)
+    let domain=regions.pop() ?? { return bad }
+    for ring in domain.wires {
+        for i in 0..ring.len() {
+            if lift_trim(data.surface,ring[i],ring[(i+1)%ring.len()]).is_empty() { return bad }
+        }
+    }
+    let start=trim_point(data.surface,domain.wires[0][0])
+    if !regular_normal(start) { return bad }
+    let u=unit(start.du)
+    let n=unit(cross(u,start.dv))
+    h.patches.push(LinkedSurface {index:id,patch:move data.surface,domain:.Some(move domain)})
+    Frame {origin:start.point,u,v:cross(n,u),n}
+}
+
+// Keep one connected domain of the source patch. A plane off the sheet
+// would silently preserve the entire source or erase it, so reject both.
+priv fn trim_linked_surface(mut h:History,f:Feature,id:u32,fs:[Feature],plane:Frame) -> Frame {
+    let bad=Frame {error:55}
+    let row=f.profiles[0]-1
+    if !surface_datum(fs[row].datum) || fs[row].datum==34 ||
+        (f.reference!=0 && !plane_datum(fs[f.reference-1].datum)) { return bad }
+    if f.hidden || plane.error!=0 || h.frames[row].error!=0 { return Frame {error:25} }
+    let index=for i in 0..h.patches.len() {
+        if h.patches[i].index.to_u64()==row { break i }
+    } else { return bad }
+    if h.patches[index].domain is .Some(_) { return bad }
+    if !f.trim_wires.is_empty() {
+        return record_wire_trim(mut h,id,h.patches[index].patch.clone(),f.trim_wires,true)
+    }
+    let support=AnalyticSupport {kind:"plane",origin:plane.origin,axis:plane.n}
+    let q=PlaneSlice {surface:h.patches[index].patch.clone(),plane:move support,steps:24}
+    let rings:Vec<Vec<XY>>=[]
+    let regions:Vec<TrimRegion>=[]
+    if !plane_rings(q,!f.reverse,mut rings) || !retained_domains(q.surface,rings,mut regions) ||
+        regions.len()!=1 { return bad }
+    let domain=regions.pop() ?? { return bad }
+    if domain.area>=1.0-1e-12 { return bad }
+    let start=trim_point(q.surface,domain.wires[0][0])
+    if !regular_normal(start) { return bad }
+    let u=unit(start.du)
+    let n=unit(cross(u,start.dv))
+    h.patches.push(LinkedSurface {index:id,patch:move q.surface,domain:.Some(move domain)})
+    Frame {origin:start.point,u,v:cross(n,u),n}
+}
+
+priv fn trace_uv(s:Spline,a:XY,b:XY,mut line:Vec<f64>) {
+    let dx=b.x-a.x
+    let dy=b.y-a.y
+    let steps=std.num.max(1u64,(24.0*std.num.max(dx.abs(),dy.abs())).ceil().to_u64())
+    let first=if line.is_empty() { 0u64 } else { 1u64 }
+    for i in first..(steps+1) {
+        let t=i.to_f64()/steps.to_f64()
+        let p=trim_point(s,if i==steps { b } else { XY {x:a.x+dx*t,y:a.y+dy*t} }).point
+        line.push(p.x)
+        line.push(p.y)
+        line.push(p.z)
+    }
+}
+
+priv fn transpose_chart(p:XY,swap:bool) -> XY {
+    if swap { XY {x:p.y,y:p.x} } else { p }
+}
+
+// Draw the boundary first. Clip interior isoparametric lines to the
+// retained UV intervals, including holes that split one line into two.
+priv fn trimmed_traces(s:Spline,r:TrimRegion,mut wire:PatchView) {
+    for w in r.wires {
+        wire.wire_sizes.push(w.len().to_u32())
+        let outline:Vec<f64>=[]
+        for i in 0..w.len() { trace_uv(s,w[i],w[(i+1)%w.len()],mut outline) }
+        wire.traces.push(move outline)
+    }
+    for swap in [false,true] {
+        for k in 1..4u64 {
+            let y=k.to_f64()/4.0
+            let stops:Vec<f64>=[]
+            for w in r.wires {
+                for j in 0..w.len() {
+                    let a=transpose_chart(w[j],swap)
+                    let b=transpose_chart(w[(j+1)%w.len()],swap)
+                    if a.y==y { stops.push(a.x) }
+                    if (a.y<y && b.y>y) || (a.y>y && b.y<y) { stops.push(crossing_x(a,b,y)) }
+                }
+            }
+            let xs=trim_sorted(mut stops)
+            for j in 1..xs.len() {
+                let mid=transpose_chart(XY {x:0.5*(xs[j-1]+xs[j]),y},swap)
+                if inside_trim(r,TrimUV {u:trim_knot(s.u,mid.x),v:trim_knot(s.v,mid.y)})!=1 { continue }
+                let line:Vec<f64>=[]
+                trace_uv(s,transpose_chart(XY {x:xs[j-1],y},swap),transpose_chart(XY {x:xs[j],y},swap),mut line)
+                wire.traces.push(move line)
+            }
+        }
+    }
+}

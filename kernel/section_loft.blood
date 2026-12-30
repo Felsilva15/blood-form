@@ -1,0 +1,146 @@
+namespace bloodform
+
+// Convex intervals use the hull of two parallel rings. At fraction t
+// the section is the weighted Minkowski sum (1-t) A + t B.
+// Matched concave intervals retain their reflex corners with ruled walls.
+// Every input corner is retained. A change in side count needs no seam.
+priv fn loft_outline(s:Feature,frame:Frame,axis:Point) -> Vec<Point> {
+    if norm(cross(frame.n,axis))>1e-12 { return [] }
+    let profile=s.clone()
+    if profile.equal { profile.length=profile.width }
+    let mesh=Mesh {}
+    ring(mut mesh,profile,placement(profile,0),0.0,0.0)
+    let ring:Vec<Point>=[]
+    let n=mesh.vertices.len()/3
+    for j in 0..n {
+        let p=world(frame,at3(mesh.vertices,j.to_u32()))
+        if !query_point(p) || dot(sub(p,frame.origin),axis).abs()>TOL { return [] }
+        ring.push(p)
+    }
+    if dot(axis,frame.n)<0.0 { ring.reverse() }
+    for j in 0..n {
+        let a=ring[j]
+        let b=ring[(j+1)%n]
+        let c=ring[(j+2)%n]
+        if norm(sub(b,a))<=TOL || dot(cross(unit(sub(b,a)),sub(c,b)),axis).abs()<=TOL { return [] }
+    }
+    ring
+}
+
+// A supporting line through each edge touches either one vertex or
+// a parallel edge of the opposite section. Emit a shared quad only on
+// the lower pass, so coincident edge directions never double the wall.
+priv fn loft_strip(mut walls:Vec<Polygon>,a:[Point],b:[Point],axis:Point,upper:bool,id:u32) -> bool {
+    for j in 0..a.len() {
+        let p=a[j]
+        let q=a[(j+1)%a.len()]
+        let e=unit(sub(q,p))
+        let outward=cross(e,axis)
+        let k=0u64
+        for i in 1..b.len() {
+            if dot(outward,sub(b[i],b[k]))>0.0 { k=i }
+        }
+        let prev=(k+b.len()-1)%b.len()
+        let next=(k+1)%b.len()
+        let start=walls.len()
+        let parallel=false
+        for i in [prev,next] {
+            let along=unit(sub(b[i],b[k]))
+            if norm(cross(e,along))>1e-12 { continue }
+            if parallel || dot(outward,sub(b[i],b[k])).abs()>TOL { return false }
+            parallel=true
+            if !upper {
+                let r=if i==next { k } else { prev }
+                poly(mut walls,[p,q,b[(r+1)%b.len()],b[r]],id)
+            }
+        }
+        if upper && parallel { continue }
+        if !parallel {
+            if upper { poly(mut walls,[q,p,b[k]],id) }
+            else { poly(mut walls,[p,q,b[k]],id) }
+        }
+        if walls.len()!=start+1 { return false }
+    }
+    true
+}
+
+priv fn loft_interval(mut skin:Vec<Polygon>,mut cells:Vec<Partition>,low:[Point],high:[Point],
+    axis:Point,id:u32,first:bool,last:bool) -> bool {
+    if reflex_station(low,axis) || reflex_station(high,axis) {
+        return ruled_loft_interval(mut skin,mut cells,low,high,axis,id,first,last)
+    }
+    let faces:Vec<Polygon>=[]
+    let lower=std.slice.to_vec(low)
+    lower.reverse()
+    poly(mut faces,move lower,id)
+    poly(mut faces,std.slice.to_vec(high),id)
+    if faces.len()!=2 || !loft_strip(mut faces,low,high,axis,false,id) ||
+        !loft_strip(mut faces,high,low,axis,true,id) { return false }
+    let partition=build_partition(faces)
+    if partition.nodes.is_empty() || !partition.convex || volume_of(faces)<=0.0 { return false }
+    cells.push(move partition)
+    // Internal caps only bound the classification cells. They never
+    // participate in sectioning, mass properties or STEP.
+    if first { faces[0].support=support_key(id,2); skin.push(faces[0].clone()) }
+    if last { faces[1].support=support_key(id,1); skin.push(faces[1].clone()) }
+    for j in 2..faces.len() { skin.push(faces[j].clone()) }
+    true
+}
+
+priv fn loft_sketches(mut h:History,f:Feature,id:u32,fs:[Feature]) -> u32 {
+    if f.profiles.len()<2 || f.profiles.len()>16 || f.reference!=0 || f.support!=0 ||
+        f.sketch || f.datum!=0 || f.transform!=0 || f.open_face!=0 || f.through ||
+        f.reverse || f.thickness!=0.0 || f.nx!=1 || f.ny!=1 || f.polar ||
+        f.shape!=0 || f.radius!=0.0 || f.bevel!=0.0 || f.x!=0.0 || f.y!=0.0 ||
+        f.z!=0.0 || f.axis_x!=0.0 || f.turn_degrees!=360.0 || f.offset_x!=0.0 ||
+        f.offset_y!=0.0 || f.angle!=0.0 || f.end_scale!=1.0 || f.edge!=0 ||
+        !f.extra_edges.is_empty() || !f.path.is_empty() || !f.constraints.is_empty() { return 44 }
+    if !treatments(fs,id).is_empty() { return 21 }
+    let seen:Set<u64>=Set.new()
+    let off=f.hidden
+    for link in f.profiles {
+        if link==0 || link>id.to_u64() || !seen.insert(link) { return 44 }
+        let s:view Feature=fs[link-1]
+        if !s.sketch || s.nx!=1 || s.ny!=1 || s.polar { return 44 }
+        if h.frames[link-1].error!=0 { off=true }
+    }
+    if off {
+        if !f.hidden { h.inactive.push(id) }
+        h.planes.push(h.high)
+        h.frames.push(Frame {error:25})
+        return 0
+    }
+    if h.count>=512 { return 12 }
+    let op:u32=if f.cut { 1 } else if f.intersect { 2 } else { 0 }
+    if op!=0 && h.model.faces.is_empty() { return 15 }
+    let first=f.profiles[0]-1
+    let start:view Frame=h.frames[first]
+    let axis=start.n
+    if dot(sub(h.frames[f.profiles[1]-1].origin,start.origin),axis)<0.0 { axis=times(axis,-1.0) }
+    let skin:Vec<Polygon>=[]
+    let cells:Vec<Partition>=[]
+    let low=loft_outline(fs[first],start,axis)
+    if low.len()<3 { return 44 }
+    for j in 1..f.profiles.len() {
+        let k=f.profiles[j]-1
+        let high=loft_outline(fs[k],h.frames[k],axis)
+        if high.len()<3 || dot(sub(high[0],low[0]),axis)<0.01 ||
+            !loft_interval(mut skin,mut cells,low,high,axis,id,j==1,j+1==f.profiles.len()) { return 44 }
+        low=move high
+    }
+    let before=volume_of(h.model.faces)
+    let status=merge_boundary(mut h.model,move skin,Operand {cells:move cells,op})
+    if status!=0 { return status }
+    if properties(tessellate(h.model.faces),false).is_empty() { return 44 }
+    if (volume_of(h.model.faces)-before).abs()<1e-9 { h.inactive.push(id) }
+    h.turned.available=false
+    h.rounded.r=0.0
+    h.count+=1
+    let bounds=shell_box(h.model.faces)
+    h.low=bounds.lo.z
+    h.high=bounds.hi.z
+    let end=h.frames[f.profiles[f.profiles.len()-1]-1].clone()
+    h.planes.push(end.origin.z)
+    h.frames.push(move end)
+    0
+}

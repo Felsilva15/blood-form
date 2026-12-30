@@ -1,0 +1,112 @@
+namespace bloodform
+
+// Print marks are in paper millimeters with (0,0) at the bottom left.
+// Kinds 0 line (a to b), 1 filled triangle (a,b,c), 2 circle (a,radius),
+// 3 label (a, size = cap height, factor = horizontal scale, vertical = CCW 90).
+// Middle alignment shifts from the baseline to the cap center.
+// Align is 0 left, 1 center, 2 right. Label text is plain UTF-8.
+priv struct PlotMark {
+    kind:u32=0,layer:str="0",a:Point,b:Point=Point {x:0.0,y:0.0,z:0.0},c:Point=Point {x:0.0,y:0.0,z:0.0}
+    width:f64=0.25,hidden:bool=false,radius:f64=0.0
+    text:str="",size:f64=2.5,factor:f64=1.0
+    vertical:bool=false,middle:bool=false,align:u32=0
+}
+priv struct PlotPage {
+    width:f64=0.0,height:f64=0.0,title:str="",marks:Vec<PlotMark>=[]
+}
+
+// A zero-width page selects the existing DXF stream. Otherwise the
+// drawing emits marks at the same step where each entity is defined.
+priv const PAGE_MARKS:u64=32768
+
+priv fn plot_segment(mut ink:PlotPage,layer:str,a:Point,b:Point,hidden:bool) {
+    if ink.marks.len()>PAGE_MARKS { return }
+    let width=if hidden || layer=="SECTION_HATCH" { 0.15 }
+        else if layer.ends_with("_VISIBLE") || layer=="SECTION_OUTLINE" { 0.35 }
+        else { 0.22 }
+    ink.marks.push(PlotMark {layer:layer.clone(),a,b,width,hidden})
+}
+
+priv fn plot_arrow(mut ink:PlotPage,layer:str,a:Point,b:Point,c:Point) {
+    ink.marks.push(PlotMark {kind:1,layer:layer.clone(),a,b,c})
+}
+
+priv fn plot_size(mut ink:PlotPage,d:SheetDimension,p:Point,vertical:bool) {
+    let text=dimension_caption(d).replace("%%p","±").replace("%%c","Ø")
+    ink.marks.push(PlotMark {kind:3,layer:"DIMENSIONS",a:p,text,vertical,align:1,middle:true})
+}
+
+// ANSI31 lines in the same coordinate system as the associative hatch.
+// Each ray crosses y - slope*x = k*pitch*sqrt(2). A half-open interval
+// counts a shared corner once. Keep paired crossings at tangencies so
+// nested rings toggle the fill twice, even at an exact vertex.
+priv fn plot_hatch(mut ink:PlotPage,loops:[SectionContour],pitch:f64,reverse:bool) -> bool {
+    if !pitch.is_finite() || pitch<=0.0 || loops.is_empty() { return false }
+    let slope=if reverse { -1.0 } else { 1.0 }
+    let step=pitch*2.0f64.sqrt()
+    let low=1e30f64
+    let high= -1e30f64
+    let edges=0u64
+    for ring in loops {
+        let n=ring.points.len()
+        if n<3 || edges+n>PAGE_MARKS { return false }
+        edges+=n
+        for i in 0..n {
+            let a=ring.points[i]
+            let b=ring.points[(i+1)%n]
+            let h=a.y-slope*a.x
+            low=std.num.min(low,h)
+            high=std.num.max(high,h)
+            plot_segment(mut ink,"SECTION_OUTLINE",vec(a.x,a.y,0.0),vec(b.x,b.y,0.0),false)
+        }
+    }
+    let first=(low/step).ceil()
+    let rows=(high/step).floor()-first+1.0
+    if !rows.is_finite() || rows<0.0 || rows*edges.to_f64()>8000000.0 { return false }
+    for row in 0..rows.to_u64() {
+        let h=(first+row.to_f64())*step
+        let hits:Vec<f64>=[]
+        for ring in loops {
+            let n=ring.points.len()
+            for i in 0..n {
+                let a=ring.points[i]
+                let b=ring.points[(i+1)%n]
+                let from=a.y-slope*a.x
+                let to=b.y-slope*b.x
+                if (from>h)==(to>h) { continue }
+                hits.push(a.x+(h-from)*(b.x-a.x)/(to-from))
+            }
+        }
+        if hits.len()%2!=0 { return false }
+        hits.sort_by_key { x => (x*1e10).round().to_i64() }
+        for i in 0..(hits.len()/2) {
+            let a=hits[2*i]
+            let b=hits[2*i+1]
+            if b-a>TOL {
+                plot_segment(mut ink,"SECTION_HATCH",vec(a,h+slope*a,0.0),vec(b,h+slope*b,0.0),false)
+            }
+        }
+        if ink.marks.len()>PAGE_MARKS { return false }
+    }
+    true
+}
+
+priv fn drawing_page(request:DrawingRequest,mut page:PlotPage) -> u32 {
+    let frame=request.frame ?? { return 13 }
+    let size=paper_span(frame.paper) ?? { return 13 }
+    let ink=PlotPage {title:frame.name.clone(),width:size.x,height:size.y}
+    let file=""
+    let status=compose_sheet(request,mut file,mut ink)
+    if status!=0 { return status }
+    if ink.marks.len()>PAGE_MARKS { return 12 }
+    page=move ink
+    0
+}
+
+priv fn plot_origin(mut ink:PlotPage,origin:Point) {
+    for m in mut ink.marks {
+        m.a=sub(m.a,origin)
+        if m.kind<2 { m.b=sub(m.b,origin) }
+        if m.kind==1 { m.c=sub(m.c,origin) }
+    }
+}

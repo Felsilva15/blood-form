@@ -1,0 +1,28 @@
+namespace bloodform
+
+priv fn gallery_section_drawing() -> GalleryCase {
+    GalleryCase {
+        title:"Sectioned guide block",group:"Inspection",check_section_drawing:true,
+        check:"Export drawing DXF with the Top (Z) section at 50%. Both windows interrupt the hatch. Editing the block height moves the section plane.",
+        input:r#"[{"name":"Guide block","width":52,"length":34,"depth":12},
+            {"name":"Windows","width":12,"length":18,"nx":2,"dx":24,"cut":true,"through":true}]"#,
+        volume:.Some(16032.0),euler:.Some(-2)
+    }
+}
+
+priv fn gallery_section_drawing_check(c:GalleryCase) -> bool {
+    let fs=std.json.decode<Vec<Feature>>(c.input) ?? { return false }
+    let sheet=""
+    let request=DrawingRequest {features:move fs,section:.Some(DrawingSection {axis:2,percent:50.0})}
+    if drawing_sheet(request,mut sheet)!=0 { return false }
+    sheet.contains("71\n1\n91\n3\n") && sheet.split("0\nLWPOLYLINE\n").len()==4 &&
+        sheet.split("92\n2\n72\n0\n73\n1\n").len()==3 && sheet.contains("Z = 6 mm") &&
+        sheet.split("97\n1\n330\n").len()==4
+}
+
+test "gallery section drawing links both editable windows" {
+    let c=gallery_section_drawing()
+    assert gallery_section_drawing_check(c)
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && !gallery_project(c).is_empty()
+}

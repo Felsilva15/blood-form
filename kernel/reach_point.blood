@@ -1,0 +1,330 @@
+namespace bloodform
+
+priv const REACH_BUDGET:u32=8000
+priv const REACH_TOL:f64=1e-7
+
+@derive(std.Json)
+priv struct ReachRequest { items:Vec<MateInput>, index:u32, local:Point, target:Point }
+
+@derive(std.Json)
+priv struct ReachEdit { index:u32,key:str,before:f64,value:f64 }
+
+@derive(std.Json)
+priv struct ReachReport { position:Point=Point {x:0.0,y:0.0,z:0.0},changes:Vec<ReachEdit>=[],distance:f64=0.0 }
+
+// The unknowns are independent authored drives only. All coordinates are
+// evaluated through mate_positions so dependent motion, changing reference
+// frames, closed loops and stops outside the selected chain still apply.
+priv struct ReachAxis {
+    index:u64,axis:u32,before:f64,value:f64,low:f64,high:f64
+    screw:Point
+    gradient:Point=Point {x:0.0,y:0.0,z:0.0}
+    step:f64=0.0,blocked:bool=false
+}
+
+priv fn reach_write(mut items:[MateInput],d:ReachAxis,value:f64) {
+    if d.axis==0 { items[d.index].spin=value }
+    else if d.axis==1 { items[d.index].travel=value }
+    else { items[d.index].cross_travel=value }
+}
+
+// Walk the acyclic placement graph backwards. A driver's *coordinate*
+// matters to a transmission, independent of its other axes or world frame.
+priv fn reach_axes(items:[MateInput],poses:[Instance],index:u64) -> Vec<ReachAxis> {
+    let full=Vec.filled<bool>(items.len(),false)
+    let needed=Vec.filled<bool>(items.len()*3,false)
+    // World displacement per unit of an upstream drive from helical
+    // advances alone. A linked spin can originate in a different branch,
+    // even from a slide, and several screws may share the same input.
+    let advance=Vec.filled<Point>(items.len()*3,vec(0.0,0.0,0.0))
+    full[index]=true
+    let axes:Vec<ReachAxis>=[]
+    for k in 0..=index {
+        let i=index-k
+        let row:view MateInput=items[i]
+        if full[i] && row.parent!=0 { full[row.parent-1]=true }
+        for axis in 0..3u32 {
+            let slot=i*3+axis.to_u64()
+            if !full[i] && !needed[slot] { continue }
+            if !motion_axis(row.mate,axis+1) { continue }
+            let screw=advance[slot]
+            if full[i] && row.mate==4 {
+                screw=add(screw,times(joint_frame(row,occurrence_frame(poses[i])).n,row.lead/360.0))
+            }
+            if row.link_target==axis+1 || row.mate==7 || row.mate==8 {
+                let source=if row.link_target==axis+1 { row.link_source-1 } else { 0u32 }
+                let input=3*(row.driver-1)+source.to_u64()
+                let ratio=if row.mate==8 { row.lead/360.0 } else { row.ratio }
+                needed[input]=true
+                advance[input]=add(advance[input],times(screw,ratio))
+            } else if row.mate==13 || row.mate==14 {
+                // A passive slide is driven by a crank through its parent.
+                full[row.parent-1]=true
+            } else {
+                let low=0.0f64
+                let high=0.0f64
+                if sweep_limits(row,axis,mut low,mut high) {
+                    let value=motion_value(poses[i],axis+1)
+                    axes.push(ReachAxis {index:i,axis,before:value,value,low,high,screw})
+                }
+            }
+        }
+    }
+    axes
+}
+
+priv struct ReachWork { poses:Vec<Instance>=[],checks:u32=0 }
+
+priv fn reach_position(q:ReachRequest,mut work:ReachWork,mut p:Point) -> bool {
+    if work.checks>=REACH_BUDGET { return false }
+    work.checks+=1
+    work.poses.clear()
+    if mate_positions(q.items,mut work.poses)!=0 { return false }
+    p=world(occurrence_frame(work.poses[q.index]),q.local)
+    p.x.is_finite() && p.y.is_finite() && p.z.is_finite()
+}
+
+// Centered finite differences in the interior, one-sided at stops. Treat
+// a step rejected by a linked stop just like the driver's own bound.
+priv fn reach_gradient(mut q:ReachRequest,mut work:ReachWork,d:ReachAxis,p:Point) -> Point {
+    let h=if d.axis==0 { 0.0001 } else { 0.00001 }
+    // A high transmission ratio can put *both* probes beyond a
+    // follower's stops. Retry smaller steps within the same solve budget.
+    for _ in 0..20u32 {
+        let high=std.num.min(d.high,d.value+h)
+        let low=std.num.max(d.low,d.value-h)
+        if high==low || work.checks>=REACH_BUDGET { break }
+        let a=p
+        let b=p
+        if high>d.value {
+            reach_write(mut q.items,d,high)
+            if !reach_position(q,mut work,mut a) { high=d.value }
+        }
+        if low<d.value {
+            reach_write(mut q.items,d,low)
+            if !reach_position(q,mut work,mut b) { low=d.value }
+        }
+        reach_write(mut q.items,d,d.value)
+        if high>low { return times(sub(a,b),1.0/(high-low)) }
+        h*=0.125
+    }
+    vec(0.0,0.0,0.0)
+}
+
+// Solve in the three-dimensional space of the residual. Freeze outward
+// columns at a hard stop and re-solve so another axis can take over.
+priv fn reach_step(mut axes:[ReachAxis],residual:Point,damping:f64) -> bool {
+    for i in 0..axes.len() { axes[i].blocked=false }
+    for _ in 0..=axes.len() {
+        let matrix=[0.0f64;9]
+        let rhs=[residual.x,residual.y,residual.z]
+        for d in axes {
+            if d.blocked { continue }
+            let g=d.gradient
+            matrix[0]+=g.x*g.x
+            matrix[3]+=g.x*g.y
+            matrix[4]+=g.y*g.y
+            matrix[6]+=g.x*g.z
+            matrix[7]+=g.y*g.z
+            matrix[8]+=g.z*g.z
+        }
+        if !solve_step(mut matrix,mut rhs,damping) { return false }
+        let vector=vec(rhs[0],rhs[1],rhs[2])
+        let changed=false
+        for i in 0..axes.len() {
+            let d=axes[i].clone()
+            if d.blocked { continue }
+            let step=dot(d.gradient,vector)
+            if (d.value<=d.low && step<0.0) || (d.value>=d.high && step>0.0) {
+                axes[i].blocked=true
+                axes[i].step=0.0
+                changed=true
+            } else {
+                // Avoid jumping across a whole angular basin.
+                if d.axis==0 { step=std.num.min(75.0,std.num.max(-75.0,step)) }
+                axes[i].step=std.num.min(d.high,std.num.max(d.low,d.value+step))-d.value
+            }
+        }
+        if !changed { return true }
+    }
+    false
+}
+
+priv fn reach_clamp(d:ReachAxis,t:f64) -> f64 {
+    std.num.min(d.high,std.num.max(d.low,d.value+d.step*t))
+}
+
+// A mate elsewhere in the assembly can stop one of two redundant
+// coordinates. Bracket that driver's own admissible step rather than
+// shrinking every coordinate indefinitely. Bounds last for one start.
+priv fn reach_stops(mut q:ReachRequest,mut work:ReachWork,mut axes:[ReachAxis]) {
+    let probe=q.target
+    for i in 0..axes.len() {
+        let d=axes[i].clone()
+        let bad=reach_clamp(d,1.0)
+        if bad==d.value { continue }
+        reach_write(mut q.items,d,bad)
+        if !reach_position(q,mut work,mut probe) {
+            let good=d.value
+            for _ in 0..48u32 {
+                let mid=(good+bad)*0.5
+                if mid==bad || mid==good || work.checks>=REACH_BUDGET { break }
+                reach_write(mut q.items,d,mid)
+                if reach_position(q,mut work,mut probe) { good=mid } else { bad=mid }
+            }
+            if bad<d.value { axes[i].low=good } else { axes[i].high=good }
+            axes[i].step=good-d.value
+        }
+        reach_write(mut q.items,d,d.value)
+    }
+}
+
+priv fn reach_refine(mut q:ReachRequest,mut work:ReachWork,mut axes:[ReachAxis],mut p:Point) -> bool {
+    let damping=1e-5f64
+    for _ in 0..64u32 {
+        let residual=sub(q.target,p)
+        let distance=norm(residual)
+        if distance<REACH_TOL { return true }
+        if work.checks>=REACH_BUDGET { return false }
+        for i in 0..axes.len() {
+            let d=axes[i].clone()
+            axes[i].gradient=reach_gradient(mut q,mut work,d,p)
+        }
+        let moved=false
+        for _ in 0..4u32 {
+            if reach_step(mut axes,residual,damping) {
+                reach_stops(mut q,mut work,mut axes)
+                let fraction=1.0f64
+                for _ in 0..20u32 {
+                    let different=false
+                    for d in axes {
+                        let value=reach_clamp(d,fraction)
+                        if d.value!=value { different=true }
+                        reach_write(mut q.items,d,value)
+                    }
+                    if !different { break }
+                    let candidate=p
+                    if reach_position(q,mut work,mut candidate) && norm(sub(q.target,candidate))<distance-1e-12 {
+                        p=candidate
+                        for i in 0..axes.len() { axes[i].value=reach_clamp(axes[i],fraction) }
+                        moved=true
+                        break
+                    }
+                    fraction*=0.5
+                }
+            }
+            if moved { break }
+            for d in axes { reach_write(mut q.items,d,d.value) }
+            damping*=100.0
+        }
+        if !moved { return false }
+        damping=std.num.max(1e-12,damping*0.25)
+    }
+    norm(sub(q.target,p))<REACH_TOL
+}
+
+// Perturb spin first, then try both endpoints and staggered combinations.
+// Only use initial quantities here so the result is deterministic.
+priv fn reach_seed(d:ReachAxis,start:u32,i:u32,screw:f64) -> f64 {
+    if start==0 { return d.before }
+    if start==1 { return std.num.min(d.high,std.num.max(d.low,d.before+screw)) }
+    let trial=start-1
+    let phase=(trial-1)/2
+    let sign=if (trial+i*(phase%2))%2==0 { -1.0 } else { 1.0 }
+    if phase<4 {
+        if d.axis!=0 { return d.before }
+        let span=std.num.min(d.high-d.low,360.0)
+        let shift=if phase<2 { 0.125 } else { 0.33 }
+        return std.num.min(d.high,std.num.max(d.low,d.before+span*shift*sign))
+    }
+    if phase==4 { return if sign>0.0 { d.high } else { d.low } }
+    d.low+(d.high-d.low)*((trial*7+i*11)%17).to_f64()/16.0
+}
+
+// Prefer the authored value on redundant joints and simple numbers for
+// storage, but only when the resulting pose passes the full replay.
+priv fn reach_polish(mut q:ReachRequest,mut work:ReachWork,mut axes:[ReachAxis]) {
+    let p=q.target
+    for i in 0..axes.len() {
+        let d=axes[i].clone()
+        if d.before==d.value { continue }
+        let rounded=(d.value*1e8).round()/1e8
+        for candidate in [d.before,rounded] {
+            let clean=if candidate==0.0 { 0.0 } else { candidate }
+            reach_write(mut q.items,d,clean)
+            if reach_position(q,mut work,mut p) && norm(sub(q.target,p))<REACH_TOL {
+                axes[i].value=clean
+                break
+            }
+            reach_write(mut q.items,d,d.value)
+        }
+    }
+}
+
+priv fn reach_solve(mut q:ReachRequest,mut report:ReachReport) -> u32 {
+    let index=q.index.to_u64()
+    if index>=q.items.len() || q.items[index].suppressed { return 104 }
+    for v in [q.local.x,q.local.y,q.local.z,q.target.x,q.target.y,q.target.z] {
+        if !v.is_finite() || v.abs()>10000.0 { return 104 }
+    }
+    let work=ReachWork {}
+    let status=mate_positions(q.items,mut work.poses)
+    if status!=0 { return status }
+    let original=reach_axes(q.items,work.poses,index)
+    if original.is_empty() { return 105 }
+    if original.len()>24 { return 107 }
+    // A helical drive has repeated angular minima. The projection of the
+    // requested displacement onto its axis supplies a turn-aware seed.
+    let delta=sub(q.target,world(occurrence_frame(work.poses[index]),q.local))
+    let screw_seed=Vec.filled<f64>(original.len(),0.0)
+    let screws=false
+    for i in 0..original.len() {
+        let advance=original[i].screw
+        let squared=dot(advance,advance)
+        if squared>1e-30 {
+            screw_seed[i]=dot(delta,advance)/squared
+            screws=true
+        }
+    }
+    // Start at the current pose. Then try deterministic offsets on both
+    // sides of dead centers (a straight arm can have zero radial gradient).
+    for start in 0..16u32 {
+        if work.checks>=REACH_BUDGET { break }
+        if start==1 && !screws { continue }
+        let axes=original.clone()
+        for i in 0..axes.len() {
+            let d=axes[i].clone()
+            let value=reach_seed(d,start,i.to_u32(),screw_seed[i])
+            axes[i].value=value
+            reach_write(mut q.items,d,value)
+        }
+        let p=q.target
+        if !reach_position(q,mut work,mut p) || !reach_refine(mut q,mut work,mut axes,mut p) { continue }
+        reach_polish(mut q,mut work,mut axes)
+        // Replay the actual proposed drivers, including all passive links.
+        if !reach_position(q,mut work,mut p) || norm(sub(q.target,p))>=REACH_TOL { break }
+        report.position=p
+        report.distance=norm(sub(q.target,p))
+        for d in axes {
+            if d.before==d.value { continue }
+            let key=if d.axis==0 { "spin" } else if d.axis==1 { "travel" } else { "cross_travel" }
+            report.changes.push(ReachEdit {index:d.index.to_u32(),key,before:d.before,value:d.value})
+        }
+        return 0
+    }
+    for d in original { reach_write(mut q.items,d,d.before) }
+    106
+}
+
+@export("cad_reach_point")
+pub fn reach_point(data:[u8],mut out:[u8]) -> i32 {
+    if data.len()>2097152 { return -12 }
+    let raw=data.to_str() ?? { return -13 }
+    let q=std.json.decode<ReachRequest>(raw) ?? { return -13 }
+    let report=ReachReport {}
+    let status=reach_solve(mut q,mut report)
+    if status!=0 { return -status.to_i32() }
+    let text=std.json.encode(report)
+    if text.len()>out.len() { return text.len().to_i32() }
+    std.slice.copy_from(mut out,std.bytes.of_str(text)).to_i32()
+}

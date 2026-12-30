@@ -54,6 +54,15 @@ priv fn quadrature_grid(axis:KnotAxis,nodes:[QuadStation]) -> Vec<QuadStation> {
     points
 }
 
+priv fn sheet_flux(sample:SplineSample,origin:Point,weight:f64,mut integral:SheetIntegral) {
+    let pt=sub(sample.point,origin)
+    let jacobian=cross(sample.du,sample.dv)
+    let flux=weight*dot(pt,jacobian)
+    integral.volume+=flux/3.0
+    integral.area+=weight*norm(jacobian)
+    integral.moment=add(integral.moment,times(pt,flux/4.0))
+}
+
 priv fn surface_flux(s:Spline,origin:Point,nodes:[QuadStation],mut budget:u64,mut integral:SheetIntegral) -> bool {
     let us=quadrature_grid(s.u,nodes)
     let vs=quadrature_grid(s.v,nodes)
@@ -67,19 +76,17 @@ priv fn surface_flux(s:Spline,origin:Point,nodes:[QuadStation],mut budget:u64,mu
         for i in 0..us.len() {
             let sample=spline_sample(s,columns[i],row)
             if !regular_normal(sample) { return false }
-            let pt=sub(sample.point,origin)
-            let jacobian=cross(sample.du,sample.dv)
-            let weight=v.w*us[i].w
-            let flux=weight*dot(pt,jacobian)
-            integral.volume+=flux/3.0
-            integral.area+=weight*norm(jacobian)
-            integral.moment=add(integral.moment,times(pt,flux/4.0))
+            sheet_flux(sample,origin,v.w*us[i].w,mut integral)
         }
     }
     true
 }
 
 priv fn shell_integral(sheets:[Spline],flip:[bool],box:Bounds,mut stats:Vec<f64>) -> bool {
+    bounded_integral(sheets,flip,[],box,mut stats)
+}
+
+priv fn bounded_integral(sheets:[Spline],flip:[bool],regions:[TrimRegion],box:Bounds,mut stats:Vec<f64>) -> bool {
     let origin=times(add(box.lo,box.hi),0.5)
     let span=norm(sub(box.hi,box.lo))
     let sum=SheetIntegral {}
@@ -89,7 +96,9 @@ priv fn shell_integral(sheets:[Spline],flip:[bool],box:Bounds,mut stats:Vec<f64>
         let converged=for n in [6u64,12,24,48,96] {
             let nodes=gauss_stations(n)
             let now=SheetIntegral {}
-            if !surface_flux(sheets[i],origin,nodes,mut budget,mut now) { return false }
+            if regions.is_empty() {
+                if !surface_flux(sheets[i],origin,nodes,mut budget,mut now) { return false }
+            } else if !prism_sum(sheets[i],regions[i],.None,origin,nodes,mut now,mut budget) { return false }
             let tol=now.area*1e-11
             if n>=12 && (now.area-previous.area).abs()<=tol &&
                 (now.volume-previous.volume).abs()<=tol*span &&

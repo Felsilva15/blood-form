@@ -1,0 +1,90 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct OccurrenceReport {
+    grams:f64,volume:f64,area:f64,shells:u32,basis:str
+    center:Vec<f64>,bounds:Vec<f64>
+}
+
+priv fn occurrence_tools(s:State) -> str {
+    for row in s.rows {
+        if !row.hidden {
+            let out=button("occurrence-appearance","Occurrence appearance",Caption {icon:"layers",help:"Override the display finish of one instance"})
+            out.push(button("inspect-occurrence","Inspect occurrence",Caption {icon:"cad-measure",help:"Measure one instance and its nested parts at their assembled positions"}))
+            return out
+        }
+    }
+    ""
+}
+
+priv fn occurrence_editor(s:State) -> str {
+    let inspect=s.region_name=="inspect-occurrence"
+    let out=heading(if inspect { "Inspect occurrence" } else { "Occurrence appearance" })
+    let options=""
+    for i in 0..s.rows.len() {
+        if !s.rows[i].hidden { options.push(option("$i",s.rows[i].name,s.selected==i.to_i32())) }
+    }
+    out.push("<form><div class=\"fields\">")
+    out.push(select_field("occurrence",SelectLabel {text:"Instance",name:"Instance"},options))
+    out.push("</div><div id=\"occurrence-details\"></div><div role=\"alert\"></div>")
+    if inspect { out.push(push_button("type=\"button\" id=\"cancel\" class=\"primary\"","Done")) }
+    else { out.push(form_actions("Cancel","Apply appearance")) }
+    out.push("</form>")
+    out
+}
+
+priv fn occurrence_xyz(v:[f64],start:u64) -> str {
+    if v.len()<start+3 { return "" }
+    "${coordinate_number(v[start])} · ${coordinate_number(v[start+1])} · ${coordinate_number(v[start+2])}"
+}
+
+priv fn occurrence_details(s:State) -> str {
+    if !selected(s) { return "" }
+    let row:view Row=s.rows[s.selected.to_u64()]
+    let id=row.component.to_u64()
+    let material=if id==0 || id>s.components.len() { s.name.clone() } else { source_material(s.components[id-1]) }
+    let out="<div class=\"stat\">Physical material<b>${escape(material)}</b></div>"
+    let .Some(r)=s.occurrence else {
+        let options=option("source","Use source",row.appearance.is_empty())
+        for finish in ["Aluminum","Steel","Brass","Graphite"] {
+            options.push(option(finish,finish,row.appearance==finish))
+        }
+        out.push("<div class=\"fields\">")
+        out.push(select_field("appearance",SelectLabel {text:"Finish",name:"Display finish"},options))
+        out.push("</div><p>This changes only the display of this instance. The source, mass and bill of materials stay the same.</p>")
+        return out
+    }
+    let finish=if row.appearance.is_empty() { "Use source" } else { escape(row.appearance) }
+    out.push("<div class=\"stat\">Display finish<b>$finish</b></div>")
+    out.push("<div class=\"stat\">Geometry<b>${escape(r.basis)}</b></div>")
+    out.push("<div class=\"stat\">Shells<b>${r.shells}</b></div>")
+    out.push("<div class=\"stat\">Volume<b>${gallery_measure(r.volume)} mm³</b></div>")
+    out.push("<div class=\"stat\">Surface area<b>${gallery_measure(r.area)} mm²</b></div>")
+    out.push("<div class=\"stat\">Est. mass<b>${gallery_measure(r.grams)} g</b></div>")
+    out.push("<p>Center of mass · X / Y / Z (mm)<br>${occurrence_xyz(r.center,0)}</p>")
+    out.push("<p>Mesh bounds · X / Y / Z (mm)<br>Min ${occurrence_xyz(r.bounds,0)}<br>Max ${occurrence_xyz(r.bounds,3)}</p>")
+    out.push("<p>World coordinates include all active nested parts. Overlapping parts count separately.</p>")
+    out
+}
+
+test "occurrence appearance and inspection use Assemble and Inspect and escape names" {
+    let row=Row {name:"Arm <A>",appearance:"Steel",shape:9,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let s=State {region_name:"occurrence-appearance",name:"Brass",rows:[row],selected:0}
+    assert !search(s).contains("Occurrence appearance")
+    s.assembly=true
+    assert search(s).contains("Occurrence appearance") && search(s).contains("Inspect occurrence")
+    assert ribbon(s).contains("data-act=\"occurrence-appearance\"")
+    s.ribbon_tab="Inspect"
+    assert ribbon(s).contains("data-act=\"inspect-occurrence\"")
+    assert panel(s).contains("Arm &lt;A&gt;")
+    assert occurrence_details(s).contains("Brass") && occurrence_details(s).contains("value=\"Steel\" selected")
+    let draft=mirror_instance_draft(s)
+    assert draft.contains("\"appearance\":\"Steel\"")
+    s.occurrence=.Some(OccurrenceReport {grams:1.5,volume:200.0,area:80.0,shells:1,basis:"Mixed",center:[0.0,1.0,-2.0],bounds:[-2.0,-1.0,-3.0,6.0,1.0,0.0]})
+    assert occurrence_details(s).contains("1.5000 g") && occurrence_details(s).contains("−3.0000")
+    s.preview=true
+    assert !search(s).contains("Occurrence appearance")
+    s.preview=false
+    s.rows[0].hidden=true
+    assert !search(s).contains("Inspect occurrence")
+}

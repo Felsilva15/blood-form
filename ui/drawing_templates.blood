@@ -1,0 +1,169 @@
+namespace workbench
+
+// The library contains setups only. Geometry lives in the destination
+// document and must still pass the ordinary sheet regeneration checks.
+@derive(std.Json)
+priv struct TemplateEdit {
+    commit:bool=false, edit:SheetChange
+}
+
+priv fn template_error(error:str) -> TemplateEdit {
+    TemplateEdit {edit:SheetChange {error:error.clone()}}
+}
+
+priv fn template_selection(s:State) -> Option<DrawingSheet> {
+    if s.tool_id<0 { return .None }
+    let i=s.tool_id.to_u64()
+    let item=if s.mode=="save" {
+        if i>=s.drawing_sheets.len() { return .None }
+        s.drawing_sheets[i].clone()
+    } else {
+        if i>=s.sheet_templates.len() { return .None }
+        s.sheet_templates[i].clone()
+    }
+    if item.assembly!=s.assembly { return .None }
+    .Some(move item)
+}
+
+priv fn template_change(s:State) -> TemplateEdit {
+    let .Some(item)=template_selection(s) else { return template_error("Choose a sheet or template in this workspace.") }
+    if s.mode=="delete" { return TemplateEdit {edit:SheetChange {remove:true,index:s.tool_id}} }
+    let add=s.mode=="apply"
+    if !add && s.mode!="save" { return template_error("Choose a template action.") }
+    if item.annotation is .Some(a) && (a.from!=0 || a.to!=0 || a.axis>=3) {
+        return template_error("This dimension refers to a specific point or rim. Save a sheet with overall dimensions or use the model extents.")
+    }
+    let target=if add { s.drawing_sheets.clone() } else { s.sheet_templates.clone() }
+    let name=s.name.trim()
+    let kind=if add { "sheet" } else { "template" }
+    if name.is_empty() || name.len()>40 { return template_error("Enter a $kind name up to 40 characters.") }
+    for other in target {
+        if other.assembly==s.assembly && other.name.lower()==name.lower() {
+            return template_error("A $kind with that name already exists. Choose another name.")
+        }
+    }
+    if target.len()>=32 { return template_error("Delete a $kind before adding another.") }
+    let draft=move item
+    draft.name=move name
+    draft.revision=if add { value(s,"revision") } else { "" }
+    let edit=sheet_change(State {region_name:"sheet-change",assembly:s.assembly,drawing_sheets:move target,drawing_draft:.Some(move draft)})
+    TemplateEdit {commit:add,edit}
+}
+
+priv fn template_field(label:str,attrs:str,initial:str) -> str {
+    let text=entry(label,Entry {attrs:attrs.clone(),value:initial.clone()})
+    "<label>${label_text(label)}$text</label>"
+}
+
+priv fn drawing_templates(s:State) -> str {
+    let out=heading("Drawing templates")
+    let kind=if s.assembly { "assembly" } else { "part" }
+    let alert="<div role=\"alert\"></div>"
+    if s.mode=="apply" || s.mode=="delete" {
+        let .Some(item)=template_selection(s) else { return "" }
+        let name=escape(item.name)
+        out.push("<form>")
+        if s.mode=="delete" {
+            out.push("<p>Delete the $kind template <b>$name</b> from this browser? Existing sheets will stay in their projects.</p>$alert${form_actions("Cancel","Delete template")}")
+        } else {
+            let edges=if item.hidden { "dashed hidden edges" } else { "visible edges only" }
+            out.push("<p><b>$name</b> · ${escape(item.paper)} · ${item.scale}× · $edges</p>")
+            out.push("<p>The new sheet must fit at the saved scale. You can edit it later in Drawing sheets.</p><div class=\"fields\">")
+            out.push(template_field("Sheet name","data-key=\"name\" maxlength=\"40\" required",item.name))
+            out.push(template_field("Revision","data-key=\"revision\" maxlength=\"8\"",""))
+            out.push("</div>$alert${form_actions("Cancel","Create sheet")}")
+        }
+        out.push("</form>")
+        return out
+    }
+    out.push("<p>Choose a $kind template to create a sheet in this project. Templates stay in this browser.</p>")
+    for i in 0..s.sheet_templates.len() {
+        let item:view DrawingSheet=s.sheet_templates[i]
+        if item.assembly!=s.assembly { continue }
+        let name=escape(item.name)
+        out.push("<div class=\"saved-view\">")
+        out.push(control("data-change=\"apply\" data-index=\"$i\" aria-label=\"Apply $name\"",item.name,Control {lead:glyph("sliders"),ellipsis:true}))
+        out.push(control("data-change=\"delete\" data-index=\"$i\" aria-label=\"Delete $name\" title=\"Delete $name\"","",Control {lead:glyph("trash")}))
+        out.push("</div>")
+    }
+    let choices=""
+    for i in 0..s.drawing_sheets.len() {
+        let item:view DrawingSheet=s.drawing_sheets[i]
+        if item.assembly==s.assembly { choices.push(option("$i",item.name,choices.is_empty())) }
+    }
+    if choices.is_empty() {
+        out.push("<p>Save a $kind sheet in Drawing sheets to make a new template.</p>")
+        out.push(push_button("type=\"button\" id=\"cancel\" class=\"primary\"","Close"))
+    } else {
+        out.push("<form><p>Save a copy of a sheet setup without its title or revision.</p><div class=\"fields\">")
+        out.push(select_field("source",SelectLabel {text:"Source sheet",name:"Source sheet"},choices))
+        out.push(template_field("Template name","data-key=\"name\" maxlength=\"40\" required",""))
+        out.push("</div>$alert${form_actions("Close","Save template")}</form>")
+    }
+    out
+}
+
+test "drawing templates are search-only for accepted parts and assemblies" {
+    let s=State {region_name:"search"}
+    for assembly in [false,true] {
+        s.assembly=assembly
+        s.preview=false
+        assert search(s).contains("Drawing templates") && !ribbon(s).contains("Drawing templates")
+        s.preview=true
+        assert !search(s).contains("Drawing templates")
+    }
+}
+
+test "drawing templates retain portable dimensions and lose the source revision" {
+    let annotated=DrawingAnnotation {axis:1,from:0,to:0,upper:0.12,lower:0.0}
+    let original=DrawingSheet {name:"Test & validate",revision:"C",paper:"Letter",hidden:false,scale:0.5,
+        dimensions:true,annotation:.Some(annotated),section:.Some(SheetCut {axis:2,percent:38.0}),
+        detail:.Some(DrawingDetail {view:"Top"}),hole_table:.Some(DrawingHoleTable {view:"Front"}),
+        views:[DrawingView {view:"Right",note:.Some("Check")}]}
+    let s=State {region_name:"drawing-templates",mode:"save",name:" Workshop ",tool_id:0,drawing_sheets:[original]}
+    assert drawing_templates(s).contains("Test &amp; validate")
+    let action=template_change(s)
+    assert !action.commit && action.edit.index==0
+    let .Some(copy)=action.edit.save else { assert false; return }
+    assert copy.name=="Workshop" && copy.revision.is_empty() && copy.paper=="Letter" && !copy.hidden
+    s.sheet_templates.push(copy.clone())
+    s.mode="apply"
+    s.name="Print"
+    s.values.insert("revision","F")
+    let applied=template_change(s)
+    assert applied.commit && applied.edit.index==1
+    let .Some(added)=applied.edit.save else { assert false; return }
+    let expected=s.drawing_sheets[0].clone()
+    expected.name="Print"
+    expected.revision="F"
+    assert std.json.encode(added)==std.json.encode(expected)
+    s.name="test & VALIDATE"
+    assert template_change(s).edit.error.contains("already")
+    s.mode="delete"
+    assert template_change(s).edit.remove
+    s.assembly=true
+    assert !template_change(s).edit.remove && !template_change(s).edit.error.is_empty()
+}
+
+test "drawing templates reject stale selections and dimensions tied to a datum or feature" {
+    let s=State {region_name:"drawing-templates",mode:"save",name:"Setup",tool_id:0}
+    assert !template_change(s).edit.error.is_empty()
+    s.drawing_sheets.push(DrawingSheet {name:"Datum",dimensions:true})
+    for a in [DrawingAnnotation {axis:2,from:0,to:1,lower:0.1,upper:0.1},
+              DrawingAnnotation {axis:3,from:1,to:0,lower:0.0,upper:0.0}] {
+        s.drawing_sheets[0].annotation=.Some(a)
+        assert template_change(s).edit.error.contains("specific point or rim")
+    }
+    s.drawing_sheets[0].annotation=.None
+    s.name="bad%name"
+    assert !template_change(s).edit.error.is_empty()
+    s.name="Good"
+    for i in 0..32 { s.sheet_templates.push(DrawingSheet {name:"Kit $i"}) }
+    assert template_change(s).edit.error.contains("Delete a template")
+    s.mode="apply"
+    s.tool_id=32
+    assert !template_change(s).edit.error.is_empty()
+    s.tool_id=0
+    s.assembly=true
+    assert !template_change(s).edit.error.is_empty()
+}

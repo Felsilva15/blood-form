@@ -1,0 +1,65 @@
+namespace workbench
+
+priv fn tab_available(s:State) -> bool {
+    if !can_unfold(s) { return false }
+    let count=0u32
+    for row in s.rows { if !row.hidden && row.shell_kind==49 { count+=row.nx } }
+    count<16
+}
+
+@derive(std.Json)
+priv struct TabDraft {
+    name:str,shell_kind:u32=49,reference:u32=1,width:f64=12.0,length:f64=14.0
+    bevel:f64=2.0,radius:f64=0.0,dx:f64=20.0
+}
+
+priv fn tab_draft(s:State) -> str {
+    if !tab_available(s) { return r#"{"error":"Use up to 16 tabs on a channel before unfolding."}"# }
+    let n=1u32
+    for row in s.rows { if row.shell_kind==49 { n+=1 } }
+    std.json.encode(TabDraft {name:"Sheet tab $n"})
+}
+
+priv fn tab_editor(s:State,f:Row) -> str {
+    let labels=["Web","Right flange","Left flange","Right return","Left return"]
+    let walls=""
+    for k in 0..labels.len() {
+        if f.open_face.to_u64()==k || has_sheet_wall(s,k.to_u32()) {
+            walls.push(option("$k",labels[k],f.open_face.to_u64()==k))
+        }
+    }
+    let fields=select_field("open_face",SelectLabel {text:"Wall",name:"Wall"},walls)
+    fields.push(mm(s,"width","Tab width"))
+    fields.push(mm(s,"length","Signed length"))
+    fields.push(mm(s,"offset_x","Across wall"))
+    fields.push(mm(s,"bevel","Tip clip"))
+    fields.push(mm(s,"radius","Hole radius"))
+    fields.push(field("nx","Tab count",Quantity {value:value(s,"nx"),unit:"",linked:driven(s,"nx")}))
+    fields.push(mm(s,"dx","Tab pitch"))
+    let out="<div class=\"section\"><div class=\"fields\">$fields</div>"
+    out.push("<p>Positive length extends the +Y end. Negative length extends the opposite end. Position the row from the wall center. Set the hole radius or tip clip to zero to omit it.</p></div>")
+    out
+}
+
+test "sheet tab is available through search only on a native channel with free capacity" {
+    let stock=Row {name:"Stock",shell_kind:22,shape:0,cut:false,through:false,intersect:false,
+        hidden:false,nx:1,ny:1,polar:false,reference:0,second:12.0}
+    let s=State {region_name:"body-draft",has_part:true,tool_id:58}
+    assert !search(s).contains("modify58")
+    s.rows.push(stock.clone())
+    s.selected=0
+    assert search(s).contains("modify58") && !ribbon(s).contains("modify58")
+    let draft=std.json.decode<TabDraft>(panel(s))?
+    assert draft.shell_kind==49 && draft.reference==1
+    stock.shell_kind=49
+    stock.reference=1
+    s.rows.push(stock.clone())
+    s.selected=1
+    assert inspector(s).contains("Signed length") && inspector(s).contains("Left flange")
+    assert !inspector(s).contains("Right return")
+    assert flat_pattern_command(s).contains("Export developed DXF") && search(s).contains("Unfold sheet")
+    s.rows[1].nx=16
+    assert !search(s).contains("modify58")
+    s.rows[1].hidden=true
+    assert search(s).contains("modify58")
+}

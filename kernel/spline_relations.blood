@@ -1,0 +1,83 @@
+namespace bloodform
+
+// A cubic has one independent slope at each end. Its two interior
+// controls lie at 1/3 and 2/3 of the chord. For a chord of length L,
+// the start derivative in that frame is (L,3a), the end is (L,-3b).
+// Solving for angles avoids a tangent singularity during iteration.
+priv fn spline_driven(f:Feature) -> bool {
+    f.spline_tangent!=0 || f.slope_start is .Some(_) || f.slope_end is .Some(_)
+}
+
+@derive(Copy)
+priv struct SplineSlot { a:u64,b:u64,c:u64,start:bool }
+
+priv fn spline_equations(f:Feature,curved:[bool],mut seed:Vec<XY>,mut rules:Vec<SketchConstraint>,
+                         mut slots:Vec<SplineSlot>,mut handles:Vec<XY>) -> u32 {
+    if f.spline_tangent>3 || !f.spline_start.is_finite() || !f.spline_end.is_finite() ||
+        f.spline_start.abs()>10000.0 || f.spline_end.abs()>10000.0 { return 35 }
+    let n=curved.len()
+    let a=f.guide_edge-1
+    let b=(a+1)%n
+    handles[a]=XY {x:f.spline_start,y:f.spline_end}
+    let arm=arc_arm(seed,a,b)
+    let l=line_length(seed[a],seed[b])
+    if l<1e-7 { return 36 }
+    for start in [true,false] {
+        let angle=if start { f.slope_start } else { f.slope_end }
+        let tangent=if start { f.spline_tangent%2==1 } else { f.spline_tangent>=2 }
+        let join=if start { f.curve_tangent%2==1 } else { f.curve_tangent>=2 }
+        // A curvature match also solves the opposite normal offset.
+        if f.curve_curvature==0 && !join && !tangent && angle is .None { continue }
+        let c=seed.len()
+        let d=if start { (a+n-1)%n } else { (b+1)%n }
+        let h=if start { f.spline_start } else { -f.spline_end }
+        let theta=(3.0*h).atan2(l)
+        if angle is .Some(deg) {
+            if !deg.is_finite() || deg.abs()>=90.0 { return 35 }
+            theta=deg*PI/180.0
+            rules.push(SketchConstraint { kind:21,a,b,c,value:theta })
+        }
+        if tangent {
+            if curved[if start {d} else {b}] { return 35 }
+            // Preserve the given points if their directed line is
+            // already attainable. Otherwise start from the old handle.
+            let i=if start {d} else {b}
+            let j=if start {a} else {d}
+            let u=seed[j].x-seed[i].x
+            let v=seed[j].y-seed[i].y
+            let x=seed[b].x-seed[a].x
+            let y=seed[b].y-seed[a].y
+            let dot=x*u+y*v
+            if angle is .None && dot>EPS { theta=(x*v-y*u).atan2(dot) }
+            rules.push(SketchConstraint { kind:if start {19u32} else {20u32},a,b,c,d,value:1.0 })
+        }
+        seed.push(XY {x:theta*arm,y:0.0})
+        slots.push(SplineSlot {a,b,c,start})
+    }
+    0
+}
+
+priv fn spline_offsets(slots:[SplineSlot],points:[XY],seed:[XY],mut handles:Vec<XY>) -> bool {
+    for slot in slots {
+        let theta=points[slot.c].x/arc_arm(seed,slot.a,slot.b)
+        if theta.abs()>=PI/2.0 { return false }
+        let (s,c)=theta.sin_cos()
+        let h=line_length(points[slot.a],points[slot.b])*s/(3.0*c)
+        if !h.is_finite() || h.abs()>10000.0 { return false }
+        if slot.start { handles[slot.a].x=h } else { handles[slot.a].y= -h }
+    }
+    true
+}
+
+// Give exact exports the solved controls, never the two authored seeds.
+priv fn spline_annotation(input:[Feature],solved:[Feature],i:u64) -> SplineContour {
+    let f:view Feature=input[i]
+    let pair=XY {x:f.spline_start,y:f.spline_end}
+    if spline_driven(f) {
+        let joint=CurveSolution {}
+        if constrain_curves(input,solved,i,false,mut joint)!=0 { return SplineContour {} }
+        pair=joint.handles[f.guide_edge-1]
+    }
+    SplineContour {spline_edge:f.guide_edge,spline_spans:solved[i].path.len()+1-solved[f.reference-1].path.len(),
+        spline_a:pair.x,spline_b:pair.y}
+}

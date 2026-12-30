@@ -1,0 +1,65 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct PathDraft {
+    name:str,shell_kind:u32=41,reference:u64,reference_b:u64=0,rail:Vec<Station>=[]
+}
+
+priv fn path_draft(s:State) -> str {
+    let sheet=sheet_sides(s)
+    if s.preview || s.assembly || sheet.root==0 || sheet.left || sheet.right || sheet.later || sheet.flat { return "{}" }
+    let draft=PathDraft {name:"Path flange ${s.rows.len()}",reference:sheet.root,reference_b:sheet.guide}
+    if sheet.guide==0 && selected(s) {
+        let row:view Row=s.rows[s.selected.to_u64()]
+        if row.datum==39 && !row.hidden { draft.reference_b=s.selected.to_u64()+1 }
+    }
+    if draft.reference_b==0 { draft.rail=[Station {y:30.0},Station {x:20.0,y:30.0}] }
+    std.json.encode(draft)
+}
+
+priv fn path_editor(f:Row,mut fields:str) -> str {
+    if f.reference_b!=0 {
+        return "Use the points of polyline ${f.reference_b} in order from its start. Edit the guide to change the path. X runs outward and Y rises from the sheet."
+    }
+    for i in 0..f.rail.len() {
+        let p=f.rail[i]
+        let label="Point ${i+1}"
+        fields.push("<div class=\"edge-heading\">$label")
+        if f.rail.len()>1 {
+            fields.push(control("data-act=\"drop-station$i\" aria-label=\"Remove point ${i+1}\"","",Control {lead:glyph("close")}))
+        }
+        fields.push("</div>")
+        fields.push(field("rail.$i.x","$label out",Quantity {value:"${p.x}",unit:"mm"}))
+        fields.push(field("rail.$i.y","$label up",Quantity {value:"${p.y}",unit:"mm"}))
+    }
+    if f.rail.len()<16 {
+        fields.push(button("add-station","Add point",Caption {icon:"plus",help:"Continue with another bend"}))
+    }
+    "Measure each point from the sheet edge at (0, 0). Enter the sharp corners before rounding. Use negative values to return inward or bend down."
+}
+
+test "path flange starts at a free converted edge and keeps the inspector linked" {
+    let f=Row {name:"Plate",shape:0,cut:false,through:false,intersect:false,hidden:false,nx:1,ny:1,polar:false,reference:0}
+    let s=State {region_name:"body-draft",has_part:true,rows:[f.clone()],selected:0,tool_id:49}
+    assert !search(s).contains("Path flange")
+    f.shell_kind=33
+    f.reference=1
+    s.rows.push(f.clone())
+    assert search(s).contains("Path flange") && !ribbon(s).contains("Path flange")
+    let draft=std.json.decode<PathDraft>(panel(s))?
+    assert draft.reference==2 && draft.rail.len()==2
+    f.shell_kind=0
+    f.datum=39
+    f.reference=0
+    s.rows.push(f.clone())
+    assert search(s).contains("Path flange")
+    assert std.json.decode<PathDraft>(panel(s))?.reference_b==3
+    f.datum=0
+    f.shell_kind=41
+    f.reference=2
+    f.reference_b=3
+    s.rows.push(f.clone())
+    s.selected=3
+    assert !search(s).contains("Path flange") && search(s).contains("Unfold sheet")
+    assert conversion_editor(s,f).contains("polyline 3")
+}

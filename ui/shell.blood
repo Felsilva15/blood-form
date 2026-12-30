@@ -30,6 +30,7 @@ priv fn shell() -> str {
     out.push("<div id=\"properties\" class=\"floating\" hidden></div>")
     out.push("<div id=\"decision\" class=\"floating\" hidden></div>")
     out.push(control("class=\"reopen floating\" data-act=\"left\" title=\"Show model\"","",Control { lead:glyph("left") }))
+    out.push("<output id=\"coords\" aria-live=\"off\" aria-label=\"World coordinates in millimeters\">X 0.00 Y 0.00 Z 0.00</output>")
     out.push("<div class=\"orientation\">")
     out.push("<svg viewBox=\"-43 -43 86 86\" id=\"cube\" aria-label=\"View cube\"></svg>")
     out.push("${control("data-menu=\"views\"","",Control { kind:.Trigger, lead:"<span id=\"view-name\">Isometric</span>${glyph("down")}" })}</div>")
@@ -54,7 +55,6 @@ priv fn shell() -> str {
     out.push("<footer>")
     out.push(control("data-act=\"add-studio\" title=\"New part studio\" aria-label=\"New part studio\"","",Control { lead:glyph("plus") }))
     out.push("<div id=\"project-tabs\" role=\"tablist\" aria-label=\"Open projects\"></div>")
-    out.push("<i></i><span id=\"coords\" title=\"World coordinates in millimeters\">X 0.00 Y 0.00 Z 0.00</span>")
     out.push("<div class=\"push\" id=\"mouse-action\"></div>")
     out.push(control("data-act=\"grid\" title=\"Toggle grid (G)\"","Grid",Control { lead:glyph("grid") }))
     out.push("${control("data-menu=\"snap\" title=\"Snap settings\"","",Control { kind:.Trigger, lead:"${glyph("magnet")}<span id=\"snap-label\">Snap</span>${glyph("down")}" })}<i></i><span class=\"distance-unit\">mm</span>")
@@ -65,7 +65,8 @@ priv fn shell() -> str {
     out.push("<div id=\"menu\" class=\"floating\" hidden></div>")
     out.push("<div id=\"toast\" role=\"status\" class=\"floating\" hidden></div>")
     out.push("<dialog data-bui=\"dialog\" id=\"dialog\"></dialog>")
-    out.push("<input hidden type=\"file\" id=\"open\" accept=\".bloodform,.bloodcraft,.bloodcad,.json\" />")
+    out.push("<input hidden type=\"file\" id=\"open-step-assembly\" accept=\".step,.stp\" />")
+    out.push("<input hidden type=\"file\" id=\"open\" accept=\".bloodform,.bloodcraft,.bloodcad,.json,.step,.stp,.dxf,.svg,.stl,.obj,.glb,.3mf,.igs,.iges\" />")
     out
 }
 

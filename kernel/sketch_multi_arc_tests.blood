@@ -1,0 +1,117 @@
+namespace bloodform
+
+priv fn arc_pair_dxf() -> str {
+    dxf_fixture("0\nLWPOLYLINE\n90\n4\n70\n1\n10\n13\n20\n-4\n10\n37\n20\n-4\n42\n1\n10\n37\n20\n8\n10\n13\n20\n8\n42\n1")
+}
+
+test "multiple arcs import as individually editable edges including the closing one" {
+    let rows=imported_rows(arc_pair_dxf())
+    assert rows.len()==3
+    assert rows[0].path.len()==4 && rows[0].x==25.0 && rows[0].y==2.0
+    assert rows[1].reference==1 && rows[1].guide_edge==2 && rows[1].arc_height== -6.0
+    assert rows[2].reference==2 && rows[2].guide_edge==4 && rows[2].arc_height== -6.0
+}
+
+test "multiple arcs rebuild a double-ended plate within the shared sampling budget" {
+    let rows=[Feature {shape:4,sketch:true,width:24.0,length:12.0,
+            path:[XY{x:13.0,y:-4.0},XY{x:37.0,y:-4.0},XY{x:37.0,y:8.0},XY{x:13.0,y:8.0}]},
+        Feature {shape:4,sketch:true,reference:1,sketch_op:5,guide_edge:4,arc_height:-6.0},
+        Feature {shape:4,sketch:true,reference:2,sketch_op:5,guide_edge:2,arc_height:-6.0},
+        Feature {profile:3,depth:5.0}]
+    let part=EvaluatedPart {}
+    assert rebuild(rows,false,[],3,0.0,mut part)==0
+    assert part.stats[19]==2.0
+    let expected=5.0*(24.0*12.0+46.0*36.0*(PI/46.0).sin())
+    assert (part.stats[0]-expected).abs()<TOL
+}
+
+test "multiple arcs gallery lug exports two exact semicircles and follows the original support" {
+    let c=gallery_multi_arc()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && !run.step.is_empty() && !run.stl.is_empty()
+    let rows=std.json.decode<Vec<Feature>>(c.input)?
+    let solved:Vec<Feature>=[]
+    let history=History {}
+    assert resolve_profiles(rows,mut solved,mut history)==0
+    let marks=arc_annotations(rows,solved,2)
+    assert marks.len()==2 && marks[0].arc_edge==2 && marks[1].arc_edge==49
+    assert solved[2].path.len()==94 && solved[2].x==25.0 && solved[2].width==36.0
+    let text=arcs_dxf(solved[2],marks)
+    assert text.contains("90\n4\n70\n1\n") && text.split("42\n1.0\n").len()==3
+    let reread=imported_rows(text)
+    assert reread.len()==3 && reread[2].arc_height== -6.0 && reread[1].arc_height== -6.0
+    rows[0].length=16.0
+    rows[0].angle=47.0
+    rows[0].support=1
+    rows[1].arc_height=4.0
+    solved=[]
+    assert resolve_profiles(rows,mut solved,mut history)==0
+    let updated=arc_annotations(rows,solved,2)
+    let edited=imported_rows(arcs_dxf(solved[2],updated))
+    assert edited.len()==3 && (edited[1].arc_height-4.0).abs()<TOL && (edited[2].arc_height+6.0).abs()<TOL
+    assert replay(rows,mut history)==0 && history.frames.len()==4
+    rows[1].hidden=true
+    solved=[]
+    assert resolve_profiles(rows,mut solved,mut history)==0 && solved[2].hidden
+}
+
+test "multiple arcs reject tampered annotations, samples and duplicate source edges" {
+    let rows=imported_rows(arc_pair_dxf())
+    let solved:Vec<Feature>=[]
+    let history=History {}
+    assert resolve_profiles(rows,mut solved,mut history)==0
+    let marks=arc_annotations(rows,solved,2)
+    let left=marks[0]
+    let right=marks[1]
+    assert arcs_dxf(solved[2],[right,left])==""
+    assert arcs_dxf(solved[2],[left,left])==""
+    right.arc_rise=6.0
+    assert arcs_dxf(solved[2],[left,right])==""
+    right=marks[1]
+    right.arc_spans=44
+    assert arcs_dxf(solved[2],[left,right])==""
+    solved[2].path[12].x+=0.01
+    assert arcs_dxf(solved[2],marks)==""
+    rows[2].guide_edge=2
+    solved=[]
+    assert resolve_profiles(rows,mut solved,mut history)==384
+    rows[2].guide_edge=6
+    solved=[]
+    assert resolve_profiles(rows,mut solved,mut history)==384
+}
+
+test "multiple arcs reject tangency between samples and a second crossing at adjacent corners" {
+    // Radius 12.5 on each 20 mm chord. The centers are 0.5 mm apart
+    // horizontally, placing the contact 0.25 mm off both sampled midpoints.
+    let height=(25.0f64*25.0-0.5*0.5).sqrt()-15.0
+    let seed=[XY{x:0.0,y:0.0},XY{x:20.0,y:0.0},XY{x:20.5,y:height},XY{x:0.5,y:height}]
+    let marks=ArcSeries {arc_segments:[ArcContour{arc_edge:1,arc_rise:5.0},ArcContour{arc_edge:3,arc_rise:5.0}]}
+    assert arc_chain_profile(seed,mut marks).is_empty()
+    seed[2].y+=0.0001
+    seed[3].y+=0.0001
+    assert !arc_chain_profile(seed,mut marks).is_empty()
+    seed[2].y-=0.0002
+    seed[3].y-=0.0002
+    assert arc_chain_profile(seed,mut marks).is_empty()
+    let square=[XY{x:0.0,y:0.0},XY{x:20.0,y:0.0},XY{x:20.0,y:20.0},XY{x:0.0,y:20.0}]
+    let corners=ArcSeries {arc_segments:[ArcContour{arc_edge:1,arc_rise:10.0},ArcContour{arc_edge:2,arc_rise:10.0}]}
+    assert arc_chain_profile(square,mut corners).is_empty()
+}
+
+test "multiple arcs allow adjacent quarters of the same circle in either winding" {
+    for sign in [1.0f64,-1.0] {
+        let q=(2.0f64.sqrt()-1.0)*sign
+        let x=10.0*sign
+        let text=dxf_fixture("0\nLWPOLYLINE\n90\n4\n70\n1\n10\n0\n20\n0\n42\n$q\n10\n$x\n20\n0\n42\n$q\n10\n$x\n20\n10\n42\n$q\n10\n0\n20\n10\n42\n$q")
+        let rows=imported_rows(text)
+        assert rows.len()==5
+        let solved:Vec<Feature>=[]
+        let history=History {}
+        assert resolve_profiles(rows,mut solved,mut history)==0
+        let marks=arc_annotations(rows,solved,4)
+        assert marks.len()==4 && solved[4].path.len()==96
+        let roundtrip=imported_rows(arcs_dxf(solved[4],marks))
+        assert roundtrip.len()==5
+        for i in 1..5 { assert (roundtrip[i].arc_height+q*5.0).abs()<TOL }
+    }
+}

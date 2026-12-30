@@ -1,0 +1,26 @@
+namespace bloodform
+
+// A survey marker with an eccentric peak. The base diagonal in the
+// original scan is not a feature edge. Topology must recover five faces.
+priv fn gallery_imported_stock() -> GalleryCase {
+    GalleryCase {
+        title:"Offset survey marker",group:"Exchange",
+        input:r#"[{"name":"Survey marker","shell_kind":50,"x":0,"y":0,"z":12,
+            "width":48,"length":36,"depth":24,
+            "facets":{"vertices":[-24,-18,0,24,-18,0,24,18,0,-24,18,0,12,6,24],
+            "indices":[0,2,1,0,3,2,0,1,4,1,2,4,2,3,4,3,0,4]}}]"#,
+        check:"The apex sits at (12, 6, 24) mm. Double the width and check the shifted peak and 27,648 mm³ volume.",
+        volume:.Some(13824.0),euler:.Some(2)
+    }
+}
+
+test "exchange of the survey marker retains the offset peak and four slopes" {
+    let run=gallery_execute(gallery_imported_stock(),"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && run.row.solid
+    let rows:Vec<Feature>=[]
+    assert step_recover(run.step,mut rows)
+    assert rows.len()==1 && rows[0].shell_kind==50
+    let p=EvaluatedPart {}
+    assert rebuild(rows,false,[],3,0.0,mut p)==0
+    assert (p.stats[8]-3.0).abs()<TOL && (p.stats[9]-1.5).abs()<TOL && (p.stats[10]-6.0).abs()<TOL
+}

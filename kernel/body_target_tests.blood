@@ -1,0 +1,125 @@
+namespace bloodform
+
+test "body targeting cuts and intersects just the upper use of a shared profile" {
+    let data=r#"[
+        {"sketch":true,"width":40,"length":20},
+        {"profile":1,"body_id":30,"depth":6},
+        {"profile":1,"body_id":70,"depth":6,"z":10},
+        {"target_body":70,"cut":true,"through":true,"width":8,"length":4}
+    ]"#
+    let part=EvaluatedPart {}
+    assert evaluate_build(std.bytes.of_str(data),mut part)==0
+    // A 32 mm² through tool removes 192 mm³ from the upper plate only.
+    assert (part.stats[0]-9408.0).abs()<TOL
+    assert part.stats[17]==2.0 && part.stats[19]==2.0
+    let changed=data.replace("\"cut\":true,\"through\":true","\"intersect\":true,\"depth\":20")
+    assert evaluate_build(std.bytes.of_str(changed),mut part)==0
+    assert (part.stats[0]-4992.0).abs()<TOL
+}
+
+test "body targeting rejects orphaned or aliased scopes before displaying a shape" {
+    let part=EvaluatedPart {}
+    for data in [
+        r#"[{"body_id":3},{"target_body":4,"x":20}]"#,
+        r#"[{"body_id":3},{"body_id":3,"x":24}]"#,
+        r#"[{"body_id":3},{"body_id":4,"target_body":3,"x":24}]"#,
+        r#"[{"body_id":3},{"body_id":5,"cut":true,"width":5,"through":true}]"#,
+        r#"[{"target_body":5},{"body_id":5,"x":24}]"#,
+        r#"[{"body_id":3,"sketch":true}]"#
+    ] {
+        assert evaluate_build(std.bytes.of_str(data),mut part)!=0
+        assert part.stats.is_empty()
+    }
+}
+
+test "body targeting never redirects edits of a suppressed creator to another body" {
+    let rows=std.json.decode<Vec<Feature>>(r#"[{"width":30,"length":20,"depth":5},
+        {"body_id":11,"z":20,"hidden":true},
+        {"target_body":11,"cut":true,"through":true,"width":4,"length":4}]"#)?
+    let h=History {}
+    assert replay(rows,mut h)==0
+    assert h.inactive.contains(2) && h.frames[2].error==25
+    assert (volume_of(h.model.faces)-3000.0).abs()<TOL
+}
+
+test "body targeting measures each stable ID after editing and reordering" {
+    let rows:Vec<Feature>=[
+        Feature {sketch:true,width:40.0,length:20.0},
+        Feature {profile:1,body_id:30,depth:8.0},
+        Feature {profile:1,body_id:70,depth:6.0,z:10.0},
+        Feature {target_body:70,cut:true,through:true,width:8.0,length:4.0}
+    ]
+    rows.swap(1,2)
+    rows.swap(2,3)
+    let data=std.bytes.of_str(std.json.encode(rows))
+    let buf:Vec<u8>=[41]
+    let n=body_report(data,mut buf)
+    assert n>1 && buf[0]==41
+    buf=Vec.filled<u8>(n.to_u64(),0)
+    assert body_report(data,mut buf)==n
+    let report=std.json.decode<Vec<BodyMeasure>>(buf.to_str()?)?
+    assert report.len()==2
+    assert report[0].id==70 && report[0].source==2 && (report[0].volume-4608.0).abs()<TOL
+    assert report[1].id==30 && report[1].source==4 && (report[1].volume-6400.0).abs()<TOL
+    let part=EvaluatedPart {}
+    assert rebuild(rows,false,[],0,50.0,mut part)==0
+    assert (part.stats[0]-5504.0).abs()<TOL
+}
+
+test "body targeting retains unscoped stock while changing a mirrored patterned body" {
+    let rows:Vec<Feature>=[
+        Feature {width:20.0,length:12.0,depth:6.0},
+        Feature {body_id:7,x:28.0,width:12.0,length:12.0,depth:6.0},
+        Feature {target_body:7,x:28.0,width:2.0,length:2.0,cut:true,through:true,nx:2,dx:6.0},
+        Feature {target_body:7,transform:2,dir_x:1.0,dir_z:0.0},
+        Feature {target_body:7,x: -28.0,z:6.0,width:2.0,length:2.0,depth:2.0}
+    ]
+    let h=History {capture_bodies:true}
+    assert replay(rows,mut h)==0
+    assert h.measures.len()==2 && h.measures[0].id==0
+    assert (h.measures[0].volume-1440.0).abs()<TOL && h.measures[0].centroid.x.abs()<TOL
+    assert h.measures[1].id==7 && (h.measures[1].volume-824.0).abs()<TOL
+    assert (h.measures[1].centroid.x+28.0).abs()<TOL
+}
+
+test "body targeting refuses contact, overlap and nesting without a partial report" {
+    let buf:Vec<u8>=[41]
+    for row in [
+        Feature {body_id:8,x:20.0},
+        Feature {body_id:8,x:18.0},
+        Feature {body_id:8,width:4.0,length:3.0,depth:2.0,z:2.0}
+    ] {
+        let rows:Vec<Feature>=[Feature {},row.clone()]
+        let data=std.bytes.of_str(std.json.encode(rows))
+        assert body_report(data,mut buf)== -33 && buf[0]==41
+    }
+}
+
+test "body targeting keeps the creator dependency in a history move or paste" {
+    let q=TimelineInput {features:[Feature {body_id:70},Feature {cut:true,target_body:70}],ids:[2]}
+    assert timeline_plan(q).error!=""
+    q.paste=true
+    assert timeline_plan(q).error!=""
+    q.ids=[1,2]
+    q.count=2
+    q.destination_bodies=[1,2]
+    let plan=timeline_plan(q)
+    assert plan.error==""
+    assert plan.patches[0].body_id==.Some(3) && plan.patches[1].target_body==.Some(3)
+    q.paste=false
+    let moved=timeline_plan(q)
+    assert moved.error=="" && moved.patches[0].body_id.is_none()
+}
+
+test "body targeting scopes an external combine without redirecting the tool's own local ID" {
+    let raw=r#"[
+        {"width":20,"length":12,"depth":8},
+        {"body_id":7,"width":20,"length":12,"depth":8,"z":16},
+        {"target_body":7,"shell_kind":24,"cut":true,
+         "operand":{"name":"Punch","material":"Steel","features":[{"width":6,"length":4,"depth":30,"body_id":7}]}}
+    ]"#
+    let h=History {capture_bodies:true}
+    assert replay(std.json.decode<Vec<Feature>>(raw)?,mut h)==0
+    assert h.measures.len()==2
+    assert (h.measures[0].volume-1920.0).abs()<TOL && (h.measures[1].volume-1728.0).abs()<TOL
+}

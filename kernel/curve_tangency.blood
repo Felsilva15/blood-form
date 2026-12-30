@@ -1,0 +1,142 @@
+namespace bloodform
+
+// A join has one directed tangent on each side of the shared corner.
+// A driven angle has its own solver column. An authored rise or handle
+// stays fixed in millimeters, so its direction varies with chord length.
+priv struct CurveEnd {
+    a:u64,b:u64
+    slot:u64
+    gain:f64
+    offset:f64
+    arm:f64
+    circle:bool=false
+    far_slot:u64=0
+    far_offset:f64=0.0
+}
+
+priv struct CurveJoin {
+    incoming:CurveEnd
+    outgoing:CurveEnd
+}
+
+priv fn curve_end(f:Feature,n:u64,seed:[XY],slot:u64,start:bool) -> CurveEnd {
+    let a=f.guide_edge-1
+    let b=(a+1)%n
+    let arm=arc_arm(seed,a,b)
+    let sign=if start { 1.0 } else { -1.0 }
+    if f.sketch_op==5 {
+        // A fixed sagitta h turns the tangent by ±2 atan2(2h,L).
+        let side=if f.arc_height>0.0 { 1.0 } else { -1.0 }
+        let gain=sign*if slot==0 { 2.0 } else { side }
+        return CurveEnd {a,b,slot,gain,offset:2.0*f.arc_height,arm,circle:true}
+    }
+    // The two derivatives in chord coordinates are (L,3a), (L,-3b).
+    let handle=if start { f.spline_start } else { f.spline_end }
+    CurveEnd {a,b,slot,gain:if slot==0 { sign } else { 1.0 },offset:3.0*handle,arm,
+        far_offset:3.0*if start { f.spline_end } else { f.spline_start }}
+}
+
+priv fn end_direction(points:[XY],e:CurveEnd) -> f64 {
+    let a=points[e.a]
+    let b=points[e.b]
+    let offset=if e.slot==0 { e.offset.atan2(line_length(a,b)) } else { points[e.slot].x/e.arm }
+    (b.y-a.y).atan2(b.x-a.x)+e.gain*offset
+}
+
+priv fn full_turn_delta(angle:f64) -> f64 {
+    angle-2.0*PI*(angle/(2.0*PI)).round()
+}
+
+priv fn end_derivatives(points:[XY],e:CurveEnd,weight:f64,mut grads:Vec<PartialXY>) -> bool {
+    let a=points[e.a]
+    let b=points[e.b]
+    let l=line_length(a,b)
+    if l<1e-7 { return false }
+    let x=b.x-a.x
+    let y=b.y-a.y
+    let dx= -y/(l*l)
+    let dy=x/(l*l)
+    if e.slot==0 {
+        // d atan2(h,L) / dL = -h / (L² + h²).
+        let term= -e.gain*e.offset/(l*(l*l+e.offset*e.offset))
+        dx+=x*term
+        dy+=y*term
+    } else {
+        grads.push(partial_xy(e.slot,weight*e.gain/e.arm,0.0))
+    }
+    grads.push(partial_xy(e.a,-weight*dx,-weight*dy))
+    grads.push(partial_xy(e.b,weight*dx,weight*dy))
+    true
+}
+
+priv fn join_residual(points:[XY],join:CurveJoin,mut sys:NormalSystem) -> bool {
+    let weight=std.num.min(join.incoming.arm,join.outgoing.arm)
+    let grads:Vec<PartialXY>=[]
+    if !end_derivatives(points,join.incoming,-weight,mut grads) ||
+       !end_derivatives(points,join.outgoing,weight,mut grads) { return false }
+    // A half-turn is an opposing cusp, even when the tangent lines agree.
+    let delta=end_direction(points,join.outgoing)-end_direction(points,join.incoming)
+    add_residual(mut sys,weight*full_turn_delta(delta),grads)
+    true
+}
+
+// Prefer to satisfy a new join by changing only its owned free angle.
+// A prescribed slope, radius or line tangency already has its own seed.
+priv fn seed_join(f:Feature,owned:CurveEnd,neighbor:CurveEnd,start:bool,mut seed:Vec<XY>) {
+    if f.sketch_op==5 {
+        if f.radius!=0.0 || f.arc_tangent!=0 || (!start && f.curve_tangent==3) { return }
+    } else if (start && f.slope_start is .Some(_)) || (!start && f.slope_end is .Some(_)) { return }
+    let a=seed[owned.a]
+    let b=seed[owned.b]
+    let chord=(b.y-a.y).atan2(b.x-a.x)
+    let theta=full_turn_delta(end_direction(seed,neighbor)-chord)/owned.gain
+    if f.sketch_op==5 {
+        if theta<=0.0 || theta>PI/2.0+EPS { return }
+    } else if theta.abs()>=PI/2.0 { return }
+    seed[owned.slot].x=owned.arm*theta
+}
+
+// The later row owns the join. A dangling mask, a newly straight
+// neighbor or a target outside this chain is a broken constraint.
+priv fn curve_joins(input:[Feature],refs:[u64],n:u64,slots:[SplineSlot],arcs:[u64],angles:[u64],
+                    mut seed:Vec<XY>,mut rules:Vec<SketchConstraint>,mut joins:Vec<CurveJoin>) -> bool {
+    let active=for j in refs { if input[j].curve_tangent!=0 { break true } } else { false }
+    if !active { return true }
+    let sources=Vec.filled<u64>(n,0)
+    let starts=Vec.filled<u64>(n,0)
+    let ends=Vec.filled<u64>(n,0)
+    for i in 0..arcs.len() {
+        let edge=input[arcs[i]].guide_edge-1
+        starts[edge]=angles[i]
+        ends[edge]=angles[i]
+    }
+    for slot in slots {
+        if slot.start { starts[slot.a]=slot.c } else { ends[slot.a]=slot.c }
+    }
+    for j in refs {
+        let f:view Feature=input[j]
+        let a=f.guide_edge-1
+        sources[a]=j+1
+        for start in [true,false] {
+            let requested=if start { f.curve_tangent%2==1 } else { f.curve_tangent>=2 }
+            if !requested { continue }
+            let left=if start { (a+n-1)%n } else { a }
+            let right=(left+1)%n
+            if sources[left]==0 || sources[right]==0 { return false }
+            let incoming=curve_end(input[sources[left]-1],n,seed,ends[left],false)
+            let outgoing=curve_end(input[sources[right]-1],n,seed,starts[right],true)
+            incoming.far_slot=starts[left]
+            outgoing.far_slot=ends[right]
+            let owned=if start { outgoing } else { incoming }
+            if owned.slot<n || owned.slot>=seed.len() { return false }
+            seed_join(f,owned,if start { incoming } else { outgoing },start,mut seed)
+            rules.push(SketchConstraint {kind:22,a:joins.len()})
+            if (if start { f.curve_curvature%2==1 } else { f.curve_curvature>=2 }) {
+                seed_curvature(f,owned,if start { incoming } else { outgoing },start,mut seed)
+                rules.push(SketchConstraint {kind:23,a:joins.len()})
+            }
+            joins.push(CurveJoin {incoming,outgoing})
+        }
+    }
+    true
+}

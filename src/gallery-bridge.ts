@@ -22,6 +22,12 @@ export type Row = {
   note: string
   recipe: string
   solid: boolean
+  centroid: number[]
+  volume: number
+  area: number
+  euler: number
+  shells: number
+  voids: number
   editable: boolean
   preview: boolean
   secondary: boolean
@@ -34,7 +40,7 @@ export type Row = {
 }
 type Surface = Pick<Part['mesh'], 'vertProperties' | 'triVerts'>
 type Body = Pick<Part, 'box' | 'assembly' | 'mesh'>
-export type Preview = Body | (Surface & { sectionLines?: Point[][]; secondMesh?: Surface })
+export type Preview = (Body | (Surface & { secondMesh?: Surface })) & { sectionLines?: Point[][] }
 export type Reply = {
   state: unknown
   effect: string
@@ -119,7 +125,7 @@ export async function galleryKernel(wasm: BufferSource) {
           if (!preview) return undefined
           const first = buffers.shift()
           if (!first) throw new Error('Missing Blood display buffer.')
-          if ('mesh' in first) return { ...first, assembly }
+          if ('mesh' in first) return { ...first, assembly, sectionLines: lines }
           const secondMesh = secondary ? buffers.shift() : undefined
           if (secondary && (!secondMesh || 'mesh' in secondMesh)) throw new Error('Missing second surface.')
           return { ...first, sectionLines: lines, secondMesh: secondMesh as Surface | undefined }

@@ -1,0 +1,79 @@
+namespace workbench
+
+priv fn has_sheet_wall(s:State,k:u32) -> bool {
+    if s.rows.is_empty() || s.rows[0].shell_kind!=22 || s.rows[0].hidden { return false }
+    let sheet:view Row=s.rows[0]
+    if (k==2 && sheet.second==0.0) || (k==3 && sheet.right_hem==0.0) || (k==4 && sheet.left_hem==0.0) { return false }
+    true
+}
+
+priv fn perforation_wall(s:State,k:u32,editing:bool) -> bool {
+    if !has_sheet_wall(s,k) { return false }
+    for i in 1..s.rows.len() {
+        let row:view Row=s.rows[i]
+        if row.hidden || row.shell_kind==49 || row.shell_kind==48 || (editing && row.shell_kind!=30) { continue }
+        if row.shell_kind!=30 || row.open_face==k { return false }
+    }
+    true
+}
+
+@derive(std.Json)
+priv struct PerforationDraft {
+    name:str,open_face:u32,shell_kind:u32=30,reference:u32=1,cut:bool=true,through:bool=true
+    nx:u32=1,ny:u32=4,dx:f64=12.0,dy:f64=10.0,width:f64=4.0,radius:f64=0.0,thickness:f64=2.0
+}
+
+priv fn perforation_draft(s:State) -> str {
+    if s.assembly || s.preview { return "{}" }
+    let wall=for k in 0..5u32 {
+        if perforation_wall(s,k,false) { break k }
+    } else { return r#"{"error":"Choose a sheet with an unused flat wall before adding other operations."}"# }
+    let count=s.rows.len()
+    let draft=PerforationDraft {name:"Sheet perforation $count",open_face:wall}
+    if wall==0 { draft.nx=3; draft.radius=6.0 }
+    std.json.encode(draft)
+}
+
+priv fn perforation_editor(s:State,f:Row) -> str {
+    let labels=["Web","Right flange","Left flange","Right return","Left return"]
+    let walls=""
+    for k in 0..labels.len() {
+        if f.open_face.to_u64()==k || perforation_wall(s,k.to_u32(),true) {
+            walls.push(option("$k",labels[k],f.open_face.to_u64()==k))
+        }
+    }
+    let panel=select_field("open_face",SelectLabel {text:"Wall",name:"Wall"},walls)
+    panel.push(mm(s,"width","Hole diameter"))
+    panel.push(mm(s,"thickness","Edge clearance"))
+    panel.push(field("nx","Columns",Quantity {value:value(s,"nx"),unit:"",linked:driven(s,"nx")}))
+    panel.push(field("ny","Rows",Quantity {value:value(s,"ny"),unit:"",linked:driven(s,"ny")}))
+    panel.push(mm(s,"dx","Column pitch"))
+    panel.push(mm(s,"dy","Row pitch"))
+    panel.push(mm(s,"radius","Row stagger"))
+    panel.push(mm(s,"offset_x","Across wall"))
+    panel.push(mm(s,"offset_y","Along stock"))
+    let out="<div class=\"section\"><div class=\"fields\">$panel</div>"
+    out.push("<p>Place up to 64 holes before bending. Offsets start at the wall center. Stagger shifts every second row across the blank. Use zero for a grid.</p></div>")
+    out
+}
+
+test "sheet perforations use only search, the existing inspector and available walls" {
+    let f=Row {name:"Base",shell_kind:22,shape:0,cut:false,through:false,intersect:false,
+        hidden:false,nx:1,ny:1,polar:false,reference:0,second:18.0}
+    let s=State {region_name:"body-draft",rows:[f.clone()],has_part:true,tool_id:31,selected:0}
+    assert search(s).contains("Sheet perforation") && !ribbon(s).contains("Sheet perforation")
+    let first=std.json.decode<PerforationDraft>(panel(s))?
+    assert first.open_face==0 && first.reference==1 && first.nx*first.ny==12
+    f.shell_kind=30
+    f.reference=1
+    f.cut=true
+    f.through=true
+    s.rows.push(f.clone())
+    s.selected=1
+    assert inspector(s).contains("Row stagger") && inspector(s).contains("Left flange")
+    assert !inspector(s).contains("Right return")
+    let next=std.json.decode<PerforationDraft>(panel(s))?
+    assert next.open_face==1 && next.nx==1
+    assert flat_pattern_command(s).contains("Export developed DXF")
+    assert !flat_pattern_command(s).contains("Export flat pattern DXF")
+}

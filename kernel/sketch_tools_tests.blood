@@ -1,0 +1,67 @@
+namespace bloodform
+
+test "a diagonal mirror keeps its source guide endpoints and reflects its free tip" {
+    let points=[XY { x:0.0,y:0.0 },XY { x:30.0,y:0.0 },XY { x:0.0,y:40.0 }]
+    let reflected=mirror_profile(points,2)
+    assert reflected.len()==3
+    assert (reflected[0].x-38.4).abs()<TOL && (reflected[0].y-28.8).abs()<TOL
+    assert line_length(reflected[1],points[1])<TOL && line_length(reflected[2],points[2])<TOL
+    let restored=mirror_profile(reflected,2)
+    for i in 0..3u64 { assert line_length(restored[i],points[i])<TOL }
+}
+
+test "acute miter intersects two true parallel offsets" {
+    let points=[XY { x:0.0,y:0.0 },XY { x:3.0,y:0.0 },XY { x:0.0,y:4.0 }]
+    let grown=miter_profile(points,1.0)
+    assert grown.len()==3
+    assert line_length(grown[0],XY { x:-1.0,y:-1.0 })<TOL
+    assert line_length(grown[1],XY { x:5.0,y:-1.0 })<TOL
+    assert line_length(grown[2],XY { x:-1.0,y:7.0 })<TOL
+    assert miter_profile(points,-1.0).is_empty()
+}
+
+test "offsetting the waist of a dumbbell stops at first contact" {
+    let points=[XY{x:0.0,y:0.0},XY{x:8.0,y:0.0},XY{x:8.0,y:4.0},XY{x:14.0,y:4.0},
+        XY{x:14.0,y:0.0},XY{x:22.0,y:0.0},XY{x:22.0,y:10.0},XY{x:14.0,y:10.0},
+        XY{x:14.0,y:6.0},XY{x:8.0,y:6.0},XY{x:8.0,y:10.0},XY{x:0.0,y:10.0}]
+    assert simple(unit_path(miter_profile(points,-0.9)))
+    assert !simple(unit_path(miter_profile(points,-1.0)))
+    assert miter_profile(points,-1.1).is_empty()
+}
+
+test "linked sketch recipes stay editable and supply closed gallery exports" {
+    for i in 0..2u32 {
+        let c=sketch_tool_cases(i)
+        let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+        assert run.row.status=="pass" && run.row.editable
+        assert !run.step.is_empty() && !run.stl.is_empty()
+        let doc=gallery_project(c)
+        assert doc.contains("sketch_op") && doc.contains("reference")
+    }
+}
+
+test "projection uses evaluated support coordinates and resumes history once" {
+    let c=gallery_sketch_projection()
+    let rows=std.json.decode<Vec<Feature>>(c.input)?
+    let history=History {}
+    assert replay(rows,mut history)==0
+    assert history.frames.len()==4 && history.planes.len()==5 && history.count==1
+    assert norm(sub(history.frames[2].origin,vec(2.0,-1.0,7.0)))<TOL
+    assert norm(sub(history.frames[3].origin,vec(4.4,-1.0,10.2)))<TOL
+    assert gallery_execute(c,"2026-01-01T00:00:00.000Z").row.status=="pass"
+    assert !gallery_project(c).is_empty()
+    let invalid=History {}
+    rows[2].reference_b=0
+    rows[2].support_b=1
+    assert replay(rows,mut invalid)==378
+}
+
+test "a shadow onto the top plane preserves a rotated source under another projection" {
+    let rows=std.json.decode<Vec<Feature>>(gallery_sketch_projection().input)?
+    rows[3]=Feature {sketch:true,shape:4,sketch_op:3,reference:3}
+    rows.push(Feature {profile:4,depth:4.0})
+    let history=History {}
+    assert replay(rows,mut history)==0
+    assert history.frames.len()==5 && history.count==1
+    assert (volume_of(history.model.faces)-20.0*15.0*0.8*0.8*4.0).abs()<TOL
+}

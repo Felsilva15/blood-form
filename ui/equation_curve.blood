@@ -1,0 +1,60 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct EquationDraft {
+    name:str,datum:u32=62,reference:u32=0,support:u32=0
+    equation_x:str="60*t",equation_y:str="8*sin(360*t)",equation_z:str=""
+    t_start:f64=0.0,t_end:f64=1.0
+}
+
+priv fn equation_draft(s:State) -> str {
+    let count=1u32
+    for row in s.rows { if row.datum==62 { count+=1 } }
+    let draft=EquationDraft {name:"Equation curve $count"}
+    if s.plane && s.sketch_ref>= -3 && s.sketch_ref<0 { draft.support=(-1-s.sketch_ref).to_u32() }
+    if selected(s) && trim_plane(s.rows[s.selected.to_u64()]) {
+        draft.reference=s.selected.to_u32()+1
+        draft.support=0
+    }
+    std.json.encode(draft)
+}
+
+priv fn equation_field(key:str,label:str,text:str) -> str {
+    let attrs="type=\"text\" data-key=\"equation_$key\" maxlength=\"192\" spellcheck=\"false\""
+    let input=entry(label,Entry {attrs,value:text.clone(),placeholder:"0"})
+    "<label>${label_text(label)}<span class=\"field\">$input</span></label>"
+}
+
+priv fn equation_editor(s:State,f:Row) -> str {
+    let out=editor_title(f.name,true)
+    out.push("<div class=\"section\"><div class=\"fields\">")
+    out.push(link_field(s,f,1,"plane","Sketch plane"))
+    out.push(equation_field("x","X(t)",f.equation_x))
+    out.push(equation_field("y","Y(t)",f.equation_y))
+    out.push(equation_field("z","Z(t)",f.equation_z))
+    out.push(field("t_start","Start t",Quantity {value:value(s,"t_start"),unit:"",linked:driven(s,"t_start")}))
+    out.push(field("t_end","End t",Quantity {value:value(s,"t_end"),unit:"",linked:driven(s,"t_end")}))
+    out.push("<div class=\"segments\">${segment("flip-plane","Reverse",f.reverse)}</div></div>")
+    out.push("<p>Coordinates are in mm. Use *inch or *cm to convert. Sin and cos use degrees. Leave Z blank for a planar guide.</p>")
+    out.push("<p>Use increasing t. Sweeps need an open path. Export curve DXF also supports closed loops.</p></div>")
+    out
+}
+
+test "equation curves start on the selected plane and reopen as a linked guide" {
+    let s=State {region_name:"reference-draft",tool_id:62,plane:true,sketch_ref: -2}
+    let draft=std.json.decode<EquationDraft>(panel(s))?
+    assert draft.datum==62 && draft.support==1 && draft.t_end==1.0
+    let row=Row {name:"Mount",datum:1,shape:0,reference:0,cut:false,intersect:false,through:false,
+        polar:false,nx:1,ny:1,hidden:false}
+    s.rows.push(row.clone())
+    s.selected=0
+    let linked=std.json.decode<EquationDraft>(panel(s))?
+    assert linked.support==0 && linked.reference==1
+    row.datum=62
+    row.equation_x="a*t"
+    row.equation_y="15*sin(t)"
+    s.rows[0]=row.clone()
+    let html=reference_editor(s,row)
+    assert html.contains("15*sin(t)") && html.contains("X(t)") && html.contains("Start t")
+    assert curve_commands(s).contains("Equation curve") && curve_commands(s).contains("Export curve DXF")
+}

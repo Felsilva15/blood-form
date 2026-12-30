@@ -1,0 +1,91 @@
+namespace bloodform
+
+// PNG chunk lengths, checksums and physical dimensions are big endian.
+priv fn png_word(mut out:[u8],at:u64,value:u32) {
+    out[at]=(value>>24).to_u8()
+    out[at+1]=(value>>16).to_u8()
+    out[at+2]=(value>>8).to_u8()
+    out[at+3]=value.to_u8()
+}
+
+priv fn png_chunk(mut out:[u8],at:u64,name:[u8],length:u64) {
+    png_word(mut out,at,length.to_u32())
+    let _=std.slice.copy_from(mut out[at+4..at+8],name)
+    let end=at+8+length
+    let crc=mf_crc(out[at+4..end])
+    png_word(mut out,end,crc)
+}
+
+// Convert unpremultiplied display RGBA to 8-bit ink on opaque white paper.
+// Round once, after compositing, so antialiased gray strokes stay neutral.
+priv fn png_gray(pixels:[u8],i:u64) -> u8 {
+    let alpha=pixels[i+3].to_u32()
+    let gray=299*pixels[i].to_u32()+587*pixels[i+1].to_u32()+114*pixels[i+2].to_u32()
+    ((gray*alpha+255000*(255-alpha)+127500)/255000).to_u8()
+}
+
+// Single zlib stream with stored blocks. Write filter bytes, pixels and
+// the Adler checksum directly to the caller buffer, including blocks
+// that start in the middle of a scanline.
+priv fn png_image(width:u64,length:u64,pixels:[u8],mut out:[u8]) {
+    out[0]=120
+    out[1]=1
+    let at=2u64
+    let i=0u64
+    let col=0u64
+    let a=1u32
+    let b=0u32
+    let left=length
+    while left>0 {
+        let count=std.num.min(left,65535)
+        left-=count
+        out[at]=if left==0 { 1u8 } else { 0u8 }
+        out[at+1]=count.to_u8()
+        out[at+2]=(count>>8).to_u8()
+        out[at+3]=(65535-count).to_u8()
+        out[at+4]=((65535-count)>>8).to_u8()
+        at+=5
+        for _ in 0..count {
+            let value=0u8
+            if col>0 {
+                value=png_gray(pixels,i)
+                i+=4
+            }
+            col+=1
+            if col>width { col=0 }
+            out[at]=value
+            at+=1
+            a+=value.to_u32()
+            if a>=65521 { a-=65521 }
+            b+=a
+            if b>=65521 { b-=65521 }
+        }
+    }
+    png_word(mut out,at,(b<<16)|a)
+}
+
+@export("cad_plot_png")
+pub fn plot_png(width:u32,height:u32,pixels:[u8],mut out:[u8]) -> i32 {
+    // The largest supported page is A3 landscape at six pixels per mm.
+    if width<1 || height<1 || width>2520 || height>1782 { return -13 }
+    let w=width.to_u64()
+    let h=height.to_u64()
+    if pixels.len()!=4*w*h { return -13 }
+    let scan=(w+1)*h
+    let stream=6+scan+5*((scan+65534)/65535)
+    let size=8+25+21+12+stream+12
+    if out.len()<size { return size.to_i32() }
+    let _=std.slice.copy_from(mut out[..8],[137,80,78,71,13,10,26,10])
+    png_word(mut out,16,width)
+    png_word(mut out,20,height)
+    let _=std.slice.copy_from(mut out[24..29],[8,0,0,0,0])
+    png_chunk(mut out,8,b"IHDR",13)
+    png_word(mut out,41,6000)
+    png_word(mut out,45,6000)
+    out[49]=1
+    png_chunk(mut out,33,b"pHYs",9)
+    png_image(w,scan,pixels,mut out[62..62+stream])
+    png_chunk(mut out,54,b"IDAT",stream)
+    png_chunk(mut out,size-12,b"IEND",0)
+    size.to_i32()
+}

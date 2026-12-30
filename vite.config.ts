@@ -5,7 +5,8 @@ import { readFileSync, writeFileSync } from 'node:fs'
 // Keep a fully local, double-clickable build. No server or runtime CDN.
 export default defineConfig({
   build: {
-    assetsInlineLimit: 2_000_000,
+    // Both Blood modules must remain available from file:// as the kernel grows.
+    assetsInlineLimit: (path, bytes) => path.endsWith('.wasm') || bytes.length < 4_000_000,
     chunkSizeWarningLimit: 2100,
     rolldownOptions: { output: { codeSplitting: false } },
   },
@@ -27,7 +28,7 @@ export default defineConfig({
             (_, path) =>
               '<script type="module">' + load(path).replace(/<\/script/gi, '<\\/script') + '</script>',
           )
-        if (!app.includes('data:application/wasm') || app.includes('="/assets/'))
+        if ((app.match(/data:application\/wasm/g) ?? []).length < 2 || app.includes('="/assets/'))
           throw new Error('Missing portable assets')
         const notices = load('THIRD-PARTY-NOTICES.txt').replaceAll('&', '&amp;').replaceAll('<', '&lt;')
         writeFileSync(

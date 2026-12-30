@@ -1,0 +1,98 @@
+namespace bloodform
+
+priv fn default_hems(f:Feature) -> bool {
+    f.left_hem==0.0 && f.right_hem==0.0 && f.left_hem_angle==180.0 && f.right_hem_angle==180.0
+}
+
+priv fn hem_settings(f:Feature) -> bool {
+    for d in [f.right_hem,f.left_hem] {
+        if !d.is_finite() || (d!=0.0 && (d<0.01 || d>10000.0)) { return false }
+    }
+    for a in [f.right_hem_angle,f.left_hem_angle] {
+        if !a.is_finite() || a.abs()<1.0 || a.abs()>180.0 { return false }
+    }
+    f.second>0.0 || f.left_hem==0.0
+}
+
+// Continue along the original flange tangent. The center lies one inside
+// radius from the inside skin. A half turn leaves a gap of two inside radii.
+priv fn hem_fold(f:Feature,left:bool) -> Fold {
+    let root=sheet_fold(f,left)
+    let heading=root.rise*root.sweep
+    let end=fold_section(f,root,root.sweep,root.flange)
+    let angle=if left { f.left_hem_angle } else { f.right_hem_angle }
+    let rise=if angle<0.0 { -1.0f64 } else { 1.0f64 }
+    let (s,c)=heading.sin_cos()
+    let n=vec(-root.side*s,0.0,c)
+    let inside=if rise>0.0 { end.top } else { end.bottom }
+    Fold {center:add(inside,times(n,f.radius*rise)),heading,side:root.side,rise,
+        sweep:angle.abs()*PI/180.0,flange:if left { f.left_hem } else { f.right_hem }}
+}
+
+// Projecting a linked sketch back onto its own plane can perturb a
+// quarter turn by a few ulps. Keep an exact subdivision count stable.
+priv fn bend_steps(b:Fold) -> u64 { (128.0*b.sweep/PI-1e-10).ceil().to_u64() }
+
+// Local coordinates along the entering tangent and initial radius turn a
+// signed bend through any incoming heading into the same positive sector.
+priv fn bend_coordinates(b:Fold,p:Point) -> Point {
+    let (s,c)=b.heading.sin_cos()
+    let q=sub(p,b.center)
+    vec(q.x*b.side*c+q.z*s,b.rise*(q.x*b.side*s-q.z*c),0.0)
+}
+
+priv fn within_sweep(b:Fold,p:Point) -> bool {
+    let q=bend_coordinates(b,p)
+    let (s,c)=b.sweep.sin_cos()
+    q.x>= -TOL && q.y*s-q.x*c>= -TOL
+}
+
+// Radial boundaries catch enclosure and coincident circles. Remaining
+// contact must lie on two circular arcs. Test both circle intersections
+// against both sectors, including tangencies between sampled vertices.
+priv fn bend_contact(f:Feature,a:Fold,b:Fold) -> bool {
+    for theta in [0.0f64,a.sweep] {
+        let edge=fold_section(f,a,theta,0.0)
+        if strip_hits_bend(f,edge,edge,b) { return true }
+    }
+    for theta in [0.0f64,b.sweep] {
+        let edge=fold_section(f,b,theta,0.0)
+        if strip_hits_bend(f,edge,edge,a) { return true }
+    }
+    let d=sub(b.center,a.center)
+    let span=norm(d)
+    if span<TOL { return false }
+    let axis=unit(d)
+    let normal=vec(-axis.z,0.0,axis.x)
+    for ra in [f.radius,f.radius+f.thickness] {
+        for rb in [f.radius,f.radius+f.thickness] {
+            if span>ra+rb+TOL || span<(ra-rb).abs()-TOL { continue }
+            let x=0.5*(span+(ra-rb)*(ra+rb)/span)
+            let h=std.num.max(0.0,(ra-x)*(ra+x)).sqrt()
+            let mid=add(a.center,times(axis,x))
+            for p in [sub(mid,times(normal,h)),add(mid,times(normal,h))] {
+                if within_sweep(a,p) && within_sweep(b,p) { return true }
+            }
+        }
+    }
+    false
+}
+
+// Straight strips already use the complete profile intersection test.
+// Only the two tangent strips on a bend can legally touch that sector.
+priv fn clear_returns(f:Feature,left:Fold,right:Fold) -> bool {
+    let web_a=fold_section(f,left,0.0,0.0)
+    let web_b=fold_section(f,right,0.0,0.0)
+    let a=hem_fold(f,true)
+    let b=hem_fold(f,false)
+    for hem in [a,b] {
+        if hem.flange==0.0 { continue }
+        if strip_hits_bend(f,web_a,web_b,hem) { return false }
+        for root in [left,right] {
+            if root.flange==0.0 { continue }
+            if bend_contact(f,root,hem) || flange_hits_bend(f,hem,root) { return false }
+            if root.side!=hem.side && flange_hits_bend(f,root,hem) { return false }
+        }
+    }
+    a.flange==0.0 || b.flange==0.0 || (!bend_contact(f,a,b) && !flange_hits_bend(f,a,b) && !flange_hits_bend(f,b,a))
+}

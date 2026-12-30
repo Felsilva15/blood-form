@@ -8,7 +8,8 @@ const { output } = await build({
   publicDir: false,
   build: {
     write: false,
-    assetsInlineLimit: 2_000_000,
+    // Both Blood modules must remain available from file:// as the kernel grows.
+    assetsInlineLimit: (path, bytes) => path.endsWith('.wasm') || bytes.length < 4_000_000,
     chunkSizeWarningLimit: 2800,
     rolldownOptions: { output: { codeSplitting: false } },
   },

@@ -1,0 +1,65 @@
+namespace bloodform
+
+// Reflect only the placement origin in its parent frame. Reflecting the
+// direction of local X gives a new heading that can be expressed as a proper
+// Z rotation without introducing a left-handed frame into mesh or STEP.
+priv fn mirror_placement(p:MateInput,items:[MateInput],poses:[Instance],mut out:Instance) -> u32 {
+    if p.parent==0 || p.parent>poses.len() || p.mirror_axis<1 || p.mirror_axis>3 || p.mirror_heading>1 { return 85 }
+    if !p.mirror_offset.is_finite() || p.mirror_offset.abs()>10000.0 { return 2 }
+    // A reflected pose has no independent transform or active motion settings.
+    if p.x!=0.0 || p.y!=0.0 || p.z!=0.0 || p.angle!=0.0 || p.angle_x!=0.0 || p.angle_y!=0.0 || p.driver!=0 || p.drive_zero!=0.0 ||
+       p.spin!=0.0 || p.travel!=0.0 || p.cross_travel!=0.0 || p.lead!=1.0 || p.ratio!= -1.0 ||
+       p.spin_min!= -180.0 || p.spin_max!=180.0 || p.travel_min!= -100.0 || p.travel_max!=100.0 ||
+       p.cross_min!= -100.0 || p.cross_max!=100.0 { return 85 }
+    let source=poses[p.parent-1]
+    let parent=items[p.parent-1].parent
+    let base=if parent==0 { Instance {x:0.0,y:0.0,z:0.0,angle:0.0} } else { poses[parent-1] }
+    let frame=occurrence_frame(base)
+    let local=unrotate(frame,sub(vec(source.x,source.y,source.z),frame.origin))
+    let heading=source.angle-base.angle
+    if p.mirror_axis==1 {
+        local.x=2.0*p.mirror_offset-local.x
+        if p.mirror_heading==1 { heading=180.0-heading }
+    } else if p.mirror_axis==2 {
+        local.y=2.0*p.mirror_offset-local.y
+        if p.mirror_heading==1 { heading= -heading }
+    } else {
+        local.z=2.0*p.mirror_offset-local.z
+    }
+    for v in [local.x,local.y,local.z,heading] { if v.abs()>10000.0 { return 2 } }
+    let center=world(frame,local)
+    out.x=center.x
+    out.y=center.y
+    out.z=center.z
+    if source.angle_x==0.0 && source.angle_y==0.0 && base.angle_x==0.0 && base.angle_y==0.0 {
+        out.angle=heading+base.angle
+    } else if p.mirror_heading==0 || p.mirror_axis==3 {
+        out.angle=source.angle
+        out.angle_x=source.angle_x
+        out.angle_y=source.angle_y
+    } else {
+        // Reflect the X and Z directions. Reconstruct Y to retain a proper
+        // rigid orientation for the original, right-handed source part.
+        let source_pose=occurrence_frame(source)
+        let normal=if p.mirror_axis==1 { frame.u } else { frame.v }
+        let u=sub(source_pose.u,times(normal,2.0*dot(normal,source_pose.u)))
+        let n=sub(source_pose.n,times(normal,2.0*dot(normal,source_pose.n)))
+        read_orientation(mut out,Frame {u,v:cross(n,u),n})
+    }
+    0
+}
+
+test "instance mirror reflects the resolved motion in the local frame" {
+    let items=[
+        MateInput {x:100.0,y:50.0,z:0.0,angle:90.0},
+        MateInput {x:14.0,y:2.0,z:0.0,angle:0.0,parent:1,mate:5,travel:6.0,spin:30.0},
+        MateInput {x:0.0,y:0.0,z:0.0,angle:0.0,parent:2,mate:9,mirror_axis:1,mirror_heading:1,mirror_offset:5.0}
+    ]
+    let poses:Vec<Instance>=[]
+    assert mate_positions(items,mut poses)==0
+    assert (poses[2].x-98.0).abs()<1e-8 && (poses[2].y-40.0).abs()<1e-8
+    assert poses[2].angle==240.0
+    items[2].spin=15.0
+    let bad:Vec<Instance>=[]
+    assert mate_positions(items,mut bad)==85
+}

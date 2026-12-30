@@ -1,0 +1,67 @@
+namespace workbench
+
+// Preserve sparse local inputs, including explicit zeros. Pose angles,
+// limits and linked drives are re-solved by the kernel on every apply.
+@derive(std.Json)
+priv struct AssemblyConfig {
+    name:str="",material:str,materials:Vec<str>,instances:Vec<std.json.Value>
+}
+
+@derive(std.Json)
+priv struct AssemblyConfigChange {
+    error:str=""
+    index:i32= -1
+    @std.Json(omit_empty) save:Option<AssemblyConfig>=.None
+    @std.Json(omit_empty) apply:Option<AssemblyConfig>=.None
+    remove:bool=false
+}
+
+@derive(Copy,std.Json)
+priv struct ConfigLinks { component:u32=0,parent:u32=0,driver:u32=0,fixed:bool=false }
+
+priv fn assembly_config_issue(config:AssemblyConfig,current:AssemblyConfig) -> str {
+    let stale="This configuration has invalid assembly references."
+    if config.instances.is_empty() || config.instances.len()>current.instances.len() ||
+        config.materials.len()>current.materials.len() { return stale }
+    for i in 0..config.instances.len() {
+        let link=std.json.decode<ConfigLinks>(std.json.encode(config.instances[i])) ?? { return stale }
+        let row=std.json.decode<ConfigLinks>(std.json.encode(current.instances[i])) ?? { return stale }
+        if link.parent.to_u64()>i || link.driver.to_u64()>i || (link.parent!=0 && link.fixed) ||
+            link.component.to_u64()>config.materials.len() { return stale }
+        if row.component!=link.component {
+            return "Instance ${i+1} now uses a different component. Restore its source or update this configuration first."
+        }
+    }
+    ""
+}
+
+priv fn assembly_config_change(s:State) -> AssemblyConfigChange {
+    let empty=AssemblyConfigChange {error:"Open an assembly with instances first."}
+    if !s.assembly || s.preview { return empty }
+    let .Some(current)=s.assembly_current else { return empty }
+    if current.instances.is_empty() { return empty }
+    if s.mode=="save" {
+        let name=s.name.trim()
+        if name.is_empty() { return AssemblyConfigChange {error:"Enter a configuration name."} }
+        let index=s.assembly_configurations.len().to_i32()
+        for i in 0..s.assembly_configurations.len() {
+            if s.assembly_configurations[i].name.lower()==name.lower() { index=i.to_i32(); break }
+        }
+        if index>=32 { return AssemblyConfigChange {error:"Delete a configuration before saving another."} }
+        let error=assembly_config_issue(current,current)
+        if !error.is_empty() { return AssemblyConfigChange {error} }
+        let config=AssemblyConfig {name:name.clone(),material:current.material.clone(),
+            materials:current.materials.clone(),instances:current.instances.clone()}
+        return AssemblyConfigChange {index,save:.Some(move config)}
+    }
+    let index=s.tool_id
+    if index<0 || index.to_u64()>=s.assembly_configurations.len() {
+        return AssemblyConfigChange {error:"Choose a saved configuration."}
+    }
+    if s.mode=="delete" { return AssemblyConfigChange {index,remove:true} }
+    if s.mode!="apply" { return AssemblyConfigChange {error:"Choose a configuration to apply."} }
+    let config=s.assembly_configurations[index.to_u64()].clone()
+    let error=assembly_config_issue(config,current)
+    if !error.is_empty() { return AssemblyConfigChange {error} }
+    AssemblyConfigChange {index,apply:.Some(move config)}
+}

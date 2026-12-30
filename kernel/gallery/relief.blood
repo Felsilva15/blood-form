@@ -1,0 +1,32 @@
+namespace bloodform
+
+priv fn gallery_emboss() -> GalleryCase {
+    GalleryCase {
+        title:"Raised alignment marks",group:"Body",
+        check:"Two linked rectangles share a 2 mm emboss height. Their combined 96 mm² footprint adds 192 mm³.",
+        input:r#"[{"name":"Plate","width":60,"length":32,"depth":6},
+            {"name":"Dash","sketch":true,"reference":1,"face":1,"width":10,"length":4,"x":-8},
+            {"name":"Bar","sketch":true,"reference":1,"face":1,"width":4,"length":14,"x":6},
+            {"name":"Emboss","shell_kind":10,"profiles":[2,3],"depth":2}]"#,
+        volume:.Some(11712.0),euler:.Some(2)
+    }
+}
+
+priv fn gallery_deboss() -> GalleryCase {
+    GalleryCase {
+        title:"Recessed side key",group:"Body",
+        check:"An L-shaped mark on the front wall has a 24 mm² footprint. A 2 mm deboss removes 48 mm³.",
+        input:r#"[{"name":"Plate","width":60,"length":32,"depth":6},
+            {"name":"Key","sketch":true,"reference":1,"face":13,"shape":4,"width":10,"length":4,
+             "path":[{"x":0,"y":0},{"x":10,"y":0},{"x":10,"y":2},{"x":2,"y":2},{"x":2,"y":4},{"x":0,"y":4}]},
+            {"name":"Deboss","shell_kind":10,"profiles":[2],"cut":true,"depth":2}]"#,
+        volume:.Some(11472.0),euler:.Some(2)
+    }
+}
+
+test "relief gallery exports editable raised marks and a recessed key" {
+    for c in [gallery_emboss(),gallery_deboss()] {
+        let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+        assert run.row.status=="pass" && run.row.editable
+    }
+}

@@ -1,0 +1,244 @@
+namespace bloodform
+
+// A tab extends a single straight strip beyond a stock end. Width and
+// pitch follow increasing developed X. Signed length chooses the end.
+priv fn tab_issue(f:Feature,index:u64) -> u32 {
+    if index==0 || f.reference!=1 || f.reference_b!=0 || f.reference_c!=0 || f.open_face>4 ||
+        f.support!=0 || f.face!=0 || f.edge!=0 || f.datum!=0 || f.sketch || f.shape!=0 ||
+        f.dress!=0 || f.form!=0 || f.transform!=0 || f.profile!=0 || !f.profiles.is_empty() ||
+        f.pattern_guide!=0 || f.polar || f.reverse || f.equal || f.cut || f.intersect ||
+        f.through || f.symmetric || f.nx<1 || f.nx>16 || f.ny!=1 || f.x!=0.0 ||
+        f.y!=0.0 || f.z!=0.0 || f.thickness!=0.0 || f.angle!=0.0 || f.offset_y!=0.0 ||
+        f.second!=0.0 || f.pitch!=0.0 || f.turns!=0.0 || f.draft!=0.0 ||
+        f.axis_x!=0.0 || f.turn_degrees!=360.0 || f.end_scale!=1.0 ||
+        !f.path.is_empty() || !f.constraints.is_empty() || !f.rail.is_empty() ||
+        !f.extra_edges.is_empty() { return 43 }
+    for v in [f.width,f.length,f.bevel,f.radius,f.offset_x,f.dx] {
+        if !v.is_finite() || v.abs()>10000.0 { return 43 }
+    }
+    let l=f.length.abs()
+    if f.dx<=0.0 || (f.nx>1 && f.dx-f.width<0.01-TOL) ||
+        f.bevel<0.0 || (f.bevel!=0.0 && f.bevel<0.01) || f.width-2.0*f.bevel<0.01-TOL ||
+        l-f.bevel<0.01-TOL || f.radius<0.0 || (f.radius!=0.0 && f.radius<0.005) { return 43 }
+    // The center punch must clear both straight edges and the two 45° tips.
+    let gap=std.num.min(0.5*std.num.min(f.width,l),(0.5*(f.width+l)-f.bevel)/2.0f64.sqrt())
+    if f.radius>0.0 && gap-f.radius<0.01-TOL { return 43 }
+    0
+}
+
+@derive(Copy)
+priv struct SheetTab { x:f64,width:f64,length:f64,bevel:f64,radius:f64 }
+priv struct TabLayout {
+    tabs:Vec<SheetTab>=[]
+    before:f64=0.0,after:f64=0.0
+    holes:u64=0
+    facet_area:f64=0.0
+}
+
+priv fn tab_station(f:Feature,n:u64) -> f64 {
+    f.offset_x+(n.to_f64()-0.5*(f.nx-1).to_f64())*f.dx
+}
+
+// Sort in development order so the cut outline is independent of edit
+// order. Every root leaves a real shoulder on each side of the tab.
+priv fn tab_layout(stock:Feature,fs:[Feature]) -> TabLayout {
+    let layout=TabLayout {}
+    for row in fs {
+        if row.hidden || row.shell_kind!=49 { continue }
+        let wall=flat_wall(stock,row.open_face)
+        for n in 0..row.nx {
+            let tab=SheetTab {x:wall.flat_x+tab_station(row,n),width:row.width,length:row.length,
+                bevel:row.bevel,radius:row.radius}
+            let j=layout.tabs.len()
+            layout.tabs.push(tab)
+            while j>0 && layout.tabs[j-1].x>tab.x { layout.tabs.swap(j,j-1); j-=1 }
+        }
+        layout.before=std.num.max(layout.before,-row.length)
+        layout.after=std.num.max(layout.after,row.length)
+        if row.radius>0.0 { layout.holes+=row.nx }
+        let punch=64.0*(PI/64.0).sin()*row.radius*row.radius
+        layout.facet_area+=row.nx.to_f64()*(row.width*row.length.abs()-row.bevel*row.bevel-punch)
+    }
+    move layout
+}
+
+priv fn tabs_fit(stock:Feature,f:Feature,fs:[Feature]) -> bool {
+    let wall=flat_wall(stock,f.open_face)
+    let span=f.width+(f.nx-1).to_f64()*f.dx
+    if 0.5*(wall.width-span)-f.offset_x.abs()<0.01-TOL { return false }
+    let punches=0u64
+    for row in fs {
+        if row.hidden || row.shell_kind==22 || row.shell_kind==48 || row.shell_kind==49 { continue }
+        if row.shell_kind!=30 { return false }
+        punches+=row.nx*row.ny
+    }
+    let layout=tab_layout(stock,fs)
+    if layout.tabs.len()>16 || punches+layout.holes>64 ||
+        stock.length+layout.before+layout.after>10000.0+TOL { return false }
+    for end in [true,false] {
+        let high= -1.0f64
+        for t in layout.tabs {
+            if (t.length>0.0)!=end { continue }
+            if t.x-0.5*t.width-high<0.01-TOL { return false }
+            high=t.x+0.5*t.width
+        }
+    }
+    true
+}
+
+// Traverse from the left shoulder to the right. Use exactly the same
+// vertices on each folded skin and in the developed perimeter.
+priv fn tab_rim(tab:SheetTab) -> Vec<XY> {
+    let a=tab.x-0.5*tab.width
+    let b=tab.x+0.5*tab.width
+    let l=tab.length
+    let r=tab.bevel
+    let s=if l>0.0 { l-r } else { l+r }
+    let path:Vec<XY>=[XY {x:a,y:0.0},XY {x:a,y:s}]
+    if r>0.0 { path.push(XY {x:a+r,y:l}); path.push(XY {x:b-r,y:l}) }
+    path.push(XY {x:b,y:s})
+    path.push(XY {x:b,y:0.0})
+    move path
+}
+
+// The hole is concentric and the outside wall normals are at multiples
+// of 45°. Split each skin between those exact stations on the 128-gon.
+// One fan per tip avoids the nearly collinear extra points a Boolean
+// punch can introduce on otherwise flat skins far from the origin.
+priv fn tab_ring(mut tool:Vec<Polygon>,tab:SheetTab,frame:Frame,half:f64,path:[XY],
+        top:[Point],bottom:[Point],id:u32,code:u32) -> bool {
+    let high:Vec<Point>=[]
+    let low:Vec<Point>=[]
+    for j in 0..128u64 {
+        let (s,c)=(j.to_f64()*PI/64.0).sin_cos()
+        let x=tab.x+tab.radius*c
+        let y=0.5*tab.length+tab.radius*s
+        high.push(world(frame,vec(x,y,half)))
+        low.push(world(frame,vec(x,y,-half)))
+    }
+    for j in 0..128u64 {
+        let k=(j+1)%128
+        poly(mut tool,[low[k],low[j],high[j],high[k]],id)
+    }
+    let stations:Vec<u64>=[]
+    for i in 0..path.len() {
+        let j=(i+1)%path.len()
+        let angle=(path[i].x-path[j].x).atan2(path[j].y-path[i].y)
+        stations.push((angle*64.0/PI+128.0).round().to_u64()%128)
+    }
+    let first=tool.len()
+    for i in 0..path.len() {
+        let j=(i+1)%path.len()
+        let k=stations[i]
+        poly(mut tool,[top[i],top[j],high[k]],id)
+        poly(mut tool,[bottom[j],bottom[i],low[k]],id)
+        while k!=stations[j] {
+            let next=(k+1)%128
+            poly(mut tool,[top[j],high[next],high[k]],id)
+            poly(mut tool,[bottom[j],low[k],low[next]],id)
+            k=next
+        }
+    }
+    if tool.len()!=3*(path.len()+128) { return false }
+    for k in first..tool.len() {
+        tool[k].support=support_key(id,code+1+((k-first)%2).to_u32())
+    }
+    true
+}
+
+priv fn tab_prism(tab:SheetTab,frame:Frame,half:f64,id:u32,n:u64) -> Vec<Polygon> {
+    let path=tab_rim(tab)
+    if tab.length>0.0 { path.reverse() }
+    let top:Vec<Point>=[]
+    let bottom:Vec<Point>=[]
+    for p in path {
+        top.push(world(frame,vec(p.x,p.y,half)))
+        bottom.push(world(frame,vec(p.x,p.y,-half)))
+    }
+    let tool:Vec<Polygon>=[]
+    // Partition first at the shared root plane.
+    for j in 0..path.len() {
+        let i=(j+path.len()-1)%path.len()
+        poly(mut tool,[bottom[i],bottom[j],top[j],top[i]],id)
+    }
+    let code=n.to_u32()*1000
+    if tab.radius>0.0 {
+        if !tab_ring(mut tool,tab,frame,half,path,top,bottom,id,code) { return [] }
+        return move tool
+    }
+    bottom.reverse()
+    poly(mut tool,move top,id)
+    poly(mut tool,move bottom,id)
+    if tool.len()!=path.len()+2 { return [] }
+    tool[path.len()].support=support_key(id,code+1)
+    tool[path.len()+1].support=support_key(id,code+2)
+    move tool
+}
+
+priv fn join_tabs(mut model:Model,stock:Feature,f:Feature,id:u32,root:u32,flat:bool) -> u32 {
+    let wall=flat_wall(stock,f.open_face)
+    let positive=f.length>0.0
+    let half=0.5*stock.thickness
+    if flat {
+        wall.center=vec(stock.x+wall.flat_x-flat_wall(stock,0).flat_x,stock.y,stock.z+half)
+        wall.u=vec(1.0,0.0,0.0)
+    }
+    wall.center.y+=if positive { 0.5*stock.length } else { -0.5*stock.length }
+    let frame=Frame {origin:wall.center,u:wall.u,n:cross(wall.u,vec(0.0,1.0,0.0))}
+    let face=if flat { if positive { 11u32 } else { 13 } } else if positive { 18 } else { 17 }
+    for n in 0..f.nx {
+        let tab=SheetTab {x:tab_station(f,n),width:f.width,length:f.length,bevel:f.bevel,radius:f.radius}
+        let tool=tab_prism(tab,frame,half,id,n)
+        if tool.is_empty() { return 43 }
+        let code=merge_on_face(mut model,move tool,support_key(root,face),stock.thickness*f.width,false,43)
+        if code!=0 { return code }
+    }
+    0
+}
+
+priv fn apply_tabs(mut h:History,f:Feature,id:u32,fs:[Feature]) -> u32 {
+    let stock:view Feature=fs[0]
+    if stock.shell_kind!=22 || !treatments(fs,id).is_empty() { return 43 }
+    if stock.hidden || f.hidden {
+        if !f.hidden { h.inactive.push(id) }
+        h.planes.push(h.high)
+        h.frames.push(Frame {error:25})
+        return 0
+    }
+    if !tabs_fit(stock,f,fs[0..(id.to_u64()+1)]) { return 43 }
+    let status=join_tabs(mut h.model,stock,f,id,0,false)
+    if status!=0 { return status }
+    h.count+=f.nx
+    finish_on_face(mut h,id)
+    0
+}
+
+// A new flat opening beyond a stock end belongs to one tab only. Test
+// the exact projected cut extent against every side and both clipped
+// tips, then check the optional integral punch independently.
+priv fn tab_holds_cut(stock:Feature,cut:FlatCut,tabs:[SheetTab]) -> bool {
+    let s=if cut.center.y<0.0 { -1.0f64 } else { 1.0 }
+    let root=if s<0.0 { 0.0 } else { stock.length }
+    let y=s*(cut.center.y-root)
+    let h=cut_extent(cut,vec(0.0,1.0,0.0))
+    if y-h<0.01-TOL { return false }
+    let w=cut_extent(cut,vec(1.0,0.0,0.0))
+    for tab in tabs {
+        let x=cut.center.x-tab.x
+        let a=0.5*tab.width
+        let length=s*tab.length
+        if a-x.abs()-w<0.01-TOL || length-y-h<0.01-TOL { continue }
+        if tab.bevel>0.0 {
+            for side in [-1.0f64,1.0] {
+                let axis=unit(vec(side,s,0.0))
+                let gap=(a+length-tab.bevel-side*x-y)/2.0f64.sqrt()
+                if gap-cut_extent(cut,axis)<0.01-TOL { return false }
+            }
+        }
+        if tab.radius==0.0 { return true }
+        let punch=FlatCut {center:vec(tab.x,root+0.5*tab.length,0.0),
+            u:vec(1.0,0.0,0.0),v:vec(0.0,1.0,0.0),a:0.0,b:0.0,r:tab.radius}
+        return separate_flat_cuts(cut,punch)
+    }
+    false
+}

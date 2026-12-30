@@ -1,0 +1,73 @@
+namespace bloodform
+
+priv fn hole_text(mut file:str,mut ink:PlotPage,mut id:u32,layer:str,p:Point,value:str,width:f64) {
+    let factor=std.num.min(1.0,(width-2.0)/(value.len().to_f64()*3.5))
+    if ink.width>0.0 {
+        ink.marks.push(PlotMark {kind:3,layer:layer.clone(),a:p,text:value.clone(),size:2.2,factor,align:1,middle:true})
+        return
+    }
+    file.push("0\nTEXT\n5\n$id\n330\n41\n100\nAcDbEntity\n8\n$layer\n100\nAcDbText\n")
+    file.push("10\n${p.x}\n20\n${p.y}\n30\n0\n40\n2.2\n41\n$factor\n1\n$value\n7\nSTANDARD\n72\n1\n")
+    file.push("11\n${p.x}\n21\n${p.y}\n31\n0\n100\nAcDbText\n73\n2\n")
+    id+=1
+}
+
+priv fn hole_table_row(mut file:str,mut ink:PlotPage,mut id:u32,s:HoleSchedule,y:f64,items:[str]) {
+    let x=s.anchor.x
+    for i in 0..items.len() {
+        let w=s.widths[i]
+        hole_text(mut file,mut ink,mut id,"HOLE_TABLE",vec(x+w/2.0,y,0.0),items[i],w)
+        x+=w
+    }
+}
+
+priv fn hole_arrow(mut file:str,mut ink:PlotPage,mut id:u32,offset:Point,mark:HoleLeader,name:str) {
+    let tip=add(offset,mark.tip)
+    let elbow=add(offset,mark.elbow)
+    let label=add(offset,mark.label)
+    let base=unit(sub(elbow,tip))
+    let d=vec(-base.y*0.5,base.x*0.5,0.0)
+    let foot=add(tip,times(base,2.2))
+    let a=add(foot,d)
+    let b=sub(foot,d)
+    if ink.width>0.0 { plot_arrow(mut ink,"HOLE_LEADERS",tip,a,b) }
+    else {
+        file.push("0\nSOLID\n5\n$id\n330\n41\n100\nAcDbEntity\n8\nHOLE_LEADERS\n100\nAcDbTrace\n")
+        file.push("10\n${tip.x}\n20\n${tip.y}\n30\n0\n11\n${a.x}\n21\n${a.y}\n31\n0\n")
+        file.push("12\n${b.x}\n22\n${b.y}\n32\n0\n13\n${b.x}\n23\n${b.y}\n33\n0\n")
+    }
+    let end=add(elbow,vec(if elbow.x<label.x { 2.0 } else { -2.0 },0.0,0.0))
+    cut_line(mut file,mut ink,id+1,"HOLE_LEADERS","CONTINUOUS",tip,elbow)
+    cut_line(mut file,mut ink,id+2,"HOLE_LEADERS","CONTINUOUS",elbow,end)
+    id+=3
+    hole_text(mut file,mut ink,mut id,"HOLE_LABELS",label,name,11.0)
+}
+
+// Use simple millimeter text and linework. Each printed number has a
+// matching label at the visible mouth, including a far-side seat.
+priv fn print_holes(mut file:str,mut ink:PlotPage,mut id:u32,s:HoleSchedule,offset:Point) {
+    let l=s.anchor.x
+    let r=l+s.size.x
+    let b=s.anchor.y
+    let t=b+s.size.y
+    for i in 0..(s.rows.len()+3) {
+        let y=b+7.0*i.to_f64()
+        cut_line(mut file,mut ink,id,"HOLE_TABLE","CONTINUOUS",vec(l,y,0.0),vec(r,y,0.0))
+        id+=1
+    }
+    let x=l
+    for i in 0..(s.widths.len()+1) {
+        let top=if i==0 || i==s.widths.len() { t } else { t-7.0 }
+        cut_line(mut file,mut ink,id,"HOLE_TABLE","CONTINUOUS",vec(x,b,0.0),vec(x,top,0.0))
+        id+=1
+        if i<s.widths.len() { x+=s.widths[i] }
+    }
+    hole_text(mut file,mut ink,mut id,"HOLE_TABLE",vec((l+r)/2.0,t-3.5,0.0),s.heading,s.size.x)
+    hole_table_row(mut file,mut ink,mut id,s,t-10.5,["ID","X","Y","DIA","DEPTH","SEAT"])
+    let y=t-17.5
+    for h in s.rows {
+        hole_table_row(mut file,mut ink,mut id,s,y,h.cells)
+        if h.leader is .Some(mark) { hole_arrow(mut file,mut ink,mut id,offset,mark,h.cells[0]) }
+        y-=7.0
+    }
+}

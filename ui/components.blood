@@ -15,9 +15,10 @@ priv fn button(action:str, text:str, caption:Caption) -> str {
 priv fn menu(key:str,label:str,icon:str) -> str {
     control("data-menu=\"$key\" aria-label=\"$label\" title=\"$label\"",label,Control { kind:.Trigger, lead:glyph(icon), wrap:true, tail:glyph("down") })
 }
-priv struct Quantity { value:str, unit:str }
+priv struct Quantity { value:str, unit:str, linked:bool=false }
 priv fn field(key:str, label:str, q:Quantity) -> str {
-    let editor=entry(label,Entry { attrs:"type=\"number\" data-key=\"$key\" step=\"any\"", value:q.value.clone() })
+    let lock=if q.linked { " readonly title=\"Linked dimension · Edit in Parameters\"" } else { "" }
+    let editor=entry(label,Entry { attrs:"type=\"number\" data-key=\"$key\" step=\"any\"$lock", value:q.value.clone() })
     "<label>${label_text(label)}<span class=\"field\">$editor<span class=\"unit\">${q.unit}</span></span></label>"
 }
 priv fn section(id:str,title:str,open:bool,body:str) -> str {
@@ -36,14 +37,27 @@ priv fn stats(s:State) -> str {
     let title = if s.assembly { "Assembly details" } else { "Part details" }
     let out=disclosure("data-section=\"info\"",title,s.info)
     let material=control("class=\"swatch\" data-menu=\"material\"",s.name,Control { kind:.Trigger,tail:glyph("down") })
-    out.push("<div class=\"stat\">Material$material</div>")
+    let label=if s.assembly && !s.components.is_empty() { "Part 1 material" } else { "Material" }
+    if s.assembly && !s.components.is_empty() && !s.has_part {
+        let metal=""
+        for row in s.rows {
+            let id=row.component.to_u64()
+            if id==0 || id>s.components.len() || row.hidden { continue }
+            let m=source_material(s.components[id-1])
+            if metal!="" && m!=metal { metal="Mixed"; break }
+            metal=move m
+        }
+        if metal=="" { metal="—" }
+        out.push("<div class=\"stat\">Material<b>${escape(metal)}</b></div>")
+    } else { out.push("<div class=\"stat\">$label$material</div>") }
     out.push("<div class=\"stat\">Volume<b>${escape(value(s,"volume"))} cm³</b></div>")
     out.push("<div class=\"stat\">Surface area<b>${escape(value(s,"area"))} cm²</b></div>")
     out.push(disclosure("class=\"center\"","Mass properties",false))
-    let basis=if value(s,"analytic")=="true" { "Analytic" } else { "Faceted" }
+    let basis=if value(s,"mixed")=="true" { "Mixed" } else if value(s,"analytic")=="true" { "Analytic" } else { "Faceted" }
     out.push("<div class=\"stat\">Geometry<b>$basis</b></div>")
     out.push("<div class=\"stat\">Shells / voids<b>${escape(value(s,"shells"))} / ${escape(value(s,"voids"))}</b></div>")
-    out.push("<div class=\"stat\">Density<b>${escape(value(s,"density"))} g/cm³</b></div>")
+    let density=if s.assembly && !s.components.is_empty() { "Avg. density" } else { "Density" }
+    out.push("<div class=\"stat\">$density<b>${escape(value(s,"density"))} g/cm³</b></div>")
     out.push("<div class=\"stat\">Est. mass<b>${escape(value(s,"mass"))} g</b></div>")
     out.push("<div class=\"sub\">Center X / Y / Z (mm)<br>${escape(value(s,"center"))}</div></details></details>")
     out
@@ -53,20 +67,114 @@ priv fn search(s:State) -> str {
     let out=entry("Search tools",Entry { placeholder:"Search tools…" })
     out.push("<div id=\"results\">")
     out.push(workspace_commands(s,true))
+    out.push(relation_commands(s))
+    out.push(auto_commands(s))
+    out.push(sketch_tool_commands(s))
+    out.push(section_curve_command(s))
+    out.push(drawing_command(s))
+    out.push(compute_command(s))
+    if !s.preview {
+        out.push(button("drawing-sheets","Drawing sheets",Caption {icon:"save",help:"Manage named DXF sheets with borders and title blocks"}))
+    }
+    if s.assembly && !s.preview {
+        out.push(component_commands(s))
+        out.push(occurrence_tools(s))
+        out.push(button("assembly-configurations","Assembly configurations",Caption {icon:"sliders",help:"Save and restore placements, mates and materials"}))
+        out.push(button("as-built-joint","As-built joint",Caption {icon:"links",help:"Keep an existing placement and choose a joint origin and axis"}))
+        out.push(button("rigid-group","Rigid group",Caption {icon:"links",help:"Capture free members relative to an earlier anchor"}))
+        out.push(button("release-rigid-group","Release rigid group",Caption {icon:"links",help:"Free rigid members at their current world poses"}))
+        out.push(instance_pattern_commands())
+        out.push(plate_commands(s))
+        out.push(button("explode","Exploded view",Caption { icon:"cad-assembly",help:"Temporarily separate assembled instances" }))
+        out.push(mirror_instance_command(s))
+        out.push(linkage_commands(s))
+        out.push(motion_link_command(s))
+        out.push(button("bom-export","Export BOM CSV",Caption { icon:"download",help:"Download the bill of materials" }))
+        if !s.rows.is_empty() {
+            out.push(button("placement-export","Export instance placements CSV",Caption { icon:"download",help:"Download world positions and mate links" }))
+        }
+        out.push(button("clearance","Minimum distance (clearance)",Caption { icon:"cad-measure", help:"Measure two instances" }))
+        out.push(button("reach-point","Reach point",Caption {icon:"cad-measure",help:"Move an instance point to world coordinates using its joints"}))
+        out.push(button("joint-dynamics","Joint dynamics",Caption {icon:"cad-measure",help:"Set effort, speed and drag or study the response of a loaded joint"}))
+        out.push(button("joint-limits","Find joint limits",Caption {icon:"cad-measure",help:"Find interference on either side of the current pose"}))
+        out.push(button("joint-sweep","Joint sweep",Caption {icon:"cad-measure",help:"Sample joint limits and check assembly interference"}))
+        out.push(button("identical-copies","Find identical copies",Caption {icon:"links",help:"Select shared sources and geometrically matching parts"}))
+        out.push(button("interference","Check interference",Caption { icon:"cad-measure", help:"Measure overlapping instances" }))
+    }
     if !s.assembly && !s.preview {
         out.push(primitives(true))
+        out.push(weld_commands(s))
+        if pipe_selection(s) {
+            out.push(button("modify53","Pipe",Caption {icon:"cylinder",help:"Sweep a hollow tube or solid rod along the selected guide"}))
+        }
+        out.push(trim_members(s))
+        out.push(combine_commands(s))
+        out.push(history_commands(s))
+        if s.has_part {
+            out.push(button("body-export","Export body",Caption {icon:"download",help:"Save a selected body as STEP, STL, IGES, OBJ, GLB or 3MF"}))
+        }
+        out.push(button("sketch-regions","Sketch regions",Caption {icon:"sketch",help:"Combine closed sketches into material regions and openings"}))
+        if corner_count(s)>=3 {
+            out.push(button("corner-radii","Corner radii",Caption {icon:"cad-fillet",help:"Round individual corners of the selected extrusion"}))
+        }
+        if has_profile(s) {
+            out.push(button("svg","Export profile SVG",Caption {icon:"download",help:"Save the selected profile in millimeters"}))
+        }
+        out.push(flat_pattern_command(s))
         out.push(form_commands(true))
+        if selected(s) && s.rows[s.selected.to_u64()].sketch {
+            out.push(button("form7","Reducer sweep",Caption { icon:"cad-sweep",help:"Change section size along a mitered path" }))
+        }
         out.push(body_commands(true,s.has_part))
+        out.push(reference_commands())
+        out.push(button("classify-points","Classify points",Caption {icon:"cad-measure",help:"Inspect construction points relative to the solid"}))
+        out.push(sheet_commands(s))
+        out.push(path_command(s))
+        out.push(extent_commands(s))
+        out.push(curve_commands(s))
         out.push(drawing_tools(s))
+        out.push(button("configurations","Part configurations",Caption { icon:"sliders", help:"Save or apply named dimensions and suppression" }))
+        if s.has_part && s.final_view {
+            out.push(button("access-analysis","Accessibility analysis",Caption {icon:"cad-measure",help:"Find overhangs and blocked walls from a tool direction"}))
+            out.push(button("draft-analysis","Draft analysis",Caption {icon:"cad-measure",help:"Inspect surface areas along a pull direction"}))
+        }
+        out.push(button("parameters","Parameters",Caption { icon:"sliders", help:"Link feature dimensions with expressions" }))
         out.push(button("history","Rollback history",Caption { icon:"history", help:"Preview earlier geometry" }))
         out.push(button("dependencies","Show dependencies",Caption { icon:"links", help:"Inspect feature references" }))
     }
+    if !s.preview {
+        out.push(button("open-step-assembly","Open STEP assembly",Caption {icon:"open",help:"Keep nested products and shared sources"}))
+        if s.assembly && s.final_view && has_active_geometry(s) {
+            out.push(button("assembly-urdf","Export URDF",Caption {icon:"download",help:"Robot links, joint frames, mass properties and meshes in a ZIP archive"}))
+            out.push(button("assembly-3mf","Export 3MF assembly",Caption {icon:"download",help:"Keep named components, repeated meshes and solved placements"}))
+            out.push(button("assembly-step","Export STEP assembly",Caption {icon:"download",help:"Preserve active subassemblies and part placements"}))
+        }
+    }
     if !s.preview { out.push(button("named","Named views",Caption { icon:"camera", help:"Remember this camera" })) }
+    if !s.preview && has_active_geometry(s) {
+        out.push(button("inertia","Principal moments of inertia",Caption {icon:"axis",help:"Inspect mass distribution and principal axes"}))
+    }
     out.push(button("mass","Mass properties",Caption { icon:"sliders", help:"Show volume, mass and center" }))
     out.push(button("normal","Normal to plane",Caption { icon:"plane", help:"Normal view" }))
     out.push(button("home","Isometric",Caption { icon:"home", help:"Isometric view" }))
     out.push(button("fit","Fit",Caption { icon:"fit", help:"Fit view" }))
+    if !s.preview {
+        out.push(button("replay-actions","Replay actions",Caption {icon:"history",help:"Preview a local JSON list of part or instance edits"}))
+    }
     out.push(button("agent","Design agent",Caption { icon:"agent", help:"Toggle design agent" }))
+    if !s.preview && s.final_view && has_active_geometry(s) {
+        out.push(button("obj","Export OBJ",Caption {icon:"download",help:"Wavefront triangle mesh in millimeters"}))
+        out.push(button("glb","Export GLB",Caption {icon:"download",help:"Binary glTF triangle mesh in meters"}))
+        out.push(button("3mf","Export 3MF",Caption {icon:"download",help:"3D printing model in millimeters"}))
+        out.push(button("iges","Export IGES",Caption {icon:"download",help:"Sewn spline panels or faceted solids in millimeters"}))
+    }
+    if !s.preview {
+        out.push(button("drawing-templates","Drawing templates",Caption {icon:"save",help:"Reuse saved sheet layouts across projects in this browser"}))
+    }
+    if can_draw(s) {
+        out.push(button("arrange-drawing","Arrange drawing views",Caption {icon:"sliders",help:"Preview a new layout for drawing views at the chosen scale"}))
+    }
+    out.push(plot_commands(s))
     out.push("<p id=\"no-results\" hidden>No matching tools in this workspace.</p></div>")
     out
 }
@@ -83,4 +191,32 @@ test "empty feature editors cannot commit" {
     let s = State { region_name:"properties",mode:"Sketch",name:"Sketch 1" }
     assert panel(s).contains("disabled")
     assert panel(s).contains("Top plane")
+}
+
+test "structured STEP commands stay in search and require accepted geometry to export" {
+    let s=State {region_name:"search",assembly:true}
+    assert search(s).contains("Open STEP assembly") && !search(s).contains("Export STEP assembly")
+    s.rows.push(Row {name:"Frame",shape:0,cut:false,through:false,intersect:false,hidden:false,polar:false,nx:1,ny:1,reference:0})
+    assert search(s).contains("Export STEP assembly") && search(s).contains("Export 3MF assembly")
+    assert !ribbon(s).contains("STEP assembly")
+    assert search(s).contains("Export URDF") && !ribbon(s).contains("Export URDF")
+    s.preview=true
+    assert !search(s).contains("STEP assembly")
+    s.preview=false
+    s.assembly=false
+    assert search(s).contains("Open STEP assembly") && !search(s).contains("Export STEP assembly")
+}
+
+test "mesh downloads use search with accepted geometry and keep the ribbon unchanged" {
+    let s=State {region_name:"search",final_view:true}
+    for format in ["OBJ","GLB","3MF","IGES"] {
+        let name="Export $format"
+        s.has_part=false
+        assert !search(s).contains(name)
+        s.has_part=true
+        assert search(s).contains(name) && !ribbon(s).contains(name)
+        s.preview=true
+        assert !search(s).contains(name)
+        s.preview=false
+    }
 }

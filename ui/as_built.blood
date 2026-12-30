@@ -1,0 +1,92 @@
+namespace workbench
+
+priv fn joint_fields(s:State) -> str {
+    let out=""
+    for axis in ["x","y","z"] {
+        let label=if axis=="x" { "X" } else if axis=="y" { "Y" } else { "Z" }
+        out.push(motion_field(s,"joint_$axis","Joint $label",Quantity {unit:"mm",value:"0"}))
+    }
+    for axis in ["x","y","z"] {
+        let label=if axis=="x" { "X" } else if axis=="y" { "Y" } else { "Z" }
+        out.push(motion_field(s,"joint_r$axis","Joint rotation $label",Quantity {unit:"°",value:"0"}))
+    }
+    out
+}
+
+priv fn joint_editor(s:State) -> str {
+    for key in ["joint_x","joint_y","joint_z","joint_rx","joint_ry","joint_rz"] {
+        if s.values.lookup(key) is .Some(_) {
+            return "<p>Joint frame on the moving instance</p>${joint_fields(s)}"
+        }
+    }
+    ""
+}
+
+priv fn joint_anchors(s:State,index:u64) -> str {
+    let options=""
+    for i in 0..s.rows.len() {
+        if i>=index { break }
+        if !rigid_candidate(s,i,index,false) { continue }
+        let picked=s.selected==i.to_i32() || s.picks.contains(i.to_i32())
+        options.push(option("$i",s.rows[i].name,picked))
+    }
+    select_field("anchor",SelectLabel {text:"Anchor",name:"Anchor"},options)
+}
+
+priv fn as_built_dialog(s:State) -> str {
+    let out=heading("As-built joint")
+    let moving=""
+    let chosen=s.rows.len()
+    for j in 0..s.rows.len() {
+        for i in 0..j {
+            if !rigid_candidate(s,i,j,false) { continue }
+            if chosen==s.rows.len() || s.selected==j.to_i32() { chosen=j }
+            moving.push(option("$j",s.rows[j].name,s.selected==j.to_i32()))
+            break
+        }
+    }
+    if moving.is_empty() {
+        out.push("<p>Choose two active instances. The moving instance must come later and be free. Unfix it or detach its existing mate first.</p>")
+        out.push(push_button("type=\"button\" id=\"cancel\" class=\"primary\"","Done"))
+        return out
+    }
+    out.push("<p>Keep both parts in place at zero motion. Edit the new mate to set its drive and limits.</p>")
+    out.push("<form><div class=\"fields\">")
+    out.push(select_field("index",SelectLabel {text:"Moving instance",name:"Moving instance"},moving))
+    out.push("<div id=\"joint-anchor\">${joint_anchors(s,chosen)}</div>")
+    let types=""
+    for i in 1..7u32 { types.push(option("$i",mate_name(i),i==1)) }
+    out.push(select_field("mate",SelectLabel {text:"Mate type",name:"Mate type"},types))
+    let frames=option("0","Moving instance",true)
+    frames.push(option("1","Anchor",false))
+    frames.push(option("2","World",false))
+    out.push(select_field("space",SelectLabel {text:"Coordinates",name:"Coordinates"},frames))
+    out.push(joint_fields(s))
+    out.push("</div><p>Spin and axial travel use joint Z. Planar and slot travel starts along joint X. Angles apply in X, Y, Z order.</p>")
+    out.push("<div role=\"alert\"></div>${form_actions("Cancel","Create joint")}</form>")
+    out
+}
+
+test "as-built joint is opt-in and only offers free active children and earlier anchors" {
+    let s=State {region_name:"search"}
+    assert !search(s).contains("As-built joint")
+    s.assembly=true
+    assert search(s).contains("As-built joint") && !ribbon(s).contains("As-built joint")
+    assert !as_built_dialog(s).contains("Create joint")
+    let row=Row {name:"Anchor plate",shape:9,fixed:true,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    s.rows.push(row.clone())
+    row.fixed=false; row.parent=1; row.name="Fastened"
+    s.rows.push(row.clone())
+    row.hidden=true; row.name="Suppressed"; row.parent=0
+    s.rows.push(row.clone())
+    row.hidden=false; row.name="Arm <4>"
+    s.rows.push(row)
+    let html=as_built_dialog(s)
+    assert html.contains("Arm &lt;4&gt;") && html.contains("Anchor plate") && !html.contains("Suppressed")
+    assert html.contains("Joint rotation Y") && html.contains("Pin-slot") && html.contains("Create joint")
+    assert joint_editor(s).is_empty()
+    s.values.insert("joint_y","4.25")
+    assert joint_editor(s).contains("4.25")
+    s.preview=true
+    assert !search(s).contains("As-built joint")
+}

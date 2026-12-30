@@ -1,0 +1,113 @@
+namespace bloodform
+
+// Split each closed conic at its major-axis endpoints. Both trims use a
+// single analytic support with distinct, shared vertices.
+priv fn sheet_conic(mut file:StepFile,s:PlanarSheet) -> Vec<u64> {
+    let r=s.frame.clone()
+    if s.width==s.length {
+        let rim=section_ring(mut file,r,0.0,s.width*0.5)
+        return [rim.first,rim.second]
+    }
+    if s.width<s.length {
+        r.u=s.frame.v
+        r.v=times(s.frame.u,-1.0)
+    }
+    let major=std.num.max(s.width,s.length)*0.5
+    let minor=std.num.min(s.width,s.length)*0.5
+    let a=rim_vertex(mut file,world(r,vec(major,0.0,0.0)))
+    let b=rim_vertex(mut file,world(r,vec(-major,0.0,0.0)))
+    let axis=step_axis(mut file,r,0.0,false)
+    let curve=step_entity(mut file,"ELLIPSE('',#$axis,${step_real(major)},${step_real(minor)})")
+    let first=step_entity(mut file,"EDGE_CURVE('',#$a,#$b,#$curve,.T.)")
+    let second=step_entity(mut file,"EDGE_CURVE('',#$b,#$a,#$curve,.T.)")
+    [first,second]
+}
+
+// Four tangent quarter circles. When a straight side disappears (capsule),
+// the neighboring arcs share a vertex instead of emitting a zero-length edge.
+priv fn sheet_corners(mut file:StepFile,s:PlanarSheet) -> Vec<u64> {
+    let a=s.width*0.5-s.radius
+    let b=s.length*0.5-s.radius
+    let centers=[vec(a,b,0.0),vec(-a,b,0.0),vec(-a,-b,0.0),vec(a,-b,0.0)]
+    let start=[vec(1.0,0.0,0.0),vec(0.0,1.0,0.0),vec(-1.0,0.0,0.0),vec(0.0,-1.0,0.0)]
+    let ids:Vec<u64>=[]
+    for i in 0..4u64 {
+        let p=add(centers[i],times(start[i],s.radius))
+        ids.push(rim_vertex(mut file,world(s.frame,p)))
+    }
+    let edges:Vec<u64>=[]
+    for i in 0..4u64 {
+        let j=(i+1)%4
+        let r=s.frame.clone()
+        r.origin=world(s.frame,centers[i])
+        let line=if i%2==0 { a>0.0 } else { b>0.0 }
+        let p=world(r,times(start[j],s.radius))
+        let last=if line { rim_vertex(mut file,p) } else { ids[j] }
+        edges.push(pair_arc(mut file,r,0.0,s.radius,ids[i],last,false))
+        if line {
+            let x=direction(s.frame,times(start[i],-1.0))
+            edges.push(prism_wire_line(mut file,p,x,last,ids[j]))
+        }
+    }
+    edges
+}
+
+priv fn sheet_step_file(s:PlanarSheet,stamp:str,mut file:StepFile) {
+    step_header(mut file,stamp)
+    file.text=file.text.replace("BloodForm solids","BloodForm open surface")
+    let face=0u64
+    if s.ellipse || s.radius>0.0 {
+        let edges=if s.ellipse { sheet_conic(mut file,s) } else { sheet_corners(mut file,s) }
+        let bound=trim_loop(mut file,edges,edges.len(),false,false)
+        let axis=step_axis(mut file,s.frame,0.0,false)
+        let support=step_entity(mut file,"PLANE('',#$axis)")
+        face=step_entity(mut file,"ADVANCED_FACE('',(#$bound),#$support,.T.)")
+    } else {
+        let ids:Vec<u32>=[]
+        for i in 0..(s.mesh.vertices.len()/3) { ids.push(i.to_u32()) }
+        let patch=PlanarFace {normal:s.frame.n,loops:[move ids]}
+        face=step_face(mut file,s.mesh.vertices,patch,false)
+    }
+    finish_sheet_step(mut file,face)
+}
+
+@export("cad_planar_step")
+pub fn planar_step(data:[u8],index:u32,timestamp:[u8],mut out:[u8]) -> u32 {
+    let stamp=timestamp.to_str() ?? { return 0 }
+    if stamp.len()!=24 || stamp.contains("'") { return 0 }
+    let h=History {}
+    if !sheet_history(data,mut h) { return 0 }
+    for sheet in h.patches {
+        if sheet.index!=index { continue }
+        let file=StepFile {}
+        if sheet.domain is .Some(r) {
+            if !trim_file(sheet.patch,r,stamp,mut file) { return 0 }
+        } else if !patch_file(sheet.patch,stamp,mut file) { return 0 }
+        if file.text.len()>out.len() { return file.text.len().to_u32() }
+        return std.slice.copy_from(mut out,std.bytes.of_str(file.text)).to_u32()
+    }
+    for sheet in h.sheets {
+        if sheet.index!=index { continue }
+        let file=StepFile {}
+        sheet_step_file(sheet,stamp,mut file)
+        if file.text.len()>out.len() { return file.text.len().to_u32() }
+        return std.slice.copy_from(mut out,std.bytes.of_str(file.text)).to_u32()
+    }
+    0
+}
+
+test "planar sheet transport writes complete STEP records and rejects absent or inactive rows" {
+    let data=b"[{\"sketch\":true},{\"datum\":21,\"reference\":1}]"
+    let stamp=b"2026-01-01T00:00:00.000Z"
+    let small:Vec<u8>=[7]
+    assert planar_step(data,0,stamp,mut small)==0
+    assert planar_step(data,1,b"bad date",mut small)==0
+    let size=planar_step(data,1,stamp,mut small)
+    assert size>1 && small[0]==7
+    let out=Vec.filled<u8>(size.to_u64(),0)
+    assert planar_step(data,1,stamp,mut out)==size
+    assert (out.to_str() ?? "").ends_with("END-ISO-10303-21;\n")
+    let hidden=b"[{\"sketch\":true,\"hidden\":true},{\"datum\":21,\"reference\":1}]"
+    assert planar_step(hidden,1,stamp,mut small)==0
+    assert planar_sheets(hidden,mut small)==2 && small[0]==7
+}

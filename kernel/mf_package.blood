@@ -1,0 +1,158 @@
+namespace bloodform
+
+// Maximum ZIP transport and total uncompressed XML across all three
+// entries. Independent of the native project and build triangle limits.
+priv const MF_INPUT_BYTES:u64=6000000
+priv const MF_EXPANDED:u64=6000000
+
+// A core package consists of three OPC parts. Read them in memory, never
+// extracting a file or resolving a relationship against the host.
+priv struct MfPackage {
+    types:str=""
+    rels:str=""
+    path:str=""
+    model:str=""
+}
+
+priv fn mf_crc(bytes:[u8]) -> u32 {
+    let crc=0xffffffffu32
+    for b in bytes {
+        crc=crc^b.to_u32()
+        for _ in 0..8u64 {
+            if (crc & 1)==1 { crc=(crc>>1)^0xedb88320 } else { crc=crc>>1 }
+        }
+    }
+    crc^0xffffffff
+}
+
+// ZIP32 stored records with known lengths and a fixed DOS date of 1980-01-01.
+priv fn zip_store(name:str,bytes:[u8],mut data:std.bytes.Bytes,mut directory:std.bytes.Bytes) {
+    let crc=mf_crc(bytes)
+    let offset=data.len().to_u32()
+    let fields=std.bytes.Bytes.new()
+    fields.push_u16_le(20)
+    fields.push_u16_le(0)
+    fields.push_u16_le(0)
+    fields.push_u16_le(0)
+    fields.push_u16_le(33)
+    fields.push_u32_le(crc)
+    fields.push_u32_le(bytes.len().to_u32())
+    fields.push_u32_le(bytes.len().to_u32())
+    fields.push_u16_le(name.len().to_u16())
+    fields.push_u16_le(0)
+    data.push_u32_le(0x04034b50)
+    data.push_bytes(fields.view_of())
+    data.push_str(name)
+    data.push_bytes(bytes)
+    directory.push_u32_le(0x02014b50)
+    directory.push_u16_le(20)
+    directory.push_bytes(fields.view_of())
+    directory.push_u16_le(0)
+    directory.push_u16_le(0)
+    directory.push_u16_le(0)
+    directory.push_u32_le(0)
+    directory.push_u32_le(offset)
+    directory.push_str(name)
+}
+
+priv fn mf_zip(pkg:MfPackage) -> Vec<u8> {
+    let data=std.bytes.Bytes.new()
+    let directory=std.bytes.Bytes.new()
+    zip_store("[Content_Types].xml",std.bytes.of_str(pkg.types),mut data,mut directory)
+    zip_store("_rels/.rels",std.bytes.of_str(pkg.rels),mut data,mut directory)
+    zip_store(pkg.path,std.bytes.of_str(pkg.model),mut data,mut directory)
+    zip_finish(move data,directory,3)
+}
+
+priv fn zip_finish(move data:std.bytes.Bytes,directory:std.bytes.Bytes,count:u16) -> Vec<u8> {
+    let offset=data.len().to_u32()
+    data.push_bytes(directory.view_of())
+    data.push_u32_le(0x06054b50)
+    data.push_u32_le(0)
+    data.push_u16_le(count)
+    data.push_u16_le(count)
+    data.push_u32_le(directory.len().to_u32())
+    data.push_u32_le(offset)
+    data.push_u16_le(0)
+    std.bytes.Bytes.into_vec(move data)
+}
+
+priv fn mf_short(data:[u8],i:u64) -> u64 { std.bytes.load_u16_le(data,i).to_u64() }
+priv fn mf_long(data:[u8],i:u64) -> u64 { std.bytes.load_u32_le(data,i).to_u64() }
+
+priv fn mf_model_name(name:str) -> bool {
+    if !name.starts_with("3D/") || !name.ends_with(".model") || name.len()<=9 { return false }
+    for i in 3..(name.len()-6) {
+        let c=name.byte(i)
+        if !svg_alpha(c) && !digit(c) && c!=95 && c!=45 { return false }
+    }
+    true
+}
+
+priv fn mf_xml_bytes(data:[u8]) -> Option<str> {
+    let bom=if data.len()>=3 && data[0]==239 && data[1]==187 && data[2]==191 { 3u64 } else { 0u64 }
+    for c in data[bom..] {
+        if c>126 || (c<32 && !svg_space(c)) { return .None }
+    }
+    let text=data[bom..].to_str() ?? { return .None }
+    if text.is_empty() { return .None }
+    .Some(move text)
+}
+
+priv fn mf_payload(bytes:[u8],method:u64,size:u64,crc:u32) -> Option<str> {
+    if method==0 {
+        if bytes.len()!=size || mf_crc(bytes)!=crc { return .None }
+        return mf_xml_bytes(bytes)
+    }
+    let expanded:Vec<u8>=[]
+    if !mf_inflate(bytes,size,mut expanded) || mf_crc(expanded)!=crc { return .None }
+    mf_xml_bytes(expanded)
+}
+
+priv fn mf_unzip(data:[u8],mut pkg:MfPackage) -> bool {
+    if data.len()<22 || data.len()>MF_INPUT_BYTES { return false }
+    let end=data.len()-22
+    if mf_long(data,end)!=0x06054b50 || mf_long(data,end+4)!=0 || mf_short(data,end+8)!=3 ||
+        mf_short(data,end+10)!=3 || mf_short(data,end+20)!=0 { return false }
+    let dir=mf_long(data,end+16)
+    if dir+mf_long(data,end+12)!=end { return false }
+    let i=dir
+    let expanded=0u64
+    let covered=0u64
+    let ranges:Vec<(u64,u64)>=[]
+    for _ in 0..3u64 {
+        if i+46>end || mf_long(data,i)!=0x02014b50 { return false }
+        let flags=mf_short(data,i+8)
+        let method=mf_short(data,i+10)
+        let packed=mf_long(data,i+20)
+        let size=mf_long(data,i+24)
+        let len=mf_short(data,i+28)
+        let p=mf_long(data,i+42)
+        expanded+=size
+        let allowed=if method==8 { 2054u64 } else { 2048u64 }
+        if (flags & allowed)!=flags || (method!=0 && method!=8) || size==0 || expanded>MF_EXPANDED ||
+            mf_short(data,i+6)>20 || len==0 || len>128 || i+46+len>end ||
+            mf_long(data,i+30)!=0 || mf_short(data,i+34)!=0 { return false }
+        // No extras, comments, descriptors, multi-disk spans or encryption.
+        // Local and central fields must agree, including names and CRC.
+        let start=p+30+len
+        let stop=start+packed
+        if stop>dir || mf_long(data,p)!=0x04034b50 { return false }
+        for k in 0..26u64 { if data[p+4+k]!=data[i+6+k] { return false } }
+        for k in 0..len { if data[p+30+k]!=data[i+46+k] { return false } }
+        for (lo,hi) in ranges { if p<hi && stop>lo { return false } }
+        ranges.push((p,stop))
+        covered+=stop-p
+        let name=data[i+46..i+46+len].to_str() ?? { return false }
+        let crc=std.bytes.load_u32_le(data,i+16)
+        let text=mf_payload(data[start..stop],method,size,crc) ?? { return false }
+        if name=="[Content_Types].xml" && pkg.types.is_empty() { pkg.types=move text }
+        else if name=="_rels/.rels" && pkg.rels.is_empty() { pkg.rels=move text }
+        else if mf_model_name(name) && pkg.path.is_empty() {
+            pkg.path=move name
+            pkg.model=move text
+        } else { return false }
+        i+=46+len
+    }
+    i==end && covered==dir
+}

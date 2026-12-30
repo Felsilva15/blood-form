@@ -1,0 +1,125 @@
+namespace bloodform
+
+// Optional IGES primitive fields may be left empty or omitted at the end.
+// An explicit malformed number must not silently select the default.
+priv fn iges_primitive_value(row:IgesRow,k:u64,fallback:f64) -> Option<f64> {
+    if k>=row.fields.len() || row.fields[k].is_empty() { return .Some(fallback) }
+    iges_real(row.fields[k])
+}
+
+priv fn iges_primitive_vector(row:IgesRow,k:u64,fallback:Point,scale:f64) -> Option<Point> {
+    let x=iges_primitive_value(row,k,fallback.x) ?? { return .None }
+    let y=iges_primitive_value(row,k+1,fallback.y) ?? { return .None }
+    let z=iges_primitive_value(row,k+2,fallback.z) ?? { return .None }
+    let p=times(vec(x,y,z),scale)
+    if !query_point(p) { return .None }
+    .Some(p)
+}
+
+// Blocks and wedges are corner-based. Their wider edge runs along X at
+// Y=0. IGES gives X precedence over Z when correcting roundoff in the axes.
+priv fn iges_primitive_block(row:IgesRow,mm:f64,mut r:Frame,mut rows:Vec<Feature>) -> bool {
+    let wedge=row.kind==152
+    let k=if wedge { 5u64 } else { 4u64 }
+    if row.fields.len()<k || row.fields.len()>k+9 { return false }
+    let size=iges_xyz(row,1,mm) ?? { return false }
+    if size.x<=0.0 || size.y<=0.0 || size.z<=0.0 { return false }
+    r.origin=iges_primitive_vector(row,k,r.origin,mm) ?? { return false }
+    let x=iges_primitive_vector(row,k+3,r.u,1.0) ?? { return false }
+    let z=iges_primitive_vector(row,k+6,r.n,1.0) ?? { return false }
+    if (norm(x)-1.0).abs()>TOL || (norm(z)-1.0).abs()>TOL || dot(x,z).abs()>TOL { return false }
+    r.u=unit(x)
+    r.v=unit(cross(z,x))
+    r.n=cross(r.u,r.v)
+    if wedge {
+        let top=(iges_real(row.fields[4]) ?? { return false })*mm
+        if top<0.0 || top>=size.x { return false }
+        let corners:Vec<Point>=[vec(0.0,0.0,0.0),vec(size.x,0.0,0.0)]
+        if top>0.0 { corners.push(vec(top,size.y,0.0)) }
+        corners.push(vec(0.0,size.y,0.0))
+        rows.push(step_profile(corners,Frame {},0))
+        rows.push(Feature {profile:1,depth:size.z})
+    } else {
+        rows.push(Feature {shape:0,x:size.x/2.0,y:size.y/2.0,width:size.x,length:size.y,depth:size.z})
+    }
+    true
+}
+
+// For a cylinder or frustum the location is the first (larger) face
+// center. For the full sphere and ring torus it is the solid's center.
+priv fn iges_primitive_round(row:IgesRow,mm:f64,mut r:Frame,mut rows:Vec<Feature>) -> bool {
+    let k=match row.kind { 154=>3u64,156=>4,158=>2,160=>3,_=>{ return false } }
+    let first=if row.kind==158 { 2u64 } else { 3u64 }
+    let end=if row.kind==158 { 5u64 } else { k+6 }
+    if row.fields.len()<first || row.fields.len()>end { return false }
+    r.origin=iges_primitive_vector(row,k,r.origin,mm) ?? { return false }
+    if row.kind!=158 {
+        let axis=iges_primitive_vector(row,k+3,r.n,1.0) ?? { return false }
+        if (norm(axis)-1.0).abs()>TOL { return false }
+        r.n=unit(axis)
+        let guide=if r.n.x.abs()>0.9 { r.v } else { r.u }
+        r.v=unit(cross(r.n,guide))
+        r.u=cross(r.v,r.n)
+    }
+    let a=(iges_real(row.fields[1]) ?? { return false })*mm
+    if a<=0.0 { return false }
+    if row.kind==158 {
+        rows.push(Feature {shape:7,width:2.0*a,z: -a})
+        return true
+    }
+    let b=(iges_real(row.fields[2]) ?? { return false })*mm
+    if b<=0.0 { return false }
+    if row.kind==154 {
+        rows.push(Feature {shape:1,width:2.0*b,length:2.0*b,depth:a})
+    } else if row.kind==156 {
+        let tip=(iges_primitive_value(row,3,0.0) ?? { return false })*mm
+        if tip<0.0 || tip>=b { return false }
+        rows.push(Feature {shape:6,width:2.0*b,length:2.0*tip,depth:a})
+    } else {
+        if a<=b { return false }
+        // Revolve the section on XZ about its vertical (local Z) axis.
+        rows.push(Feature {sketch:true,support:1,shape:1,x:a,width:2.0*b})
+        rows.push(Feature {profile:1,form:1})
+    }
+    true
+}
+
+priv fn iges_primitive(file:IgesFile,id:u64,mut used:Set<u64>,mut rows:Vec<Feature>) -> bool {
+    if id%2==0 || id/2>=file.rows.len() || !rows.is_empty() { return false }
+    let row:view IgesRow=file.rows[id/2]
+    if row.form!=0 { return false }
+    let pose=Frame {}
+    let chain:Set<u64>=Set.new()
+    if !iges_placement(file,row.matrix,mut chain,mut pose) { return false }
+    // Bake uniform scale into the editable parameters. Translation is
+    // already in millimeters and must not receive this scale again.
+    // Similarity validation already excludes zero scale. Even a tiny
+    // scale can place large file coordinates inside the model envelope.
+    let scale=norm(pose.u)
+    let mm=file.mm*scale
+    if !mm.is_finite() || mm<=0.0 { return false }
+    pose.u=times(pose.u,1.0/scale)
+    pose.v=times(pose.v,1.0/scale)
+    pose.n=times(pose.n,1.0/scale)
+    let r=Frame {}
+    let prismatic=row.kind==150 || row.kind==152
+    if prismatic {
+        if !iges_primitive_block(row,mm,mut r,mut rows) { return false }
+    } else if !iges_primitive_round(row,mm,mut r,mut rows) { return false }
+    r=in_parent(pose,r)
+    if dot(cross(r.u,r.v),r.n)<0.0 {
+        if prismatic {
+            // A reflected prism can be built from its opposite cap.
+            // Preserve both sketch axes, including the wedge taper.
+            r.origin=add(r.origin,times(r.n,rows[rows.len()-1].depth))
+            r.n=times(r.n,-1.0)
+        } else {
+            // A body of revolution is invariant under this reflection.
+            r.u=times(r.u,-1.0)
+        }
+    }
+    for pointer in chain.items_view() { used.insert(pointer) }
+    step_stock_pose(r,mut rows)
+    let part=EvaluatedPart {}
+    rebuild(rows,false,[],3,0.0,mut part)==0 && !part.stats.is_empty() && part.inactive.is_empty()
+}

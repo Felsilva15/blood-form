@@ -1,0 +1,183 @@
+namespace workbench
+
+priv fn molding_name(k:u32) -> str {
+    match k { 0=>"Molded boss",1=>"Locating lip",2=>"Lip groove",3=>"Snap fit",4=>"Rest pad",6=>"Molded housing",_=>"Plastic rule" }
+}
+
+priv fn molding_commands(ready:bool) -> str {
+    let out=button("modify37","Plastic rule",Caption {icon:"settings",help:"Set shared molded wall thickness, draft and clearance"})
+    if ready {
+        out.push(button("modify62",molding_name(6),Caption {icon:"layers",help:"Fit walls, screw bosses, ribs and latches to a rectangular face"}))
+        let hints=["Raise a hollow screw post","Raise a rectangular rim","Cut a mating recess around a rectangular island","Add a cantilever with a retaining hook","Add a raised support pad"]
+        for i in 0..5u32 {
+            out.push(button("modify${32+i}",molding_name(i),Caption {icon:if i==2 {"pocket"} else {"extrude"},help:hints[i].clone()}))
+        }
+    }
+    out
+}
+
+@derive(std.Json)
+priv struct MoldDraft {
+    name:str,shell_kind:u32=27,open_face:u32=0,reference:u32=0,face:u32=0,reference_b:u32=0
+    width:f64=24.0,length:f64=16.0,depth:f64=2.0,cut:bool=false
+    thickness:f64=1.5,draft:f64=1.0,second:f64=0.0
+}
+
+priv fn molding_draft(s:State) -> str {
+    let k=if s.tool_id==62 { 6u32 } else { s.tool_id.to_u32()-32 }
+    if s.assembly || s.preview { return r#"{"error":"Finish the current edit and return to Model."}"# }
+    let count=1u32
+    let rule=0u32
+    for i in 0..s.rows.len() {
+        let row:view Row=s.rows[i]
+        if shell_tool(row)==s.tool_id.to_u32() { count+=1 }
+        if row.shell_kind==28 && !row.hidden { rule=i.to_u32()+1 }
+    }
+    let f=MoldDraft {name:"${molding_name(k)} $count"}
+    if k==5 {
+        f.shell_kind=28
+        f.second=0.2
+        return std.json.encode(f)
+    }
+    if !s.has_part || s.picks.len()!=1 || !s.face_selected || s.face_owner<0 || s.face_code==0 {
+        return r#"{"error":"Select one planar face for the molded feature first."}"#
+    }
+    f.open_face=k
+    f.reference=s.face_owner.to_u32()+1
+    f.face=s.face_code
+    f.reference_b=rule
+    if k==6 { f.open_face=5; f.width=3.0; f.length=6.0; f.depth=12.0; f.second=0.2 }
+    if k==0 { f.width=3.0; f.depth=8.0 }
+    if k==2 { f.second=0.2; f.cut=true }
+    if k==3 { f.width=6.0; f.length=1.2; f.depth=12.0; f.second=2.0 }
+    if k==4 { f.width=10.0; f.length=6.0; f.thickness=0.0 }
+    std.json.encode(f)
+}
+
+priv fn molding_fields(f:Row) -> str {
+    if f.shell_kind==28 { return "thickness draft second" }
+    if f.open_face==5 {
+        return if f.reference_b==0 { "width length depth thickness draft second" } else { "width length depth" }
+    }
+    let keys="width depth offset_x offset_y"
+    if f.open_face!=0 { keys.push(" length angle") }
+    if f.open_face!=0 && f.open_face!=3 { keys.push(" radius") }
+    if f.open_face==3 { keys.push(" second") }
+    if f.reference_b==0 {
+        keys.push(" draft")
+        if f.open_face!=4 { keys.push(" thickness") }
+        if f.open_face==2 { keys.push(" second") }
+    }
+    keys
+}
+
+priv fn mold_angle(s:State,key:str,label:str) -> str {
+    field(key,label,Quantity {value:value(s,key),unit:"°",linked:driven(s,key)})
+}
+
+priv fn molding_editor(s:State,f:Row) -> str {
+    let out="<div class=\"section\">"
+    if f.shell_kind==28 {
+        out.push("<div class=\"fields\">")
+        out.push(mm(s,"thickness","Wall thickness"))
+        out.push(mold_angle(s,"draft","Draft"))
+        out.push(mm(s,"second","Side clearance"))
+        out.push("</div><p>New molded features use the latest active rule. Changing it updates each linked feature. Side clearance sets the groove fit and the spacing in molded housings.</p></div>")
+        return out
+    }
+    let support=escape(face_name(s,f.reference.to_i32()-1,f.face))
+    out.push("<div class=\"reference\">${glyph("plane")}$support</div>")
+    let choices=option("0","Local dimensions",f.reference_b==0)
+    let available=false
+    for i in 0..s.rows.len() {
+        if i>=s.selected.to_u64() { break }
+        let row:view Row=s.rows[i]
+        if row.shell_kind!=28 { continue }
+        choices.push(option("${i+1}",row.name,i+1==f.reference_b.to_u64()))
+        available=true
+    }
+    if available { out.push(select_field("reference_b",SelectLabel {text:"Plastic rule",name:"Plastic rule"},choices)) }
+    let k=f.open_face
+    out.push("<div class=\"fields\">")
+    out.push(mm(s,"width",match k { 0|5=>"Pilot diameter",2=>"Lip width",3=>"Beam width",_=>"Width" }))
+    if k!=0 { out.push(mm(s,"length",match k {2=>"Lip length",3=>"Undercut",5=>"Beam width",_=>"Length"})) }
+    out.push(mm(s,"depth",if k==2 {"Depth"} else {"Height"}))
+    if k==3 { out.push(mm(s,"second","Ramp height")) }
+    if k==1 || k==2 || k==4 { out.push(mm(s,"radius",if k==2 {"Lip radius"} else {"Corner radius"})) }
+    if f.reference_b==0 {
+        if k!=4 { out.push(mm(s,"thickness","Wall thickness")) }
+        out.push(mold_angle(s,"draft","Draft"))
+        if k==2 || k==5 { out.push(mm(s,"second","Side clearance")) }
+    }
+    if k==5 {
+        out.push("</div><p>The rim follows the selected rectangle. Edit the base to move the four bosses, two wall ribs and two latches together.</p></div>")
+        return out
+    }
+    if k!=0 { out.push(mold_angle(s,"angle","Direction")) }
+    out.push(mm(s,"offset_x","Face X"))
+    out.push(mm(s,"offset_y","Face Y"))
+    let hint=match k {
+        0=>"The pilot starts on the selected face. Draft opens the bore and narrows the outside toward the tip."
+        1=>"Use the outside dimensions at the base. Draft narrows both sides toward the tip."
+        2=>"Match the lip dimensions at the opening. Clearance widens both sides of the recess."
+        3=>"The hook points along Direction. Height includes the ramp. Draft tapers the back of the beam."
+        _=>"The pad tapers from the footprint to a flat seat."
+    }
+    out.push("</div><p>$hint</p></div>")
+    out
+}
+
+test "molded commands preserve the ribbon, selected support and named rule" {
+    let s=State {region_name:"body-draft",tool_id:37}
+    let rule=std.json.decode<MoldDraft>(panel(s))?
+    assert rule.shell_kind==28 && rule.second==0.2
+    s.rows.push(Row {name:"Housing",shape:0,shell_kind:28,cut:false,through:false,intersect:false,hidden:false,polar:false,nx:1,ny:1,reference:0})
+    s.has_part=true
+    s.tool_id=32
+    assert panel(s).contains("Select one planar face")
+    s.face_selected=true
+    s.face_owner=1
+    s.face_code=14
+    s.picks=[1]
+    for i in 0..5u32 {
+        s.tool_id=i.to_i32()+32
+        let f=std.json.decode<MoldDraft>(panel(s))?
+        assert f.reference_b==1 && f.reference==2 && f.face==14 && f.open_face==i && f.cut==(i==2)
+        assert body_commands(true,true).contains(molding_name(i)) && !body_commands(false,true).contains(molding_name(i))
+    }
+}
+
+test "housing rules command is search only and edits only the fields the rule does not drive" {
+    let s=State {region_name:"body-draft",tool_id:62,has_part:true}
+    assert search(s).contains("Molded housing") && !ribbon(s).contains("Molded housing")
+    assert panel(s).contains("Select one planar face")
+    let base=Row {name:"Base",shape:0,cut:false,through:false,intersect:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let rule=base.clone()
+    rule.shell_kind=28
+    rule.name="Link rule"
+    s.rows=[base.clone(),rule]
+    s.face_selected=true
+    s.face_owner=0
+    s.face_code=1
+    s.picks=[0]
+    let draft=std.json.decode<MoldDraft>(panel(s))?
+    assert draft.shell_kind==27 && draft.reference==1 && draft.reference_b==2 && draft.open_face==5
+    let row=base.clone()
+    row.shell_kind=27
+    row.name=draft.name.clone()
+    row.open_face=5
+    row.face=1
+    row.reference=1
+    row.reference_b=2
+    s.rows.push(row.clone())
+    s.selected=2
+    assert shell_tool(row)==62 && body_label(62)=="Molded housing"
+    assert face_name(s,2,22).contains("Boss 2") && face_name(s,2,31).contains("Latch 1")
+    let html=molding_editor(s,row)
+    assert html.contains("Link rule") && html.contains("Pilot diameter") && html.contains("Beam width")
+    assert !html.contains("Face X") && !html.contains("Wall thickness")
+    assert molding_fields(row)=="width length depth"
+    row.reference_b=0
+    assert molding_editor(s,row).contains("Side clearance")
+    assert molding_fields(row).contains("thickness draft second")
+}

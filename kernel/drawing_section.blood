@@ -1,0 +1,148 @@
+namespace bloodform
+
+@derive(Copy,std.Json)
+priv struct DrawingSection { axis:u32,percent:f64 }
+
+// Each hatch owns the contours up to this exclusive end. A zero span
+// keeps the original part drawing pitch based on the full projection.
+@derive(Copy)
+priv struct HatchGroup { end:u64,span:f64=0.0,pitch:f64=3.175 }
+
+priv struct DrawingCut {
+    axis:u32=0
+    fraction:f64=0.0
+    title:str=""
+    loops:Vec<SectionContour>=[]
+    members:Vec<HatchGroup>=[]
+    beyond:Vec<DrawingStroke>=[]
+    origin:Point=vec(0.0,0.0,0.0)
+    offset:Point=vec(0.0,0.0,0.0)
+    start:Point=vec(0.0,0.0,0.0)
+    end:Point=vec(0.0,0.0,0.0)
+    toward:Point=vec(0.0,0.0,0.0)
+}
+
+// Keep the projected model behind the cut. The cap already owns a closed
+// DXF outline, so subtract coincident intervals, including partial overlaps
+// on a long visible edge. The same line interval merger handles visibility.
+priv fn beyond_cut(strokes:[DrawingStroke],mut work:u64,mut cut:DrawingCut) -> bool {
+    for stroke in strokes {
+        let edge=sub(stroke.b,stroke.a)
+        let length=norm(edge)
+        let axis=unit(edge)
+        let clips:Vec<CoverSpan>=[]
+        for ring in cut.loops {
+            for i in 0..ring.points.len() {
+                work+=1
+                if work>20000000 { return false }
+                let u=ring.points[i]
+                let v=ring.points[(i+1)%ring.points.len()]
+                let a=sub(vec(u.x,u.y,0.0),stroke.a)
+                let b=sub(vec(v.x,v.y,0.0),stroke.a)
+                if cross(axis,a).z.abs()>TOL || cross(axis,b).z.abs()>TOL { continue }
+                let x=dot(a,axis)
+                let y=dot(b,axis)
+                let start=std.num.max(0.0,std.num.min(x,y))
+                let end=std.num.min(length,std.num.max(x,y))
+                if end-start>TOL { clips.push(CoverSpan {low:start/length,high:end/length}) }
+            }
+        }
+        let line=DrawingLine {anchor:stroke.a,axis}
+        project_interval(mut line,stroke.a,stroke.b,mut clips,false)
+        finish_strokes(mut line,mut cut.beyond)
+        if cut.beyond.len()>16000 { return false }
+    }
+    true
+}
+
+// The orthographic observer lies on the positive side of the view normal.
+// A Front section therefore retains the high-Y half and measures its
+// station in the opposite direction, from the model's minimum Y.
+priv fn drawing_cut(section:DrawingSection,bounds:Bounds,scale:f64,mut history:History,
+    mut work:u64,mut cut:DrawingCut) -> u32 {
+    if section.axis>2 { return 13 }
+    if !section.percent.is_finite() || section.percent<=0.0 || section.percent>=100.0 { return 20 }
+    let q=SectionCurveRequest {features:[],axis:section.axis,percent:section.percent}
+    let r=section_curve_frame(q,history)
+    let h=dot(r.origin,r.n)
+    let negative=EvaluatedPart {}
+    let positive=EvaluatedPart {}
+    let status=split_outputs(mut history,Plane {n:r.n,h},mut negative,mut positive)
+    if status!=0 { return status }
+    if negative.body.mesh.indices.len()>150000 { return 12 }
+    let curves=SectionCurves {origin:r.origin,u:r.u,v:r.v,normal:r.n}
+    if !section_cap_loops(negative.body,r,mut curves) { return 94 }
+    cut.loops=move curves.loops
+    cut.members.push(HatchGroup {end:cut.loops.len()})
+    project_cut(negative.body,[],r,section,bounds,scale,mut work,mut cut)
+}
+
+priv fn project_cut(body:Output,owners:[u32],r:Frame,section:DrawingSection,bounds:Bounds,scale:f64,
+    mut work:u64,mut cut:DrawingCut) -> u32 {
+    let count=0u64
+    for ring in cut.loops { count+=ring.points.len() }
+    if count>16000 { return 12 }
+    let index=Incidence {}
+    let shells:Vec<Shell>=[]
+    if !boundary_shells(body.mesh.vertices,body.mesh.indices,owners,mut index,mut shells) { return 33 }
+    let strokes:Vec<DrawingStroke>=[]
+    let pose=relative_frame(r,Frame {})
+    let code=drawing_view(body,index,pose,false,mut work,mut strokes)
+    if code!=0 { return code }
+    if !beyond_cut(strokes,mut work,mut cut) { return 12 }
+    cut.origin=world(pose,bounds.lo)
+    cut.axis=section.axis
+    cut.fraction=section.percent/100.0
+    let h=dot(r.origin,r.n)
+    let station=if section.axis==1 { -h } else { h }
+    let sign=if station< -0.000000005 { "-" } else { "" }
+    let axis=if section.axis==0 { "X" } else if section.axis==1 { "Y" } else { "Z" }
+    cut.title="SECTION A-A   $axis = $sign${dimension_label(station.abs())} mm   SCALE ${dimension_label(scale)}x"
+    0
+}
+
+// Locate the trace on an orthogonal parent view. Coordinates for arrows,
+// lettering, gutters and hatch spacing are physical sheet millimeters.
+priv fn layout_cut(mut cut:DrawingCut,extent:Point,scale:f64,mut box:Bounds) {
+    let t=cut.fraction
+    let size=if cut.axis==0 { vec(extent.y,extent.z,0.0) }
+        else if cut.axis==1 { vec(extent.x,extent.z,0.0) } else { vec(extent.x,extent.y,0.0) }
+    if cut.axis==0 {
+        cut.start=vec(t*extent.x,-5.0,0.0)
+        cut.end=vec(t*extent.x,extent.z+5.0,0.0)
+        cut.toward=vec(-1.0,0.0,0.0)
+    } else if cut.axis==1 {
+        let y=extent.z+20.0+t*extent.y
+        cut.start=vec(-5.0,y,0.0)
+        cut.end=vec(extent.x+5.0,y,0.0)
+        cut.toward=vec(0.0,1.0,0.0)
+    } else {
+        let x=extent.x+20.0
+        cut.start=vec(x-5.0,t*extent.z,0.0)
+        cut.end=vec(x+extent.y+5.0,t*extent.z,0.0)
+        cut.toward=vec(0.0,-1.0,0.0)
+    }
+    for tip in [cut.start,cut.end] {
+        grow(mut box,tip)
+        let label=sub(tip,times(cut.toward,8.0))
+        grow(mut box,sub(label,vec(3.0,3.0,0.0)))
+        grow(mut box,add(label,vec(3.0,3.0,0.0)))
+    }
+    cut.offset=vec(box.hi.x+20.0,10.0,0.0)
+    grow(mut box,add(cut.offset,size))
+    grow(mut box,add(cut.offset,vec(cut.title.len().to_f64()*2.8,0.0,0.0)))
+    print_cut_loops(mut cut,size,scale)
+}
+
+priv fn print_cut_loops(mut cut:DrawingCut,size:Point,scale:f64) {
+    for group in mut cut.members {
+        let width=if group.span>0.0 { group.span*scale } else { std.num.max(size.x,size.y) }
+        group.pitch=std.num.clamp(3.175,width/2048.0,width/4.0)
+    }
+    for ring in mut cut.loops {
+        for q in mut ring.points {
+            q.x=(q.x-cut.origin.x)*scale+cut.offset.x
+            q.y=(q.y-cut.origin.y)*scale+cut.offset.y
+        }
+    }
+}

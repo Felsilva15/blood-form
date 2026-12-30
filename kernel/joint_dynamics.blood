@@ -1,0 +1,331 @@
+namespace bloodform
+
+// Axis IDs match sweep_limits: spin 0, travel 1, planar cross travel 2.
+// All physical settings are in SI. Missing caps are unlimited. Zero drag
+// is distinct from an unset coefficient, including in a saved project.
+@derive(std.Json)
+priv struct JointDynamics {
+    axis:u32
+    @std.Json(omit_empty) effort:Option<f64>=.None
+    @std.Json(omit_empty) velocity:Option<f64>=.None
+    @std.Json(omit_empty) damping:Option<f64>=.None
+    @std.Json(omit_empty) friction:Option<f64>=.None
+}
+
+priv fn empty_dynamics(d:JointDynamics) -> bool {
+    !d.effort.is_some() && !d.velocity.is_some() && !d.damping.is_some() && !d.friction.is_some()
+}
+
+priv fn valid_dynamics(item:MateInput) -> bool {
+    if item.dynamics.is_empty() { return true }
+    if item.parent==0 || item.mate==0 || item.mate>6 || item.dynamics.len()>3 { return false }
+    let seen:Set<u32>=Set.new()
+    for d in item.dynamics {
+        if d.axis>2 || !motion_axis(item.mate,d.axis+1) || !seen.insert(d.axis) || empty_dynamics(d) { return false }
+        for x in [d.effort,d.velocity] {
+            if x is .Some(v) { if !v.is_finite() || v<=0.0 || v>1e9 { return false } }
+        }
+        for x in [d.damping,d.friction] {
+            if x is .Some(v) { if !v.is_finite() || v<0.0 || v>1e9 { return false } }
+        }
+    }
+    true
+}
+
+@derive(std.Json)
+priv struct DynamicsRequest {
+    assembly:Assembly,driver:u32,axis:u32
+    settings:Option<JointDynamics>=.None
+    study:bool=true,gravity:bool=true,force:f64=0.0,speed:f64=0.0,duration:f64=1.0,samples:u32=51
+}
+
+@derive(Copy,std.Json)
+priv struct DynamicsSample {
+    time:f64,position:f64,speed:f64,gravity:f64,energy:f64,stop:u32
+}
+
+@derive(std.Json)
+priv struct DynamicsReport {
+    dynamics:Vec<JointDynamics>=[]
+    axis:u32=0,mass:f64=0.0,effective:f64=0.0,applied:f64=0.0
+    peak:f64=0.0,rows:Vec<DynamicsSample>=[],csv:str=""
+}
+
+// Freeze every other authored coordinate. A changing transmission, closed
+// loop, mirror or cam would invalidate this single rigid payload model.
+priv fn dynamic_payload(doc:Assembly,poses:[Instance],driver:u64,axis:u32,mut props:InertiaReport) -> u32 {
+    let follows=Vec.filled<bool>(poses.len(),false)
+    for i in 0..poses.len() {
+        let item:view MateInput=doc.instances[i]
+        if item.driver==driver+1 && (item.link_source==axis+1 || item.mate==7 || item.mate==8) { return 114 }
+        follows[i]=i==driver || (item.parent>0 && follows[item.parent-1])
+        if follows[i] && item.mate>=9 && item.mate<=14 { return 114 }
+    }
+    if !has_nested(doc.components) {
+        let moving:Vec<Instance>=[]
+        for i in 0..poses.len() {
+            let p=poses[i].clone()
+            if !follows[i] { p.suppressed=true }
+            moving.push(move p)
+        }
+        return inertia_members(doc,moving,mut props)
+    }
+    let plan=NestedPlan {}
+    let status=nested_plan(doc,mut plan)
+    if status!=0 { return status }
+    let moving=nested_poses(plan,poses)
+    for i in 0..moving.len() {
+        if !follows[plan.owners[i]] { moving[i].suppressed=true }
+    }
+    inertia_members(plan.flat,moving,mut props)
+}
+
+priv struct DynamicsModel {
+    scale:f64=1.0,start:f64=0.0,low:f64=0.0,high:f64=0.0
+    effective:f64=0.0,load:f64=0.0,cap:f64=1e30,drag:f64=0.0,dry:f64=0.0
+    weight:f64=0.0,cosine:f64=0.0,sine:f64=0.0
+}
+
+// A screw has the inertia about the connector plus m*(lead/2π)^2.
+// Virtual work projects gravity through the current helical tangent.
+// Project the principal moments as a sum of nonnegative terms to preserve
+// the small axial inertia of long, tilted rods.
+priv fn dynamics_mass(q:DynamicsRequest,poses:[Instance],mut m:DynamicsModel,mut report:DynamicsReport) -> u32 {
+    let i=q.driver.to_u64()
+    let item:view MateInput=q.assembly.instances[i]
+    let props=InertiaReport {}
+    let status=dynamic_payload(q.assembly,poses,i,q.axis,mut props)
+    if status!=0 { return status }
+    let mass=props.grams*0.001
+    let g=if q.gravity { -9.80665*mass } else { 0.0 }
+    report.mass=mass
+    let joint=joint_frame(item,occurrence_frame(poses[i]))
+    if q.axis!=0 {
+        let straight=spun_connector(joint,-poses[i].spin)
+        let direction=if q.axis==2 { straight.v }
+            else if item.mate==5 || item.mate==6 { straight.u } else { straight.n }
+        m.effective=mass
+        m.weight=g*direction.z
+    } else {
+        let axis=joint.n
+        let center=vec(props.center[0],props.center[1],props.center[2])
+        let arm=times(sub(center,joint.origin),0.001)
+        let projected=sub(arm,times(axis,dot(arm,axis)))
+        let lead=if item.mate==4 { item.lead*0.001/(2.0*PI) } else { 0.0 }
+        m.effective=mass*(dot(projected,projected)+lead*lead)
+        for a in props.axes {
+            let v=dot(axis,vec(a.direction[0],a.direction[1],a.direction[2]))
+            m.effective+=a.moment*1e-9*v*v
+        }
+        m.weight=g*lead*axis.z
+        m.cosine=g*cross(axis,arm).z
+        m.sine= -g*projected.z
+    }
+    report.effective=m.effective
+    if !m.effective.is_finite() || m.effective<1e-18 { 115 } else { 0 }
+}
+
+priv fn dynamic_gravity(m:DynamicsModel,x:f64) -> f64 {
+    if m.cosine==0.0 && m.sine==0.0 { return m.weight }
+    let (s,c)=(x-m.start).sin_cos()
+    m.weight+m.cosine*c+m.sine*s
+}
+
+@derive(Copy)
+priv struct DynamicState { x:f64,v:f64 }
+
+// Exponential propagation for M*v' = force - c*v. The series for
+// (exp(-z)-1+z)/z² avoids cancellation at small damping. Double its time
+// argument by composition, keeping both the speed and distance integrals.
+priv fn dynamic_free(m:DynamicsModel,v:f64,force:f64,h:f64) -> DynamicState {
+    let z=m.drag*h/m.effective
+    let decay=0.0
+    let speed=0.0
+    let area=0.0
+    if z>40.0 {
+        speed=1.0/z
+        area=(1.0-speed)/z
+    } else {
+        let halves=0u32
+        while z>0.1 { z*=0.5; halves+=1 }
+        area=0.5
+        let term=0.5
+        for i in 3..12u32 {
+            term*= -z/i.to_f64()
+            area+=term
+        }
+        speed=1.0-z*area
+        decay=1.0-z*speed
+        for _ in 0..halves {
+            area=0.5*area+0.25*speed*speed
+            speed*=0.5*(1.0+decay)
+            decay*=decay
+        }
+    }
+    let kick=h*force/m.effective
+    DynamicState {x:h*(speed*v+area*kick),v:decay*v+speed*kick}
+}
+
+// Within a frozen load interval the velocity is monotone until stiction
+// or a speed cap. Split at that event so neither overshoots the integral.
+priv fn dynamic_step(m:DynamicsModel,state:DynamicState,load:f64,h:f64) -> DynamicState {
+    let out=state
+    let time=h
+    for _ in 0..2u32 {
+        if out.v==0.0 && load.abs()<=m.dry { break }
+        let positive=out.v>0.0 || (out.v==0.0 && load>0.0)
+        let sign=if positive { 1.0f64 } else { -1.0f64 }
+        let force=load-sign*m.dry
+        let trial=dynamic_free(m,out.v,force,time)
+        if sign*trial.v>=0.0 && sign*trial.v<=m.cap {
+            out.x+=trial.x
+            out.v=trial.v
+            break
+        }
+        let capped=sign*trial.v>m.cap
+        let lo=0.0f64
+        let hi=time
+        if !capped || out.v.abs()<m.cap {
+            for _ in 0..45u32 {
+                let mid=(lo+hi)*0.5
+                let v=sign*dynamic_free(m,out.v,force,mid).v
+                if (capped && v>m.cap) || (!capped && v<0.0) { hi=mid } else { lo=mid }
+            }
+        }
+        out.x+=dynamic_free(m,out.v,force,lo).x
+        time-=lo
+        if (out.x<=m.low && !positive) || (out.x>=m.high && positive) { break }
+        if capped {
+            out.v=sign*m.cap
+            out.x+=out.v*time
+            break
+        }
+        out.v=0.0
+    }
+    if out.x<=m.low { return DynamicState {x:m.low,v:0.0} }
+    if out.x>=m.high { return DynamicState {x:m.high,v:0.0} }
+    out
+}
+
+// Validate intermediate output poses with the same solver used for display.
+// A study never changes the caller's assembly or rewrites nominal mate limits.
+priv fn sample_dynamics(mut q:DynamicsRequest,m:DynamicsModel,state:DynamicState,time:f64,mut report:DynamicsReport) -> u32 {
+    let i=q.driver.to_u64()
+    let stop=if state.x<=m.low { 1u32 } else if state.x>=m.high { 2u32 } else { 0u32 }
+    let item=q.assembly.instances[i].clone()
+    let lo=0.0f64
+    let hi=0.0f64
+    if !sweep_limits(item,q.axis,mut lo,mut hi) { return 113 }
+    let pos=if stop==1 { lo } else if stop==2 { hi } else { state.x/m.scale }
+    if q.axis==0 { q.assembly.instances[i].spin=pos }
+    else if q.axis==1 { q.assembly.instances[i].travel=pos }
+    else { q.assembly.instances[i].cross_travel=pos }
+    let poses:Vec<Instance>=[]
+    let status=mate_positions(q.assembly.instances,mut poses)
+    q.assembly.instances[i]=move item
+    if status!=0 { return status }
+    let energy=0.5*m.effective*state.v*state.v
+    let gravity=dynamic_gravity(m,state.x)
+    report.rows.push(DynamicsSample {time,position:pos,speed:state.v,gravity,energy,stop})
+    let label=if stop==1 { "Lower" } else if stop==2 { "Upper" } else { "" }
+    report.csv.push("${i+1},${q.axis},$time,$pos,${state.v},${m.load},$gravity,$energy,$label\r\n")
+    0
+}
+
+priv fn integrate_dynamics(mut q:DynamicsRequest,m:DynamicsModel,mut report:DynamicsReport) -> u32 {
+    let angular=q.axis==0
+    let position=if angular { "Spin deg" } else if q.axis==1 { "Travel mm" } else { "Cross travel mm" }
+    let speed=if angular { "rad/s" } else { "m/s" }
+    let force=if angular { "N m" } else { "N" }
+    report.csv="Instance,Axis,Time s,$position,Velocity $speed,Applied $force,Gravity $force,Kinetic energy J,Stop\r\n"
+    let state=DynamicState {x:m.start,v:q.speed}
+    if (state.x==m.low && state.v<0.0) || (state.x==m.high && state.v>0.0) { state.v=0.0 }
+    report.peak=state.v.abs()
+    let elapsed=0.0f64
+    let budget=0u32
+    let varying=m.sine.abs()+m.cosine.abs()
+    let dt=if varying>0.0 { std.num.min(0.001,0.01*(m.effective/varying).sqrt()) } else { 0.001 }
+    for i in 0..q.samples {
+        let end=q.duration*i.to_f64()/(q.samples-1).to_f64()
+        while elapsed<end {
+            let step=std.num.min(dt,end-elapsed)
+            let force=m.load+dynamic_gravity(m,state.x)
+            if varying>0.0 {
+                let mid=dynamic_step(m,state,force,step*0.5)
+                force=m.load+dynamic_gravity(m,mid.x)
+            }
+            let trial=dynamic_step(m,state,force,step)
+            // Refine the rotating gravity term independently of CSV spacing.
+            while varying>0.0 && (trial.x-state.x).abs()>0.01 {
+                step*=0.5
+                if step<1e-12 { return 115 }
+                let mid=dynamic_step(m,state,m.load+dynamic_gravity(m,state.x),step*0.5)
+                trial=dynamic_step(m,state,m.load+dynamic_gravity(m,mid.x),step)
+            }
+            if !trial.x.is_finite() || !trial.v.is_finite() || elapsed+step<=elapsed { return 115 }
+            state=trial
+            report.peak=std.num.max(report.peak,state.v.abs())
+            elapsed+=step
+            budget+=1
+            if budget>50000 { return 115 }
+        }
+        let code=sample_dynamics(mut q,m,state,end,mut report)
+        if code!=0 { return code }
+    }
+    0
+}
+
+priv fn dynamics_response(mut q:DynamicsRequest,mut report:DynamicsReport) -> u32 {
+    let i=q.driver.to_u64()
+    if !component_links(q.assembly) || i>=q.assembly.instances.len() || q.axis>2 { return 113 }
+    let item=q.assembly.instances[i].clone()
+    let low=0.0f64
+    let high=0.0f64
+    if !sweep_limits(item,q.axis,mut low,mut high) || !valid_dynamics(item) { return 113 }
+    let d=JointDynamics {axis:q.axis}
+    for setting in item.dynamics {
+        if setting.axis==q.axis { d=setting.clone() } else { report.dynamics.push(setting.clone()) }
+    }
+    if q.settings is .Some(edit) {
+        if edit.axis!=q.axis { return 113 }
+        d=edit.clone()
+    }
+    if !empty_dynamics(d) { report.dynamics.push(d.clone()) }
+    item.dynamics=report.dynamics.clone()
+    if !valid_dynamics(item) { return 113 }
+    report.axis=q.axis
+    let poses:Vec<Instance>=[]
+    let status=mate_positions(q.assembly.instances,mut poses)
+    if status!=0 { return status }
+    if !q.study { return 0 }
+    if q.samples<2 || q.samples>201 || !q.duration.is_finite() || q.duration<0.001 || q.duration>10.0 ||
+        !q.force.is_finite() || q.force.abs()>1e9 || !q.speed.is_finite() || q.speed.abs()>10000.0 { return 113 }
+    let m=DynamicsModel {}
+    m.scale=if q.axis==0 { PI/180.0 } else { 0.001 }
+    m.start=motion_value(poses[i],q.axis+1)*m.scale
+    m.low=low*m.scale
+    m.high=high*m.scale
+    m.cap=d.velocity ?? 1e30
+    if q.speed.abs()>m.cap { return 113 }
+    m.drag=d.damping ?? 0.0
+    m.dry=d.friction ?? 0.0
+    let cap=d.effort ?? 1e9
+    m.load=std.num.max(-cap,std.num.min(cap,q.force))
+    report.applied=m.load
+    let ready=dynamics_mass(q,poses,mut m,mut report)
+    if ready!=0 { return ready }
+    integrate_dynamics(mut q,m,mut report)
+}
+
+@export("cad_joint_dynamics")
+pub fn joint_dynamics(data:[u8],mut out:[u8]) -> i32 {
+    if data.len()>2097152 { return -12 }
+    let text=data.to_str() ?? { return -13 }
+    let q=std.json.decode<DynamicsRequest>(text) ?? { return -113 }
+    let report=DynamicsReport {}
+    let status=dynamics_response(mut q,mut report)
+    if status!=0 { return -status.to_i32() }
+    let result=std.json.encode(report)
+    if result.len()>out.len() { return result.len().to_i32() }
+    std.slice.copy_from(mut out,std.bytes.of_str(result)).to_i32()
+}

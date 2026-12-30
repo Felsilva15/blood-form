@@ -1,0 +1,19 @@
+namespace bloodform
+
+test "hole table labels real pattern openings and reports unscaled model coordinates" {
+    let request=r#"{"features":[{"width":80,"length":50,"depth":12},
+        {"shape":1,"width":6,"nx":2,"dx":48,"through":true,"cut":true}],
+        "scale":0.75,"hole_table":{"view":"Top","units":"mm","datum":"Lower left","sort":"Rows"}}"#
+    let q=std.json.decode<DrawingRequest>(request)?
+    let file=""
+    assert drawing_sheet(q,mut file)==0
+    assert file.contains("8\nHOLE_TABLE\n") && file.contains("8\nHOLE_LABELS\n")
+    assert file.split("1\nH01\n").len()==3 && file.split("1\nTHRU\n").len()==3
+    assert file.contains("1\n16\n") && file.contains("1\n64\n")
+}
+
+test "a hole table with no visible openings fails atomically" {
+    let request=r#"{"features":[{"width":80,"length":50,"depth":12}],"hole_table":{"view":"Top"}}"#
+    let out:Vec<u8>=[42]
+    assert drawing_dxf(std.bytes.of_str(request),mut out)== -90011 && out[0]==42
+}

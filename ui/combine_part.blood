@@ -1,0 +1,107 @@
+namespace workbench
+
+priv fn combine_commands(s:State) -> str {
+    if s.assembly || s.preview || !s.has_part { return "" }
+    let out=button("modify24","Combine parts",Caption {icon:"layers",help:"Join, cut or intersect with a part from another tab"})
+    out.push(button("modify50","Boundary fill",Caption {icon:"layers",help:"Pick enclosed solid cells by interior points"}))
+    out.push(button("compare-parts","Compare parts",Caption {icon:"cad-measure",help:"Measure added, removed and shared material"}))
+    if selected(s) && s.rows[s.selected.to_u64()].operand.is_some() {
+        if s.rows[s.selected.to_u64()].operand_b.is_some() {
+            out.push(button("open-tool-b","Open tool 3 in Part Studio",Caption {icon:"box",help:"Edit a copy of the third tool"}))
+        }
+        let label=if s.rows[s.selected.to_u64()].shell_kind==42 { "Open tool 2 in Part Studio" } else { "Open tool in Part Studio" }
+        out.push(button("open-tool",label,Caption {icon:"box",help:"Edit the saved tool as an independent part"}))
+    }
+    out
+}
+
+@derive(std.Json)
+priv struct CombineDraft {name:str,shell_kind:u32=24,tool_tab:i32}
+
+priv fn combine_draft(s:State) -> str {
+    if combine_commands(s).is_empty() { return r#"{"error":"Create a solid in Model first."}"# }
+    let n=1u32
+    for row in s.rows { if row.shell_kind==24 { n+=1 } }
+    for p in s.open_parts {
+        if can_insert(p) {
+            return std.json.encode(CombineDraft {name:"Combine parts $n",tool_tab:p.tab})
+        }
+    }
+    r#"{"error":"Open a second part with a solid in another tab first."}"#
+}
+
+@derive(Copy, std.Json)
+priv struct SeamOptions {
+    seam_kind:Option<u32>=.None
+    seam_size:Option<f64>=.None
+    seam_opposite:Option<f64>=.None
+}
+
+priv fn seam_change(s:State) -> str {
+    let patch=SeamOptions {}
+    if !selected(s) || s.tool_id<1 || s.tool_id>4 { return std.json.encode(patch) }
+    let f:view Row=s.rows[s.selected.to_u64()]
+    patch.seam_kind=.Some(if s.tool_id==1 || s.tool_id==3 { 1u32 } else { 2u32 })
+    let size=if f.seam_kind==0 { 1.0f64 } else { f.seam_size }
+    patch.seam_size=.Some(size)
+    if s.tool_id>2 { patch.seam_opposite=.Some(if f.seam_opposite<0.0 { size } else { f.seam_opposite }) }
+    std.json.encode(patch)
+}
+
+priv fn seam_fields(s:State,f:Row) -> str {
+    let split=f.seam_opposite>=0.0
+    let choices=option("0","Sharp",f.seam_kind==0)
+    choices.push(option("1","Fillet",f.seam_kind==1 && !split))
+    choices.push(option("2","Chamfer",f.seam_kind==2 && !split))
+    choices.push(option("3","Independent fillets",f.seam_kind==1 && split))
+    choices.push(option("4","Independent chamfers",f.seam_kind==2 && split))
+    let out=select_field("seam",SelectLabel {text:"Seam",name:"Seam finish"},choices)
+    if f.seam_kind!=0 {
+        out.push(mm(s,"seam_size",if f.seam_kind==1 { "Radius" } else { "Setback" }))
+        if split { out.push(mm(s,"seam_opposite",if f.seam_kind==1 { "Opposite radius" } else { "Opposite setback" })) }
+    }
+    out
+}
+
+priv fn combine_editor(s:State,f:Row) -> str {
+    let .Some(tool)=f.operand else { return "" }
+    let out="<div class=\"section\"><div class=\"segments\">"
+    out.push(segment("join","Join",!f.cut && !f.intersect))
+    out.push(segment("cut","Cut",f.cut))
+    out.push(segment("intersect","Intersect",f.intersect))
+    out.push("</div><div class=\"fields\">")
+    let choices=option("saved","${tool.name} · saved",true)
+    for p in s.open_parts {
+        if can_insert(p) { choices.push(option("${p.tab}","${p.name} · tab ${p.tab+1}",false)) }
+    }
+    out.push(select_field("tool_tab",SelectLabel {text:"Tool part",name:"Tool part"},choices))
+    out.push(mm(s,"x","Move X"))
+    out.push(mm(s,"y","Move Y"))
+    out.push(mm(s,"z","Move Z"))
+    out.push(field("angle","Rotation Z",Quantity {value:value(s,"angle"),unit:"°",linked:driven(s,"angle")}))
+    out.push(seam_fields(s,f))
+    out.push("</div>")
+    if f.seam_kind==0 { out.push("<p>Picking a tab copies its current part. Later changes stay in that tab.</p>") }
+    else if f.seam_opposite>=0.0 { out.push("<p>Use equal-height cylinders. Set either value to zero to leave that seam sharp.</p>") }
+    else { out.push("<p>Use intersecting spheres or parallel cylinders with matching end planes.</p>") }
+    out.push("</div>")
+    out
+}
+
+test "Combine uses eligible tabs and exposes the saved source without changing the ribbon" {
+    let s=State {region_name:"body-draft",has_part:true,tool_id:24}
+    assert panel(s).contains("second part") && !ribbon(s).contains("Combine parts")
+    s.open_parts.push(PartLabel {name:"Empty",material:"Steel",empty:true,tab:0})
+    s.open_parts.push(PartLabel {name:"Assembly",material:"Steel",nested:true,tab:1})
+    s.open_parts.push(PartLabel {name:"A & B",material:"Steel",tab:2})
+    let draft=std.json.decode<CombineDraft>(panel(s))?
+    assert draft.tool_tab==2 && draft.name=="Combine parts 1"
+    let f=Row {name:draft.name,operand:.Some(s.open_parts[2].clone()),shell_kind:24,shape:0,cut:true,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let fields=shell_editor(s,f)
+    assert fields.contains("A &amp; B") && !fields.contains("Assembly") && fields.contains("Intersect")
+    s.rows.push(f)
+    s.selected=0
+    assert search(s).contains("Open tool in Part Studio")
+    s.assembly=true
+    assert !search(s).contains("Combine parts")
+}

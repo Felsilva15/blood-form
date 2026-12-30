@@ -21,7 +21,12 @@ export function samplePreviews(wasm: BufferSource) {
     const kernel = await (engine ??= startEngine(wasm))
     if (!canvas.isConnected || !canvas.clientWidth) return
     const doc = sampleProject(id)
-    const part = kernel.build(doc.features, doc.start_in_assembly ? doc.instances : undefined)
+    const part = kernel.build(
+      doc.features,
+      doc.start_in_assembly ? doc.instances : undefined,
+      doc.components,
+      doc.material,
+    )
     if (!part) return
     prepare ??= renderer()
     const model = prepare(part, doc.material)

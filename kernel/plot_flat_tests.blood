@@ -1,0 +1,96 @@
+namespace bloodform
+
+test "flat print preserves physical stock size, K-factor and opposing bend stations" {
+    let sheet=DrawingFrame {paper:"A4",name:"Bracket",revision:"C"}
+    let fs=std.json.decode<Vec<Feature>>(gallery_sheet_metal().input)?
+    let page=PlotPage {}
+    assert plot_flat(fs,sheet,0.5,mut page)==0
+    assert page.width==297.0 && page.height==210.0 && page.title=="Bracket"
+    let w=103.0+3.8*165.0*PI/180.0
+    let box=empty_box()
+    let up=0.0f64
+    let down=0.0f64
+    for m in page.marks {
+        if m.layer=="CUT" { grow(mut box,m.a) }
+        if m.layer=="BEND_UP" { up=m.a.x; assert m.hidden && m.b.y-m.a.y==50.0 }
+        if m.layer=="BEND_DOWN" { down=m.a.x; assert m.hidden && m.b.y-m.a.y==50.0 }
+    }
+    assert (box.hi.x-box.lo.x-0.5*w).abs()<TOL && box.hi.y-box.lo.y==50.0
+    assert (up-box.lo.x-0.5*(w-25.0-3.8*PI/4.0)).abs()<TOL
+    assert (down-box.lo.x-0.5*(18.0+3.8*75.0*PI/360.0)).abs()<TOL
+    let svg=plot_svg(page)
+    for value in ["FLAT PATTERN","SCALE 0.5","REV C",">UP<",">DOWN<",">75<",">90<","Allowance"] {
+        assert svg.contains(value)
+    }
+    let out=Vec.filled<u8>(4096,47)
+    assert developed_dxf(std.bytes.of_str(gallery_sheet_metal().input),mut out)==0 && out[0]==47
+}
+
+test "flat print projects cuts, tab roots, punches and forming instructions without dropping the last edit" {
+    let frame=DrawingFrame {paper:"A4",name:"Blank"}
+    let page=PlotPage {}
+    let slotted=std.json.decode<Vec<Feature>>(gallery_developed().input)?
+    assert plot_flat(slotted,frame,1.0,mut page)==0
+    let lines=0u64
+    let circles=0u64
+    for m in page.marks {
+        if m.layer!="CUT" { continue }
+        if m.kind==0 { lines+=1 }
+        if m.kind==2 { circles+=1; assert m.radius==3.0 }
+    }
+    assert lines>30 && circles==1
+    let formed=std.json.decode<Vec<Feature>>(gallery_tab_refold().input)?
+    assert plot_flat(formed,frame,1.0,mut page)==0
+    let form=0u64
+    let box=empty_box()
+    lines=0
+    circles=0
+    for m in page.marks {
+        if m.layer=="FORM_UP" { form+=1 }
+        if m.layer!="CUT" { continue }
+        if m.kind==0 { lines+=1; grow(mut box,m.a) }
+        if m.kind==2 { circles+=1 }
+    }
+    assert form==8 && lines==16 && circles==4 && (box.hi.y-box.lo.y-114.0).abs()<TOL
+}
+
+test "flat print supports perforations, converted sheets, paths, return bends and refolded cuts" {
+    let frame=DrawingFrame {paper:"Letter",name:"Blank"}
+    let page=PlotPage {}
+    let count=[12u64,2,0,0,2,6,0,4]
+    let bends=[2u64,2,6,4,2,2,2,2]
+    let i=0u64
+    for c in [gallery_sheet_perforation(),gallery_sheet_conversion(),gallery_path_flange(),
+        gallery_hem(),gallery_refold_cuts(),gallery_unfold_sheet(),gallery_sheet_bead(),gallery_sheet_tab()] {
+        let fs=std.json.decode<Vec<Feature>>(c.input)?
+        assert plot_flat(fs,frame,0.5,mut page)==0
+        let n=0u64
+        let lines=0u64
+        for m in page.marks {
+            if m.kind==2 && m.layer=="CUT" { n+=1 }
+            if m.layer=="BEND_UP" || m.layer=="BEND_DOWN" { lines+=1 }
+            assert m.a.x>=9.999 && m.a.y>=9.999 && m.a.x<=page.width-9.999 && m.a.y<=page.height-9.999
+        }
+        assert n==count[i] && lines==bends[i]
+        i+=1
+    }
+}
+
+test "flat print rejects stale, unsupported and clipped histories atomically" {
+    let frame=DrawingFrame {paper:"A4",name:"Blank"}
+    let page=PlotPage {title:"original"}
+    let fs=std.json.decode<Vec<Feature>>(gallery_sheet_metal().input)?
+    assert plot_flat([],frame,1.0,mut page)==90014
+    assert plot_flat([Feature {}],frame,1.0,mut page)==90014
+    assert plot_flat(fs,frame,0.0,mut page)==13
+    assert plot_flat(fs,frame,2.0,mut page)==SHEET_TOO_SMALL
+    fs.push(Feature {width:8.0,length:10.0,depth:1.0,cut:true})
+    assert plot_flat(fs,frame,1.0,mut page)==90014
+    fs[1].cut=false
+    assert plot_flat(fs,frame,1.0,mut page)==90014
+    fs[1].cut=true
+    fs[1].through=true
+    fs[1].profile=7
+    assert plot_flat(fs,frame,1.0,mut page)==90014
+    assert page.title=="original" && page.marks.is_empty()
+}

@@ -1,0 +1,59 @@
+namespace bloodform
+
+// Keep the web fixed. The two sides develop away from it at the neutral
+// radius. A punch retains its wall station in both representations.
+priv fn unfold_sheet(mut h:History,f:Feature,id:u32,fs:[Feature]) -> u32 {
+    if id==0 || f.reference!=1 || fs[0].shell_kind!=22 || f.sketch || f.datum!=0 || f.transform!=0 ||
+        f.open_face!=0 || f.thickness!=0.0 || f.shape!=0 || f.cut || f.through || f.intersect || f.reverse ||
+        f.symmetric || f.x!=0.0 || f.y!=0.0 || f.z!=0.0 || f.angle!=0.0 || f.offset_x!=0.0 || f.offset_y!=0.0 ||
+        f.bevel!=0.0 || f.radius!=0.0 || f.second!=0.0 || f.axis_x!=0.0 || f.end_scale!=1.0 ||
+        f.turn_degrees!=360.0 || f.support!=0 || f.edge!=0 || !f.path.is_empty() || !f.constraints.is_empty() ||
+        f.nx!=1 || f.ny!=1 || f.polar || f.pattern_guide!=0 || !treatments(fs,id).is_empty() { return 43 }
+    let stock:view Feature=fs[0]
+    if f.hidden || stock.hidden {
+        if !f.hidden { h.inactive.push(id) }
+        h.frames.push(Frame {error:25})
+        h.planes.push(h.high)
+        return 0
+    }
+    let layout=blank_layout(stock)
+    if layout.width>10000.0 { return 43 }
+    let a=layout.width*0.5
+    let center=vec(stock.x+a-flat_wall(stock,0).flat_x,stock.y,stock.z)
+    let frame=Frame {origin:center}
+    let plate=Drilled {frame:frame.clone(),a,b:stock.length*0.5,height:stock.thickness}
+    let model=Model {}
+    let blank=Feature {width:layout.width,length:stock.length,depth:stock.thickness}
+    let solid=make_tool(blank,id)
+    tag_supports(mut solid,blank,id,0,placement(blank,0),fs,mut h.chamfer_faces)
+    orient_tool(mut solid,frame)
+    let status=apply_solid(mut model,move solid,0,id)
+    if status!=0 { return status }
+    let half=stock.thickness*0.5
+    let tabbed=false
+    for i in 1..id.to_u64() {
+        let row:view Feature=fs[i]
+        if row.hidden || row.shell_kind==48 { continue }
+        if row.shell_kind==49 {
+            let code=join_tabs(mut model,stock,row,i.to_u32(),id,true)
+            if code!=0 { return code }
+            tabbed=true
+            continue
+        }
+        if row.shell_kind!=30 { return 43 }
+        let w=flat_wall(stock,row.open_face)
+        let pts=perforation_centers(stock,row,w)
+        if pts.is_empty() { return 43 }
+        for p in mut pts {
+            p.x+=w.flat_x-a
+            if !add_pocket(mut plate,p.x,p.y,interval(0.0,stock.thickness,0.0,0.5*row.width)) { return 43 }
+        }
+        let code=punch_strip(mut model,row,i.to_u32(),pts,shifted(frame,half),half)
+        if code!=0 { return code }
+    }
+    h.model=move model
+    // A tabbed blank is no longer a rectangular drilled block.
+    if tabbed { h.drill=Drilled {} } else { h.drill=move plate }
+    finish_on_face(mut h,id)
+    0
+}

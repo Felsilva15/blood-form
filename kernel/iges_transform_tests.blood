@@ -1,0 +1,124 @@
+namespace bloodform
+
+priv fn iges_transform_box() -> Output {
+    let f=Feature {width:10.0,length:6.0,depth:4.0}
+    let mesh=extrude(f,placement(f,0),heights(f,0.0,0.0,0.0))
+    let out=Output {mesh:move mesh,box:empty_box()}
+    for k in 0..(out.mesh.vertices.len()/3) { grow(mut out.box,at3(out.mesh.vertices,k.to_u32())) }
+    for _ in 0..(out.mesh.indices.len()/3) { out.owners.push(0) }
+    out
+}
+
+priv fn iges_transform_chain() -> IgesFile {
+    let f=IgesFile {mm:10.0}
+    f.rows.push(IgesRow {kind:186,form:0,matrix:3})
+    f.rows.push(IgesRow {kind:124,form:0,matrix:5,
+        fields:["124","0.","-1.","0.","2.D0","1.","0.","0.","-3.","0.","0.","1.","5."]})
+    f.rows.push(IgesRow {kind:124,form:0,matrix:0,
+        fields:["124","1.","0.","0.","4.","0.","0.","-1.","1.","0.","1.","0.","-2."]})
+    f
+}
+
+test "IGES transform applies nested matrices in pointer order, scaling only the translation" {
+    let source=iges_transform_box()
+    let body=source.clone()
+    let file=iges_transform_chain()
+    let used:Set<u64>=Set.new()
+    used.insert(1)
+    assert iges_transform(file,1,mut used,mut body)
+    assert used.len()==3 && used.contains(3) && used.contains(5)
+    assert body.mesh.indices==source.mesh.indices && body.owners==source.owners
+    for k in 0..(source.mesh.vertices.len()/3) {
+        let p=at3(source.mesh.vertices,k.to_u32())
+        let q=at3(body.mesh.vertices,k.to_u32())
+        assert norm(sub(q,vec(60.0-p.y,-40.0-p.z,p.x-50.0)))<1e-10
+    }
+    assert norm(sub(body.box.lo,vec(57.0,-44.0,-55.0)))<1e-10
+    assert norm(sub(body.box.hi,vec(63.0,-40.0,-45.0)))<1e-10
+    assert (signed_volume(body.mesh.vertices,body.mesh.indices)-240.0).abs()<1e-8
+}
+
+test "IGES transform preserves shell orientation through a scaled reflection and shared references" {
+    let file=iges_transform_chain()
+    file.rows[1].form=1
+    file.rows[1].fields=["124","-2.","0.","0.","2.","0.","2.","0.","1.","0.","0.","2.","-1.","0",""]
+    let source=iges_transform_box()
+    let used:Set<u64>=Set.new()
+    file.rows.push(IgesRow {kind:186,form:0,matrix:3})
+    for id in [1u64,7] {
+        let body=source.clone()
+        assert iges_transform(file,id,mut used,mut body)
+        let stats=properties(body,false)
+        assert stats.len()>=11 && (stats[0]-1920.0).abs()<1e-8 && (stats[1]-992.0).abs()<1e-8
+        assert norm(sub(body.box.lo,vec(50.0,12.0,-16.0)))<1e-10
+        assert norm(sub(body.box.hi,vec(70.0,20.0,-4.0)))<1e-10
+        assert body.mesh.indices!=source.mesh.indices && body.owners==source.owners
+        assert used.len()==2 && used.contains(3) && used.contains(5)
+    }
+    file.rows[2].form=1
+    file.rows[2].fields[1]="-1."
+    let body=source.clone()
+    assert iges_transform(file,1,mut used,mut body)
+    assert body.mesh.indices==source.mesh.indices
+    assert (signed_volume(body.mesh.vertices,body.mesh.indices)-1920.0).abs()<1e-8
+}
+
+priv fn iges_transform_invalid(file:IgesFile,id:u64) {
+    let used:Set<u64>=Set.new()
+    used.insert(41)
+    let source=iges_transform_box()
+    let body=source.clone()
+    assert !iges_transform(file,id,mut used,mut body)
+    assert used.len()==1 && used.contains(41)
+    assert body.mesh.vertices==source.mesh.vertices && body.mesh.indices==source.mesh.indices
+    assert body.box.lo.x==source.box.lo.x && body.box.hi.z==source.box.hi.z
+}
+
+test "IGES transform rejects invalid forms, anisotropy, shear, nonfinite data and wrong targets" {
+    let sample=iges_transform_chain()
+    for id in [0u64,2,3,7] { iges_transform_invalid(sample,id) }
+    for kind in [110u64,124,402,514] {
+        let changed=sample.clone()
+        changed.rows[0].kind=kind
+        iges_transform_invalid(changed,1)
+    }
+    for form in [1u64,2,10,11,12] {
+        let changed=sample.clone()
+        changed.rows[2].form=form
+        iges_transform_invalid(changed,1)
+    }
+    for key in [1u64,2,3,5,7] {
+        let changed=sample.clone()
+        changed.rows[2].matrix=key
+        iges_transform_invalid(changed,1)
+    }
+    for (k,value) in [(0u64,"110"),(1,"0."),(1,"2."),(1,"-1."),(2,"0.01"),(4,""),
+        (4,"xyz"),(8,"1.D300"),(12,"1.D+8")] {
+        let changed=sample.clone()
+        changed.rows[2].fields[k]=value.clone()
+        iges_transform_invalid(changed,1)
+    }
+    let missing=sample.clone()
+    let _=missing.rows[1].fields.pop()?
+    iges_transform_invalid(missing,1)
+    let extra=sample.clone()
+    extra.rows[2].fields.push("1")
+    iges_transform_invalid(extra,1)
+}
+
+test "IGES transform bounds matrix chains and leaves existing input untouched on overflow" {
+    let file=iges_transform_chain()
+    let move_by_one=IgesRow {kind:124,form:0,matrix:0,
+        fields:["124","1.","0.","0.","1.","0.","1.","0.","0.","0.","0.","1.","0."]}
+    for k in 3..33u64 {
+        file.rows[k-1].matrix=k*2+1
+        file.rows.push(move_by_one.clone())
+    }
+    let used:Set<u64>=Set.new()
+    let body=iges_transform_box()
+    assert iges_transform(file,1,mut used,mut body)
+    assert used.len()==32 && (body.box.lo.x-357.0).abs()<1e-10
+    file.rows[32].matrix=67
+    file.rows.push(move_by_one)
+    iges_transform_invalid(file,1)
+}

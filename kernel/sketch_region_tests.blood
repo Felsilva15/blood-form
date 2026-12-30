@@ -1,0 +1,86 @@
+namespace bloodform
+
+test "sketch regions remove two holes from one editable plate" {
+    let data=r#"[
+        {"sketch":true,"width":40,"length":24},
+        {"sketch":true,"width":4,"length":6,"x":-10},
+        {"sketch":true,"width":4,"length":6,"x":10},
+        {"sketch":true,"profiles":[2,1,3]},
+        {"profile":4,"depth":5}
+    ]"#
+    let p=EvaluatedPart {}
+    assert evaluate_build(std.bytes.of_str(data),mut p)==0
+    // (40*24 - 2*4*6)*5. Each through opening reduces Euler by two.
+    assert (p.stats[0]-4560.0).abs()<TOL && p.stats[19]==-2.0
+    let resize=data.replace("\"width\":40","\"width\":48")
+    assert evaluate_build(std.bytes.of_str(resize),mut p)==0
+    assert (p.stats[0]-5520.0).abs()<TOL
+}
+
+test "sketch regions select disjoint profiles and include their voids" {
+    let data=r#"[
+        {"sketch":true,"width":20,"length":20},
+        {"sketch":true,"width":10,"length":10},
+        {"sketch":true,"width":6,"length":4,"x":40},
+        {"sketch":true,"profiles":[1,2,3]},
+        {"profile":4,"profiles":[1],"depth":5},
+        {"profile":4,"profiles":[3],"depth":10}
+    ]"#
+    let p=EvaluatedPart {}
+    assert evaluate_build(std.bytes.of_str(data),mut p)==0
+    assert (p.stats[0]-1740.0).abs()<TOL && p.stats[17]==2.0
+    let bad=data.replace("\"profiles\":[1]","\"profiles\":[2]")
+    assert evaluate_build(std.bytes.of_str(bad),mut p)==583
+    assert (p.stats[0]-1740.0).abs()<TOL && p.stats[17]==2.0
+}
+
+test "sketch regions cut a frame without emptying the stock inside the frame" {
+    let data=r#"[
+        {"width":40,"length":30,"depth":5},
+        {"sketch":true,"width":16,"length":10},
+        {"sketch":true,"width":8,"length":4},
+        {"sketch":true,"profiles":[2,3]},
+        {"profile":4,"cut":true,"through":true}
+    ]"#
+    let p=EvaluatedPart {}
+    assert evaluate_build(std.bytes.of_str(data),mut p)==0
+    assert (p.stats[0]-5360.0).abs()<TOL && p.stats[17]==2.0
+}
+
+test "sketch regions reject touching crossing collapsed repeated and noncoplanar loops" {
+    let p=EvaluatedPart {}
+    for bad in [
+        r#"{"sketch":true,"x":20}"#,r#"{"sketch":true,"x":16}"#,
+        r#"{"sketch":true,"width":0}"#,r#"{"sketch":true,"z":1,"x":30}"#,
+        r#"{"sketch":true,"support":1,"x":30}"#,r#"{"sketch":true}"#,
+        r#"{"x":30}"#
+    ] {
+        let data=r#"[{"sketch":true},BAD,{"sketch":true,"profiles":[1,2]},{"profile":3}]"#.replace("BAD",bad)
+        assert evaluate_build(std.bytes.of_str(data),mut p)!=0 && p.stats.is_empty()
+    }
+}
+
+test "sketch regions keep the unconstrained points of a partly constrained boundary" {
+    let data=r#"[{"sketch":true,"width":40,"length":24},
+        {"sketch":true,"shape":4,"path":[{"x":0,"y":0},{"x":8,"y":0},{"x":0,"y":6}],
+          "constraints":[{"kind":1,"a":0,"b":1}]},
+        {"sketch":true,"profiles":[1,2]},{"profile":3,"depth":5}]"#
+    let p=EvaluatedPart {}
+    assert evaluate_build(std.bytes.of_str(data),mut p)==0
+    assert (p.stats[0]-4680.0).abs()<TOL
+    let out=Vec.filled<u8>(8192,0)
+    let n=resolve_sketches(std.bytes.of_str(data),mut out)
+    assert n>0 && n<=8192
+    let text=out[0..n.to_u64()].to_str()?
+    assert text.contains("\"region_keys\":[1]")
+}
+
+test "sketch regions alternate material in islands across rotated planes" {
+    let data=r#"[{"sketch":true,"support":2,"width":20,"length":20},
+        {"sketch":true,"support":2,"width":12,"length":12},
+        {"sketch":true,"support":2,"width":4,"length":4,"angle":45},
+        {"sketch":true,"profiles":[3,2,1]},{"profile":4,"depth":4}]"#
+    let p=EvaluatedPart {}
+    assert evaluate_build(std.bytes.of_str(data),mut p)==0
+    assert (p.stats[0]-1088.0).abs()<TOL && p.stats[17]==2.0
+}

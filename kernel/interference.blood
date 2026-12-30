@@ -1,0 +1,195 @@
+namespace bloodform
+
+// Inspect two independent parts without changing their histories, or every
+// unsuppressed pair in an assembly. All indices are zero based.
+// Suppressed occurrences remain valid coordinate systems for their children.
+priv fn relative_frame(base:Frame,item:Frame) -> Frame {
+    Frame {origin:unrotate(base,sub(item.origin,base.origin)),
+        u:unrotate(base,item.u),v:unrotate(base,item.v),n:unrotate(base,item.n)}
+}
+
+// The same chord bounds a pair of circular segments or spherical caps.
+// Handle containment before dividing by the center distance. In particular,
+// a concentric bore can leave a completely enclosed part free of interference.
+priv fn round_overlap(a:f64,b:f64,d:f64,ball:bool) -> f64 {
+    if a<=0.0 || b<=0.0 || d>=a+b-TOL { return 0.0 }
+    if d<=(a-b).abs() {
+        let r=std.num.min(a,b)
+        return if ball { cap_volume(r,2.0*r) } else { PI*r*r }
+    }
+    let h=(a+b-d)*(d+b-a)/(2.0*d)
+    let k=(a+b-d)*(d+a-b)/(2.0*d)
+    if ball { return cap_volume(a,h)+cap_volume(b,k) }
+    let half=std.num.max(0.0,h*(2.0*a-h)).sqrt()
+    a*a*half.atan2(a-h)+b*b*half.atan2(b-k)-d*half
+}
+
+priv fn annular_overlap(a:Band,b:Band,d:f64) -> f64 {
+    if d+a.outer<=b.inner+TOL || d+b.outer<=a.inner+TOL { return 0.0 }
+    if d<TOL {
+        return std.num.max(0.0,disk_area(std.num.min(a.outer,b.outer),std.num.max(a.inner,b.inner)))
+    }
+    let outer=round_overlap(a.outer,b.outer,d,false)-round_overlap(a.inner,b.outer,d,false)
+    let bore=round_overlap(a.outer,b.inner,d,false)-round_overlap(a.inner,b.inner,d,false)
+    std.num.max(0.0,outer-bore)
+}
+
+// Prismatic bands can have stepped radii and bores. A closed shell records
+// its void as a second, negative band. Project both endpoints since the two
+// local axes can be antiparallel. Curved decisions precede faceted bounds.
+priv fn turned_overlap(a:Meridian,b:Meridian,pose:Frame) -> Option<f64> {
+    if !a.available || !b.available || !a.reliefs.is_empty() || !b.reliefs.is_empty() { return .None }
+    let delta=sub(world(pose,b.axis.origin),a.axis.origin)
+    if a.ball>0.0 && b.ball>0.0 {
+        let d=norm(delta)
+        if d+a.ball<=b.inner_ball+TOL || d+b.ball<=a.inner_ball+TOL { return .Some(0.0) }
+        let outer=round_overlap(a.ball,b.ball,d,true)-round_overlap(a.inner_ball,b.ball,d,true)
+        let void=round_overlap(a.ball,b.inner_ball,d,true)-round_overlap(a.inner_ball,b.inner_ball,d,true)
+        return .Some(std.num.max(0.0,outer-void))
+    }
+    if a.bands.is_empty() || b.bands.is_empty() { return .None }
+    let axis=direction(pose,b.axis.n)
+    if norm(cross(a.axis.n,axis))>1e-12 { return .None }
+    let sign=dot(a.axis.n,axis)
+    let z=dot(delta,a.axis.n)
+    let d=norm(cross(delta,a.axis.n))
+    let total=0.0f64
+    for i in 0..a.bands.len() {
+        let first=a.bands[i]
+        if first.outer!=first.end { return .None }
+        for j in 0..b.bands.len() {
+            let second=b.bands[j]
+            if second.outer!=second.end { return .None }
+            let s=z+sign*second.low
+            let t=z+sign*second.high
+            let depth=std.num.min(first.high,std.num.max(s,t))-std.num.max(first.low,std.num.min(s,t))
+            if depth<=TOL { continue }
+            let volume=annular_overlap(first,second,d)*depth
+            if (a.cavity && i==1)!=(b.cavity && j==1) { total-=volume } else { total+=volume }
+        }
+    }
+    .Some(std.num.max(0.0,total))
+}
+
+// Clip in the coordinate system of each original partition. Keep a shared
+// surface only once. This also handles full containment with no crossing
+// edges, and excludes face contact between oppositely oriented surfaces.
+priv fn pair_overlap(a:History,b:History,pose:Frame,mut volume:f64) -> u32 {
+    if turned_overlap(a.turned,b.turned,pose) is .Some(exact) {
+        if !exact.is_finite() { return 33 }
+        volume=exact
+        return 0
+    }
+    faceted_overlap(a,b,pose,mut volume)
+}
+
+priv fn faceted_overlap(a:History,b:History,pose:Frame,mut volume:f64) -> u32 {
+    let left=a.model.faces.clone()
+    orient_tool(mut left,relative_frame(pose,Frame {}))
+    let faces=filter_log(move left,b.model.log,true,-1)
+    orient_tool(mut faces,pose)
+    let right=b.model.faces.clone()
+    orient_tool(mut right,pose)
+    let candidates=filter_log(move right,a.model.log,true,1)
+    faces.append_move(filter_log(move candidates,a.model.log,true,-1))
+    if faces.is_empty() { volume=0.0; return 0 }
+    if faces.len()>100000 { return 12 }
+    let stats=properties(tessellate(faces),false)
+    if stats.is_empty() { return 33 }
+    volume=stats[0]
+    0
+}
+
+priv fn assembly_interference(features:[Feature],instances:[MateInput],mut out:[f64]) -> u32 {
+    component_interference(features,instances,[],mut out)
+}
+
+priv fn component_interference(features:[Feature],instances:[MateInput],components:[ComponentPart],mut out:[f64]) -> u32 {
+    if out.is_empty() { return 12 }
+    let poses:Vec<Instance>=[]
+    let status=mate_positions(instances,mut poses)
+    if status!=0 { return status }
+    let parts:Vec<InspectedPart>=[]
+    if has_nested(components) {
+        let plan=NestedPlan {}
+        let code=nested_members(instances,components,mut plan)
+        if code!=0 { return code }
+        code=inspected_parts(features,plan.flat.components,plan.flat.instances,mut parts)
+        if code!=0 { return code }
+        let placed=nested_poses(plan,poses)
+        return measured_interference(plan.flat.instances,placed,parts,plan.owners,mut out)
+    }
+    let code=inspected_parts(features,components,instances,mut parts)
+    if code!=0 { return code }
+    measured_interference(instances,poses,parts,[],mut out)
+}
+
+// The sweep keeps the inspected solids and changes only the resolved poses.
+priv fn measured_interference(instances:[MateInput],poses:[Instance],parts:[InspectedPart],owners:[u32],mut out:[f64]) -> u32 {
+    // Report only clashes between different outer instances. Sum leaf-pair
+    // contributions under the original row IDs so a rigid unit stays one pick.
+    let volumes=Vec.filled<f64>(32*32,0.0)
+    let count=0u32
+    for i in 0..poses.len() {
+        if poses[i].suppressed { continue }
+        let x=if owners.is_empty() { i.to_u32() } else { owners[i] }
+        count=x+1
+        let base=occurrence_frame(poses[i])
+        let a=instances[i].component
+        let left:view InspectedPart=parts[a]
+        for j in i+1..poses.len() {
+            if poses[j].suppressed { continue }
+            let y=if owners.is_empty() { j.to_u32() } else { owners[j] }
+            if x==y { continue }
+            let b=instances[j].component
+            let right:view InspectedPart=parts[b]
+            let pose=relative_frame(base,occurrence_frame(poses[j]))
+            let volume=0.0f64
+            if a==b && norm(pose.origin)<TOL && norm(sub(pose.u,vec(1.0,0.0,0.0)))<1e-12 &&
+                norm(sub(pose.v,vec(0.0,1.0,0.0)))<1e-12 {
+                volume=left.volume
+            } else {
+                let moved=map_bounds(BodyMap {basis:pose.clone(),scale:1.0,reflect:false},right.bounds)
+                if !(left.history.turned.available && right.history.turned.available) &&
+                    disjoint(left.bounds,moved) { continue }
+                let error=pair_overlap(left.history,right.history,pose,mut volume)
+                if error!=0 { return error }
+            }
+            if volume>0.0 { volumes[x*32+y]+=volume }
+        }
+    }
+    let report:Vec<f64>=[0.0]
+    for i in 0..count {
+        for j in i+1..count {
+            let volume=volumes[i*32+j]
+            if volume<=0.0 { continue }
+            if report.len()+3>out.len() { return 12 }
+            report.push(i.to_f64())
+            report.push(j.to_f64())
+            report.push(volume)
+        }
+    }
+    report[0]=((report.len()-1)/3).to_f64()
+    std.slice.copy_from(mut out,report)
+    0
+}
+
+@export("cad_interference")
+pub fn interference(data:[u8],mut out:[f64]) -> u32 {
+    if data.len()>2097152 { return 12 }
+    let raw=data.to_str() ?? { return 13 }
+    let doc=std.json.decode<Assembly>(raw) ?? { return 13 }
+    if doc.instances.len()>32 { return 12 }
+    if !component_links(doc) { return 13 }
+    component_interference(doc.features,doc.instances,doc.components,mut out)
+}
+
+@export("cad_interference_volume")
+pub fn interference_volume(data:[u8],mut out:[f64]) -> u32 {
+    if out.len()!=1 { return 12 }
+    let source=CompoundInput {}
+    let code=load_compound(data,mut source)
+    if code!=0 { return code }
+    if source.op!=2 || source.finish is .Some(_) { return 47 }
+    pair_overlap(source.first,source.second,Frame {},mut out[0])
+}

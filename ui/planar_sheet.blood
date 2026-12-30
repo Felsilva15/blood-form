@@ -1,0 +1,89 @@
+namespace workbench
+
+priv fn export_sheet_kind(s:State) -> u32 {
+    if s.preview || !selected(s) || s.rows[s.selected.to_u64()].hidden { return 0 }
+    let datum=s.rows[s.selected.to_u64()].datum
+    if datum==21 || linked_sheet(datum) { datum } else { 0 }
+}
+
+priv fn sheet_commands(s:State) -> str {
+    let out=button("construct21","Planar surface",Caption { icon:"layers",help:"Bound a planar sheet with one closed sketch" })
+    out.push(button("construct31","Offset surface",Caption { icon:"layers",help:"Copy a sheet along its normals" }))
+    out.push(button("construct32","Extend surface",Caption { icon:"layers",help:"Expand or shrink a planar boundary" }))
+    out.push(surface_commands())
+    let kind=export_sheet_kind(s)
+    if kind!=0 {
+        out.push(button("sheet-step","Export surface STEP",Caption { icon:"download",help:"Download the selected open sheet" }))
+        if linked_sheet(kind) {
+            out.push(button("sheet-iges","Export surface IGES",Caption {icon:"download",help:"Download the selected spline sheet with its trim loops"}))
+        }
+    }
+    out
+}
+
+@derive(std.Json)
+priv struct SheetDraft { name:str,datum:u32=21,reference:u32,z:f64=0.0,offset_x:f64=0.0 }
+
+priv fn sheet_draft(s:State) -> str {
+    if s.tool_id==31 && selected(s) && linked_sheet(s.rows[s.selected.to_u64()].datum) { return displaced_draft(s,37) }
+    let create=s.tool_id==21
+    let error=if create { r#"{"error":"Select one closed, unpatterned sketch first."}"# }
+        else { r#"{"error":"Select a planar surface first."}"# }
+    if !selected(s) || s.picks.len()>1 { return error }
+    let f:view Row=s.rows[s.selected.to_u64()]
+    if f.hidden || (create && (!f.sketch || patterned(f) || f.sketch_op==4)) || (!create && f.datum!=21) {
+        return error
+    }
+    let count=1u32
+    for row in s.rows { if row.datum==21 { count+=1 } }
+    let name=match s.tool_id { 31=>"Offset surface",32=>"Extend surface",_=>"Planar surface" }
+    let draft=SheetDraft { name:"$name $count",reference:s.selected.to_u32()+1 }
+    if s.tool_id==31 { draft.z=5.0 }
+    if s.tool_id==32 { draft.offset_x=1.0 }
+    std.json.encode(draft)
+}
+
+priv fn sheet_editor(s:State,f:Row) -> str {
+    let out=editor_title(f.name,true)
+    out.push("<div class=\"section\"><div class=\"fields\">")
+    let sources=""
+    for i in 0..s.selected.to_u64() {
+        let row:view Row=s.rows[i]
+        if row.datum!=21 && (!row.sketch || patterned(row) || row.sketch_op==4) { continue }
+        if row.hidden && f.reference.to_u64()!=i+1 { continue }
+        sources.push(option("${i+1}",row.name,f.reference.to_u64()==i+1))
+    }
+    out.push(select_field("base",SelectLabel {text:"Source",name:"Sheet source"},sources))
+    out.push(mm(s,"z","Offset"))
+    out.push(mm(s,"offset_x","Extension"))
+    out.push("</div><p>Offset moves along the normal. Extension moves each boundary edge outward. Negative values reverse the direction.</p></div>")
+    out
+}
+
+test "planar sheet commands use selected profiles, keep both dimensions editable and restrict STEP to sheets" {
+    let s=State {region_name:"reference-draft",tool_id:21}
+    assert panel(s).contains("unpatterned sketch")
+    let row=Row {name:"Profile",shape:0,reference:0,cut:false,intersect:false,through:false,hidden:false,
+        polar:false,nx:1,ny:1,sketch:true}
+    s.rows.push(row.clone())
+    s.selected=0
+    assert !search(s).contains("Export surface STEP")
+    let sheet=std.json.decode<SheetDraft>(panel(s))?
+    assert sheet.reference==1 && sheet.datum==21 && sheet.z==0.0
+    row.sketch=false
+    row.datum=21
+    row.reference=1
+    s.rows.push(row.clone())
+    s.selected=1
+    assert reference_icon(21)=="layers" && !direct_plane(row)
+    assert search(s).contains("Export surface STEP")
+    assert reference_editor(s,row).contains("Extension")
+    s.tool_id=31
+    let offset=std.json.decode<SheetDraft>(panel(s))?
+    assert offset.reference==2 && offset.z==5.0
+    s.tool_id=32
+    let extend=std.json.decode<SheetDraft>(panel(s))?
+    assert extend.reference==2 && extend.offset_x==1.0
+    s.assembly=true
+    assert panel(s)=="{}" && !search(s).contains("Planar surface")
+}

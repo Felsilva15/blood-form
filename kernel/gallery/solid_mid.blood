@@ -1,0 +1,46 @@
+namespace bloodform
+
+priv fn gallery_midplate() -> GalleryCase {
+    GalleryCase {
+        title:"Shear panel midsurface",group:"Surfaces",kind:.LinkedSheet,sheet_operation:63
+        check:"Trace the four rectangular openings between two selected skins. The 4 mm panel yields 3,440 mm² at Z = 2 mm."
+        input:r#"[{"name":"Panel","width":100,"length":44,"depth":4,"parameters":"let gauge = 4\ndepth = gauge"},
+            {"name":"Windows","cut":true,"through":true,"width":10,"length":24,"nx":4,"dx":22},
+            {"name":"Neutral sheet","datum":63,"opening_faces":[{"reference":1,"face":1},{"reference":1,"face":2}]}]"#
+        midpoint:vec(0.0,0.0,2.0)
+    }
+}
+
+priv fn gallery_midweb() -> GalleryCase {
+    GalleryCase {
+        title:"Inclined diaphragm midsurface",group:"Surfaces",kind:.LinkedSheet,sheet_operation:63
+        check:"Tilt a hexagonal diaphragm 30° and find its opposite skin. Reverse the sheet normal without moving the midplane."
+        input:r#"[{"name":"Diaphragm","shape":3,"sides":6,"width":60,"depth":8},
+            {"name":"Tilt","transform":1,"angle":30,"dir_x":1,"dir_z":0},
+            {"name":"Inner datum","datum":63,"reverse":true,"opening_faces":[{"reference":1,"face":1}]}]"#
+        midpoint:vec(0.0,-2.0,2.0*3.0f64.sqrt())
+    }
+}
+
+priv fn gallery_mid_skin(h:History,patch:LinkedSurface,mut result:GallerySurface) -> bool {
+    if patch.index!=2 || !h.patches.is_empty() { return false }
+    let .Some(trim)=patch.domain else { return false }
+    let panel=trim.wires.len()==5
+    if !panel && trim.wires.len()!=1 { return false }
+    let expected=if panel { 3440.0 } else { 1350.0*3.0f64.sqrt() }
+    let depth=if panel { 4.0f64 } else { 8.0f64 }
+    let normal=if panel { vec(0.0,0.0,1.0) } else { vec(0.0,0.5,-0.5*3.0f64.sqrt()) }
+    let sample=trim_point(patch.patch,XY {x:0.5,y:0.5})
+    let area=dot(normal,cross(sample.du,sample.dv))*trim.area
+    if (area-expected).abs()>TOL || (volume_of(h.model.faces)-depth*expected).abs()>TOL { return false }
+    for ring in trim.wires { result.loops.push(section_uv_ring(patch.patch,ring)) }
+    true
+}
+
+test "solid midsurface gallery replays the source and exports a separate trimmed sheet" {
+    for c in [gallery_midplate(),gallery_midweb()] {
+        let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+        assert run.row.status=="pass" && run.row.sheet && run.row.editable
+        assert !gallery_project(c).is_empty()
+    }
+}

@@ -1,0 +1,29 @@
+namespace bloodform
+
+// Use the indexed display mesh in model space. OBJ uses one-based
+// position indices. Independent occurrences retain their own indices
+// even if different parts touch at the same coordinate.
+@export("cad_obj")
+pub fn export_obj(vertices:[f64],ids:[u32],mut out:[u8]) -> u32 {
+    encode_obj(vertices,ids,mut out)
+}
+
+priv fn encode_obj(vertices:[f64],ids:[u32],mut out:[u8]) -> u32 {
+    if vertices.len()%3!=0 || ids.len()%3!=0 || ids.is_empty() { return 0 }
+    for value in vertices { if !value.is_finite() { return 0 } }
+    let incidence=Incidence {}
+    let shells:Vec<Shell>=[]
+    if !boundary_shells(vertices,ids,[],mut incidence,mut shells) { return 0 }
+    let text="# BloodForm / millimeters / Z up\n"
+    for i in 0..(vertices.len()/3) {
+        let p=at3(vertices,i.to_u32())
+        text.push("v ${p.x+0.0} ${p.y+0.0} ${p.z+0.0}\n")
+    }
+    for i in 0..(ids.len()/3) {
+        text.push("f ${ids[3*i]+1} ${ids[3*i+1]+1} ${ids[3*i+2]+1}\n")
+    }
+    if out.len()>=text.len() {
+        let _=std.slice.copy_from(mut out[..text.len()],std.bytes.of_str(text))
+    }
+    text.len().to_u32()
+}

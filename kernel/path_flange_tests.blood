@@ -1,0 +1,115 @@
+namespace bloodform
+
+test "path flange subtracts both tangent setbacks at every virtual sharp" {
+    let rows:Vec<Feature>=[Feature {width:80.0,length:36.0,depth:2.0},
+        Feature {shell_kind:33,reference:1,radius:3.0,edge_fraction:0.4},
+        Feature {shell_kind:41,reference:2,rail:[
+            RailSection {x:0.0,y:28.0,z:0.0},RailSection {x:20.0,y:28.0,z:0.0},RailSection {x:20.0,y:10.0,z:0.0}]}]
+    for side in 0..3u32 {
+        rows[2].open_face=side
+        let count=if side==2 { 2.0f64 } else { 1.0f64 }
+        let h=History {}
+        assert replay(rows,mut h)==0
+        let arc=64.0*(PI/128.0).sin()
+        let straight=80.0+count*36.0
+        assert (volume_of(h.model.faces)-(straight+count*12.0*arc)*72.0).abs()<1e-6
+        let text=std.json.encode(rows)
+        let net=stock_report(std.bytes.of_str(text),2) ?? measure_channel(Feature {})
+        assert net.bends.len().to_f64()==3.0*count
+        assert (net.blank_width-straight-count*5.7*PI).abs()<TOL
+        for j in 1..net.bends.len() { assert net.bends[j].flat_start>net.bends[j-1].flat_end }
+        rows.push(Feature {shell_kind:31,reference:2})
+        let flat=History {}
+        assert replay(rows,mut flat)==0
+        assert (volume_of(flat.model.faces)-net.blank_volume).abs()<1e-6
+        let _=rows.try_pop()
+    }
+}
+
+test "path flange rejects consumed legs and a return that enters the web" {
+    let rows:Vec<Feature>=[Feature {width:80.0,length:36.0,depth:2.0},
+        Feature {shell_kind:33,reference:1,radius:3.0,edge_fraction:0.4},
+        Feature {shell_kind:41,reference:2,rail:[RailSection {x:0.0,y:24.0,z:0.0},
+            RailSection {x: -24.0,y:24.0,z:0.0},RailSection {x: -24.0,y: -2.0,z:0.0}]}]
+    let h=History {}
+    assert replay(rows,mut h)==343
+    rows[2].rail[2].y=9.0
+    let valid=History {}
+    assert replay(rows,mut valid)==0
+    rows[2].rail[2].y=19.0
+    let collapsed=History {}
+    assert replay(rows,mut collapsed)==343
+}
+
+test "path flange refolds flat cuts onto the last leg on either side" {
+    let rows:Vec<Feature>=[Feature {width:80.0,length:36.0,depth:2.0},
+        Feature {shell_kind:33,reference:1,radius:3.0,edge_fraction:0.4},
+        Feature {shell_kind:41,reference:2,open_face:2,rail:[
+            RailSection {x:0.0,y:28.0,z:0.0},RailSection {x:20.0,y:28.0,z:0.0},RailSection {x:20.0,y:10.0,z:0.0}]},
+        Feature {shell_kind:31,reference:2},
+        Feature {width:5.0,length:8.0,nx:2,dx:174.0,cut:true,through:true},
+        Feature {shell_kind:32,reference:4}]
+    let h=History {}
+    assert replay(rows,mut h)==0
+    let text=std.json.encode(rows)
+    let net=stock_report(std.bytes.of_str(text),5) ?? measure_channel(Feature {})
+    assert net.bends.len()==6 && net.opening_count==2 && net.refolded
+    assert (volume_of(h.model.faces)-(152.0+24.0*64.0*(PI/128.0).sin())*72.0+160.0).abs()<1e-5
+    let out=Vec.filled<u8>(8192,0)
+    let n=developed_dxf(std.bytes.of_str(text),mut out)
+    assert n>0 && out[..n.to_u64()].to_str()?.split("0\nLINE\n").len()==7
+    rows[4].dx=76.0
+    let bad=History {}
+    assert replay(rows,mut bad)==643
+}
+
+test "path flange follows a linked polyline in sketch coordinates" {
+    let rows:Vec<Feature>=[Feature {datum:39,rail:[
+        RailSection {x:6.0,y:2.0,z:0.0},RailSection {x:6.0,y:30.0,z:0.0},
+        RailSection {x:26.0,y:30.0,z:0.0},RailSection {x:26.0,y:12.0,z:0.0}]},
+        Feature {width:80.0,length:36.0,depth:2.0},
+        Feature {shell_kind:33,reference:2,radius:3.0,edge_fraction:0.4},
+        Feature {shell_kind:41,reference:3,reference_b:1}]
+    for side in 0..3u32 {
+        rows[0].support=side
+        let h=History {}
+        assert replay(rows,mut h)==0
+        assert (volume_of(h.model.faces)-(116.0+12.0*64.0*(PI/128.0).sin())*72.0).abs()<1e-6
+    }
+}
+
+test "path flange goes inactive if the guide loses its plane, without hiding unrelated stock" {
+    let rows=[Feature {datum:5,dir_x:2.0,dir_y: -3.0,dir_z:4.0,hidden:true},
+        Feature {datum:39,reference:1,rail:[RailSection {x:0.0,y:0.0,z:0.0},RailSection {x:0.0,y:28.0,z:0.0}]},
+        Feature {width:80.0,length:36.0,depth:2.0},
+        Feature {shell_kind:33,reference:3,radius:3.0,edge_fraction:0.4},
+        Feature {shell_kind:41,reference:4,reference_b:2}]
+    let h=History {}
+    assert replay(rows,mut h)==0
+    assert h.inactive.contains(4) && h.converted.root==4
+    assert (volume_of(h.model.faces)-5760.0).abs()<TOL
+}
+
+test "path flange on a tilted guide keeps the same circular subdivisions" {
+    let rows=[Feature {datum:5,dir_x:2.0,dir_y:4.0,dir_z: -2.0,angle:24.5,x:7.0,y:105.0,z: -21.0},
+        Feature {datum:39,reference:1,rail:[
+            RailSection {x:0.0,y:0.0,z:0.0},RailSection {x:0.0,y:28.0,z:0.0},
+            RailSection {x:20.0,y:28.0,z:0.0},RailSection {x:20.0,y:10.0,z:0.0}]},
+        Feature {width:80.0,length:36.0,depth:2.0},
+        Feature {shell_kind:33,reference:3,radius:3.0,edge_fraction:0.4},
+        Feature {shell_kind:41,reference:4,reference_b:2}]
+    let h=History {}
+    assert replay(rows,mut h)==0
+    assert (volume_of(h.model.faces)-(116.0+12.0*64.0*(PI/128.0).sin())*72.0).abs()<1e-6
+}
+
+test "path flange accepts exactly the minimum straight run after setback" {
+    let rows=[Feature {width:80.0,length:36.0,depth:2.0},
+        Feature {shell_kind:33,reference:1,radius:3.0,edge_fraction:0.4},
+        Feature {shell_kind:41,reference:2,rail:[RailSection {x:0.0,y:5.01,z:0.0}]}]
+    let h=History {}
+    assert replay(rows,mut h)==0
+    rows[2].rail[0].y=5.0099
+    let bad=History {}
+    assert replay(rows,mut bad)==343
+}

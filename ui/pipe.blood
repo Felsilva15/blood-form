@@ -1,0 +1,69 @@
+namespace workbench
+
+priv fn pipe_guide(s:State,index:u64) -> bool {
+    let row:view Row=s.rows[index]
+    spatial(row.datum) && row.datum!=26 && !row.hidden && (index>=s.issues.len() || s.issues[index]==0)
+}
+
+priv fn pipe_selection(s:State) -> bool {
+    !s.assembly && !s.preview && selected(s) && s.picks.len()<=1 && pipe_guide(s,s.selected.to_u64())
+}
+
+@derive(std.Json)
+priv struct PipeDraft {
+    name:str, shell_kind:u32=45, reference:u32, width:f64=6.0, thickness:f64=1.0
+}
+
+priv fn pipe_draft(s:State) -> str {
+    if !pipe_selection(s) { return r#"{"error":"Choose one active open sketch or 3D guide."}"# }
+    let n=1u32
+    for f in s.rows { if f.shell_kind==45 { n+=1 } }
+    std.json.encode(PipeDraft {name:"Pipe $n",reference:s.selected.to_u32()+1})
+}
+
+priv fn pipe_editor(s:State,f:Row) -> str {
+    let out="<div class=\"section\">"
+    let paths=""
+    let stock=f.cut || f.intersect
+    for i in 0..s.selected.to_u64() {
+        let row:view Row=s.rows[i]
+        if row.datum==0 && !row.sketch && !row.hidden && row.dress==0 { stock=true }
+        let current=f.reference.to_u64()==i+1
+        if current || pipe_guide(s,i) { paths.push(option("${i+1}",row.name,current)) }
+    }
+    if stock {
+        out.push("<div class=\"segments\">")
+        out.push(segment("join","Join",!f.cut && !f.intersect))
+        out.push(segment("cut","Cut",f.cut))
+        out.push(segment("intersect","Intersect",f.intersect))
+        out.push("</div>")
+    }
+    out.push("<div class=\"fields\">")
+    out.push(select_field("base",SelectLabel {text:"Path",name:"Pipe path"},paths))
+    out.push(mm(s,"width","Outer diameter"))
+    out.push(mm(s,"thickness","Wall thickness"))
+    out.push("</div><p>Use zero wall thickness for a solid rod. Corners are mitered. Curved paths use short straight sections.</p></div>")
+    out
+}
+
+test "pipe follows one selected open guide and offers only earlier eligible paths" {
+    let row=Row {name:"Guide",datum:39,reference:0,shape:0,cut:false,intersect:false,
+        through:false,hidden:false,polar:false,nx:1,ny:1}
+    let s=State {region_name:"body-draft",tool_id:53,selected:0,rows:[row.clone()]}
+    assert search(s).contains("modify53")
+    let f=std.json.decode<PipeDraft>(body_draft(s))?
+    assert f.reference==1 && f.shell_kind==45
+    row.datum=26
+    row.name="Intersection"
+    s.rows.push(row.clone())
+    s.selected=1
+    assert !search(s).contains("modify53")
+    row.datum=0
+    row.shell_kind=45
+    row.reference=1
+    s.selected=2
+    s.rows.push(row.clone())
+    let editor=pipe_editor(s,row)
+    assert shell_tool(row)==53 && editor.contains("Guide") && !editor.contains("Intersection")
+    assert editor.contains("Outer diameter") && editor.contains("Wall thickness")
+}

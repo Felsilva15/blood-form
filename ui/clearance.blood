@@ -1,0 +1,55 @@
+namespace workbench
+
+@derive(Copy, std.Json)
+priv struct Witness {x:f64,y:f64,z:f64}
+@derive(Copy, std.Json)
+priv struct GapReport {first:Witness,second:Witness,distance:f64,analytic:bool}
+
+// A two-occurrence assembly is unambiguous even just after inserting a
+// part. For larger assemblies preserve the user's selection order.
+priv fn clearance_pair(s:State) -> str {
+    let active:Vec<i32>=[]
+    let selected:Vec<i32>=[]
+    for i in 0..s.rows.len() {
+        if !s.rows[i].hidden { active.push(i.to_i32()) }
+    }
+    for pick in s.picks {
+        if active.contains(pick) && !selected.contains(pick) { selected.push(pick) }
+    }
+    if selected.len()==2 { return std.json.encode(selected) }
+    if active.len()==2 { return std.json.encode(active) }
+    "[]"
+}
+
+priv fn coordinate_number(value:f64) -> str {
+    let sign=if value<= -0.00005 { "−" } else { "" }
+    "$sign${gallery_measure(value.abs())}"
+}
+
+priv fn clearance_report(s:State) -> str {
+    let report=s.clearance ?? { return "" }
+    if s.picks.len()!=2 { return "" }
+    let out=heading("Minimum distance")
+    let gap=if report.distance>0.0 && report.distance<0.0001 { "&lt;0.0001" } else { gallery_measure(report.distance) }
+    out.push("<div class=\"stat\">Clearance<b>$gap mm</b></div>")
+    if report.distance==0.0 { out.push("<p>The solids touch or overlap. Run Check interference to measure any shared volume.</p>") }
+    out.push("<p>Closest points in world coordinates (mm)</p>")
+    for i in 0..2u64 {
+        let p=if i==0 { report.first } else { report.second }
+        out.push("<div class=\"stat\"><b>Instance ${s.picks[i]+1}</b></div>")
+        out.push("<div class=\"stat\">X ${coordinate_number(p.x)} · Y ${coordinate_number(p.y)} · Z ${coordinate_number(p.z)}</div>")
+    }
+    let note=if report.analytic { "Measured on analytic surfaces." }
+        else { "Measured on the faceted boundary. Curved surfaces may be approximate." }
+    out.push("<p>$note</p><div class=\"group\">${push_button("class=\"primary\"","Done")}</div>")
+    out
+}
+
+test "clearance is an assembly search report with signed world coordinates" {
+    let s=State {region_name:"clearance",picks:[2,0]}
+    assert !search(s).contains("Minimum distance")
+    s.assembly=true
+    assert search(s).contains("Minimum distance") && !ribbon(s).contains("Minimum distance")
+    s.clearance=.Some(GapReport {first:Witness {x: -3.0,y:2.0,z:0.0},second:Witness {x:1.0,y:2.0,z:0.0},distance:4.0,analytic:true})
+    assert panel(s).contains("−3.0000") && panel(s).contains("4.0000 mm") && panel(s).contains("Instance 3")
+}

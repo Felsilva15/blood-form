@@ -1,0 +1,156 @@
+namespace bloodform
+
+// Wavefront positions, texture coordinates and normals have independent,
+// one-based index spaces. A negative index counts back from the current
+// record. Shading attributes need valid references but do not move a point.
+priv struct ObjPool {
+    positions:Vec<Point>=[]
+    textures:u64=0
+    normals:u64=0
+}
+
+priv fn obj_index(token:str,count:u64) -> Option<u64> {
+    if token.is_empty() { return .None }
+    let relative=token.byte(0)==45
+    let start=if relative || token.byte(0)==43 { 1u64 } else { 0u64 }
+    let i=dxf_natural(token[start..]) ?? { return .None }
+    if i==0 || i>count { return .None }
+    .Some(if relative { count-i } else { i-1 })
+}
+
+priv fn obj_corner(token:str,pool:ObjPool,mut layout:u64) -> Option<Point> {
+    if token.is_empty() || token.ends_with("/") { return .None }
+    let fields=token.split("/")
+    let n=fields.len()
+    if n<1 || n>3 { return .None }
+    let i=obj_index(fields[0],pool.positions.len()) ?? { return .None }
+    let texture=n>1 && !fields[1].is_empty()
+    if texture && obj_index(fields[1],pool.textures) is .None { return .None }
+    if n==3 && obj_index(fields[2],pool.normals) is .None { return .None }
+    // One face has one layout: v, v/vt, v//vn or v/vt/vn.
+    let form=if n==3 && !texture { 4u64 } else { n }
+    if layout!=0 && form!=layout { return .None }
+    layout=form
+    .Some(pool.positions[i])
+}
+
+// Project only for the planarity, simplicity and ear tests. Copy the
+// original 3D coordinates to the mesh, including collinear seam vertices.
+priv fn obj_face(line:[u8],start:u64,pool:ObjPool,mut req:SewInput) -> bool {
+    let i=start
+    let layout=0u64
+    let points:Vec<Point>=[]
+    while i<line.len() {
+        if points.len()>=512 { return false }
+        let p=obj_corner(stl_token(line,mut i),pool,mut layout) ?? { return false }
+        points.push(p)
+        stl_skip(line,mut i)
+    }
+    let n=points.len()
+    if n<3 || req.faces.len()+n-2>STL_BINARY_TRIANGLES { return false }
+    if n==3 {
+        let area=cross(sub(points[1],points[0]),sub(points[2],points[0]))
+        if norm(area)<=TOL*TOL { return false }
+        req.faces.push(SewFace {points:move points})
+        return true
+    }
+    let patch=Output {box:empty_box()}
+    let ring:Vec<u32>=[]
+    for j in 0..n {
+        append_vertex(mut patch,points[j])
+        ring.push(j.to_u32())
+    }
+    if !sew_face(points,ring,0,mut patch) || patch.mesh.indices.len()!=3*(n-2) { return false }
+    let ids:view Vec<u32>=patch.mesh.indices
+    for j in 0..(n-2) {
+        req.faces.push(SewFace {points:[points[ids[3*j]],points[ids[3*j+1]],points[ids[3*j+2]]]})
+    }
+    true
+}
+
+priv fn obj_record(line:[u8],mut pool:ObjPool,mut req:SewInput) -> bool {
+    let i=0u64
+    stl_skip(line,mut i)
+    if i==line.len() { return true }
+    let tag=stl_token(line,mut i)
+    stl_skip(line,mut i)
+    if tag=="f" { return obj_face(line,i,pool,mut req) }
+    // Object/group and material names are metadata. No referenced path
+    // is opened, and geometry commands outside this subset fail the file.
+    if tag=="g" { return true }
+    if tag=="o" || tag=="usemtl" || tag=="mtllib" { return i<line.len() }
+    if tag=="s" {
+        let mode=stl_token(line,mut i)
+        stl_skip(line,mut i)
+        return i==line.len() && (mode=="off" || mode=="on" || dxf_natural(mode) is .Some(_))
+    }
+    if tag!="v" && tag!="vn" && tag!="vt" { return false }
+    let values:Vec<f64>=[]
+    while i<line.len() {
+        if values.len()>=4 { return false }
+        let x=dxf_real(stl_token(line,mut i)) ?? { return false }
+        values.push(x)
+        stl_skip(line,mut i)
+    }
+    if tag=="vt" {
+        if values.is_empty() || values.len()>3 { return false }
+        pool.textures+=1
+        return true
+    }
+    // Non-unit weights describe rational geometry outside this reader.
+    if values.len()!=3 && !(tag=="v" && values.len()==4 && values[3]==1.0) { return false }
+    let p=vec(values[0],values[1],values[2])
+    if tag=="vn" {
+        if p.x==0.0 && p.y==0.0 && p.z==0.0 { return false }
+        pool.normals+=1
+    } else {
+        if !query_point(p) { return false }
+        pool.positions.push(p)
+    }
+    true
+}
+
+priv fn obj_read(data:[u8],mut req:SewInput) -> bool {
+    if data.is_empty() || data.len()>3000000 { return false }
+    let text=data.to_str() ?? { return false }
+    let i=0u64
+    if text.len()>=3 && text.byte(0)==239 && text.byte(1)==187 && text.byte(2)==191 { i=3 }
+    let pool=ObjPool {}
+    let line:Vec<u8>=[]
+    while i<text.len() {
+        let comment=false
+        while i<text.len() && text.byte(i)!=10 && text.byte(i)!=13 {
+            let ch=text.byte(i)
+            i+=1
+            if (ch<32 && ch!=9) || ch==127 { return false }
+            if ch==35 { comment=true }
+            if !comment {
+                if line.len()>=32768 { return false }
+                line.push(ch)
+            }
+        }
+        if i<text.len() && text.byte(i)==13 { i+=1 }
+        if i<text.len() && text.byte(i)==10 { i+=1 }
+        if !line.is_empty() && line[line.len()-1]==92 {
+            line[line.len()-1]=32
+            continue
+        }
+        if !obj_record(line,mut pool,mut req) { return false }
+        line.clear()
+    }
+    line.is_empty() && req.faces.len()>=4
+}
+
+priv fn obj_document(data:[u8]) -> str {
+    let req=SewInput {faces:[]}
+    if !obj_read(data,mut req) { return "" }
+    mesh_document(req)
+}
+
+@export("cad_import_obj")
+pub fn import_obj(data:[u8],mut out:[u8]) -> u32 {
+    let text=obj_document(data)
+    if text.len()>1000000 { return 0 }
+    if out.len()>=text.len() { for i in 0..text.len() { out[i]=text.byte(i) } }
+    text.len().to_u32()
+}

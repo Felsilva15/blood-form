@@ -1,0 +1,133 @@
+namespace bloodform
+
+priv fn gallery_combine_part(id:u32) -> GalleryCase {
+    if id==301 {
+        return GalleryCase {
+            title:"Keyed socket on a foot",group:"History",
+            check:"Join a socket with a 6 by 8 mm keyway to a foot. The tool overlaps the top by 1 mm. The foot closes the bottom of the keyway.",
+            input:r#"[{"name":"Foot","width":60,"length":40,"depth":4},
+                {"name":"Attach socket","shell_kind":24,"angle":30,"z":3,
+                "operand":{"name":"Socket","material":"Steel","features":[
+                    {"name":"Boss","width":24,"length":18,"depth":9},
+                    {"name":"Keyway","width":6,"length":8,"cut":true,"through":true}]}}]"#,
+            volume:.Some(60.0*40.0*4.0+(24.0*18.0-6.0*8.0)*8.0),euler:.Some(2)
+        }
+    }
+    if id==302 {
+        return GalleryCase {
+            title:"Three-island die",group:"History",
+            check:"Subtract a punch with three windows. Each window saves an island. Drill through the middle island after the cut.",
+            input:r#"[{"name":"Die blank","width":72,"length":36,"depth":8},
+                {"name":"Imprint punch","shell_kind":24,"cut":true,"z":3,
+                "operand":{"name":"Punch","material":"Steel","features":[
+                    {"name":"Pad","width":60,"length":26,"depth":10},
+                    {"name":"Windows","parameters":"let pitch = 18\ndx = pitch","width":10,"length":14,"nx":3,"dx":18,"cut":true,"through":true}]}},
+                {"name":"Pilot","width":4,"length":4,"through":true,"cut":true}]"#,
+            volume:.Some(72.0*36.0*8.0-(60.0*26.0-3.0*10.0*14.0)*5.0-4.0*4.0*8.0),euler:.Some(0)
+        }
+    }
+    GalleryCase {
+        title:"Slotted keeper",group:"History",
+        check:"Intersect two independent parts. The blank sets the length and height. The tool supplies the width and both open slots.",
+        input:r#"[{"name":"Blank","width":50,"length":32,"depth":8},
+            {"name":"Common material","shell_kind":24,"intersect":true,"z":-2,
+            "operand":{"name":"Template","material":"Aluminum","features":[
+                {"name":"Strip","width":60,"length":20,"depth":12},
+                {"name":"Slots","width":6,"length":12,"nx":2,"dx":22,"cut":true,"through":true}]}}]"#,
+        volume:.Some((50.0*20.0-2.0*6.0*12.0)*8.0),euler:.Some(-2)
+    }
+}
+
+test "saved Boolean tools expand their own defaults and can be rebuilt independently" {
+    for id in 301..304 {
+        let c=gallery_combine_part(id.to_u32())
+        let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+        assert run.row.status=="pass" && run.row.editable
+        let text=gallery_project(c)
+        let doc=std.json.decode<PartDocument>(text)?
+        let rows=std.json.decode<Vec<Feature>>(std.json.encode(doc.features))?
+        let .Some(tool)=rows[1].operand else { assert false; return }
+        assert tool.features.len()==2 && tool.features[0].get_view("inch") is .Some(_)
+        let part=EvaluatedPart {}
+        assert evaluate_build(std.bytes.of_str(std.json.encode(doc.features)),mut part)==0
+        let .Some(volume)=c.volume else { assert false; return }
+        assert (part.stats[0]-volume).abs()<TOL
+    }
+}
+
+priv fn gallery_lens_tool() -> GalleryCase {
+    GalleryCase {
+        title:"Lens die from two parts",group:"History",analytic:true,
+        check:"Intersect two 20 mm cylinders whose centers are 10 mm apart. The STEP faces retain both cylinder axes. Move the saved tool to change the overlap.",
+        input:r#"[{"name":"First drum","shape":1,"width":20,"depth":5},
+            {"name":"Second drum","shell_kind":24,"intersect":true,"x":10,
+             "operand":{"name":"Round tool","material":"Brass","features":[
+                {"name":"Second cylinder","shape":1,"width":20,"depth":5}]}}]"#,
+        volume:.Some(5.0*(200.0*PI/3.0-50.0*3.0f64.sqrt())),euler:.Some(2)
+    }
+}
+
+test "intersecting tools preserve analytic STEP until a later solid edit" {
+    let c=gallery_lens_tool()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.analytic && run.row.editable
+    let text=run.step.to_str() ?? ""
+    assert text.contains("CYLINDRICAL_SURFACE")
+    let fs=std.json.decode<Vec<Feature>>(c.input)?
+    fs.push(Feature {datum:1,z:2.0})
+    let before=History {}
+    assert replay(fs,mut before)==0 && before.pair.d>0.0
+    fs.push(Feature {cut:true,through:true,width:1.0,length:1.0,x:5.0})
+    let after=History {}
+    assert replay(fs,mut after)==0 && after.pair.d==0.0
+}
+
+priv fn gallery_saved_seam(ball:bool) -> GalleryCase {
+    if ball {
+        // Two minor caps and a belt. The two chord setbacks remove the
+        // same angular span on opposite sides of the central plane.
+        let theta=PI/3.0-(PI-2.0*0.1f64.acos())
+        let h=10.0*(1.0-theta.cos())
+        let r=10.0*theta.sin()
+        return GalleryCase {
+            title:"Chamfered optical blank",group:"History",analytic:true,
+            check:"Intersect two 20 mm balls 10 mm apart. A 2 mm chord setback creates a cylindrical belt between two spherical caps.",
+            input:r#"[{"name":"Optical stock","shape":7,"width":20,"z":-10},
+                {"name":"Finish rim","shell_kind":24,"intersect":true,"x":6,"y":8,"seam_kind":2,"seam_size":2,
+                 "operand":{"name":"Lens tool","material":"Steel","features":[
+                    {"name":"Spherical die","shape":7,"width":20,"z":-10}]}}]"#,
+            volume:.Some(PI*(2.0*h*h*(10.0-h/3.0)+(10.0-2.0*h)*r*r)),euler:.Some(2)
+        }
+    }
+    // Offset centers form an isosceles triangle. Sum the two large
+    // circular segments and connecting strip, minus the two fillet bites.
+    let angle=(5.0f64/12.5).acos()
+    let theta=PI-angle
+    let phi=PI-2.0*angle
+    let area=200.0*(theta-theta.sin()*theta.cos())+100.0*angle.cos()*angle.sin()-6.25*(phi-phi.sin())
+    GalleryCase {
+        title:"Blended twin cam",group:"History",analytic:true,
+        check:"Join two equal drums with two concave tangent arcs. The seam radius follows one quarter of the spacing.",
+        input:r#"[{"name":"Cam stock","shape":1,"width":20,"depth":12},
+            {"name":"Round the waist","shell_kind":24,"x":10,"seam_kind":1,"seam_size":2.5,
+             "parameters":"let spacing = 10\nx = spacing\nseam_size = spacing / 4",
+             "operand":{"name":"Second lobe","material":"Steel","features":[
+                {"name":"Lobe","shape":1,"width":20,"depth":12}]}}]"#,
+        volume:.Some(12.0*area),euler:.Some(2)
+    }
+}
+
+test "saved seam dimensions and contact supports survive editable project replay" {
+    for ball in [false,true] {
+        let c=gallery_saved_seam(ball)
+        let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+        assert run.row.status=="pass" && run.row.editable && run.row.analytic
+        let text=run.step.to_str() ?? ""
+        assert text.contains("CYLINDRICAL_SURFACE") && text.contains("SPHERICAL_SURFACE")==ball
+        let doc=std.json.decode<PartDocument>(gallery_project(c))?
+        let rows=std.json.decode<Vec<Feature>>(std.json.encode(doc.features))?
+        let h=History {}
+        assert replay(rows,mut h)==0 && h.pair.d==0.0 && !h.turned.available
+        assert (h.blend.pair.d>0.0)==ball && h.corners.edges.is_empty()==ball
+    }
+}

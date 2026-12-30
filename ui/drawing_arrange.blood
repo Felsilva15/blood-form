@@ -1,0 +1,94 @@
+namespace workbench
+
+// Keep the original sheet as the source of all linked settings. A rename
+// makes a new copy, never an implicit replacement of some other sheet.
+priv fn arrange_change(s:State) -> SheetChange {
+    if s.selected< -1 || (s.selected>=0 && (s.selected.to_u64()>=s.drawing_sheets.len() ||
+        s.drawing_sheets[s.selected.to_u64()].assembly!=s.assembly)) {
+        return SheetChange {error:"Choose a sheet in this workspace."}
+    }
+    let bad=SheetChange {error:"Choose a scale from 0.001 to 100."}
+    let scale=std.num.parse_f64(value(s,"scale")) ?? { return bad }
+    if !scale.is_finite() { return bad }
+    let draft=drawing_edit(s)
+    draft.name=value(s,"name")
+    draft.scale=scale
+    draft.paper=value(s,"paper")
+    if draft.paper!="A4" && draft.paper!="A3" && draft.paper!="Letter" {
+        return SheetChange {error:"Choose A4, A3 or Letter paper."}
+    }
+    if s.selected<0 {
+        draft.hidden=value(s,"hidden")=="yes"
+        draft.dimensions=value(s,"dimensions")=="yes"
+    }
+    let edit=sheet_change(State {region_name:"sheet-change",assembly:s.assembly,
+        drawing_sheets:s.drawing_sheets.clone(),drawing_draft:.Some(move draft)})
+    if edit.index>=0 && edit.index!=s.selected && edit.index.to_u64()<s.drawing_sheets.len() {
+        return SheetChange {error:"Another sheet already has that name. Choose a different name."}
+    }
+    edit
+}
+
+priv fn arrange_form(s:State) -> str {
+    let out="<form>${heading("Arrange drawing views")}"
+    let current=s.drawing_draft.clone() ?? drawing_edit(s)
+    let alert="<div role=\"alert\"></div>"
+    if s.mode=="preview" {
+        let update=s.selected>=0 && s.tool_id==s.selected
+        let action=if update { "Update sheet" } else { "Save sheet" }
+        out.push("<p><b>${escape(current.name)}</b> · ${escape(current.paper)} · ${current.scale}×</p>")
+        out.push("<img data-preview alt=\"Drawing preview\" style=\"display:block;width:100%;height:auto;max-height:45vh;object-fit:contain\">")
+        out.push("<p>Export a DXF without saving, or save these positions in the project.</p>$alert")
+        out.push(push_button("type=\"button\" data-export","Export DXF"))
+        out.push("${form_actions("Back",action)}</form>")
+        return out
+    }
+    let choices=option("-1","New sheet",s.selected<0)
+    for i in 0..s.drawing_sheets.len() {
+        let sheet:view DrawingSheet=s.drawing_sheets[i]
+        if sheet.assembly==s.assembly { choices.push(option("$i",sheet.name,s.selected==i.to_i32())) }
+    }
+    out.push("<p>Reposition views and hole tables on the page. Individual view scales, notes and dimensions stay with their views.</p><div class=\"fields\">")
+    out.push(select_field("source",SelectLabel {text:"Source sheet",name:"Source sheet"},choices))
+    out.push(template_field("Sheet name","data-key=\"name\" maxlength=\"40\" required",if current.name.is_empty() { "Drawing" } else { current.name.clone() }))
+    let papers=""
+    for p in ["A4","A3","Letter"] { papers.push(option(p,p,p==current.paper)) }
+    out.push(select_field("paper",SelectLabel {text:"Landscape",name:"Paper"},papers))
+    out.push(field("scale","Scale",Quantity {value:"${current.scale}",unit:"×"}))
+    if s.selected<0 {
+        out.push(select_field("hidden",SelectLabel {text:"Hidden edges",name:"Hidden edges"},
+            "${option("yes","Show dashed",current.hidden)}${option("no","Hide",!current.hidden)}"))
+        out.push(select_field("dimensions",SelectLabel {text:"Dimensions",name:"Dimensions"},
+            "${option("no","None",!current.dimensions)}${option("yes","Overall",current.dimensions)}"))
+    }
+    out.push("</div>")
+    if s.selected>=0 { out.push("<p>Enter a new name to save a copy.</p>") }
+    out.push("$alert${form_actions("Cancel","Preview layout")}</form>")
+    out
+}
+
+test "arrange drawing views keeps the source settings and never replaces a different sheet" {
+    let s=State {region_name:"search",has_part:true,selected:0,
+        drawing_sheets:[DrawingSheet {name:"Valve",revision:"C",dimensions:true,hidden:false,views:[DrawingView {view:"Top",note:.Some("Seat"),scale:.Some(3.0)}]},
+            DrawingSheet {name:"Disc"},DrawingSheet {name:"Pump",assembly:true}]}
+    assert search(s).contains("Arrange drawing views") && !ribbon(s).contains("Arrange drawing views")
+    assert arrange_form(s).contains("Valve") && !arrange_form(s).contains("Pump")
+    s.values.insert("scale","2.5")
+    s.values.insert("name","Valve")
+    s.values.insert("paper","Letter")
+    let edit=arrange_change(s)
+    let .Some(sheet)=edit.save else { assert false; return }
+    assert edit.index==0 && sheet.scale==2.5 && sheet.dimensions && !sheet.hidden
+    assert sheet.revision=="C" && sheet.views[0].note is .Some(note) && note=="Seat" && sheet.views[0].scale is .Some(scale) && scale==3.0
+    s.values.insert("name","disc")
+    assert arrange_change(s).error.contains("already")
+    s.values.insert("name","Copy")
+    assert arrange_change(s).index==3
+    s.selected=2
+    assert !arrange_change(s).error.is_empty()
+    s.selected= -1
+    s.values.insert("scale","")
+    assert !arrange_change(s).error.is_empty()
+    s.preview=true
+    assert !search(s).contains("Arrange drawing views")
+}

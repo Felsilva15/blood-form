@@ -387,6 +387,9 @@ export async function startQueries(wasm: BufferSource) {
     ruledSurface(a: Curve, b: Curve) {
       return construct('ruled', [a, b])
     },
+    networkSurface(sections: Curve[]) {
+      return construct('network', sections)
+    },
     coonsSurface(bottom: Curve, top: Curve, left: Curve, right: Curve) {
       return construct('coons', [bottom, top, left, right])
     },

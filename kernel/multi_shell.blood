@@ -11,6 +11,22 @@ priv fn same_wall(a:Plane,b:Plane) -> bool {
     norm(sub(a.n,b.n))<1e-10 && (a.h-b.h).abs()<TOL
 }
 
+// World directions have reference zero. Face codes on earlier features
+// follow their generators across history edits, independent of mesh order.
+@derive(Copy,std.Json)
+pub struct OpeningFace { reference:u32,face:u32 }
+
+priv fn opening_keys(f:Feature,id:u32,mut keys:Vec<u32>) -> bool {
+    if id==0 || f.open_face!=0 || f.opening_faces.len()<2 || f.opening_faces.len()>64 { return false }
+    for ref in f.opening_faces {
+        if ref.face==0 || ref.face>=64000 || ref.reference>id || (ref.reference==0 && ref.face>6) { return false }
+        let key=if ref.reference==0 { ref.face } else { support_key(ref.reference-1,ref.face) }
+        if keys.contains(key) { return false }
+        keys.push(key)
+    }
+    true
+}
+
 // A support can consist of several polygon fragments after replay. Selecting
 // any one of them opens the entire supporting plane of this convex body.
 priv fn opening_planes(faces:[Polygon],keys:[u32],mut chosen:Vec<Plane>) -> u32 {
@@ -73,6 +89,12 @@ priv fn open_walls(req:ShellOpenings,mut out:Output) -> u32 {
     }
     let history=History {}
     if replay(req.features,mut history)!=0 { return 62 }
+    cut_openings(mut history,req.features.len().to_u32(),t,req.openings,mut out)
+}
+
+// Both the standalone operation and the history feature cut the same core.
+// The history retains this subtraction for later booleans and point queries.
+priv fn cut_openings(mut history:History,id:u32,t:f64,keys:[u32],mut out:Output) -> u32 {
     if history.model.faces.is_empty() || history.model.faces.len()>1024 { return 63 }
     // Suppress sampled curved facets. A flat chord of a fillet or cylinder
     // is not a support for an independent normal offset.
@@ -80,16 +102,27 @@ priv fn open_walls(req:ShellOpenings,mut out:Output) -> u32 {
     let planes:Vec<Plane>=[]
     if shell_planes(history.model.faces,Feature {},mut planes)!=0 || planes.len()>128 { return 63 }
     let chosen:Vec<Plane>=[]
-    let code=opening_planes(history.model.faces,req.openings,mut chosen)
+    let code=opening_planes(history.model.faces,keys,mut chosen)
     if code!=0 { return code }
     if chosen.len()==planes.len() { return 64 }
     let stock=properties(tessellate(history.model.faces),false)
     if stock.is_empty() || stock[17]!=1.0 || stock[19]!=2.0 { return 63 }
     let core=history.model.faces.clone()
-    let id=req.features.len().to_u32()
     if !clip_walls(mut core,planes,chosen,t,id) { return 64 }
     let cut=properties(tessellate(core),false)
     if cut.is_empty() || cut[17]!=1.0 || cut[19]!=2.0 || cut[0]>=stock[0] { return 64 }
+    // Clipping replaces the inner polygons. Retain planar keys on the
+    // shell feature for sketches attached to the new inner walls.
+    for face in mut core {
+        for i in 0..planes.len() {
+            let wall=Plane {n:planes[i].n,h:planes[i].h-t}
+            if same_wall(face.plane,wall) {
+                face.owner=id
+                face.support=support_key(id,11+i.to_u32())
+                break
+            }
+        }
+    }
     if apply_solid(mut history.model,move core,1,id)!=0 { return 64 }
     if history.model.faces.len()>2048 { return 64 }
     out=tessellate(history.model.faces)

@@ -1,0 +1,87 @@
+namespace bloodform
+
+test "STEP stack restores rails across two plates, a raised pad and the openings beside it" {
+    let c=gallery_dynamic_slide()
+    let doc=std.json.decode<Assembly>(gallery_project(c))?
+    for item in [doc.features.clone(),doc.components[0].features.clone()] {
+        let original=EvaluatedPart {}
+        assert rebuild(item,false,[],3,0.0,mut original)==0
+        let rows:Vec<Feature>=[]
+        assert recover_dense_plate(original,mut rows)
+        let restored=EvaluatedPart {}
+        assert rebuild(rows,false,[],3,0.0,mut restored)==0 && restored.inactive.is_empty()
+        for i in 0..11u64 { assert (original.stats[i]-restored.stats[i]).abs()<1e-6 }
+    }
+}
+
+test "STEP stack extrudes a transverse key from a post on an inclined foot" {
+    let features=[Feature {width:36.0,length:30.0,depth:5.0},
+        Feature {width:14.0,length:12.0,depth:90.0,z:5.0},
+        Feature {width:4.0,length:4.0,sketch:true,support:1,y:75.0},
+        Feature {profile:3,depth:22.0},
+        Feature {transform:1,dir_x:1.0,dir_y:3.0,dir_z:2.0,x:12.0,y:4.0,angle:47.0}]
+    let original=EvaluatedPart {}
+    assert rebuild(features,false,[],3,0.0,mut original)==0
+    assert (original.stats[0]-(36.0*30.0*5.0+14.0*12.0*90.0+16.0*16.0)).abs()<1e-6
+    let rows:Vec<Feature>=[]
+    assert recover_dense_plate(original,mut rows)
+    let restored=EvaluatedPart {}
+    assert rebuild(rows,false,[],3,0.0,mut restored)==0 && restored.inactive.is_empty()
+    for i in 0..11u64 { assert (original.stats[i]-restored.stats[i]).abs()<1e-6 }
+}
+
+test "STEP stack retains all corners of a faceted rod without rounding the sketch to an analytic circle" {
+    let path:Vec<XY>=[]
+    for i in 0..128u64 {
+        let (y,x)=(i.to_f64()*PI/64.0).sin_cos()
+        path.push(XY {x,y})
+    }
+    let profile=Feature {sketch:true,shape:4,width:4.0,length:4.0,path:move path}
+    let part=EvaluatedPart {}
+    assert rebuild([profile,Feature {profile:1,depth:16.0}],false,[],3,0.0,mut part)==0
+    assert (part.stats[0]-16.0*256.0*(PI/64.0).sin()).abs()<1e-6
+}
+
+test "STEP stack structured gallery assemblies restore every moving member and all placements" {
+    for c in [gallery_dynamic_slide(),gallery_dynamic_pendulum()] {
+        let src=std.bytes.of_str(gallery_project(c))
+        let stamp=b"2026-01-01T00:00:00.000Z"
+        let step:Vec<u8>=[]
+        let n=assembly_step(src,stamp,mut step)
+        assert n>0
+        step=Vec.filled<u8>(n.to_u64(),0)
+        assert assembly_step(src,stamp,mut step)==n
+        let data:Vec<u8>=[]
+        let size=import_step_assembly(step,mut data)
+        assert size>0
+        data=Vec.filled<u8>(size.to_u64(),0)
+        assert import_step_assembly(step,mut data)==size
+        let before=EvaluatedPart {}
+        let after=EvaluatedPart {}
+        assert evaluate_assembly(src,mut before)==0 && evaluate_assembly(data,mut after)==0
+        for i in 0..11u64 { assert (before.stats[i]-after.stats[i]).abs()<1e-6 }
+    }
+}
+
+test "STEP stack standalone dense end planes recover an editable extrusion" {
+    let solid=EvaluatedPart {}
+    assert rebuild([Feature {shape:1,width:22.0,depth:34.0}],false,[],3,0.0,mut solid)==0
+    let rows:Vec<Feature>=[]
+    assert recover_dense_plate(solid,mut rows)
+    assert rows.len()==2 && rows[0].sketch && rows[0].path.len()==128
+    rows[1].depth=17.0
+    let next=EvaluatedPart {}
+    assert rebuild(rows,false,[],3,0.0,mut next)==0
+    assert (next.stats[0]-0.5*solid.stats[0]).abs()<1e-6
+}
+
+test "STEP stack admits transverse holes in rounded stock without confusing the flat land with the blank" {
+    let doc=std.json.decode<Assembly>(gallery_project(gallery_as_built()))?
+    let original=EvaluatedPart {}
+    assert rebuild(doc.components[3].features,false,[],3,0.0,mut original)==0
+    let rows:Vec<Feature>=[]
+    assert recover_dense_plate(original,mut rows)
+    let restored=EvaluatedPart {}
+    assert rebuild(rows,false,[],3,0.0,mut restored)==0
+    for i in 0..11u64 { assert (restored.stats[i]-original.stats[i]).abs()<1e-6 }
+}

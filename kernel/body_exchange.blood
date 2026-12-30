@@ -1,0 +1,152 @@
+namespace bloodform
+
+// A body can own disconnected patterned pieces. Capture its final, checked
+// boundary during the same replay used by the workbench, before flattening.
+priv struct ExportShape {mesh:Mesh,source:StepSource=StepSource {}}
+
+@derive(std.Json)
+priv struct BodyExport {
+    features:Vec<Feature>,name:str="",material:str="Aluminum",body:Option<u32>=.None,format:str="step",all_bodies:bool=false
+}
+
+priv fn export_body_mesh(mesh:Mesh,format:str,stamp:[u8],mut out:[u8]) -> u32 {
+    let v=mesh.vertices[..]
+    let t=mesh.indices[..]
+    match format {
+        "stl"=>{
+            let bytes=84+t.len()/3*50
+            if out.len()<bytes { bytes.to_u32() } else { encode_stl(v,t,mut out) }
+        }
+        "obj"=>encode_obj(v,t,mut out)
+        "glb"=>encode_glb(v,t,mut out)
+        "3mf"=>encode_3mf(v,t,mut out)
+        "iges"=>encode_iges(v,t,stamp,mut out)
+        _=>0
+    }
+}
+
+priv fn write_body_solids(mut file:StepFile,h:History,fs:[Feature],selected:Option<u32>) -> bool {
+    let pose=Instance {x:0.0,y:0.0,z:0.0,angle:0.0}
+    let before=file.number
+    for i in 0..h.measures.len() {
+        let body=h.measures[i]
+        if selected.is_some() && selected!=.Some(body.id) { continue }
+        let shape:view ExportShape=h.exchange[i]
+        let label=if body.source==0 { "Default body" } else { fs[body.source-1].name.clone() }
+        file.scope_name=if label.trim().is_empty() { "Body ${body.id}" } else { product_literal(label) }
+        file.scope_id=body.id
+        if file.scope_name.len()>1024 || product_name(std.bytes.of_str(file.scope_name)).is_empty() { return false }
+        if shape.source.ready {
+            if !step_occurrence(mut file,shape.source,pose) { return false }
+        } else {
+            let boundary=PlanarBody {}
+            let mesh:view Mesh=shape.mesh
+            if !planar_body(mesh.vertices,mesh.indices,[],mut boundary) ||
+                !step_solids(mut file,mesh.vertices,boundary.shells,Frame {}) { return false }
+        }
+    }
+    file.number>before
+}
+
+priv fn encode_body_export(q:BodyExport,timestamp:[u8],mut out:[u8]) -> u32 {
+    if timestamp.len()!=24 || q.all_bodies==q.body.is_some() { return 0 }
+    let stamp=timestamp.to_str() ?? { return 0 }
+    if stamp.contains("'") { return 0 }
+    let h=History {capture_bodies:true,capture_exchange:true}
+    if replay(q.features,mut h)!=0 || h.measures.is_empty() { return 0 }
+    if q.format!="step" {
+        let .Some(id)=q.body else { return 0 }
+        for i in 0..h.measures.len() {
+            if h.measures[i].id==id { return export_body_mesh(h.exchange[i].mesh,q.format,timestamp,mut out) }
+        }
+        return 0
+    }
+    let file=StepFile {}
+    let name=if q.name.trim().is_empty() { "Imported part" } else { product_literal(q.name) }
+    named_step_header(mut file,stamp,name)
+    if !install_material(mut file,7,q.material) { return 0 }
+    if !write_body_solids(mut file,h,q.features,q.body) { return 0 }
+    finish_step_solids(mut file,mut out)
+}
+
+@export("cad_body_export")
+pub fn body_export(data:[u8],timestamp:[u8],mut out:[u8]) -> u32 {
+    if data.len()>1048576 { return 0 }
+    let raw=data.to_str() ?? { return 0 }
+    let q=std.json.decode<BodyExport>(raw) ?? { return 0 }
+    encode_body_export(q,timestamp,mut out)
+}
+
+// Imported solids are first recovered and measured in isolation. Treat a
+// repeated body key as patterned pieces only when the label agrees and
+// their combined volume and area survive evaluation in one history.
+priv fn recover_body_rows(mut file:StepInput,shells:[u64],mut rows:Vec<Feature>) -> bool {
+    let labels:Map<u32,str>=Map.new()
+    let expected:Map<u32,XY>=Map.new()
+    for shell in shells {
+        let marker=file.names.lookup(shell) ?? { return false }
+        if !marker.starts_with("Body ") || marker.len()>15 { return false }
+        let n=std.num.parse_u64(marker[5..]) ?? { return false }
+        if n>4294967295 || marker!="Body $n" { return false }
+        let id=n.to_u32()
+        let label=file.body_labels.lookup(shell) ?? { return false }
+        let first=!labels.contains(id)
+        if first { labels.insert(id,label.clone()) }
+        else if labels.lookup(id)!=.Some(label.clone()) { return false }
+        file.shell=shell
+        let local:Vec<Feature>=[]
+        if !step_recover_shell(file,mut local) || rows.len()+local.len()>128 { return false }
+        let part=EvaluatedPart {}
+        if rebuild(local,false,[],3,0.0,mut part)!=0 || part.stats.is_empty() { return false }
+        let old=expected.lookup(id) ?? XY {x:0.0,y:0.0}
+        expected.insert(id,XY {x:old.x+part.stats[0],y:old.y+part.stats[1]})
+        let links:Vec<u64>=[0]
+        for i in 0..local.len() { links.push(rows.len()+i+1) }
+        let created=false
+        for i in 0..local.len() {
+            let row=local[i].clone()
+            for ref in history_sources(row) { if ref>i { return false } }
+            let patch=history_patch(row,i+1,links,[])
+            row.reference=patch.reference; row.profile=patch.profile
+            row.reference_b=patch.reference_b; row.reference_c=patch.reference_c
+            row.pattern_guide=patch.pattern_guide
+            row.profiles=move patch.profiles; row.opening_faces=move patch.opening_faces; row.extra_edges=move patch.extra_edges
+            if !row.sketch && row.datum==0 && row.dress==0 {
+                if id!=0 && first && !created { row.body_id=id; row.name=label.clone() }
+                else { row.target_body=id }
+                created=true
+            }
+            rows.push(move row)
+        }
+        if !created { return false }
+    }
+    let h=History {capture_bodies:true}
+    if replay(rows,mut h)!=0 || h.measures.len()!=labels.len() { return false }
+    for m in h.measures {
+        let original=expected.lookup(m.id) ?? { return false }
+        if (original.x-m.volume).abs()>1e-8*std.num.max(1.0,m.volume) ||
+            (original.y-m.area).abs()>1e-8*std.num.max(1.0,m.area) { return false }
+    }
+    true
+}
+
+priv fn import_bodies(mut file:StepInput) -> str {
+    let shells:Vec<u64>=[]
+    let rows:Vec<Feature>=[]
+    if !step_assembly_roots(file,mut shells) || !recover_body_rows(mut file,shells,mut rows) { return "" }
+    let name=if file.body_title.is_empty() { "Imported part" } else { file.body_title.clone() }
+    let doc=PartDocument {name}
+    if !file.materials.is_empty() {
+        let linked=false
+        for row in file.rows {
+            if row.form!="SHAPE_DEFINITION_REPRESENTATION(#,#)" || !file.body_sets.contains(row.ids[1]) { continue }
+            let shape:view StepRecord=file.rows[step_get(file,row.ids[0])]
+            if linked || !step_shape_link(shape) || !step_product_identity(file,shape.ids[0]) { return "" }
+            doc.material=product_material(file,shape.ids[0])
+            linked=true
+        }
+        if !linked { return "" }
+    }
+    if !step_features(rows,mut doc.features) { return "" }
+    std.json.encode(doc)
+}

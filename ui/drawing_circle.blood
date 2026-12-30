@@ -1,0 +1,73 @@
+namespace workbench
+
+priv fn rim_candidate(rows:[Row],i:u64) -> bool {
+    let row:view Row=rows[i]
+    if row.sketch || row.hidden || row.transform!=0 || row.dress!=0 || row.datum!=0 || row.form!=0 ||
+        row.pattern_guide!=0 { return false }
+    if row.polar || row.nx!=1 || row.ny!=1 {
+        return row.shell_kind==0 && row.cut && !row.intersect && row.profile==0 && row.shape==1 &&
+            row.nx>0 && row.ny>0 && row.nx<=64 && row.ny<=64 && row.nx*row.ny<=64 && (!row.polar || row.ny==1)
+    }
+    if row.shell_kind!=0 { return row.shell_kind==25 || (row.shell_kind==27 && row.open_face==0) }
+    if row.profile.to_u64()>i { return false }
+    let k=if row.profile==0 { i } else { row.profile.to_u64()-1 }
+    let f:view Row=rows[k]
+    if f.hidden { return false }
+    if f.shape==4 { return f.sketch_op==5 || f.sketch_op==9 || f.sketch_op==14 }
+    f.shape==1 || f.shape==2 || (f.shape==0 && (f.radius>0.0 || !f.parameters.is_empty())) || f.shape==5
+}
+
+@derive(Copy,std.Json)
+priv struct RimPick { from:u32,pattern:DimensionPattern }
+
+priv fn rim_options(s:State,a:DrawingAnnotation) -> str {
+    let selected=if a.axis>=3 { a.from } else { 0u32 }
+    let match_id=if a.pattern is .Some(p) { std.json.encode(RimPick {from:selected,pattern:p}) } else { "$selected" }
+    let choices=""
+    let found=false
+    for i in 0..s.rows.len() {
+        if !rim_candidate(s.rows,i) { continue }
+        let row:view Row=s.rows[i]
+        let from=i.to_u32()+1
+        if row.polar || row.nx!=1 || row.ny!=1 {
+            for y in 1u32..(row.ny+1) {
+                for x in 1u32..(row.nx+1) {
+                    let pattern=DimensionPattern {column:x,row:y,polar:row.polar}
+                    let id=std.json.encode(RimPick {from,pattern})
+                    let station=if row.polar { "station $x" } else { "column $x, row $y" }
+                    if id==match_id { found=true }
+                    choices.push(option(id,"${row.name} · $station",id==match_id))
+                }
+            }
+        } else {
+            let chosen=match_id=="$from"
+            if chosen { found=true }
+            choices.push(option("$from",row.name,chosen))
+        }
+    }
+    if selected!=0 && !found { choices.push(option(match_id,"Unavailable feature",true)) }
+    if choices.is_empty() { choices=option("0","No circular features",true) }
+    let hidden=if a.axis>=3 { "" } else { " hidden" }
+    let out="<div data-circular$hidden class=\"fields\">"
+    out.push(select_field("circle",SelectLabel {text:"Circular feature",name:"Circular feature"},choices))
+    let rim=a.rim ?? 1u32
+    out.push(field("rim","Rim number",Quantity {value:"$rim",unit:""}))
+    out.push("<p>Use 1 for a cylinder or bore, 2 for its recess. A molded boss uses 1 for the pilot and 2 for the outside tip. For a radius, count arcs from 1. The entire rim must be visible.</p></div>")
+    out
+}
+
+test "linked patterned callout choices retain grid identity and reject missing cells" {
+    let f=Row {name:"Bores",shape:1,cut:true,intersect:false,through:true,hidden:false,polar:false,nx:2,ny:2,reference:0}
+    let s=State {region_name:"drawing-form",rows:[f]}
+    let a=DrawingAnnotation {axis:3,from:1,to:0,upper:0.03,lower:0.01,
+        pattern:.Some(DimensionPattern {column:2,row:2,polar:false})}
+    let fields=rim_options(s,a)
+    assert fields.contains("Bores · column 1, row 1") && fields.contains("selected>Bores · column 2, row 2")
+    s.rows[0].nx=1
+    assert rim_options(s,a).contains("selected>Unavailable feature")
+    s.rows[0].polar=true
+    s.rows[0].nx=4
+    s.rows[0].ny=1
+    a.pattern=.Some(DimensionPattern {column:3,row:1,polar:true})
+    assert rim_options(s,a).contains("selected>Bores · station 3")
+}

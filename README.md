@@ -29,13 +29,35 @@ pnpm dev
 
 Open the `127.0.0.1` URL printed by the development server. To create a standalone build, run `pnpm build` and open `dist/BloodForm.html`.
 
+## Connected features
+
+Use **Model → Link sketch** to [link sketch geometry](docs/sketch-links.md), **Sheet Metal → Convert** to [bend a plate](docs/sheet-metal.md#convert-a-flat-solid), or **Surface** to [blend and match sheet boundaries](docs/linked-surfaces.md#connect-two-sheets). In Assemble, [**Motion → Limits**](docs/joint-limits.md) checks travel in both directions. Try **Adjustable V locator**, **Converted instrument bracket**, **Raised fairing bridge** and **Swing arm stops** in the gallery.
+
+[Surface editing](docs/sheet-editing.md) includes fillets, chamfers, contact trims, untrimming, fairing and point-driven morphing. Open an [SVG outline](docs/svg-import.md) as a sketch or use a polyline as the path of a [structural member](docs/weldments.md). You can also [offset an open guide](docs/open-sketch.md#offset-an-open-guide), build a [closed frame](docs/weldments.md#closed-frames) and add a [hole table](docs/drawing.md#hole-tables) to a part drawing. To place or scale individual drawing views, expand [View layout](docs/drawing.md#position-individual-views).
+
+To edit existing faces, select one and search for [Press Pull](docs/direct-face.md#press-pull), [Transform face](docs/direct-face.md#transform-face) or [Cell Grid](docs/direct-face.md#cell-grid). In Sketch, try [tangent guides](docs/open-sketch.md#tangent-guides) and [Auto constrain](docs/constraints.md#auto-constrain). In Assemble, use [Reach point](docs/motion-mates.md#reach-point) to position a tool, [Rigid group](docs/motion-mates.md#rigid-group) to keep parts together or [plate joinery](docs/plate-joints.md) to cut matching joints across parts.
+
+Use [As-built joint](docs/as-built-joints.md) to add a pivot to parts already in position. For a folded part, [Path flange](docs/sheet-metal.md#path-flange) follows a series of corners on a converted plate. For sketch construction, try [Common tangent and Tangent at point](docs/line-tangents.md) or create a [circle tangent to two or three segments](docs/tangent-circles.md).
+
+Use [Accessibility analysis](docs/accessibility.md) on **Slotted inspection bridge** to locate the first obstruction from above. In Assemble, try [Find identical copies](docs/identical-copies.md) on **Keyed tooling nests**.
+
+Use [Joint dynamics](docs/joint-dynamics.md) with **Compound pendulum** to plot a swing from the exported CSV. In Model, [Extract midsurface](docs/solid-midsurface.md) keeps the solid beneath **Shear panel midsurface**. [Sheet tab](docs/sheet-tab.md) adds the ears on **Four-ear mounting channel**.
+
+Search for [Insert airfoil](docs/airfoil.md) to load a .dat section or paste coordinates. **Survey wing rib** illustrates a section with two holes.
+
+Try **Variable lead spiral** to edit an [equation curve](docs/equation-curve.md) that drives a sweep. To reinforce a part, use [Web](docs/web.md) on guide lines or [Sheet bead](docs/sheet-bead.md) on the flat wall of a channel. **Tapered mold core** shows how [Draft faces](docs/direct-face.md#draft-faces) holds the neutral section fixed.
+
 ## Kernel gallery
 
-Open `dist/KernelGallery.html` after a build, or visit `/gallery/` on the development server. The [Blood runner](kernel/gallery/runner.blood) evaluates all 217 [test cases](kernel/gallery/catalog.blood) in the same kernel as the workbench. Filter by operation, outcome or result type, select a case to rotate the model, and expand **Case input** to see the dimensions. **Run again** rebuilds every result.
+Open `dist/KernelGallery.html` after a build, or visit `/gallery/` on the development server. The [Blood runner](kernel/gallery/runner.blood) evaluates the [test cases](kernel/gallery/catalog.blood) in the same kernel as the workbench. Filter by operation, outcome or result type, select a case to rotate the model, and expand **Case input** to see the dimensions. **Run again** rebuilds every result.
 
-Try **Counterbored hub** for an analytic solid, **Oblique cavity split** for a section through a void, or **Conflicting lengths** for a rejected sketch. Use **Save project** on an editable example to open its history in the workbench. Completed solids also offer STEP and STL downloads. For an open NURBS face, try **Quarter cylinder** and choose **Save STEP**. The [kernel guide](docs/kernel.md) explains the geometry checks. See [kernel coverage](docs/kernel-status.md) for supported operations, known limits and validation results.
+Try **Counterbored hub** for an analytic solid, **Oblique cavity split** for a section through a void, or **Conflicting lengths** for a rejected sketch. Use **Save project** on an editable example to open its history in the workbench. Try **Arched drive guard** for a thickened canopy, **Hemmed rail with mounting lip** for a developed sheet or **Twin roller carriage** for a nested assembly. Completed solids also offer STEP and STL downloads. For an open NURBS face, try **Quarter cylinder** and choose **Save STEP**. The [kernel guide](docs/kernel.md) explains the geometry checks. See [kernel coverage](docs/kernel-status.md) for supported operations, known limits and validation results.
+
+In **History**, open **Blended twin cam** or **Chamfered optical blank** to edit a fillet or chamfer on a [round seam](docs/seam-finishes.md). Try **Inset canopy lining** in **Surfaces** to change a [normal offset](docs/linked-surfaces.md#offset-a-curved-sheet-or-reverse-its-normals).
 
 In **Fillets**, try **Four corner radii** for [independent polygon fillets](docs/fillet-prism.md) or **Rounded spherical scoop** for a [toroidal blend](docs/seam-finishes.md). In **Shells**, open **Drafted chute** to see [several faces removed together](docs/multi-shell.md). In **NURBS**, **Two rings through a torus** shows [intersection discovery without starting points](docs/geometry-queries.md#finding-patch-intersections-without-seeds).
+
+Open **Offset intake duct** to see how [Loft through sketches](docs/section-loft.md) connects independent profiles. **Cam indexing template** uses [Pattern on path](docs/path-pattern.md) to place eleven windows at equal distances along a cubic guide. **Inclined service bend** shows an open arc you can export and reopen as a [DXF sketch](docs/dxf-import.md#open-guides).
 
 For free-form modeling, filter by **Patch solids** to inspect **Domed block** and **Arched window frame**. In **Trim**, try **Cross on a saddle** for a Boolean on a curved surface. In **Thicken**, compare the faceted **Windowed liner** with the spline geometry of **Translated circular arc** in **Patch solids**. These cases are available through the gallery and kernel API.
 
@@ -43,9 +65,14 @@ For free-form modeling, filter by **Patch solids** to inspect **Domed block** an
 
 ## Modeling
 
-Open **Design**, the first icon in the modeling toolbar, to switch between **Model** and **Assemble** in the same document. **Home → New assembly** starts a separate blank document.
+Open **Design**, the first icon in the modeling toolbar, to switch between **Model** and **Assemble** in the same document. **Home → New assembly** starts a separate blank document. Choose **Insert** to [add parts from open tabs](docs/assembly-components.md). Try **Journal and thrust washers** in the gallery to see a shaft, a bearing and two copies of one washer.
 
-Select a ribbon tab to change the tools below it. [**Insert**](docs/insert.png) adds solids and sketch-based features in Model. **Inspect** shows measurement tools, **Manage** handles project files and exports, and **View** controls the camera and display. Select the first tab to return to the active mode’s tools. Use **/** or **Search commands** at the top right to find a tool.
+Select a ribbon tab to change the commands below it. The first tab returns to the current mode’s tools. Hover over a tool for details or press **/** to search the full command list.
+
+- In **Model**, use **Regions** to define closed contours and **Bodies** to choose which solid to edit. [**Insert**](docs/insert.png) adds solids and forms. **Modify** edits faces and bodies. **Construct** creates references and guides for **Surface** tools.
+- **Sheet Metal** creates and unfolds stock. **Weldments** creates members and exports cut lists. **Mold** applies plastic rules to housings, ribs and bosses.
+- In **Assemble**, **Components** manages source links and patterns. **Motion** sets up linkages and checks joint travel.
+- Both modes include **Drawings** for sheets and PDF export, **Inspect** for measurements, **Manage** for configurations and file exchange, and **View** for camera and display settings.
 
 The file controls are at the top left. Click **+** at the bottom left to add a numbered **Part Studio**. **Home → New assembly** opens an assembly tab. Each project has its own history and camera. Use the pencil on the active tab to rename it. The browser restores open projects and the active tab on reload. **File → Save project** downloads the active project only.
 
@@ -53,13 +80,17 @@ The file controls are at the top left. Click **+** at the bottom left to add a n
 
 The bottom right shows **Agent**, appearance settings and the current tool status.
 
+Use [Copy features, Paste features or Move features](docs/history.md) in command search to edit several steps together. Include the source sketches to copy linked extrusions between Part Studios.
+
 The **Model browser** docks on the left. Type in the filter above the feature history or use the filter icon to pick a category. **Parts** and model details stay at the bottom while you scroll. Drag the right edge to resize the sidebar or collapse it for more drawing space.
 
 ### Create a part and a linked instance
 
+You can start with **Extrude** even when nothing is selected. Pick a sketch in the panel, the Browser, or the viewport. To draw one first, choose **New sketch** in the panel. Accepting that sketch opens the depth preview.
+
 1. Click **+** to the left of the document name in the bottom bar or choose **File → New part**. Select **Top** under **Origin** in the Browser and choose **New Sketch**. The view aligns with the sketch plane.
 2. Choose **Rectangle**. With **Snap** enabled, click near the origin to place the first corner, then click the opposite corner. Set **Width** to **80 mm** and **Length** to **40 mm**. Click the green check to accept the sketch.
-3. Select the shaded region, choose **Extrude**, and accept the default depth of **1 in**.
+3. The sketch stays selected. Choose **Extrude** or press **E**, then accept the default depth of **1 in**.
 4. Double-click **Extrude 1** and change **Depth** to **2 in**. The preview should show a volume of **162.56 cm³**. Accept the edit.
 5. Choose **Design → Assemble**, select **Insert → Part 1**, and accept the placement. Return to **Design → Model** to edit the source part.
 
@@ -71,7 +102,7 @@ Snapping sets the initial position without adding a constraint. Press **Backspac
 
 ### Constrain and shape a sketch
 
-For a closed polyline, open **Constraints** to pin a vertex, set an edge length, or relate two edges. The [constraint guide](docs/constraints.md) covers the editor and solver.
+For a closed polyline, open **Constraints** to pin a vertex, set an edge length, or relate two edges. Use **Tangent nose plate** to drive an [arc radius](docs/constraints.md#arc-radius-and-line-tangency) or **Flared casting shoe** to adjust [spline slopes](docs/constraints.md#cubic-spline-tangency-and-end-slopes) while keeping straight sides tangent. Try **Contoured lever blank** to edit [arcs and Bézier curves](docs/sketch-tools.md#mixing-arcs-and-bézier-curves) on different edges of the same profile. For a square insert, use [Dogbone relief](docs/sketch-tools.md#dogbone-relief) before Pocket. The **Dogbone mortise** gallery example uses a 3 mm cutter radius.
 
 Select a sketch in the tree and open **Solid**. **Revolve** turns the profile 0.1° to 360° about a line parallel to sketch Y at **Axis X**. Keep the profile to the right of the axis. A straight edge may lie on the axis. **Sweep** follows a straight path set by depth and end offsets. **Loft** connects the sketch to a uniformly scaled parallel copy. Each operation supports Join, Cut and Intersect.
 
@@ -79,13 +110,45 @@ Choose [Path sweep, Multi-section loft or Screw sweep](docs/rails.md) for bends,
 
 ### Edit a solid
 
-Open **Solid → Body tools**. [Shell](docs/shell.md) removes a face and leaves a wall of the specified thickness. **Hollow body** keeps a sealed cavity. **Offset body** moves all eligible supports and **Thicken face** extends one planar support. For **Move body**, **Mirror body** or **Scale body**, select **Keep original** to join, subtract or intersect a transformed copy.
+Open **Solid → Body tools**. [Shell](docs/shell.md) removes a face and leaves a wall of the specified thickness. **Hollow body** keeps a sealed cavity. **Offset body** moves all eligible supports and **Thicken face** extends one planar support. For **Move body**, **Mirror body** or **Scale body**, select **Keep original** to join, subtract or intersect a transformed copy. Search for [Scale by axis](docs/construction.md#scale-by-axis) to apply different factors along X, Y and Z.
 
-Select a rectangular block in the tree and choose **Round block** to apply one radius to its twelve edges. The **Three-way corner blends** gallery case shows the cylindrical walls and spherical corners.
+Select a rectangular block in the tree and choose **Round block** to apply one radius to its twelve edges. The **Three-way corner blends** gallery case shows the cylindrical walls and spherical corners. For a straight polyline extrusion, select the extrusion and search for [Corner radii](docs/fillet-prism.md) to set each radius separately. Try **Relieved angle stop** for a mix of inside and outside fillets.
+
+### Find modeling commands
+
+Press **/** in Model to find [construction points, axes and planes](docs/construction.md), [parameters](docs/parameters.md) and [bounding stock](docs/bounding.md). Create a [circle, slot or rectangle](docs/point-sketch.md) from construction points. Select a sketch for [offset, mirror, projection, pattern, fillet, arc and spline tools](docs/sketch-tools.md) or [Trim and Extend corner](docs/sketch-corners.md). Use [Extrude to reference or Pocket to reference](docs/extent.md) to end a feature at a parallel construction plane or the height of a point. Select a solid feature for [Pattern on path](docs/path-pattern.md). [Align body](docs/construction.md#align-a-part) moves the part between two planes or coordinate systems. Try **Upright drill template** to see the bore axes follow an alignment.
+
+Create a [Helix, 3D spline or Bridge curve](docs/spatial-curves.md) and use **Sweep on curve** to follow it. Select a closed sketch for [Planar surface](docs/planar-sheet.md) and export an open STEP face or [thicken it into a solid](docs/thicken-sheet.md). Use [linked surfaces](docs/linked-surfaces.md) to extrude, sweep, revolve, loft or blend guides. [Trim sheet](docs/trim.md) cuts a linked surface with a plane. [Thicken surface](docs/thicken-sheet.md#curved-sheets) follows its local normals, including after a trim. [Sew sheets](docs/sew.md) joins straight-edged planar sheets into a closed solid. Try **Square wire spring**, **Crossed canopy ribs** and **Three-axis fixture** in the gallery.
+
+To combine separate Part Studios, search for [Combine parts](docs/combine-parts.md) in the target tab. The saved tool can join, cut or intersect the target. Try **Three-island die** to see how openings in a punch leave material behind. For multiple openings in one solid, try [Multi-face shell](docs/multi-shell.md).
+
+Choose [**Sheet Metal → Channel**](docs/sheet-metal.md) in an empty Part Studio to make a bracket. Select the accepted feature and choose **Flat DXF** for the original blank and bend lines. Choose **Developed DXF** to include supported through cuts on the web and flanges. **Bends CSV** exports the bend table. **Stock** shows the sheet metal properties. [Part configurations](docs/configurations.md) save named variants of dimensions, expressions and suppression in the project.
+
+Use [Parameters](docs/parameters.md) to drive a sketch constraint or pattern from earlier dimensions. The **Adjustable indexing jig** example changes its size, material and number of slots with [Part configurations](docs/configurations.md). In Assemble, **Assembly configurations** saves named positions and materials. Try **Paired swing stops** to switch a geared assembly between working and service positions.
+
+Try **Twin aperture mask** to [extrude a sketch with holes](docs/sketch-regions.md). In **Split fixture jaws**, open [Body targets](docs/history.md#body-targets) to inspect each jaw separately. In Assemble, use [Export URDF](docs/urdf.md) to download a robot description with link meshes.
+
+Use [Drawing templates](docs/drawing.md#templates-and-view-arrangement) to share a sheet setup between projects. [Export drawing PDF](docs/drawing.md#export-and-print) combines named sheets at their saved scales. SVG, PNG and print are available from the same command search.
+
+Search for [Export drawing DXF](docs/drawing.md) for three views of the current part or assembly. Choose scale, hidden edges and overall dimensions. Use **Toleranced pin spacing** to measure between construction points with upper and lower tolerances. Add a hatched section to a part or an assembly. Try **Twin bushing section** for a section through two installed sleeves. Use [Drawing sheets](docs/drawing.md#named-sheets) to keep several named layouts with borders and title blocks. Try **Pivot arm callouts** for [diameter and radius dimensions](docs/drawing.md#circular-dimensions), or **Locator seat details** to [magnify a circular region](docs/drawing.md#detail-b).
+
+In Assemble, search for [Exploded view](docs/exploded-view.md) to separate instances temporarily. Restore the assembly to edit or export. Choose [Joint sweep](docs/motion-mates.md) to sample a mate’s range and report overlaps. The **Rack travel check** example first reports an overlap at 126° with 11 samples. Contact between samples can go undetected.
+
+Use [Compare parts](docs/compare-parts.md) to measure added and removed material against a different tab or an earlier step. Try **Revised saddle rail** in the gallery.
+
+On **Tapered die insert**, use [Draft analysis](docs/draft-analysis.md) to measure how much wall area falls within a chosen angle of the pull direction. Select **Anticlastic panel** for [Curvature analysis](docs/curvature-analysis.md) and check how its bend changes across the sheet. In **Balance beam with sliding weights**, change a shoe’s offset and use [Principal moments of inertia](docs/inertia.md) to measure the effect on the assembly.
+
+Select one or more construction points and use [Classify points](docs/geometry-queries.md#solid-classification-and-clearance) to check signed distance from the part. Select a planar face to add a [Rib](docs/rib.md) or [Text](docs/lettering.md). On a convex polyhedron, try [Move face and Replace face](docs/direct-face.md) or [Delete face](docs/delete-face.md). Use face-linked sketches for [Emboss and Deboss](docs/relief.md). See [feature coverage](docs/coverage.md) for the supported inputs.
+
+Use [Thread](docs/thread.md) on a shaft or sleeve for a custom 60° helical groove. To build [molded parts](docs/molding.md), create a **Plastic rule**, select a planar face and search for **Molded boss**, **Locating lip**, **Lip groove**, **Snap fit** or **Rest pad**. Try **Sensor carrier posts** in the gallery and edit the shared rule.
+
+For a [flat sheet with cuts](docs/sheet-metal.md#cutting-the-flat-blank-before-refolding), use **Unfold sheet**, cut the blank, then run **Refold sheet**. For smooth sketch transitions, edit the later arc or spline and use [curve tangency](docs/constraints.md#curve-tangency) or [curvature matching](docs/constraints.md#curvature-continuity).
+
+In Assemble, use [Cam follower](docs/cam-follower.md) to drive a slider from a radial cam or [Motion link](docs/motion-link.md) to couple two moving joints by a signed ratio.
 
 ### Inspect a section
 
-Choose **Section → Custom**. Enter the X, Y and Z components of a nonzero plane normal. **Position** sets the percentage along that direction. Choose **Negative** or **Positive** to inspect either half. Use **Save STEP** or **Save STL** to export the visible half. Press **Esc** to restore the complete part. The split is temporary.
+Choose **Section → Custom**. Enter the X, Y and Z components of a nonzero plane normal. **Position** sets the percentage along that direction. Choose **Negative** or **Positive** to inspect either half. Use **Save STEP** or **Save STL** to export the visible half. Press **Esc** to restore the complete part. For measurements or closed contours, search for [Section properties or Export section DXF](docs/section-curves.md). To keep a cut, select a crossing construction plane and search for [Trim body or Split body into parts](docs/trim-body.md).
 
 ### Cut a pocket
 
@@ -95,17 +158,23 @@ The sketch and pocket remain separate features. To add material, select the face
 
 Sketches follow their supporting face, including pocket floors and flat walls. Suppressing or removing the support deactivates the sketch. If a cut divides a face, the remaining regions share the original sketch origin.
 
+For a hole normal to a selected flat face, search for [Hole on face, Counterbore or Countersink](docs/face-drilling.md). These commands use local face coordinates. Try **Cross-drilled slide** for side holes or **Reversible latch keeper** for two blind countersinks.
+
 ### Edit features and finish edges
 
 Double-click a feature to edit it. Use the green check to accept a preview or **Esc** to cancel it. Right-click a feature and choose **Show dependencies** to inspect its references or **Roll to here** to review an earlier state.
 
 Select edges before or after starting **Fillet** or **Chamfer**. Click an edge to toggle it in the preview, or use **×** to remove a reference. For eligible straight edges, expand **Variable radius** or **Unequal setbacks** to set the second value. A zero second value uses the initial size for both. Accept the preview to create one feature for the selected set.
 
+In **Mitered guide window**, **Distance** sets the axial drop and **Second distance** sets the width added to each side of the opening. In **Graduated pocket corners**, **Radius** controls the lower end of each upright cut edge and **End radius** controls the upper end. Blind floor edges also allow two radii. Opening lips require a constant radius.
+
 Selectable edges turn orange on hover. They include hole rims, pocket openings, floor edges, upright corners, sharp chamfer boundaries, and exposed ends of prism fillets. Smooth tangent seams have no selectable edge.
 
 ## Files and exports
 
-Use **Home → Save** or **File → Save project** to download an editable `.bloodform` file with feature history, assembly placements, and mates. **File → Open project…** accepts valid v1 projects up to 1 MB, including `.bloodcraft`, `.bloodcad`, and `.json` files.
+Use **Home → Save** or **File → Save project** to download an editable `.bloodform` file with feature history, assembly placements, and mates. **File → Open project…** accepts valid v1 projects up to 1 MB, including `.bloodcraft`, `.bloodcad`, and `.json` files. You can also open supported [STEP parts, assemblies and sheets](docs/step-import.md), [IGES solids](docs/iges.md), [binary and ASCII STL files](docs/stl-import.md), [OBJ, 3MF and binary glTF meshes](docs/mesh-exchange.md), [DXF sketches](docs/dxf-import.md) and [SVG outlines](docs/svg-import.md) through the same file picker. Search for **Export OBJ**, **Export 3MF** or **Export GLB** to save the current mesh. **Export IGES** writes a faceted solid in millimeters.
+
+To preserve a [STEP assembly tree](docs/step-import.md#preserve-a-product-tree), search for **Export STEP assembly** in Assemble and **Open STEP assembly** when reopening it. Try **Duplex valve station** to see repeated components under a shared subassembly. These files carry solved placements. Save the native project to retain mates, materials and feature history.
 
 **Home → Save As** downloads a named copy without renaming the active design. **Home → Design properties** shows the material, default extrusion units, feature count and instance count.
 
@@ -117,9 +186,10 @@ Accept or cancel the current edit, then choose **File → Export**. STEP and STL
 | --- | --- | --- |
 | STEP AP214 | **Solid as STEP** or **Assembly as STEP** | Solids in millimeters. Each unsuppressed assembly instance retains its position as a separate solid. Mates are omitted. |
 | STL | **Solid as STL** | Binary triangle mesh of the part or assembly. Interpret the unitless coordinates as millimeters. |
+| SVG | [Export profile SVG](docs/svg.md) in command search | The selected sketch or feature profile, with exact supported curves and pattern placements in millimeters. |
 | DXF | **Selected profile** | The selected 2D profile in Part Studio, before solid operations and edge finishes. |
 
-You can also right-click a part and choose **Export STEP**. Expand **Mass properties** to see the geometry type. **Analytic** preserves supported rotational surfaces, including stepped bores, drilled plates, circular rim treatments and selected intersections of cylinders and spheres. **Faceted** merges connected coplanar triangles into planar faces with shared edges. Curved walls in those models remain faceted. BloodForm does not import STEP files.
+You can also right-click a part and choose **Export STEP**. Expand **Mass properties** to see the geometry type. **Analytic** preserves supported rotational surfaces, including stepped bores, drilled plates, circular rim treatments and selected intersections of cylinders and spheres. **Faceted** merges connected coplanar triangles into planar faces with shared edges. Curved walls in those models remain faceted. Use **Open project** for [editable STEP import](docs/step-import.md) of supported prisms, lofts, turned parts, rounded edges and faceted stock. Try **Four rounded rims** to edit a tube fillet or **Offset survey marker** to resize an imported solid. Multiple supported solids in a shared coordinate system open as an assembly. Try **Rotated window pair** to see how [repeated STEP products](docs/step-import.md#repeated-products-with-rigid-placements) retain a common editable source.
 
 ### Browser storage
 
@@ -155,12 +225,12 @@ Box and lasso selection include visible faces, sketch regions, and assembly inst
 
 The workbench starts in dark mode with the grid visible. The gear menu and **File → Appearance** provide the same theme, dimension and grid settings. BloodForm keeps your saved theme.
 
-The [reference planes](docs/planes.png) are color-coded by their normal axes. **Right** corresponds to X (red), **Front** to Y (green), and **Top** to Z (blue). The X, Y and Z arrows meet at world zero and rotate with the model. Use the view cube at the top right to align the camera. The status bar shows world coordinates in millimeters. The small cross on a sketch marks its local origin, which can differ from world zero.
+The [reference planes](docs/planes.png) are color-coded by their normal axes. **Right** corresponds to X (red), **Front** to Y (green), and **Top** to Z (blue). The X, Y and Z arrows meet at world zero and rotate with the model. Use the view cube at the top right to align the camera. The bottom-right corner of the viewport shows world coordinates in millimeters. The small cross on a sketch marks its local origin, which can differ from world zero.
 
 ## Limitations
 
-- **Sketches** support one closed loop on a reference plane, construction plane, or supported planar face. Rectangles support equal sides and polylines support point and segment relations. Constraints on arcs, splines and separate sketches are unavailable.
-- **Part Studio** builds one part. **Assembly** supports up to 32 linked instances of that part, XYZ translation, rotation about Z, and origin-based fastened mates. Motion mates and independent parts are unsupported.
+- **Sketches** can use a reference plane, construction plane or supported planar face. [Sketch regions](docs/sketch-regions.md) groups up to 16 closed contours for extrusion with openings and separate islands. [Open lines, polylines, arcs and splines](docs/open-sketch.md) serve as guides for paths and surfaces. Try **Half-ring pull** for a solid swept along an arc. Rectangles support equal sides and polylines support point and segment relations. See [curve constraints](docs/constraints.md#curve-tangency) and [sketch links](docs/sketch-links.md) for supported tangent, curvature and projection relationships.
+- **Part Studio** supports separate solids with [Body targets](docs/history.md#body-targets). **Assembly** supports up to 32 instances of [different parts](docs/assembly-components.md), XYZ translation, [3D rotation](docs/assembly-orientation.md), [instance arrays](docs/instance-patterns.md), [mirroring](docs/instance-mirror.md), [CSV exports](docs/assembly-csv.md), [motion mates](docs/motion-mates.md) and [interference and clearance checks](docs/interference.md). [Nested assemblies](docs/assembly-components.md) move as rigid groups with their own local mates. Try **Linked jack fixture** to [follow edits in an open tab](docs/assembly-components.md#follow-an-open-tab). Links follow open tabs by default. [Save a link in this browser](docs/assembly-components.md#save-a-link-in-this-browser) to restore it after closing the source or reloading. Downloaded projects retain an independent snapshot. Closed loops are limited to [four-bar linkages](docs/four-bar.md) and [slider cranks](docs/slider-crank.md) with parallel pin axes.
 - **Edge finishes** exclude patterned or drafted cuts and arbitrary intersections. A pocket cannot combine an upright edge finish with a flared opening.
 - **Mass properties** use analytic volume, area and centroid when available. Sewn and extruded spline solids use numerical integration of the source geometry. Other measurements use tessellated geometry. BloodForm uses millimeters internally.
 - **Free-form geometry** supports [NURBS queries](docs/geometry-queries.md), [skins and sweeps](docs/skin.md), [trimming](docs/trim.md), [thickening](docs/thicken.md) and [spline solids](docs/patch-solids.md) in the kernel API. The editor cannot yet trim or join arbitrary surface patches into solids.

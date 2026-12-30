@@ -1,0 +1,188 @@
+namespace bloodform
+
+// Files authored by CAD programs may carry layer and model-space pointers.
+// Ignore display metadata only when it cannot transform or hide the profile.
+priv fn dxf_common_tag(t:DxfTag,file:DxfContext) -> bool {
+    let s=t.text
+    match t.code {
+        5=>dxf_handle(s)
+        6=>!s.is_empty()
+        8=>!s.is_empty() && (file.layers.is_empty() || (file.layers.lookup(s.lower()) ?? false))
+        330=>dxf_handle(s) && file.model==s.upper()
+        410=>s.upper()=="MODEL"
+        60 | 67=>(dxf_natural(s) ?? 1)==0
+        62=>(dxf_natural(s) ?? 257)<=256
+        420=>(dxf_natural(s) ?? 16777216)<16777216
+        48=>(dxf_real(s) ?? 0.0)>0.0
+        370=>{
+            let weight=dxf_real(s) ?? { return false }
+            weight.floor()==weight && weight>= -3.0 && weight<=211.0
+        }
+        39 | 210 | 220=>(dxf_real(s) ?? 1.0)==0.0
+        230=>(dxf_real(s) ?? 0.0)==1.0
+        _=>false
+    }
+}
+
+priv struct DxfOutline {
+    points:Vec<Point>=[]
+    count:u64=0
+    bulges:Vec<f64>=[]
+    closed:bool=false
+}
+
+priv fn dxf_vertex(tags:[DxfTag],scale:f64,mut i:u64,mut path:DxfOutline) -> bool {
+    if path.points.len()>=96 { return false }
+    let x=dxf_real(tags[i].text) ?? { return false }
+    let y=0.0
+    let bulge=0.0
+    let seen:Set<u64>=Set.new()
+    i+=1
+    while i<tags.len() {
+        let tag:view DxfTag=tags[i]
+        if !seen.insert(tag.code) { return false }
+        match tag.code {
+            20=>{ y=dxf_real(tag.text) ?? { return false } }
+            40 | 41=>{ if (dxf_real(tag.text) ?? 1.0)!=0.0 { return false } }
+            42=>{
+                bulge=dxf_real(tag.text) ?? { return false }
+                if bulge.abs()>1.0 { return false }
+            }
+            91=>{ if dxf_natural(tag.text) is .None { return false } }
+            _=>break
+        }
+        i+=1
+    }
+    if !seen.contains(20) { return false }
+    path.points.push(vec(x*scale,y*scale,0.0))
+    path.bulges.push(bulge)
+    true
+}
+
+priv fn dxf_entity(tags:[DxfTag],file:DxfContext,mut rows:Vec<Feature>) -> bool {
+    if tags.is_empty() || tags[0].code!=0 || tags.len()>640 { return false }
+    let circle=tags[0].text=="CIRCLE"
+    if !circle && tags[0].text!="LWPOLYLINE" { return dxf_guide(tags,file,mut rows) }
+    let path=DxfOutline {}
+    let disk=Feature {shape:1,sketch:true}
+    let seen:Set<u64>=Set.new()
+    let entity_marker=false
+    let class_marker=false
+    let i=1u64
+    while i<tags.len() {
+        let tag:view DxfTag=tags[i]
+        if tag.code==10 && !circle {
+            if !dxf_vertex(tags,file.scale,mut i,mut path) { return false }
+            continue
+        }
+        if tag.code!=100 && !seen.insert(tag.code) { return false }
+        match tag.code {
+            100=>{
+                if tag.text=="AcDbEntity" && !entity_marker { entity_marker=true }
+                else if !class_marker && ((circle && tag.text=="AcDbCircle") || (!circle && tag.text=="AcDbPolyline")) {
+                    class_marker=true
+                } else { return false }
+            }
+            10 | 20 | 40 if circle=>{
+                let num=dxf_real(tag.text) ?? { return false }
+                let value=num*file.scale
+                if tag.code==10 { disk.x=value }
+                else if tag.code==20 { disk.y=value }
+                else { disk.width=value*2.0 }
+            }
+            30 if circle=>{ if (dxf_real(tag.text) ?? 1.0)!=0.0 { return false } }
+            38 | 43 if !circle=>{ if (dxf_real(tag.text) ?? 1.0)!=0.0 { return false } }
+            70 if !circle=>{
+                let flags=dxf_natural(tag.text) ?? { return false }
+                if flags!=0 && flags!=1 && flags!=128 && flags!=129 { return false }
+                path.closed=flags==1 || flags==129
+            }
+            90 if !circle=>{ path.count=dxf_natural(tag.text) ?? { return false } }
+            _=>{ if !dxf_common_tag(tag,file) { return false } }
+        }
+        i+=1
+    }
+    if !seen.contains(8) && !(file.layers.lookup("0") ?? file.layers.is_empty()) { return false }
+    if circle {
+        if !seen.contains(10) || !seen.contains(20) || !seen.contains(40) || issue(disk,0)!=0 { return false }
+        rows.push(move disk)
+    } else {
+        if path.count!=path.points.len() { return false }
+        if !path.closed {
+            for bulge in path.bulges { if bulge!=0.0 { return false } }
+            return dxf_open(path.points,39,mut rows)
+        }
+        if path.count<3 { return false }
+        // An identity frame preserves the world XY coordinates. The profile
+        // constructor records the center and spans used by the sketch editor.
+        let base=step_profile(path.points,Frame {},0)
+        if issue(base,0)!=0 { return false }
+        rows.push(move base)
+        for i in 0..path.count {
+            if path.bulges[i]==0.0 { continue }
+            let span=norm(sub(path.points[i],path.points[(i+1)%path.count]))
+            // DXF's positive bulge turns counterclockwise. A positive Blood
+            // sagitta lies left of the directed chord, so the signs differ.
+            let prior=rows.len()
+            rows.push(Feature {shape:4,sketch:true,reference:prior,sketch_op:5,
+                guide_edge:i+1,arc_height: -path.bulges[i]*span/2.0})
+        }
+    }
+    true
+}
+
+priv fn dxf_recover(data:[u8],mut rows:Vec<Feature>) -> bool {
+    let tags:Vec<DxfTag>=[]
+    let file=DxfContext {}
+    if !dxf_read_groups(data,mut tags) || !dxf_sections(tags,mut file) ||
+        !dxf_entity(tags[file.start..file.end],file,mut rows) { return false }
+    imported_profile_valid(rows)
+}
+
+priv fn imported_profile_valid(rows:[Feature]) -> bool {
+    if rows.is_empty() { return false }
+    if open_sketch(rows[rows.len()-1].datum) {
+        let h=History {}
+        return replay(rows,mut h)==0 && h.curves.len()==1
+    }
+    // Check the closed region, including the true arc against the other
+    // edges, through ordinary profile replay. Keep only the editable sketch.
+    let trial=std.slice.to_vec(rows)
+    trial.push(Feature {profile:rows.len(),depth:1.0})
+    let part=EvaluatedPart {}
+    rebuild(trial,false,[],3,0.0,mut part)==0 && !part.stats.is_empty()
+}
+
+priv fn dxf_document(data:[u8],mut out:[u8]) -> u32 {
+    let rows:Vec<Feature>=[]
+    if !dxf_recover(data,mut rows) { return 0 }
+    let doc=imported_profile_document(rows,false)
+    if doc.features.len()!=rows.len() { return 0 }
+    let text=std.json.encode(doc)
+    if out.len()>=text.len() { std.slice.copy_from(mut out,std.bytes.of_str(text)) }
+    text.len().to_u32()
+}
+
+@export("cad_import_dxf")
+pub fn import_dxf(data:[u8],mut out:[u8]) -> u32 { dxf_document(data,mut out) }
+
+priv fn imported_profile_document(rows:[Feature],vector:bool) -> PartDocument {
+    let doc=PartDocument {name:"Imported profile"}
+    for i in 0..rows.len() {
+        let name=if i+1==rows.len() { "Imported sketch" } else if rows[i].datum!=0 { "Imported plane" }
+            else if i==0 { if vector { "Profile chords" } else { "Arc chords" } }
+            else if rows[i].sketch_op==6 { "Spline $i" } else { "Arc $i" }
+        let obj=std.json.object()
+        obj.push("name",.Str {value:name})
+        obj.push("folder",.Str {value:""})
+        obj.push("inch",.Bool {value:false})
+        let value=std.json.Value.parse(std.json.encode(rows[i])) ?? { return doc }
+        let .Object {keys,values}=value else { return doc }
+        for j in 0..keys.len() {
+            let key=keys.get(j).clone()
+            if !document_optional(key) { obj.push(key,values.get(j)) }
+        }
+        doc.features.push(std.json.ObjectBuilder.finish(move obj))
+    }
+    doc
+}

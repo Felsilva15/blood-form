@@ -1,0 +1,38 @@
+namespace workbench
+
+priv fn exploded_editor(s:State) -> str {
+    let out="<div class=\"editor-title\">${card_title("Exploded view")}${button("discard","",Caption { icon:"close",help:"Exit exploded view (Esc)" })}</div><div id=\"error\" role=\"alert\"></div>"
+    let axis=value(s,"explode_axis")
+    let distance=s.values.lookup("separation") ?? "20"
+    let directions=option("0","Radial",axis=="0" || axis=="")
+    directions.push(option("1","World X",axis=="1"))
+    directions.push(option("2","World Y",axis=="2"))
+    directions.push(option("3","World Z",axis=="3"))
+    out.push("<div class=\"section\"><div class=\"fields\">")
+    out.push(select_field("explode_axis",SelectLabel {text:"Direction",name:"Direction"},directions))
+    out.push(field("separation","Separation",Quantity {value:distance,unit:"mm"}))
+    out.push("</div><p>Radial moves the outermost origins by this distance. A world axis adds this gap between neighbors.</p>")
+    out.push("<p>Preview only. Close to restore the assembly and its camera.</p>")
+    out.push(button("discard","Restore assembly",Caption {icon:"",help:"Close preview (Esc)"}))
+    out.push("</div>")
+    out
+}
+
+test "exploded view stays in assembly search and uses the preview command guard" {
+    let s=State {region_name:"search"}
+    assert !search(s).contains("Exploded view")
+    s.assembly=true
+    assert search(s).contains("Exploded view")
+    s.preview=true
+    s.mode="Exploded view"
+    assert !search(s).contains("Exploded view")
+    let controls=inspector(s)
+    assert controls.contains("Separation") && controls.contains("World Z") && controls.contains("Restore assembly")
+    assert !controls.contains("data-act=\"apply\"")
+    for name in ["step","stl","placement-export","bom-export","undo","save","transform"] {
+        s.name=name.clone()
+        assert permit(s)!="ok"
+    }
+    s.name="discard"
+    assert permit(s)=="ok"
+}

@@ -1,0 +1,25 @@
+namespace bloodform
+
+test "round stop uses a semicircle and exports an editable closed solid" {
+    let c=gallery_sketch_arc()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && !run.stl.is_empty() && !run.step.is_empty()
+    let rows=std.json.decode<Vec<Feature>>(c.input)?
+    let history=History {}
+    let solved:Vec<Feature>=[]
+    assert resolve_profiles(rows,mut solved,mut history)==0
+    assert solved[1].path.len()==67 && solved[1].length==20.0
+    assert arc_dxf(solved[1],ArcContour {arc_edge:1,arc_spans:64,arc_rise:-10.0}).contains("90\n4\n70\n1")
+    assert arc_dxf(solved[1],ArcContour {arc_edge:1,arc_spans:62,arc_rise:-10.0})==""
+    assert rows[1].path.is_empty() && rows[1].arc_height== -10.0
+}
+
+test "tangent contact and crossings inside an arc chord are rejected" {
+    let p=[XY{x:0.0,y:0.0},XY{x:20.0,y:0.0},XY{x:20.0,y:10.0},XY{x:0.0,y:10.0}]
+    assert arc_profile(p,1,10.0,0).is_empty()
+    assert arc_profile(p,1,-10.0,0).len()==67
+    let notch=[XY{x:0.0,y:0.0},XY{x:20.0,y:0.0},XY{x:20.0,y:15.0},
+        XY{x:10.253,y:15.0},XY{x:10.253,y:9.995},XY{x:10.247,y:9.995},XY{x:10.247,y:15.0},XY{x:0.0,y:15.0}]
+    assert arc_profile(notch,1,10.0,0).is_empty()
+    assert arc_profile(notch,1,9.9,0).len()>8
+}

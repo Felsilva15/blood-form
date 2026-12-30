@@ -1,0 +1,201 @@
+namespace bloodform
+
+// A web follows one or more coplanar open sketches. Positive growth follows
+// the sketch normal. Left and right follow the drawing order of each guide.
+priv fn web_issue(f:Feature,index:u64) -> u32 {
+    if f.profiles.is_empty() || f.profiles.len()>16 || f.reference!=0 || f.reference_b>index ||
+        f.reference_c!=0 || f.profile!=0 || f.datum!=0 || f.sketch || f.transform!=0 || f.form!=0 ||
+        f.dress!=0 || f.face!=0 || f.support!=0 || f.open_face>2 || f.cut || f.intersect || f.through ||
+        f.reverse || f.second!=0.0 || f.symmetric || f.polar || f.nx!=1 || f.ny!=1 || f.shape!=0 ||
+        f.bevel!=0.0 || f.radius!=0.0 || f.x!=0.0 || f.y!=0.0 || f.z!=0.0 || f.angle!=0.0 ||
+        f.axis_x!=0.0 || f.turn_degrees!=360.0 || f.end_scale!=1.0 || f.edge!=0 || f.equal ||
+        f.pitch!=0.0 || f.turns!=0.0 || !f.rail.is_empty() || !f.constraints.is_empty() ||
+        !f.path.is_empty() || !f.extra_edges.is_empty() { return 80 }
+    let seen:Set<u64>=Set.new()
+    for row in f.profiles {
+        if row==0 || row>index || !seen.insert(row) { return 80 }
+    }
+    for value in [f.depth,f.thickness,f.draft,f.offset_x,f.offset_y] {
+        if !value.is_finite() || value.abs()>10000.0 { return 80 }
+    }
+    if f.depth.abs()<0.01 || f.thickness<0.01 || f.draft.abs()>30.0 { return 80 }
+    0
+}
+
+priv fn web_guide(fs:[Feature],source:u64) -> bool {
+    let index=source
+    while fs[index].datum==52 {
+        let ref=fs[index].reference
+        if ref==0 || ref>index { return false }
+        index=ref-1
+    }
+    let kind=fs[index].datum
+    kind==39 || (kind>=59 && kind<=61)
+}
+
+// Remove redundant straight stations before applying the end setbacks. A
+// shortening may never consume a leg or turn its direction inside out.
+priv fn web_centerline(path:SpatialCurve,r:Frame,f:Feature) -> Vec<Point> {
+    let points:Vec<Point>=[]
+    for p in path.points {
+        if dot(sub(p,r.origin),r.u).abs()>TOL { return [] }
+        let n=points.len()
+        if n>1 {
+            let a=unit(sub(points[n-1],points[n-2]))
+            let b=unit(sub(p,points[n-1]))
+            if norm(sub(a,b))<EPS { points[n-1]=p; continue }
+        }
+        points.push(p)
+    }
+    if points.len()<2 { return [] }
+    let end=points.len()-1
+    let a=unit(sub(points[1],points[0]))
+    let b=unit(sub(points[end],points[end-1]))
+    points[0]=add(points[0],times(a,f.offset_x))
+    points[end]=sub(points[end],times(b,f.offset_y))
+    if dot(sub(points[1],points[0]),a)<0.01 || dot(sub(points[end],points[end-1]),b)<0.01 { return [] }
+    let outline:Vec<XY>=[]
+    for p in points { outline.push(guide_xy(p,r)) }
+    if !open_chain(outline) { return [] }
+    points
+}
+
+priv struct WebSection { left:Vec<Point>=[],right:Vec<Point>=[] }
+
+// Each corner is the intersection of its two offset lines. A valid strip
+// has two forward-running rails and a simple closed rim at both elevations.
+priv fn web_section(points:[Point],r:Frame,side:u32,width:f64,z:f64,mut section:WebSection) -> bool {
+    if !width.is_finite() || width<0.01 || width>10000.0 { return false }
+    let left=if side==1 { width } else if side==2 { 0.0 } else { width*0.5 }
+    if !shifted_chain(points,r.u,left,mut section.left) ||
+        !shifted_chain(points,r.u,left-width,mut section.right) { return false }
+    let rim:Vec<XY>=[]
+    let rise=times(r.u,z)
+    for p in mut section.right {
+        p=add(p,rise)
+        if !query_point(p) { return false }
+        rim.push(guide_xy(p,r))
+    }
+    for i in 0..section.left.len() {
+        let j=section.left.len()-1-i
+        let p=add(section.left[j],rise)
+        if !query_point(p) { return false }
+        section.left[j]=p
+        rim.push(guide_xy(p,r))
+    }
+    simple(rim)
+}
+
+priv fn web_panel(mut faces:Vec<Polygon>,move pts:Vec<Point>,id:u32,code:u32) {
+    let count=faces.len()
+    poly(mut faces,move pts,id)
+    if faces.len()>count { faces[count].support=support_key(id,code) }
+}
+
+// Build a single skin. Adjacent legs share the edges of the miter without
+// adding coincident interior walls. Planar caps are split at those edges.
+priv fn web_tool(path:SpatialCurve,r:Frame,f:Feature,depth:f64,id:u32,slot:u32) -> Vec<Polygon> {
+    let points=web_centerline(path,r,f)
+    if points.is_empty() { return [] }
+    let (s,c)=(f.draft*PI/180.0).sin_cos()
+    let taper=depth.abs()*s/c
+    let tip=f.thickness-if f.open_face==0 { 2.0*taper } else { taper }
+    let a=WebSection {}
+    let b=WebSection {}
+    if !web_section(points,r,f.open_face,f.thickness,0.0,mut a) ||
+        !web_section(points,r,f.open_face,tip,depth,mut b) { return [] }
+    let faces:Vec<Polygon>=[]
+    let k=slot*200
+    let end=points.len()-1
+    for i in 0..end {
+        let j=i+1
+        web_panel(mut faces,[a.right[i],a.left[i],a.left[j],a.right[j]],id,k+2)
+        web_panel(mut faces,[b.right[i],b.right[j],b.left[j],b.left[i]],id,k+1)
+        web_panel(mut faces,[a.right[i],a.right[j],b.right[j],b.right[i]],id,k+5+i.to_u32()*2)
+        web_panel(mut faces,[a.left[i],b.left[i],b.left[j],a.left[j]],id,k+6+i.to_u32()*2)
+    }
+    web_panel(mut faces,[a.right[0],b.right[0],b.left[0],a.left[0]],id,k+3)
+    web_panel(mut faces,[a.right[end],a.left[end],b.left[end],b.right[end]],id,k+4)
+    if faces.len()!=4*end+2 { return [] }
+    if depth<0.0 {
+        for face in mut faces {
+            face.pts.reverse()
+            face.plane=Plane {n:times(face.plane.n,-1.0),h: -face.plane.h}
+        }
+    }
+    faces
+}
+
+// A crossing arm can be attached through a neighboring arm. Check every
+// final outer shell for original material, independently of sketch order.
+priv fn web_attached(out:Output,id:u32) -> bool {
+    let mesh=Incidence {}
+    let shells:Vec<Shell>=[]
+    if !boundary_shells(out.mesh.vertices,out.mesh.indices,[],mut mesh,mut shells) { return false }
+    for shell in shells {
+        if shell.volume<0.0 { continue }
+        let old=false
+        for patch in shell.patches {
+            for face in patch { if out.owners[face]!=id { old=true; break } }
+            if old { break }
+        }
+        if !old { return false }
+    }
+    true
+}
+
+priv fn apply_web(mut h:History,f:Feature,id:u32,fs:[Feature]) -> u32 {
+    if !treatments(fs,id).is_empty() { return 21 }
+    let off=f.hidden
+    for link in f.profiles {
+        if !web_guide(fs,link-1) { return 80 }
+        if h.frames[link-1].error!=0 { off=true }
+    }
+    if f.reference_b!=0 {
+        let datum=fs[f.reference_b-1].datum
+        if !point_datum(datum) && !plane_datum(datum) { return 92 }
+        if h.frames[f.reference_b-1].error!=0 { off=true }
+    }
+    if off {
+        if !f.hidden { h.inactive.push(id) }
+        h.planes.push(h.high)
+        h.frames.push(Frame {error:25})
+        return 0
+    }
+    if h.model.faces.is_empty() { return 15 }
+    if h.count+f.profiles.len()>512 { return 12 }
+    let plane=h.frames[f.profiles[0]-1].clone()
+    let depth=f.depth
+    if f.reference_b!=0 {
+        let target:view Frame=h.frames[f.reference_b-1]
+        if plane_datum(fs[f.reference_b-1].datum) && norm(cross(plane.u,target.n))>TOL { return 92 }
+        depth=dot(sub(target.origin,plane.origin),plane.u)
+        if !depth.is_finite() || depth.abs()<0.01 || depth.abs()>10000.0 { return 92 }
+    }
+    for i in 0..f.profiles.len() {
+        let ref=f.profiles[i]-1
+        let r:view Frame=h.frames[ref]
+        if norm(sub(r.u,plane.u))>TOL || dot(sub(r.origin,plane.origin),plane.u).abs()>TOL { return 80 }
+        let tool=for path in h.curves {
+            if path.index==ref { break web_tool(path,r,f,depth,id,i.to_u32()) }
+        } else { return 80 }
+        if tool.is_empty() { return 80 }
+        let before=volume_of(h.model.faces)
+        let status=apply_solid(mut h.model,move tool,0,id)
+        if status!=0 { return status }
+        let delta=volume_of(h.model.faces)-before
+        if !delta.is_finite() || delta<=1e-9 { return 80 }
+    }
+    if !web_attached(tessellate(h.model.faces),id) { return 80 }
+    h.count+=f.profiles.len()
+    h.turned.available=false
+    h.rounded.r=0.0
+    let box=shell_box(h.model.faces)
+    h.low=box.lo.z
+    h.high=box.hi.z
+    let normal=if depth<0.0 { times(plane.u,-1.0) } else { plane.u }
+    let origin=add(plane.origin,times(plane.u,depth))
+    h.planes.push(origin.z)
+    h.frames.push(Frame {origin,u:plane.n,v:cross(normal,plane.n),n:normal})
+    0
+}

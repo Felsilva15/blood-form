@@ -1,0 +1,85 @@
+namespace workbench
+
+@derive(Copy,std.Json)
+priv struct AccessHit { owner:u32,blocker:u32,point:Witness,gap:f64 }
+
+@derive(std.Json)
+priv struct AccessReport {
+    direction:Witness,footprint:f64,total:f64,clear:f64,blocked:f64,side:f64,side_blocked:f64,back:f64
+    shadow:Option<AccessHit> = .None
+    wall:Option<AccessHit> = .None
+}
+
+priv fn access_dialog(s:State) -> str {
+    let out=heading("Accessibility analysis")
+    out.push("<form><div class=\"fields\">")
+    let options=analysis_axes(s)
+    options.push(option("custom","Custom vector",false))
+    out.push(select_field("approach",SelectLabel {text:"Tool comes from",name:"Tool comes from"},options))
+    out.push(select_field("sense",SelectLabel {text:"Sense",name:"Sense"},analysis_sense()))
+    out.push("</div><div id=\"access-vector\" hidden><div class=\"fields\">")
+    for key in ["X","Y","Z"] {
+        out.push(field("access-$key","Direction $key",Quantity {value:if key=="Z" { "1" } else { "0" },unit:""}))
+    }
+    out.push("</div></div><div role=\"alert\"></div><div id=\"access-report\" aria-live=\"polite\"></div>")
+    out.push("<p>Checks straight paths from the chosen direction to the faceted surface. Side walls use the free side of the wall. Cutter diameter and holder clearance are excluded.</p>")
+    out.push("${form_actions("Done","Analyze")}</form>")
+    out
+}
+
+priv fn access_measure(label:str,area:f64,total:f64) -> str {
+    let share=if total>0.0 { " · ${draft_amount(100.0*area/total)}%" } else { "" }
+    "<div class=\"stat\">$label<b>${draft_amount(area)} mm²$share</b></div>"
+}
+
+priv fn access_label(s:State,id:u32) -> str {
+    if id>0 && id.to_u64()<=s.rows.len() && !s.rows[id-1].name.is_empty() {
+        return escape(s.rows[id-1].name)
+    }
+    "Feature $id"
+}
+
+priv fn access_example(s:State,label:str,hit:Option<AccessHit>) -> str {
+    let h=hit ?? { return "" }
+    let out="<p><b>$label</b> · ${access_label(s,h.owner)} → ${access_label(s,h.blocker)} · ${draft_amount(h.gap)} mm to obstruction</p>"
+    out.push(curvature_xyz("Sample (mm)",h.point))
+    out
+}
+
+priv fn access_summary(s:State) -> str {
+    let r=s.access_info ?? { return "" }
+    let out=curvature_xyz("Unit direction",r.direction)
+    out.push(access_measure("Projected area",r.footprint,0.0))
+    out.push(access_measure("Surface area",r.total,0.0))
+    out.push(access_measure("Clear",r.clear,r.total))
+    out.push(access_measure("Blocked",r.blocked,r.total))
+    out.push(access_measure("Clear side walls",r.side,r.total))
+    out.push(access_measure("Blocked side walls",r.side_blocked,r.total))
+    out.push(access_measure("Facing away",r.back,r.total))
+    out.push(access_example(s,"Blocked face",r.shadow))
+    out.push(access_example(s,"Blocked wall",r.wall))
+    out
+}
+
+test "accessibility is an inspection of the final solid only and identifies blocking features" {
+    let row=Row {name:"Rail <A>",datum:4,shape:0,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let s=State {region_name:"search",has_part:true,selected:0,rows:[row.clone(),row.clone()],issues:[0,25]}
+    assert panel(s).contains("Accessibility analysis") && !ribbon(s).contains("Accessibility analysis")
+    s.final_view=false
+    assert !panel(s).contains("Accessibility analysis")
+    s.final_view=true
+    s.assembly=true
+    assert !panel(s).contains("Accessibility analysis")
+    s.assembly=false
+    s.region_name="access-analysis"
+    let text=panel(s)
+    assert text.contains("Tool comes from") && text.contains("Custom vector")
+    assert text.split("Rail &lt;A&gt;").len()==2 && !text.contains("Rail <A>")
+    let w=Witness {x:0.0,y:1.0,z:0.0}
+    s.access_info=.Some(AccessReport {direction:w,footprint:20.0,total:100.0,clear:20.0,blocked:10.0,
+        back:30.0,side:40.0,side_blocked:0.0,shadow:.Some(AccessHit {owner:1,blocker:2,point:w,gap:7.0})})
+    s.region_name="access-summary"
+    let html=panel(s)
+    assert html.contains("7.0000 mm to obstruction") && html.contains("10.0000%")
+    assert !html.contains("Rail <A>") && !html.contains("Blocked wall<")
+}

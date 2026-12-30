@@ -1,0 +1,128 @@
+namespace bloodform
+
+priv fn join_stock() -> Vec<Feature> {
+    let arch=Feature {datum:23,rail:[RailSection{x:10.0,y:0.0,z:8.0},RailSection{x:20.0,y:0.0,z:8.0},RailSection{x:30.0,y:0.0,z:0.0}]}
+    let a=Feature {datum:27,dir_y:1.0,dir_z:0.0,depth:12.0,profiles:[1]}
+    let b=arch.clone()
+    b.reference=3
+    let far=a.clone()
+    far.profiles=[4]
+    [move arch,move a,Feature {datum:3,y:36.0,z:8.0},move b,move far]
+}
+
+test "linked sheet bridge and match keep the requested edges, midpoint and end tangent" {
+    let fs=join_stock()
+    let source=History {}
+    assert replay(fs,mut source)==0 && source.patches.len()==2
+    for datum in [42u32,43u32] {
+        let input=fs.clone()
+        input.push(Feature {datum,profiles:[2,5]})
+        let h=History {}
+        assert replay(input,mut h)==0
+        assert h.patches.len()==3
+        let patch:view Spline=h.patches[2].patch
+        let p=trim_point(patch,XY {x:0.5,y:0.5})
+        let start=if datum==42 { 12.0 } else { 0.0 }
+        assert norm(sub(p.point,vec(15.0,(start+36.0)/2.0,10.0)))<TOL
+        let a=trim_point(patch,XY {x:0.25,y:0.0})
+        let b=trim_point(patch,XY {x:0.25,y:1.0})
+        assert norm(sub(a.point,vec(7.5,start,4.5)))<TOL
+        assert norm(sub(b.point,vec(7.5,36.0,12.5)))<TOL
+        assert norm(sub(a.dv,vec(0.0,12.0,0.0)))<TOL && norm(sub(b.dv,a.dv))<TOL
+    }
+}
+
+test "linked sheet midsurface and extension interpolate between corresponding positions" {
+    let fs=join_stock()
+    for datum in [44u32,45u32] {
+        let input=fs.clone()
+        let f=Feature {datum,profiles:[2]}
+        if datum==44 { f.profiles.push(5) }
+        input.push(move f)
+        let h=History {}
+        assert replay(input,mut h)==0
+        let p=trim_point(h.patches[2].patch,XY {x:0.5,y:0.5})
+        let expected=if datum==44 { vec(15.0,24.0,10.0) } else { vec(15.0,12.0,6.0) }
+        assert norm(sub(p.point,expected))<TOL
+    }
+}
+
+priv fn join_derivatives(s:Spline,u:f64,v:f64) -> SecondPartials {
+    let a=spline_basis(s.u,u)
+    let b=spline_basis(s.v,v)
+    partials(s,spline_sample(s,a,b),a,b,basis_second(s.u,u,a.first),basis_second(s.v,v,b.first))
+}
+
+test "linked sheet G2 joins carry exact rational derivatives for all four edges and either sense" {
+    let net=Spline {u:unit_segment(),v:KnotAxis {degree:2,knots:[0.0,0.0,0.0,0.7,1.0,1.0,1.0]},
+        points:[vec(0.0,0.0,0.0),vec(7.0,0.0,1.0),vec(0.0,4.0,1.0),vec(7.0,4.0,3.0),
+            vec(0.0,8.0,5.0),vec(7.0,9.0,5.0),vec(0.0,11.0,8.0),vec(7.0,11.0,7.0)],
+        weights:[1.0,1.0,0.9,0.93,0.87,0.96,1.0,1.0]}
+    let target=insert_once(net,0.27)
+    for edge in 0..4u32 {
+        for sense in [false,true] {
+            let f=Feature {datum:42,sheet_edge:edge,continuity:2,target_continuity:2,tension:0.55,target_tension:0.8}
+            let a=sheet_chart(net,edge,sense,false)
+            let b=sheet_chart(target,edge,!sense,false)
+            let .Some(joined)=transition_sheet(f,mut a,mut b) else { assert false; return }
+            assert joined.v.degree==5
+            check_join_edge(a,joined,-f.tension,0.0)
+            check_join_edge(b,joined,f.target_tension,1.0)
+        }
+    }
+}
+
+test "linked sheet rational midsurface agrees with independently evaluated positions across nonuniform breaks" {
+    let a=Spline {u:unit_segment(),v:unit_segment(),points:[vec(0.0,0.0,0.0),vec(10.0,0.0,0.0),
+        vec(0.0,20.0,0.0),vec(10.0,20.0,0.0)]}
+    let b=a.clone()
+    b.weights=[0.9,1.0,0.82,0.95]
+    for p in mut b.points { p.z+=8.0 }
+    b=insert_once(b,0.3)
+    a=transpose_net(insert_once(transpose_net(a),0.65))
+    let .Some(m)=middle_sheet(Feature {edge_fraction:0.37},mut a,mut b) else { assert false; return }
+    assert patch_exportable(m) && !m.weights.is_empty()
+    for i in 0..21u64 {
+        for j in 0..21u64 {
+            let p=XY {x:i.to_f64()/20.0,y:j.to_f64()/20.0}
+            let expected=add(times(trim_point(a,p).point,0.63),times(trim_point(b,p).point,0.37))
+            assert norm(sub(trim_point(m,p).point,expected))<TOL
+        }
+    }
+}
+
+test "linked sheet extension continues a cubic exactly and keeps the old range on each side" {
+    let fs=join_stock()
+    let h=History {}
+    assert replay(fs,mut h)==0
+    for edge in 0..4u32 {
+        let input=fs.clone()
+        input.push(Feature {datum:45,sheet_edge:edge,tension:0.25,profiles:[2]})
+        let result=History {}
+        assert replay(input,mut result)==0
+        for i in 0..21u32 {
+            let t=i.to_f64()/20.0
+            let q=t*1.25-if edge%2==0 {0.25} else {0.0}
+            let u=if edge>=2 { q } else { 0.5 }
+            let v=if edge<2 { q } else { 0.5 }
+            let expected=vec(30.0*u,12.0*v,24.0*u*(1.0-u))
+            let uv=if edge>=2 { XY {x:t,y:0.5} } else { XY {x:0.5,y:t} }
+            assert norm(sub(trim_point(result.patches[2].patch,uv).point,expected))<TOL
+        }
+    }
+}
+
+
+priv fn check_join_edge(g:Spline,joined:Spline,scale:f64,v:f64) {
+    for i in 0..13u32 {
+        let u=i.to_f64()/12.0
+        let c=trim_point(g,XY {x:u,y:0.0})
+        let d=trim_point(joined,XY {x:u,y:v})
+        let e=join_derivatives(g,u,0.0)
+        let r=join_derivatives(joined,u,v)
+        assert norm(sub(c.point,d.point))<TOL && norm(sub(c.du,d.du))<TOL
+        assert norm(sub(times(c.dv,scale),d.dv))<TOL
+        assert norm(sub(times(e.vv,scale*scale),r.vv))<TOL
+        assert norm(sub(times(e.uv,scale),r.uv))<TOL && norm(sub(e.uu,r.uu))<TOL
+    }
+}

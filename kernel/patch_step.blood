@@ -164,6 +164,10 @@ priv fn patch_shell(mut file:StepFile,s:Spline) {
     let left=patch_edge(mut file,s,ids,v,false,0,corners[0],corners[3])
     let bound=trim_loop(mut file,[bottom,right,top,left],2,false,false)
     let face=step_entity(mut file,"ADVANCED_FACE('',(#$bound),#$support,.T.)")
+    finish_sheet_step(mut file,face)
+}
+
+priv fn finish_sheet_step(mut file:StepFile,face:u64) {
     let shell=step_entity(mut file,"OPEN_SHELL('',(#$face))")
     let model=step_entity(mut file,"SHELL_BASED_SURFACE_MODEL('',(#$shell))")
     file.text.push("#16=MANIFOLD_SURFACE_SHAPE_REPRESENTATION('',(#$model),#13);\nENDSEC;\nEND-ISO-10303-21;\n")

@@ -1,0 +1,167 @@
+namespace workbench
+
+@derive(Copy,std.Json)
+priv struct PlotNormal { x:f64=0.0,y:f64=0.0,z:f64=1.0 }
+@derive(std.Json)
+priv struct PlotJob {
+    error:str="",sheets:Vec<DrawingSheet>=[],layout:str="standard"
+    normal:PlotNormal=PlotNormal {},roll:f64=0.0
+}
+
+priv fn plot_commands(s:State) -> str {
+    if !can_draw(s) { return "" }
+    let out=button("drawing-pdf","Export drawing PDF",Caption {icon:"download",help:"One page per sheet at actual paper size"})
+    out.push(button("drawing-svg","Export drawing SVG",Caption {icon:"download",help:"A vector drawing in millimeters"}))
+    out.push(button("drawing-png","Export drawing PNG",Caption {icon:"download",help:"A drawing image at six pixels per millimeter"}))
+    out.push(button("drawing-print","Print drawing sheets",Caption {icon:"printer",help:"Print at the sheet scale"}))
+    out
+}
+
+priv fn plot_set_allowed(s:State) -> bool { s.mode=="drawing-pdf" || s.mode=="drawing-print" }
+
+priv fn plot_input(s:State,key:str,initial:str) -> str {
+    s.values.lookup(key) ?? initial.clone()
+}
+
+priv fn plot_form(s:State) -> str {
+    let print=s.mode=="drawing-print"
+    let kind=match s.mode {
+        "drawing-pdf"=>"PDF"
+        "drawing-svg"=>"SVG"
+        "drawing-png"=>"PNG"
+        _=>""
+    }
+    let title=if print { "Print drawing sheets" } else { "Export drawing $kind" }
+    let action=if print { "Print" } else { "Export $kind" }
+    let out="<form>${heading(title)}"
+    if print { out.push("<p>Use actual size or 100% in the print dialog. Turn off scaling to fit.</p>") }
+    if s.mode=="drawing-png" { out.push("<p>Grayscale image at 6 pixels per millimeter.</p>") }
+    let count=0u64
+    let first=""
+    for i in 0..s.drawing_sheets.len() {
+        if s.drawing_sheets[i].assembly!=s.assembly { continue }
+        if count==0 { first="$i" }
+        count+=1
+    }
+    let many=count>1 && plot_set_allowed(s)
+    let chosen=plot_input(s,"source",if many { "all" } else if count>0 { first.clone() } else { "standard" })
+    let choices=if many { option("all","All saved sheets ($count)",chosen=="all") } else { "" }
+    for i in 0..s.drawing_sheets.len() {
+        let sheet:view DrawingSheet=s.drawing_sheets[i]
+        if sheet.assembly==s.assembly {
+            choices.push(option("$i","${sheet.name} · ${sheet.paper} · ${sheet.scale}×",chosen=="$i"))
+        }
+    }
+    choices.push(option("standard","Three views",chosen=="standard"))
+    choices.push(option("auxiliary","Auxiliary view",chosen=="auxiliary"))
+    if s.assembly { choices.push(option("parts","Balloons and parts list",chosen=="parts")) }
+    else { choices.push(option("flat","Flat pattern",chosen=="flat")) }
+    out.push("<div class=\"fields\">")
+    out.push(select_field("source",SelectLabel {text:"Sheet",name:"Sheet"},choices))
+    if chosen=="standard" || chosen=="auxiliary" || chosen=="flat" || chosen=="parts" {
+        let fallback=if s.assembly { "Assembly" } else { "Part" }
+        let initial=if sheet_label_error(s.document_name.trim(),"").is_empty() { s.document_name.trim() } else { fallback }
+        out.push(template_field("Title","data-key=\"title\" maxlength=\"40\" required",plot_input(s,"title",initial)))
+        let papers=""
+        for p in ["A4","A3","Letter"] { papers.push(option(p,p,p==plot_input(s,"paper","A4"))) }
+        out.push(select_field("paper",SelectLabel {text:"Landscape",name:"Paper"},papers))
+        out.push(field("scale","Scale",Quantity {value:plot_input(s,"scale","1"),unit:"×"}))
+        if chosen!="flat" {
+            let dark=plot_input(s,"hidden","yes")=="yes"
+            out.push(select_field("hidden",SelectLabel {text:"Hidden edges",name:"Hidden edges"},
+                "${option("yes","Show dashed",dark)}${option("no","Hide",!dark)}"))
+        }
+        if chosen!="parts" && chosen!="flat" {
+            let dims=plot_input(s,"dimensions","no")=="yes"
+            out.push(select_field("dimensions",SelectLabel {text:"Dimensions",name:"Dimensions"},
+                "${option("no","None",!dims)}${option("yes","Overall",dims)}"))
+        }
+        if chosen=="auxiliary" || chosen=="parts" {
+            out.push("</div><p>Look from the normal toward the model. Roll turns the drawing counterclockwise.</p><div class=\"fields\">")
+            for key in ["x","y","z"] {
+                let initial_value=if key=="y" { "-1" } else { "1" }
+                out.push(field(key,"Normal ${key.upper()}",Quantity {value:plot_input(s,key,initial_value),unit:""}))
+            }
+            out.push(field("roll","Roll",Quantity {value:plot_input(s,"roll","0"),unit:"°"}))
+        }
+    }
+    out.push("</div><div role=\"alert\"></div>${form_actions("Cancel",action)}</form>")
+    out
+}
+
+priv fn plot_job(s:State) -> PlotJob {
+    let source=value(s,"source")
+    if source=="standard" || source=="auxiliary" || (source=="flat" && !s.assembly) || (source=="parts" && s.assembly) {
+        let bad=PlotJob {error:"Enter a finite scale, view normal and roll angle."}
+        let scale=std.num.parse_f64(value(s,"scale")) ?? { return bad }
+        if !scale.is_finite() { return bad }
+        let sheet=DrawingSheet {name:value(s,"title"),paper:value(s,"paper"),scale,assembly:s.assembly,
+            hidden:source!="flat" && value(s,"hidden")=="yes",dimensions:source!="flat" && source!="parts" && value(s,"dimensions")=="yes"}
+        let edit=sheet_change(State {region_name:"sheet-change",assembly:s.assembly,drawing_draft:.Some(move sheet)})
+        let saved=edit.save ?? { return PlotJob {error:edit.error.clone()} }
+        let job=PlotJob {layout:source.clone(),sheets:[saved]}
+        if source=="auxiliary" || source=="parts" {
+            let x=std.num.parse_f64(value(s,"x")) ?? { return bad }
+            let y=std.num.parse_f64(value(s,"y")) ?? { return bad }
+            let z=std.num.parse_f64(value(s,"z")) ?? { return bad }
+            let roll=std.num.parse_f64(value(s,"roll")) ?? { return bad }
+            if !x.is_finite() || !y.is_finite() || !z.is_finite() || !roll.is_finite() { return bad }
+            job.normal=PlotNormal {x,y,z}
+            job.roll=roll
+        }
+        return job
+    }
+    let result=PlotJob {}
+    for i in 0..s.drawing_sheets.len() {
+        let sheet:view DrawingSheet=s.drawing_sheets[i]
+        if sheet.assembly!=s.assembly { continue }
+        if source=="$i" || (source=="all" && plot_set_allowed(s)) { result.sheets.push(sheet.to_owned()) }
+    }
+    if result.sheets.is_empty() { return PlotJob {error:"Choose a sheet in the active workspace."} }
+    result
+}
+
+test "drawing plots are scoped to the active workspace and output type" {
+    let s=State {region_name:"search",has_part:true,mode:"drawing-pdf",drawing_sheets:[
+        DrawingSheet {name:"Guide"}, DrawingSheet {name:"Pair",assembly:true},DrawingSheet {name:"Pin"}]}
+    assert search(s).contains("Export drawing PDF") && !ribbon(s).contains("Export drawing PDF")
+    assert plot_form(s).contains("All saved sheets (2)") && !plot_form(s).contains("Pair")
+    s.values.insert("source","all")
+    assert plot_job(s).sheets.len()==2 && plot_job(s).sheets[1].name=="Pin"
+    s.assembly=true
+    assert plot_job(s).sheets.len()==1 && plot_job(s).sheets[0].name=="Pair"
+    s.mode="drawing-svg"
+    assert !plot_job(s).error.is_empty() && !plot_form(s).contains("All saved sheets")
+    s.preview=true
+    assert plot_commands(s).is_empty()
+}
+
+// Each sheet gets a named CSS page. Removing printer margins leaves the
+// inset frame at its physical position even for a mixed-format document.
+priv fn print_pages(s:State) -> str {
+    if s.names.len()!=s.drawing_sheets.len() || s.names.is_empty() || s.names.len()>32 { return "" }
+    let style="<!doctype html><meta charset=\"utf-8\"><title>${escape(s.document_name)}</title><style>body{margin:0}img{display:block;break-after:page}img:last-child{break-after:auto}"
+    let body=""
+    for i in 0..s.names.len() {
+        if !s.names[i].starts_with("blob:") { return "" }
+        let spec:view DrawingSheet=s.drawing_sheets[i]
+        let size=match spec.paper {
+            "A4"=>"297mm 210mm"
+            "A3"=>"420mm 297mm"
+            "Letter"=>"11in 8.5in"
+            _=>{ return "" }
+        }
+        style.push("@page sheet$i{size:$size;margin:0}#page$i{page:sheet$i}")
+        body.push("<img id=\"page$i\" src=\"${escape(s.names[i])}\" alt=\"${escape(spec.name)}\">")
+    }
+    "${style}</style>$body"
+}
+
+test "print pages select physical media per sheet and refuse remote images" {
+    let s=State {region_name:"print-pages",names:["blob:one","blob:two"],drawing_sheets:[
+        DrawingSheet {name:"A & B",paper:"A3"},DrawingSheet {name:"C",paper:"Letter"}]}
+    let markup=print_pages(s)
+    assert markup.contains("420mm 297mm") && markup.contains("11in 8.5in") && markup.contains("A &amp; B")
+    s.names[1]="other"
+    assert print_pages(s).is_empty()
+}

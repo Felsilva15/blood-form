@@ -1,0 +1,66 @@
+namespace workbench
+
+priv fn extent_target(row:Row) -> bool {
+    if row.datum==0 { return false }
+    let icon=reference_icon(row.datum)
+    icon=="plane" || icon=="aim" || row.datum==5
+}
+
+priv fn extent_commands(s:State) -> str {
+    if !selected(s) || s.preview || s.assembly { return "" }
+    let source:view Row=s.rows[s.selected.to_u64()]
+    if !source.sketch || source.hidden { return "" }
+    let out=button("extrude-limit","Extrude to reference",Caption {icon:"cad-extrude",help:"End at a parallel plane or point"})
+    if s.has_part {
+        out.push(button("pocket-limit","Pocket to reference",Caption {icon:"cad-pocket",help:"Cut to a parallel plane or point"}))
+    }
+    out
+}
+
+@derive(std.Json)
+priv struct ExtentDraft { name:str,profile:u32,shape:u32,reference_b:u32,cut:bool }
+
+priv fn extent_draft(s:State) -> str {
+    if !selected(s) || !s.rows[s.selected.to_u64()].sketch { return r#"{"error":"Select a sketch first."}"# }
+    let cut=s.name=="pocket-limit"
+    let n=1u32
+    let target=0u32
+    for j in 0..s.rows.len() {
+        let row:view Row=s.rows[j]
+        if row.profile!=0 && row.reference_b!=0 && row.cut==cut { n+=1 }
+        if !row.hidden && extent_target(row) { target=j.to_u32()+1 }
+    }
+    if target==0 { return r#"{"error":"Create a parallel plane or a construction point for the end of this extrusion."}"# }
+    let name=if cut { "Pocket to reference $n" } else { "Extrude to reference $n" }
+    std.json.encode(ExtentDraft {name,cut,profile:s.selected.to_u32()+1,shape:s.rows[s.selected.to_u64()].shape,reference_b:target})
+}
+
+priv fn extent_fields(s:State,f:Row) -> str {
+    let choices=""
+    for j in 0..s.selected.to_u64() {
+        let row:view Row=s.rows[j]
+        let active=f.reference_b.to_u64()==j+1
+        if extent_target(row) && (!row.hidden || active) { choices.push(option("${j+1}",row.name,active)) }
+    }
+    let out=select_field("extent",SelectLabel {text:"End",name:"End reference"},choices)
+    out.push(mm(s,"z","Starting offset"))
+    out.push("<p>End at a parallel plane or at the height of a point along the sketch normal.</p>")
+    out
+}
+
+test "linked extent commands only use the selected sketch and prefer the latest active target" {
+    let s=State {region_name:"extent-draft",selected:0,name:"extrude-limit"}
+    let row=Row {name:"Circle",shape:1,sketch:true,cut:false,through:false,hidden:false,intersect:false,polar:false,nx:1,ny:1,reference:0}
+    s.rows.push(row.clone())
+    assert panel(s).contains("Create a parallel plane")
+    row.sketch=false
+    row.datum=1
+    s.rows.push(row.clone())
+    row.datum=4
+    s.rows.push(row)
+    let draft=std.json.decode<ExtentDraft>(panel(s))?
+    assert draft.profile==1 && draft.reference_b==2 && draft.shape==1 && !draft.cut
+    assert extent_commands(s).contains("extrude-limit") && !extent_commands(s).contains("pocket-limit")
+    s.selected=1
+    assert extent_commands(s).is_empty()
+}

@@ -1,0 +1,360 @@
+namespace bloodform
+
+// Part 21 exchange records. Keep references in file order and resolve after
+// the whole DATA section is read. Quoted labels carry no modeling semantics.
+priv struct StepRecord {
+    key:u64=0
+    form:str=""
+    ids:Vec<u64>=[]
+    values:Vec<f64>=[]
+}
+priv struct StepInput {
+    table:Map<u64,u64>=Map.new()
+    rows:Vec<StepRecord>=[StepRecord {}]
+    shell:u64=0
+    open_shell:u64=0
+    sheet_model:u64=0
+    scale:f64=0.0
+    faceted:Set<u64>=Set.new()
+    has_cones:bool=false
+    radians:f64=0.0
+    length_units:Set<u64>=Set.new()
+    occurrences:bool=false
+    structured:bool=false
+    names:Map<u64,str>=Map.new()
+    materials:Map<u64,str>=Map.new()
+    body_labels:Map<u64,str>=Map.new()
+    body_sets:Set<u64>=Set.new()
+    body_title:str=""
+    solids:u64=0
+    shells:u64=0
+    voids:Map<u64,u64>=Map.new()
+    reversals:u64=0
+    large_lists:bool=false
+}
+
+priv fn step_number(data:[u8],mut i:u64) -> u64 {
+    let a=i
+    while i<data.len() && digit(data[i]) { i+=1 }
+    if i==a || i-a>12 { return 0 }
+    let token=data[a..i].to_str() ?? { return 0 }
+    std.num.parse_u64(token) ?? 0
+}
+
+priv fn step_read_entity(line:[u8],mut file:StepInput) -> bool {
+    let i=1u64
+    let key=step_number(line,mut i)
+    if key==0 || file.table.contains(key) || i>=line.len() || line[i]!=61 { return false }
+    i+=1
+    let start=i
+    while i<line.len() && line[i]!=40 { i+=1 }
+    if i>=line.len() || line[line.len()-1]!=41 { return false }
+    let name=line[start..i].to_str() ?? { return false }
+    if name=="CONICAL_SURFACE" { file.has_cones=true }
+    let numeric=name=="SPHERICAL_SURFACE" || name=="TOROIDAL_SURFACE" ||
+        name=="PLANE_ANGLE_MEASURE_WITH_UNIT" || name=="CONICAL_SURFACE" || name=="CIRCLE" || name=="ELLIPSE" || name=="CYLINDRICAL_SURFACE" || name=="CARTESIAN_POINT" || name=="DIRECTION" || name=="VECTOR"
+    let spline=name=="B_SPLINE_SURFACE_WITH_KNOTS" || (name.is_empty() &&
+        (line[start..].to_str() ?? "").starts_with("(BOUNDED_SURFACE()B_SPLINE_SURFACE("))
+    if !spline && line.len()>8193 && name!="CLOSED_SHELL" { return false }
+    let boundary=name=="CLOSED_SHELL" || name=="EDGE_LOOP" || name=="POLY_LOOP"
+    let limit=if spline { 4096u64 } else if name=="CLOSED_SHELL" { STEP_STOCK_FACES }
+        else if boundary { 1024u64 } else { 256u64 }
+    let row=StepRecord {key}
+    let form:Vec<u8>=[]
+    let depth=0u64
+    while i<line.len() {
+        let ch=line[i]
+        if ch==63 { return false }
+        if ch==35 {
+            i+=1
+            let ref=step_number(line,mut i)
+            if ref==0 || row.ids.len()>=limit { return false }
+            row.ids.push(ref)
+        } else if numeric && (ch==43 || ch==45 || ch==46 || digit(ch)) {
+            let lo=i
+            while i<line.len() {
+                let c=line[i]
+                if !digit(c) && c!=43 && c!=45 && c!=46 && c!=69 { break }
+                i+=1
+            }
+            if i-lo>48 || row.values.len()>=3 { return false }
+            let token=line[lo..i].to_str() ?? { return false }
+            let number=std.num.parse_f64(token) ?? { return false }
+            if !number.is_finite() { return false }
+            row.values.push(number)
+            form.push(63)
+            continue
+        } else {
+            if ch==40 { depth+=1 }
+            if ch==41 {
+                if depth==0 { return false }
+                depth-=1
+            }
+            i+=1
+        }
+        form.push(ch)
+    }
+    if depth!=0 || (!spline && line.len()>8193 && row.ids.len()<=STEP_SHELL_FACES) { return false }
+    let fields=form[..].to_str() ?? { return false }
+    row.form="$name$fields"
+    if fields.contains("LENGTH_UNIT()") {
+        let scale=if fields.contains("SI_UNIT(.MILLI.,.METRE.)") { 1.0 }
+            else if fields.contains("SI_UNIT(.CENTI.,.METRE.)") { 10.0 }
+            else if fields.contains("SI_UNIT($$,.METRE.)") { 1000.0 }
+            else if fields.contains("SI_UNIT(.MICRO.,.METRE.)") { 0.001 }
+            else { return false }
+        if (file.scale!=0.0 && file.scale!=scale) || !file.length_units.insert(key) { return false }
+        file.scale=scale
+    }
+    if name=="ORIENTED_CLOSED_SHELL" {
+        if fields!="('',*,#,.F.)" || file.reversals>=32 { return false }
+        file.reversals+=1
+    }
+    if name=="BREP_WITH_VOIDS" {
+        // One reversed shell per solid. Resolve its target after parsing
+        // to allow either order of shell and solid records.
+        if file.solids>=32 || fields!="('',#,(#))" || file.voids.contains(row.ids[0]) { return false }
+        file.solids+=1
+        file.shell=row.ids[0]
+        file.voids.insert(file.shell,row.ids[1])
+    } else if name=="MANIFOLD_SOLID_BREP" || name=="FACETED_BREP" {
+        if file.solids>=32 || fields!="('',#)" { return false }
+        file.solids+=1
+        file.shell=row.ids[0]
+        if name=="FACETED_BREP" { file.faceted.insert(file.shell) }
+    }
+    if boundary && row.ids.len()>256 { file.large_lists=true }
+    if name=="CLOSED_SHELL" { file.shells+=1 }
+    if name=="OPEN_SHELL" {
+        if file.open_shell!=0 || fields!="('',(#))" { return false }
+        file.open_shell=key
+    }
+    if name=="SHELL_BASED_SURFACE_MODEL" {
+        if file.sheet_model!=0 || fields!="('',(#))" { return false }
+        file.sheet_model=key
+    }
+    // Never return one convenient component of a more complex document.
+    if name=="MAPPED_ITEM" || name=="ORIENTED_OPEN_SHELL" ||
+        name=="REPRESENTATION_MAP" || name=="CSG_SOLID" || name=="ASSEMBLY_COMPONENT_USAGE" ||
+        name=="QUANTIFIED_ASSEMBLY_COMPONENT_USAGE" { return false }
+    if name=="NEXT_ASSEMBLY_USAGE_OCCURRENCE" || name=="CONTEXT_DEPENDENT_SHAPE_REPRESENTATION" ||
+        name=="ITEM_DEFINED_TRANSFORMATION" || row.form.contains("REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION") {
+        file.occurrences=true
+    }
+    file.table.insert(key,file.rows.len())
+    file.rows.push(move row)
+    true
+}
+
+// Row zero is a missing-reference sentinel. Large exchanges must represent
+// real multi-body graphs or high-sided solids. Limit declared face work
+// across all shells before resolving products or rebuilding any component.
+priv fn step_record_budget(file:StepInput,size:u64) -> bool {
+    if size<=1000000 && file.rows.len()<=10000 && !file.large_lists { return true }
+    if file.open_shell!=0 || file.sheet_model!=0 || file.solids==0 { return false }
+    // Count distinct source faces, not repeated instances. Dense products
+    // may exceed the ordinary transport limit only with enough real faces.
+    let product=file.solids>1 && file.solids<=32 && file.shells==file.solids
+    let large=size>3000000 || file.rows.len()>60001
+    if product && (size>6000000 || file.rows.len()>120001) { return false }
+    if large && !product {
+        if file.structured || file.solids!=1 || file.occurrences || file.shells!=1 { return false }
+        let shell:view StepRecord=file.rows[step_get(file,file.shell)]
+        if shell.ids.len()<=STEP_SHELL_FACES || !step_indexed_budget(file,shell) { return false }
+    }
+    if step_dense_candidate(file) {
+        return size<=1000000 && file.rows.len()<=24000
+    }
+    let total=0u64
+    let count=0u64
+    for row in file.rows {
+        if row.form.starts_with("CLOSED_SHELL(") {
+            if !step_list(row,"CLOSED_SHELL") { return false }
+            total+=row.ids.len()
+            if row.ids.len()>STEP_SHELL_FACES {
+                if !step_indexed_budget(file,row) { return false }
+            } else if total>2048 && !product { return false }
+            if product && total>4096 { return false }
+        }
+        if row.form.starts_with("FACE(") || row.form.starts_with("FACE_SURFACE(") ||
+            row.form.starts_with("ADVANCED_FACE(") { count+=1 }
+    }
+    // For ordinary-sized parts, comments and unrelated entities cannot
+    // qualify the file for the expanded boundary budget.
+    if total!=count || (large && product && total<=2048) { return false }
+    if file.occurrences || file.solids>1 || total>192 { return true }
+    // A small number of planar supports can still use thousands of
+    // subdivisions. Count the actual edge uses on the claimed faces.
+    size<=1000000 && file.rows.len()<=12000 && step_indexed_budget(file,file.rows[step_get(file,file.shell)])
+}
+
+priv fn step_records(data:[u8],mut file:StepInput) -> bool {
+    if data.len()>7000000 || (file.structured && data.len()>6000000) { return false }
+    let line:Vec<u8>=[]
+    let stage=0u32
+    let label=""
+    let quoted=0u32
+    let i=0u64
+    while i<data.len() {
+        let ch=data[i]
+        i+=1
+        if ch==32 || ch==9 || ch==10 || ch==13 { continue }
+        if ch==47 && i<data.len() && data[i]==42 {
+            i+=1
+            while i+1<data.len() && !(data[i]==42 && data[i+1]==47) { i+=1 }
+            if i+1>=data.len() { return false }
+            i+=2
+            continue
+        }
+        if ch==39 {
+            let start=i
+            while true {
+                if i>=data.len() { return false }
+                i+=1
+                if data[i-1]!=39 { continue }
+                if i>=data.len() || data[i]!=39 { break }
+                i+=1
+            }
+            if stage==4 && quoted<=1 && line.len()<64 && i-1-start<=1024 && i-1>start {
+                let prefix=line[..].to_str() ?? { return false }
+                if quoted==1 && prefix.ends_with("=PRODUCT('',") {
+                    label=product_name(data[start..(i-1)])
+                    if file.body_title.is_empty() { file.body_title=label.clone() }
+                }
+                if quoted==0 && (prefix.ends_with("=MANIFOLD_SOLID_BREP(") || prefix.ends_with("=BREP_WITH_VOIDS(") ||
+                    prefix.ends_with("=CLOSED_SHELL(") || prefix.ends_with("=MATERIAL_DESIGNATION(") ||
+                    prefix.ends_with("=ADVANCED_BREP_SHAPE_REPRESENTATION(")) {
+                    label=product_name(data[start..(i-1)])
+                }
+            }
+            quoted+=1
+            line.push(39); line.push(39)
+        } else if ch==59 {
+            if line.is_empty() { return false }
+            if stage==4 && line[0]==35 {
+                if file.rows.len()>150000 || !step_read_entity(line,mut file) { return false }
+                let row:view StepRecord=file.rows[file.rows.len()-1]
+                if row.form.starts_with("MATERIAL_DESIGNATION(") {
+                    if row.form!="MATERIAL_DESIGNATION('',#)" || label.is_empty() || file.materials.len()>=64 ||
+                        file.materials.contains(row.ids[0]) { return false }
+                    file.materials.insert(row.ids[0],label.clone())
+                } else if !label.is_empty() {
+                    if step_direct_set(row) && label=="BloodForm bodies" { let _=file.body_sets.insert(row.key) }
+                    if row.form.starts_with("MANIFOLD_SOLID_BREP(") || row.form.starts_with("BREP_WITH_VOIDS(") {
+                        file.body_labels.insert(row.ids[0],label.clone())
+                    }
+                    if row.form.starts_with("PRODUCT(") || row.form.starts_with("CLOSED_SHELL(") {
+                        file.names.insert(row.key,label.clone())
+                    }
+                }
+            } else {
+                let token=line[..].to_str() ?? { return false }
+                if stage==0 && token=="ISO-10303-21" { stage=1 }
+                else if stage==1 && token=="HEADER" { stage=2 }
+                else if stage==2 {
+                    if token=="ENDSEC" { stage=3 }
+                }
+                else if stage==3 && token=="DATA" { stage=4 }
+                else if stage==4 && token=="ENDSEC" { stage=5 }
+                else if stage==5 && token=="END-ISO-10303-21" { stage=6 }
+                else { return false }
+            }
+            line.clear()
+            label=""
+            quoted=0
+        } else {
+            if ch<33 || ch>126 || line.len()>65536 { return false }
+            line.push(if ch>=97 && ch<=122 { ch-32 } else { ch })
+        }
+    }
+    if stage!=6 || !line.is_empty() || file.scale<=0.0 { return false }
+    if file.shells!=file.solids+file.voids.len() || file.reversals!=file.voids.len() { return false }
+    if !step_record_budget(file,data.len()) { return false }
+    for definition in file.materials.keys_view() {
+        if !file.rows[step_get(file,definition)].form.starts_with("PRODUCT_DEFINITION(") { return false }
+    }
+    if file.open_shell!=0 || file.sheet_model!=0 {
+        return file.shell==0 && !file.occurrences && file.length_units.len()==1 && step_sheet_root(file)
+    }
+    if file.shell==0 { return false }
+    if file.has_cones {
+        let radians=step_cone_units(file)
+        if radians<=0.0 { return false }
+        file.radians=radians
+    }
+    // A single solid may be reused by several product occurrences. Only the
+    // product-relationship reader can establish ownership in such a file.
+    if file.occurrences { return true }
+    if file.length_units.len()!=1 { return false }
+    // Do not silently import the first member when a later solid was
+    // truncated or changed to an unsupported type. A standalone B-rep may
+    // also list a coordinate axis, or omit the representation altogether.
+    if file.solids==1 {
+        let count=0u64
+        for row in file.rows {
+            if !file.voids.is_empty() {
+                for key in row.ids { if !file.table.contains(key) { return false } }
+                if row.form.starts_with("FACE(") || row.form.starts_with("FACE_SURFACE(") ||
+                    row.form.starts_with("ADVANCED_FACE(") { count+=1 }
+            }
+            if !step_direct_set(row) { continue }
+            if row.ids.len()<2 || !step_assembly_context(file,file.rows[step_get(file,row.ids[row.ids.len()-1])]) { return false }
+            let found=false
+            for j in 0..(row.ids.len()-1) {
+                let member:view StepRecord=file.rows[step_get(file,row.ids[j])]
+                if member.form.starts_with("AXIS2_PLACEMENT_3D(") { continue }
+                if found || !step_solid_member(row,member) { return false }
+                found=true
+            }
+            if !found { return false }
+        }
+        if !file.voids.is_empty() {
+            let faces:Set<u64>=Set.new()
+            return step_claim_faces(file,file.shell,mut faces) && count==faces.len()
+        }
+    }
+    true
+}
+
+priv fn step_direct_set(row:StepRecord) -> bool {
+    row.form.starts_with("ADVANCED_BREP_SHAPE_REPRESENTATION(") ||
+        row.form.starts_with("FACETED_BREP_SHAPE_REPRESENTATION(")
+}
+
+priv fn step_solid_member(rep:StepRecord,row:StepRecord) -> bool {
+    if rep.form.starts_with("FACETED_BREP_SHAPE_REPRESENTATION(") { return row.form=="FACETED_BREP('',#)" }
+    row.form=="MANIFOLD_SOLID_BREP('',#)" || row.form=="FACETED_BREP('',#)" || row.form=="BREP_WITH_VOIDS('',#,(#))"
+}
+
+priv fn step_cavity(file:StepInput,outer:u64) -> u64 {
+    let id=file.voids.lookup(outer) ?? { return 0 }
+    let wrapper:view StepRecord=file.rows[step_get(file,id)]
+    if wrapper.form!="ORIENTED_CLOSED_SHELL('',*,#,.F.)" { return 0 }
+    wrapper.ids[0]
+}
+
+// No face or cavity may be shared between two distinct solids. Repeated
+// instances of a product refer to the same solid and claim its faces once.
+priv fn step_claim_faces(file:StepInput,outer:u64,mut faces:Set<u64>) -> bool {
+    let inner=step_cavity(file,outer)
+    if file.voids.contains(outer) && inner==0 { return false }
+    for id in [outer,inner] {
+        if id==0 { continue }
+        let shell:view StepRecord=file.rows[step_get(file,id)]
+        if shell.ids.is_empty() || !shell.form.starts_with("CLOSED_SHELL(") { return false }
+        for face in shell.ids { if !faces.insert(face) { return false } }
+    }
+    true
+}
+
+priv fn step_get(file:StepInput,id:u64) -> u64 { file.table.lookup(id) ?? 0 }
+
+priv fn step_list(row:StepRecord,kind:str) -> bool {
+    let s="$kind('',("
+    for i in 0..row.ids.len() {
+        if i!=0 { s.push(",") }
+        s.push("#")
+    }
+    s.push("))")
+    row.form==s
+}

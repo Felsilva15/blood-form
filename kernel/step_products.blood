@@ -1,0 +1,293 @@
+namespace bloodform
+
+// Product references and geometric representations form two independent
+// graphs. Link them through each occurrence's definition shape, never by
+// entity order, product labels or the number of matching shapes.
+priv struct ProductUse { child:u64, pose:Frame }
+priv struct StepProduct {
+    representation:u64
+    name:str=""
+    material:str="Aluminum"
+    axes:Set<u64>=Set.new()
+    slot:u64=0
+    shell:u64=0
+    body_shells:Vec<u64>=[]
+    parents:u64=0
+    children:Vec<ProductUse>=[]
+}
+priv struct StepProducts {
+    nodes:Vec<StepProduct>=[]
+    by_definition:Map<u64,u64>=Map.new()
+    definitions:Vec<u64>=[]
+    uses:Vec<u64>=[]
+    relationships:Map<u64,u64>=Map.new()
+    wrappers:Map<u64,u64>=Map.new()
+    representations:u64=0
+    products:u64=0
+    shapes:u64=0
+    faces:u64=0
+    transforms:u64=0
+    pairs:u64=0
+}
+
+priv fn step_shape_link(row:StepRecord) -> bool {
+    row.form=="PRODUCT_DEFINITION_SHAPE('','',#)" || row.form=="PRODUCT_DEFINITION_SHAPE('',$$,#)"
+}
+
+priv fn step_moved_pair(row:StepRecord) -> bool {
+    row.form=="(REPRESENTATION_RELATIONSHIP('','',#,#)REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#)SHAPE_REPRESENTATION_RELATIONSHIP())" ||
+    row.form=="(REPRESENTATION_RELATIONSHIP('',$$,#,#)REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#)SHAPE_REPRESENTATION_RELATIONSHIP())"
+}
+
+priv fn step_product_index(file:StepInput,mut graph:StepProducts) -> bool {
+    let paired:Set<u64>=Set.new()
+    for row in file.rows {
+        for id in row.ids { if !file.table.contains(id) { return false } }
+        if row.form.starts_with("NEXT_ASSEMBLY_USAGE_OCCURRENCE(") {
+            if !row.form.starts_with("NEXT_ASSEMBLY_USAGE_OCCURRENCE('','',") ||
+                row.form.replace("$$","''")!="NEXT_ASSEMBLY_USAGE_OCCURRENCE('','','',#,#,'')" { return false }
+            graph.uses.push(row.key)
+        } else if row.form=="CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#,#)" {
+            let shape:view StepRecord=file.rows[step_get(file,row.ids[1])]
+            if !step_shape_link(shape) || !paired.insert(row.ids[0]) || graph.relationships.contains(shape.ids[0]) { return false }
+            graph.relationships.insert(shape.ids[0],row.ids[0])
+        } else if row.form=="SHAPE_DEFINITION_REPRESENTATION(#,#)" {
+            graph.definitions.push(row.key)
+        } else if row.form.starts_with("PRODUCT_DEFINITION(") { graph.products+=1 }
+        else if row.form.starts_with("PRODUCT_DEFINITION_SHAPE(") { graph.shapes+=1 }
+        else if step_direct_set(row) || row.form.starts_with("SHAPE_REPRESENTATION(") { graph.representations+=1 }
+        else if row.form=="SHAPE_REPRESENTATION_RELATIONSHIP('','',#,#)" ||
+            row.form=="SHAPE_REPRESENTATION_RELATIONSHIP('',$$,#,#)" {
+            if graph.wrappers.contains(row.ids[0]) { return false }
+            graph.wrappers.insert(row.ids[0],row.ids[1])
+        } else if step_moved_pair(row) { graph.pairs+=1 }
+        else if row.form.starts_with("ITEM_DEFINED_TRANSFORMATION(") { graph.transforms+=1 }
+        else if row.form.contains("SHAPE_REPRESENTATION(") || row.form.contains("REPRESENTATION_RELATIONSHIP(") ||
+            row.form.contains("REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION") ||
+            row.form.starts_with("SHAPE_DEFINITION_REPRESENTATION(") ||
+            row.form.contains("TRANSFORMATION_OPERATOR") { return false }
+        if row.form.starts_with("FACE(") || row.form.starts_with("FACE_SURFACE(") ||
+            row.form.starts_with("ADVANCED_FACE(") { graph.faces+=1 }
+    }
+    let n=graph.uses.len()
+    n>0 && n<=128 && graph.relationships.len()==n && graph.pairs==n &&
+        graph.products<=64 && graph.products==graph.definitions.len() &&
+        graph.shapes==graph.products+n && graph.representations==graph.products+graph.wrappers.len()
+}
+
+priv fn step_product_frame(file:StepInput,id:u64,mut pose:Frame) -> bool {
+    // AXIS2_PLACEMENT_3D supplies a reference direction. Project it
+    // onto the normal plane after rejecting zero and parallel vectors.
+    if !step_read_axis(file,id,mut pose) { return false }
+    pose.v=unit(cross(pose.n,pose.u))
+    pose.u=cross(pose.v,pose.n)
+    true
+}
+
+priv fn step_representation(file:StepInput,id:u64,mut node:StepProduct) -> bool {
+    let row:view StepRecord=file.rows[step_get(file,id)]
+    let solid=step_direct_set(row)
+    if (!solid && !row.form.starts_with("SHAPE_REPRESENTATION(")) || row.ids.len()<2 { return false }
+    let n=row.ids.len()-1
+    if !step_assembly_context(file,file.rows[step_get(file,row.ids[n])]) { return false }
+    let form="('',(#"
+    for i in 0..n {
+        if i!=0 { form.push(",#") }
+        let key=row.ids[i]
+        let entry:view StepRecord=file.rows[step_get(file,key)]
+        if step_solid_member(row,entry) {
+            if !solid { return false }
+            if file.body_sets.contains(id) { node.body_shells.push(entry.ids[0]) }
+            else if node.shell!=0 { return false }
+            node.shell=entry.ids[0]
+        } else {
+            let pose=Frame {}
+            if !step_product_frame(file,key,mut pose) { return false }
+            let _=node.axes.insert(key)
+        }
+    }
+    form.push("),#)")
+    row.form.ends_with(form) && (!solid || node.shell!=0)
+}
+
+priv fn step_product_identity(file:StepInput,definition:u64) -> bool {
+    let pd:view StepRecord=file.rows[step_get(file,definition)]
+    if pd.form!="PRODUCT_DEFINITION('','',#,#)" && pd.form!="PRODUCT_DEFINITION('',$$,#,#)" { return false }
+    let formation:view StepRecord=file.rows[step_get(file,pd.ids[0])]
+    if formation.form!="PRODUCT_DEFINITION_FORMATION('','',#)" &&
+        formation.form!="PRODUCT_DEFINITION_FORMATION('',$$,#)" &&
+        !(formation.form.starts_with("PRODUCT_DEFINITION_FORMATION_WITH_SPECIFIED_SOURCE(") && formation.ids.len()==1) {
+        return false
+    }
+    let product:view StepRecord=file.rows[step_get(file,formation.ids[0])]
+    let context:view StepRecord=file.rows[step_get(file,pd.ids[1])]
+    if !(context.form.starts_with("PRODUCT_DEFINITION_CONTEXT(") || context.form.starts_with("DESIGN_CONTEXT(")) ||
+        (product.form!="PRODUCT('','','',(#))" && product.form!="PRODUCT('','',$$,(#))") { return false }
+    let kind:view str=file.rows[step_get(file,product.ids[0])].form
+    kind.starts_with("PRODUCT_CONTEXT(") || kind.starts_with("MECHANICAL_CONTEXT(")
+}
+
+priv fn product_material(file:StepInput,definition:u64) -> str {
+    let name=file.materials.lookup(definition) ?? { return "Aluminum" }
+    if component_density(name)>0.0 { name.clone() } else { "Aluminum" }
+}
+
+priv fn step_product_sources(file:StepInput,mut graph:StepProducts) -> bool {
+    let reps:Set<u64>=Set.new()
+    let shells:Set<u64>=Set.new()
+    let faces:Set<u64>=Set.new()
+    let slot=0u64
+    for key in graph.definitions {
+        let pair:view StepRecord=file.rows[step_get(file,key)]
+        let shape:view StepRecord=file.rows[step_get(file,pair.ids[0])]
+        if !step_shape_link(shape) { return false }
+        let product=shape.ids[0]
+        let rep=pair.ids[1]
+        if graph.by_definition.contains(product) || !step_product_identity(file,product) || !reps.insert(rep) { return false }
+        let node=StepProduct {representation:rep,material:product_material(file,product)}
+        let definition:view StepRecord=file.rows[step_get(file,product)]
+        let formation:view StepRecord=file.rows[step_get(file,definition.ids[0])]
+        if file.names.lookup(formation.ids[0]) is .Some(name) { node.name=name.clone() }
+        if !step_representation(file,rep,mut node) { return false }
+        if graph.wrappers.lookup(rep) is .Some(body) {
+            if node.shell!=0 || !reps.insert(body) || !step_direct_set(file.rows[step_get(file,body)]) ||
+                !step_representation(file,body,mut node) { return false }
+        }
+        if node.shell!=0 {
+            if node.body_shells.is_empty() {
+                if !shells.insert(node.shell) || !step_claim_faces(file,node.shell,mut faces) { return false }
+            } else {
+                for key in node.body_shells {
+                    if !shells.insert(key) || !step_claim_faces(file,key,mut faces) { return false }
+                }
+            }
+            slot+=1
+            node.slot=slot
+        }
+        graph.by_definition.insert(product,graph.nodes.len())
+        graph.nodes.push(move node)
+    }
+    reps.len()==graph.representations && shells.len()==file.solids && faces.len()==graph.faces
+}
+
+priv fn step_product_edges(file:StepInput,mut graph:StepProducts) -> bool {
+    let transforms:Set<u64>=Set.new()
+    for id in graph.uses {
+        let usage:view StepRecord=file.rows[step_get(file,id)]
+        let parent=graph.by_definition.lookup(usage.ids[0]) ?? { return false }
+        let child=graph.by_definition.lookup(usage.ids[1]) ?? { return false }
+        let link=graph.relationships.lookup(id) ?? { return false }
+        let pair:view StepRecord=file.rows[step_get(file,link)]
+        if parent==child || !step_moved_pair(pair) || pair.ids[0]!=graph.nodes[child].representation ||
+            pair.ids[1]!=graph.nodes[parent].representation { return false }
+        let transform:view StepRecord=file.rows[step_get(file,pair.ids[2])]
+        if transform.form!="ITEM_DEFINED_TRANSFORMATION('','',#,#)" &&
+            transform.form!="ITEM_DEFINED_TRANSFORMATION('',$$,#,#)" { return false }
+        let _=transforms.insert(pair.ids[2])
+        let origin=Frame {}
+        let placed=Frame {}
+        if !graph.nodes[child].axes.contains(transform.ids[0]) || !graph.nodes[parent].axes.contains(transform.ids[1]) ||
+            !step_product_frame(file,transform.ids[0],mut origin) || !step_product_frame(file,transform.ids[1],mut placed) { return false }
+        // Both flattened and nested imports map a child datum into the
+        // parent frame before accumulating the transforms along each path.
+        let inverse=Frame {origin:unrotate(origin,times(origin.origin,-1.0)),
+            u:unrotate(origin,vec(1.0,0.0,0.0)),v:unrotate(origin,vec(0.0,1.0,0.0)),
+            n:unrotate(origin,vec(0.0,0.0,1.0))}
+        placed=in_parent(placed,inverse)
+        graph.nodes[child].parents+=1
+        graph.nodes[parent].children.push(ProductUse {child,pose:move placed})
+    }
+    transforms.len()==graph.transforms
+}
+
+@derive(Copy,std.Json)
+priv struct StepPose {
+    component:u64,x:f64,y:f64,z:f64,angle:f64,angle_x:f64,angle_y:f64
+}
+
+@derive(std.Json)
+priv struct ProductAssembly {
+    version:u32=1
+    name:str="Imported assembly"
+    start_in_assembly:bool=true
+    material:str="Aluminum"
+    features:Vec<std.json.Value>=[]
+    components:Vec<ImportedComponent>=[]
+    instances:Vec<StepPose>=[]
+}
+
+priv struct ProductWalk {
+    active:Vec<bool>
+    seen:Vec<bool>
+    visits:u32=0
+    poses:Vec<StepPose>=[]
+}
+
+// Expand paths only into the final world placements. Centroid adjustment
+// uses the entire composed frame, keeping the modeled orientation local.
+priv fn step_walk_product(nodes:[StepProduct],centers:[ImportedPose],i:u64,r:Frame,mut walk:ProductWalk) -> bool {
+    walk.visits+=1
+    if walk.visits>128 || walk.active[i] { return false }
+    walk.seen[i]=true
+    let node:view StepProduct=nodes[i]
+    if node.slot!=0 {
+        if !node.children.is_empty() || walk.poses.len()>=32 { return false }
+        let body=centers[node.slot-1]
+        walk.poses.push(step_local_pose(node.slot,r,vec(body.x,body.y,body.z)))
+        return true
+    }
+    if node.children.is_empty() { return false }
+    walk.active[i]=true
+    for link in node.children {
+        let frame=in_parent(r,link.pose)
+        if !step_walk_product(nodes,centers,link.child,frame,mut walk) { return false }
+    }
+    walk.active[i]=false
+    true
+}
+
+priv fn step_products(mut file:StepInput) -> str {
+    let graph=StepProducts {}
+    if !step_product_index(file,mut graph) || !step_product_sources(file,mut graph) ||
+        !step_product_edges(file,mut graph) { return "" }
+    let n=graph.nodes.len()
+    let root=n
+    let parts=ImportedAssembly {}
+    for i in 0..n {
+        let node:view StepProduct=graph.nodes[i]
+        if node.parents==0 {
+            if root!=n { return "" }
+            root=i
+        }
+        if node.shell==0 { continue }
+        file.shell=node.shell
+        let rows:Vec<Feature>=[]
+        if node.body_shells.is_empty() {
+            if !step_recover_shell(file,mut rows) || !step_place_body(mut rows,node.slot,mut parts) { return "" }
+        } else {
+            // Keep a marked multi-body source in its own coordinates. All
+            // its occurrences use the same unmodified local origin.
+            if !recover_body_rows(mut file,node.body_shells,mut rows) { return "" }
+            let source=ImportedComponent {name:"Component ${node.slot}"}
+            if !step_features(rows,mut source.features) { return "" }
+            parts.components.push(move source)
+            parts.instances.push(ImportedPose {component:node.slot,x:0.0,y:0.0,z:0.0})
+        }
+        parts.components[node.slot-1].material=node.material.clone()
+    }
+    let walk=ProductWalk {active:Vec.filled<bool>(n,false),seen:Vec.filled<bool>(n,false)}
+    if root==n || !step_walk_product(graph.nodes,parts.instances,root,Frame {},mut walk) { return "" }
+    for seen in walk.seen { if !seen { return "" } }
+    let text=if file.structured { step_product_tree(graph.nodes,parts,root) }
+        else {
+            let name=if graph.nodes[root].name.is_empty() { "Imported assembly" } else { graph.nodes[root].name.clone() }
+            for node in graph.nodes {
+                if node.slot!=0 && !node.name.is_empty() { parts.components[node.slot-1].name=node.name.clone() }
+            }
+            std.json.encode(ProductAssembly {name,material:graph.nodes[root].material.clone(),
+                components:move parts.components,instances:move walk.poses})
+        }
+    let check=EvaluatedPart {}
+    if text.is_empty() || text.len()>1000000 || evaluate_assembly(std.bytes.of_str(text),mut check)!=0 || check.stats.is_empty() { return "" }
+    text
+}

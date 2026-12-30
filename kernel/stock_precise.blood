@@ -1,0 +1,77 @@
+namespace bloodform
+
+// Preserve binary64 coordinates for mesh formats that do not supply
+// millimeter values in binary32. Triangle vertices near the last new
+// index use three bytes per triangle. Others use six. Neither form
+// changes face order, winding, or the source coordinate precision.
+@derive(std.Json)
+pub struct PreciseStock { xyz_f64_le:str, triangles:str }
+
+priv fn precise_size(p:PreciseStock) -> bool {
+    let n=p.xyz_f64_le.len()
+    let t=p.triangles.len()
+    n>=128 && n%32==0 && n<=32768*32 &&
+        t>=16 && t%4==0 && t<=STL_BINARY_TRIANGLES*8
+}
+
+priv fn precise_stock(mesh:Mesh) -> Option<PreciseStock> {
+    if mesh.vertices.len()>3*32768 || mesh.indices.len()%3!=0 { return .None }
+    let xyz:Vec<u8>=[]
+    for v in mesh.vertices { xyz.push_u64_le(v.to_bits()) }
+    let stream:Vec<u8>=[]
+    let next=0u32
+    for t in 0..(mesh.indices.len()/3) {
+        let triangle=mesh.indices[3*t..(3*t+3)]
+        let short=true
+        for id in triangle {
+            if id>=32768 { return .None }
+            if id+125<next || id>next+2 { short=false }
+        }
+        if short {
+            for id in triangle { stream.push((id+125-next).to_u8()) }
+        } else {
+            stream.push((128 | (triangle[0]>>8)).to_u8())
+            stream.push(triangle[0].to_u8())
+            stream.push_u16_le(triangle[1].to_u16())
+            stream.push_u16_le(triangle[2].to_u16())
+        }
+        for id in triangle { next=std.num.max(next,id+1) }
+    }
+    .Some(PreciseStock {xyz_f64_le:stock_text(xyz),triangles:stock_text(stream)})
+}
+
+priv fn expand_precise(p:PreciseStock) -> Option<StockBoundary> {
+    if !precise_size(p) { return .None }
+    let xyz=stock_bytes(p.xyz_f64_le)
+    let stream=stock_bytes(p.triangles)
+    if xyz.is_empty() || stream.is_empty() { return .None }
+    let body=StockBoundary {vertices:[],indices:[]}
+    let count=xyz.len()/24
+    for i in 0..(xyz.len()/8) { body.vertices.push(std.f64.from_bits(std.bytes.load_u64_le(xyz,8*i))) }
+    let next=0u32
+    let k=0u64
+    while k<stream.len() {
+        if body.indices.len()>=3*STL_BINARY_TRIANGLES { return .None }
+        let triangle=[0u32,0,0]
+        if stream[k]<128 {
+            for j in 0..3u64 {
+                let d=stream[k+j].to_u32()
+                if d>=128 || next+d<125 { return .None }
+                triangle[j]=next+d-125
+            }
+            k+=3
+        } else {
+            if k+6>stream.len() { return .None }
+            triangle[0]=((stream[k].to_u32() & 127)<<8) | stream[k+1].to_u32()
+            triangle[1]=std.bytes.load_u16_le(stream,k+2).to_u32()
+            triangle[2]=std.bytes.load_u16_le(stream,k+4).to_u32()
+            k+=6
+        }
+        for id in triangle {
+            if id.to_u64()>=count { return .None }
+            next=std.num.max(next,id+1)
+            body.indices.push(id)
+        }
+    }
+    .Some(move body)
+}

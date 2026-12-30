@@ -1,0 +1,20 @@
+namespace bloodform
+
+priv fn gallery_offset_curve() -> GalleryCase {
+    GalleryCase {
+        title:"Inset return rail",group:"Sweeps"
+        check:"A 4 mm offset trims the two corners of a 40 × 30 mm open return. The 4 × 6 mm section follows 94 mm of centerline."
+        input:r#"[{"name":"Outside return","datum":39,"support":1,"rail":[{"x":-20,"y":-15,"z":0},{"x":20,"y":-15,"z":0},
+            {"x":20,"y":15,"z":0},{"x":-20,"y":15,"z":0}]},
+            {"name":"Inset guide","datum":52,"reference":1,"z":4},
+            {"name":"Rail section","sketch":true,"reference":2,"width":4,"length":6},
+            {"name":"Return rail","form":4,"profile":3,"reference_c":2}]"#
+        volume:.Some(2256.0),euler:.Some(2)
+    }
+}
+
+test "offset curve gallery sweeps both inset miters and remains editable" {
+    let c=gallery_offset_curve()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.solid && run.row.editable && !gallery_project(c).is_empty()
+}

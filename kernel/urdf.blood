@@ -1,0 +1,147 @@
+namespace bloodform
+
+priv const ROBOT_LIMIT:u64=16777216
+priv const ROBOT_MOTION:u32=91001
+priv const ROBOT_PRECISION:u32=91002
+
+// Keep untrusted labels out of file paths, references and XML syntax.
+// Link numbers follow one-based assembly rows. Mesh IDs are source slots.
+priv fn robot_name(input:str) -> str {
+    let bytes:Vec<u8>=[]
+    for c in input.chars() {
+        if bytes.len()==64 { break }
+        if (c>=65 && c<=90) || (c>=97 && c<=122) || (c>=48 && c<=57) {
+            bytes.push(c.to_u8())
+        } else if !bytes.is_empty() && bytes[bytes.len()-1]!=95 { bytes.push(95) }
+    }
+    if bytes.is_empty() { return "assembly" }
+    bytes[..].to_str() ?? "assembly"
+}
+
+priv fn robot_mesh(slot:u64) -> str { "meshes/part_$slot.stl" }
+
+priv fn robot_stl(mesh:Mesh,mut bytes:Vec<u8>) -> u32 {
+    let size=84+50*(mesh.indices.len()/3)
+    if size>ROBOT_LIMIT { return 12 }
+    let meters:Vec<f64>=[]
+    for x in mesh.vertices { meters.push(x*0.001) }
+    bytes=Vec.filled<u8>(size,0)
+    if encode_stl(meters,mesh.indices,mut bytes)==0 { return ROBOT_PRECISION }
+    let _=std.slice.copy_from(mut bytes[..23],b"BloodForm / meters     ")
+    0
+}
+
+// All leaves of one nested occurrence form a rigid payload. The tensor
+// is centered at the common mass center, expressed in body axes. The
+// inertial origin turns these axes into the joint frame exactly once.
+priv fn robot_payload(p:MateInput,i:u64,plan:NestedPlan,sources:[EvaluatedPart],bases:[Frame],mut xml:str) -> u32 {
+    let body=relative_frame(joint_frame(p,Frame {}),Frame {})
+    let active=plan.local.clone()
+    for j in 0..active.len() {
+        active[j].suppressed=plan.flat.instances[j].suppressed || plan.owners[j].to_u64()!=i
+        if active[j].suppressed { continue }
+        let file=robot_mesh(plan.flat.instances[j].component)
+        let r=in_parent(body,occurrence_frame(active[j]))
+        let geometry="${robot_origin(r)}<geometry><mesh filename=\"$file\"/></geometry>"
+        xml.push("    <visual>$geometry</visual>\n    <collision>$geometry</collision>\n")
+    }
+    let report=InertiaReport {}
+    let status=inertia_from_sources(plan.flat,active,sources,bases,mut report)
+    if status!=0 { return status }
+    let center=body.clone()
+    center.origin=world(body,at3(report.center,0))
+    let mass=report.grams*0.001
+    let t=report.tensor[..]
+    // 1 g mm² = 10⁻⁹ kg m².
+    xml.push("    <inertial>${robot_origin(center)}<mass value=\"$mass\"/>")
+    xml.push("<inertia ixx=\"${t[0]*1e-9}\" iyy=\"${t[1]*1e-9}\" izz=\"${t[2]*1e-9}\" ")
+    xml.push("ixy=\"${t[3]*1e-9}\" ixz=\"${t[4]*1e-9}\" iyz=\"${t[5]*1e-9}\"/></inertial>\n")
+    0
+}
+
+// A suppressed occurrence can still carry an active descendant or
+// drive another joint. Preserve just these necessary, empty datums.
+priv fn robot_dependencies(rows:[MateInput],mut needed:Vec<bool>) -> u32 {
+    for row in rows { needed.push(!row.suppressed) }
+    for offset in 0..rows.len() {
+        let i=rows.len()-1-offset
+        if !needed[i] { continue }
+        let p:view MateInput=rows[i]
+        if robot_axes(p.mate).is_empty() { return ROBOT_MOTION }
+        if p.parent>0 { needed[p.parent-1]=true }
+        if p.driver>0 { needed[p.driver-1]=true }
+    }
+    0
+}
+
+priv fn robot_package(doc:Assembly,mut result:Vec<u8>) -> u32 {
+    if !component_links(doc) { return 13 }
+    let poses:Vec<Instance>=[]
+    let status=mate_positions(doc.instances,mut poses)
+    if status!=0 { return status }
+    let needed:Vec<bool>=[]
+    status=robot_dependencies(doc.instances,mut needed)
+    if status!=0 { return status }
+    let plan=NestedPlan {}
+    status=nested_plan(doc,mut plan)
+    if status!=0 { return status }
+    let local=plan.local.clone()
+    for i in 0..local.len() { local[i].suppressed=plan.flat.instances[i].suppressed }
+    let sources:Vec<EvaluatedPart>=[]
+    let count=0u64
+    status=occurrence_sources(plan.flat,local,mut sources,mut count)
+    if status!=0 { return status }
+    if count==0 { return 15 }
+
+    let data=std.bytes.Bytes.new()
+    let directory=std.bytes.Bytes.new()
+    let entries=1u16
+    let bases:Vec<Frame>=[]
+    let slot=0u64
+    for source in mut sources {
+        if !source.stats.is_empty() {
+            let bytes:Vec<u8>=[]
+            status=robot_stl(source.body.mesh,mut bytes)
+            if status!=0 { return status }
+            if data.len()+bytes.len()>ROBOT_LIMIT { return 12 }
+            zip_store(robot_mesh(slot),bytes,mut data,mut directory)
+            entries+=1
+        }
+        let basis=condition_inertia(mut source)
+        if basis.error!=0 { return basis.error }
+        bases.push(move basis)
+        slot+=1
+    }
+
+    let modern=false
+    let xml="  <link name=\"world\"/>\n"
+    for i in 0..doc.instances.len() {
+        if !needed[i] { continue }
+        let p:view MateInput=doc.instances[i]
+        xml.push("  <link name=\"link_${i+1}\">\n")
+        if !p.suppressed {
+            status=robot_payload(p,i,plan,sources,bases,mut xml)
+            if status!=0 { return status }
+        }
+        xml.push("  </link>\n")
+        robot_joints(doc.instances,poses,i,mut xml,mut modern)
+    }
+    let version=if modern { "1.2" } else { "1.0" }
+    let text="<robot name=\"${robot_name(doc.name)}\" version=\"$version\">\n$xml</robot>\n"
+    zip_store("robot.urdf",std.bytes.of_str(text),mut data,mut directory)
+    if data.len()+directory.len()+22>ROBOT_LIMIT { return 12 }
+    result=zip_finish(move data,directory,entries)
+    0
+}
+
+@export("cad_urdf")
+pub fn export_urdf(data:[u8],mut out:[u8]) -> i32 {
+    if data.len()>1048576 { return -12 }
+    let text=data.to_str() ?? { return -13 }
+    let doc=std.json.decode<Assembly>(text) ?? { return -13 }
+    let bytes:Vec<u8>=[]
+    let status=robot_package(doc,mut bytes)
+    if status!=0 { return -status.to_i32() }
+    if out.len()<bytes.len() { return bytes.len().to_i32() }
+    std.slice.copy_from(mut out,bytes).to_i32()
+}

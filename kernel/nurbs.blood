@@ -66,10 +66,16 @@ priv struct BasisRow {
 // Differentiate the split in the same pass. An internal knot uses the
 // right-hand limit and the domain endpoint uses the left-hand limit.
 priv fn spline_basis(axis:KnotAxis,t:f64) -> BasisRow {
+    basis_limit(axis,t,false)
+}
+
+// Curvature at an internal knot requires both incident limits. Keep
+// the evaluation at the exact knot and select the adjoining span.
+priv fn basis_limit(axis:KnotAxis,t:f64,from_left:bool) -> BasisRow {
     let p=axis.degree
     let k: view Vec<f64> = axis.knots
     let span=p
-    while span+1<k.len()-p-1 && t>=k[span+1] { span+=1 }
+    while span+1<k.len()-p-1 && (t>k[span+1] || (!from_left && t==k[span+1])) { span+=1 }
     let b=Vec.filled<f64>(p+1,0.0)
     let d=Vec.filled<f64>(p+1,0.0)
     b[0]=1.0

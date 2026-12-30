@@ -1,0 +1,167 @@
+namespace bloodform
+
+priv struct IgesRow {
+    kind:u64
+    form:u64
+    matrix:u64
+    status:u64=0
+    blank:u64=0
+    subordinate:u64=0
+    usage:u64=0
+    hierarchy:u64=0
+    fields:Vec<str>=[]
+}
+priv struct IgesFile { rows:Vec<IgesRow>=[],mm:f64=1.0 }
+
+// Fixed records have 80 printable ASCII columns, independent of the
+// optional line separator. The file offsets point to section starts.
+priv struct IgesSections {
+    stride:u64=80
+    starts:Vec<u64>=[0,0,0,0,0]
+    counts:Vec<u64>=[0,0,0,0,0]
+}
+
+// Right-justified directory fields allow a blank to mean zero. Sequence
+// numbers, pointers and line counts are checked against positive values.
+priv fn iges_cell(s:str) -> Option<i64> {
+    let i=0u64
+    while i<s.len() && s.byte(i)==32 { i+=1 }
+    if i==s.len() { return .Some(0) }
+    iges_int(s[i..])
+}
+
+priv fn iges_number(s:str) -> u64 {
+    let i=0u64
+    while i<s.len() && s.byte(i)==32 { i+=1 }
+    dxf_natural(s[i..]) ?? 0
+}
+
+priv fn iges_sections(s:str,mut layout:IgesSections) -> bool {
+    if s.len()<480 { return false }
+    if s.byte(80)==10 { layout.stride=81 }
+    else if s.byte(80)==13 { layout.stride=if s.byte(81)==10 { 82 } else { 81 } }
+    let tags=b"SGDPT"
+    let part=0u64
+    let at=0u64
+    while at<s.len() {
+        if at+80>s.len() { return false }
+        for k in at..(at+80) { if s.byte(k)<32 || s.byte(k)>126 { return false } }
+        if s.byte(at+72)!=tags[part] {
+            if part==4 || layout.counts[part]==0 || s.byte(at+72)!=tags[part+1] { return false }
+            part+=1
+            layout.starts[part]=at
+        }
+        layout.counts[part]+=1
+        if iges_number(s[at+73..at+80])!=layout.counts[part] { return false }
+        if at+80==s.len() { break }
+        if at+layout.stride>s.len() || s[at+80..at+layout.stride]!=s[80..layout.stride] { return false }
+        at+=layout.stride
+    }
+    if layout.counts[4]!=1 || layout.counts[2]%2!=0 || layout.counts[1]>256 { return false }
+    let t=layout.starts[4]
+    for k in 0..4u64 {
+        let pos=t+8*k
+        if s.byte(pos)!=tags[k] || iges_number(s[pos+1..pos+8])!=layout.counts[k] { return false }
+    }
+    s[t+32..t+72].trim().is_empty()
+}
+
+priv fn iges_pointer(id:i64,limit:u64) -> bool {
+    id==0 || (id>0 && id%2==1 && id.to_u64()<limit)
+}
+
+priv fn iges_entry(first:str,second:str,records:u64,mut row:IgesRow,mut start:u64,mut lines:u64) -> bool {
+    let f=Vec.filled<i64>(18,0)
+    for j in 0..9u64 {
+        f[j]=iges_cell(first[j*8..j*8+8]) ?? { return false }
+        // Two reserved fields and the optional eight-character label.
+        if j>=5 && j<=7 { continue }
+        f[j+9]=iges_cell(second[j*8..j*8+8]) ?? { return false }
+    }
+    if f[0]<=0 || f[0]!=f[9] || f[1]<=0 || f[12]<=0 || f[13]<0 || f[10]<0 || f[17]<0 ||
+        !second[40..56].trim().is_empty() { return false }
+    // Only transformation matrices are supported as auxiliary
+    // directory references. A pointer to a view, label, structure or
+    // display definition must never silently resolve to a solid.
+    if f[2]!=0 || f[5]!=0 || f[7]!=0 || !iges_pointer(f[6],records) ||
+        f[3]<0 || f[4]<0 || f[11]<0 { return false }
+    let status=dxf_natural(first[64..72]) ?? { return false }
+    row.kind=f[0].to_u64()
+    row.form=f[13].to_u64()
+    row.matrix=f[6].to_u64()
+    row.status=status
+    row.blank=status/1000000
+    row.subordinate=(status/10000)%100
+    row.usage=(status/100)%100
+    row.hierarchy=status%100
+    start=f[1].to_u64()-1
+    lines=f[12].to_u64()
+    row.blank<=1 && row.subordinate<=3 && row.usage<=6 && row.hierarchy<=2
+}
+
+// Every matrix pointer must identify a transformation (type 124).
+// Walk each chain once, rejecting loops without recursion.
+priv fn iges_matrices(rows:[IgesRow]) -> bool {
+    let state=Vec.filled<u8>(rows.len(),0)
+    let path:Vec<u64>=[]
+    for k in 0..rows.len() {
+        let j=k
+        while state[j]!=2 {
+            if state[j]==1 { return false }
+            state[j]=1
+            path.push(j)
+            if rows[j].matrix==0 { break }
+            j=rows[j].matrix/2
+            if j>=rows.len() || rows[j].kind!=124 { return false }
+        }
+        for n in path { state[n]=2 }
+        path.clear()
+    }
+    true
+}
+
+priv fn iges_directory(s:str,layout:IgesSections,sep:IgesSeparators,mut file:IgesFile) -> bool {
+    let covered=0u64
+    let tokens=0u64
+    for k in 0..(layout.counts[2]/2) {
+        let a=layout.starts[2]+2*k*layout.stride
+        let b=a+layout.stride
+        let row=IgesRow {kind:0,form:0,matrix:0}
+        let start=0u64
+        let lines=0u64
+        if !iges_entry(s[a..a+72],s[b..b+72],layout.counts[2],mut row,mut start,mut lines) { return false }
+        covered+=lines
+        if start+lines>layout.counts[3] || covered>layout.counts[3] { return false }
+        let data=""
+        for n in start..(start+lines) {
+            let p=layout.starts[3]+n*layout.stride
+            // Disjointness follows from the owner pointer on every P
+            // line. The total count then proves there are no gaps.
+            if s.byte(p+64)!=32 || iges_number(s[p+65..p+72])!=2*k+1 { return false }
+            data.push(s[p..p+64])
+        }
+        let limit=std.num.min(250000u64,1000000-tokens)
+        if !iges_fields(data,64,sep,limit,mut row.fields) ||
+            (iges_int(row.fields[0]) ?? -1)!=row.kind.to_i64() { return false }
+        tokens+=row.fields.len()
+        file.rows.push(move row)
+    }
+    covered==layout.counts[3] && iges_matrices(file.rows)
+}
+
+priv fn iges_records(data:[u8],mut file:IgesFile) -> bool {
+    if data.len()>IGES_BYTES || !std.bytes.is_ascii(data) { return false }
+    let s=data.to_str() ?? { return false }
+    let layout=IgesSections {}
+    if !iges_sections(s,mut layout) || layout.counts[2]>200000 { return false }
+    let text=""
+    for i in 0..layout.counts[1] {
+        let p=layout.starts[1]+i*layout.stride
+        text.push(s[p..p+72])
+    }
+    let sep=IgesSeparators {}
+    let parsed=IgesFile {}
+    if !iges_global(text,mut sep,mut parsed) || !iges_directory(s,layout,sep,mut parsed) { return false }
+    file=move parsed
+    true
+}

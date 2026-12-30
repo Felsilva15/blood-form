@@ -1,0 +1,51 @@
+namespace bloodform
+
+priv fn gallery_step_prism() -> GalleryCase {
+    GalleryCase {
+        title:"Angled locating key",group:"Exchange",import_rows:3,
+        check:"The 264 mm² L profile is 5 mm thick. Read the tilted STEP shell back into a plane, a closed sketch and an extrusion.",
+        input:r#"[{"name":"Key outline","sketch":true,"shape":4,"width":24,"length":18,"angle":28,
+            "path":[{"x":0,"y":0},{"x":24,"y":0},{"x":24,"y":6},{"x":10,"y":6},{"x":10,"y":18},{"x":0,"y":18}]},
+            {"name":"Blank","profile":1,"depth":5},{"name":"Incline","transform":1,"dir_x":1,"dir_z":0,"angle":37}]"#,
+        volume:.Some(1320.0),euler:.Some(2)
+    }
+}
+
+test "STEP exchange reconstructs the tilted key from planar boundaries" {
+    let c=gallery_step_prism()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass"
+    let empty:Vec<u8>=[]; let size=import_step(run.step,mut empty)
+    assert size>0
+    let buf=Vec.filled<u8>(size.to_u64(),0)
+    assert import_step(run.step,mut buf)==size
+    let text=buf[..].to_str() ?? ""
+    assert text.contains("Imported sketch") && text.contains("Profile plane")
+    assert import_step(run.step[..run.step.len()-25],mut buf)==0
+}
+
+priv fn gallery_step_pockets() -> GalleryCase {
+    GalleryCase {
+        title:"Stepped gauge plate",group:"Exchange",import_rows:11,
+        check:"Two windows pass through the gauge. Pockets on opposite faces leave a 3 mm web. STEP import must recover four separate cuts.",
+        input:r#"[{"name":"Gauge","width":60,"length":32,"depth":8},
+            {"name":"Windows","width":8,"length":9,"cut":true,"through":true,"reference":1,"nx":2,"dx":38},
+            {"name":"Recess","width":10,"length":12,"cut":true,"reference":1,"depth":3},
+            {"name":"Register","width":6,"length":6,"cut":true,"depth":2,"reverse":true},
+            {"name":"Angle","transform":1,"dir_y":1,"dir_z":0,"angle":40}]"#,
+        volume:.Some(13776.0),euler:.Some(-2)
+    }
+}
+
+priv fn gallery_turned_import() -> GalleryCase {
+    GalleryCase {
+        title:"Inclined spindle bush",group:"Exchange",import_rows:13,
+        check:"Reopen the inclined half-cylinder faces as coaxial circle sketches, steps and bores. Analytic area and volume must agree.",
+        input:r#"[{"name":"Spindle","shape":1,"width":30,"depth":14},
+            {"name":"Boss","shape":1,"width":18,"z":14,"depth":6},
+            {"name":"Bore","shape":1,"width":8,"cut":true,"through":true},
+            {"name":"Seat","shape":1,"width":12,"cut":true,"z":20,"depth":4},
+            {"name":"Set angle","transform":1,"dir_x":1,"dir_z":0,"angle":121,"x":24,"z":8}]"#,
+        analytic:true,volume:.Some(PI*(225.0*14.0+81.0*6.0-16.0*16.0-36.0*4.0)),euler:.Some(0)
+    }
+}

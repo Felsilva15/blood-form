@@ -79,10 +79,15 @@ export const materialTint = {
   Graphite: [0.45, 0.46, 0.49],
 }
 
+// Blood assigns assembly owner IDs in document order, up to 32 occurrences.
+const occurrenceLimit = 32
+
 export function metal() {
   return new T.ShaderMaterial({
     uniforms: {
       tint: { value: new T.Vector3(1, 1, 1) },
+      mixed: { value: false },
+      occurrenceTint: { value: Array.from({ length: occurrenceLimit }, () => new T.Vector3()) },
       selectionColor: { value: new T.Color() },
       depthMap: { value: null as T.DepthTexture | null },
       res: { value: new T.Vector2() },
@@ -96,9 +101,12 @@ export function metal() {
     polygonOffsetFactor: 1,
     vertexShader: `
       attribute float owner, highlight;
+      uniform bool mixed;
+      uniform vec3 tint, occurrenceTint[${occurrenceLimit}];
       varying float feature, picked;
-      varying vec3 n, world;
+      varying vec3 n, world, finish;
       void main(){
+        finish=mixed ? occurrenceTint[int(owner)] : tint;
         feature=owner;
         picked=highlight;
         world=normal;
@@ -107,8 +115,8 @@ export function metal() {
       }`,
     fragmentShader: `
       varying float feature, picked;
-      varying vec3 n, world;
-      uniform vec3 tint, selectionColor;
+      varying vec3 n, world, finish;
+      uniform vec3 selectionColor;
       uniform float hover, pixel, range, ao;
       uniform vec2 res;
       uniform sampler2D depthMap;
@@ -141,7 +149,7 @@ export function metal() {
         float satin=.54+.21*key+.040*N.z-.075*N.x+(high-dark)*(1.-top);
         satin=mix(satin,.855+.065*key,top*top);
         satin+=.09*pow(1.-abs(N.z),3.);
-        vec3 color=vec3(satin-.044,satin-.009,satin+.034)*tint;
+        vec3 color=vec3(satin-.044,satin-.009,satin+.034)*finish;
         color*=occlusion(N);
         if(abs(feature-999.)<.1) color=mix(color,vec3(1.,.49,.1),.62);
         // Use a lighter tint under the sketch grid than on a selected face.

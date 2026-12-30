@@ -1,0 +1,77 @@
+namespace bloodform
+
+// Carry every point of the picked cap by one rigid map. The other corners
+// stay fixed. A skew quadrilateral needs the outward supporting diagonal,
+// chosen by testing its fourth point against the first triangle's plane.
+priv fn face_wall(move points:Vec<Point>,source:Polygon,id:u32,mut assigned:Map<u32,u32>,mut dest:Vec<Polygon>) -> bool {
+    let index=dest.len()
+    poly(mut dest,points.clone(),source.owner)
+    if dest.len()==index { return false }
+    let plane=dest[index].plane
+    let flat=for i in 0..points.len() {
+        let a=points[i]
+        if (dot(plane.n,a)-plane.h).abs()>TOL { break false }
+        let b=points[(i+1)%points.len()]
+        let c=points[(i+2)%points.len()]
+        if dot(plane.n,cross(sub(b,a),sub(c,b)))<=TOL*TOL { return false }
+    } else { true }
+    if flat {
+        dest[index].support=source.support
+        return true
+    }
+    if points.len()!=4 { return false }
+    let _=dest.try_pop()
+    let n=cross(sub(points[1],points[0]),sub(points[2],points[0]))
+    let start=if dot(n,sub(points[3],points[0]))>0.0 { 1u64 } else { 0u64 }
+    for j in [start,start+2] {
+        poly(mut dest,[points[j],points[(j+1)%4],points[(j+2)%4]],id)
+    }
+    if dest.len()!=index+2 { return false }
+    // A split no longer supplies the original unique datum plane.
+    let code=edit_wall_code(source.support,mut assigned)
+    if code==0 { return false }
+    dest[index].support=support_key(id,code)
+    dest[index+1].support=support_key(id,code+1)
+    true
+}
+
+priv fn transform_face(faces:[Polygon],key:u32,id:u32,r:Frame,m:BodyMap,mut dest:Vec<Polygon>) -> bool {
+    let assigned:Map<u32,u32>=Map.new()
+    let planes:Vec<Plane>=[]
+    if shell_planes(faces,Feature {},mut planes)!=0 { return false }
+    let normal=direction(m.basis,r.n)
+    let height=dot(r.origin,r.n)
+    let changed=false
+    let found=false
+    for f in faces {
+        if f.support<129 { return false }
+        let picked=f.support==key
+        if picked!=(norm(sub(f.plane.n,r.n))<TOL && (f.plane.h-height).abs()<TOL) { return false }
+        let pts:Vec<Point>=[]
+        let touches=false
+        for p in f.pts {
+            if (dot(p,r.n)-height).abs()>TOL { pts.push(p); continue }
+            let q=map_point(m,p)
+            if !query_point(q) { return false }
+            if norm(sub(q,p))>TOL { changed=true }
+            touches=true
+            pts.push(q)
+        }
+        if picked {
+            let index=dest.len()
+            poly(mut dest,move pts,id)
+            if dest.len()==index || norm(sub(dest[index].plane.n,normal))>TOL { return false }
+            dest[index].support=support_key(id,1)
+            found=true
+        } else if touches {
+            if !face_wall(move pts,f,id,mut assigned,mut dest) { return false }
+        } else { dest.push(f.clone()) }
+    }
+    if !found || !changed { return false }
+    // Every patch must bound the same convex volume. This excludes
+    // flipped walls, folds and twists past a change of adjacency.
+    let tested:Vec<Plane>=[]
+    if shell_planes(dest,Feature {},mut tested)!=0 || tested.len()<planes.len() { return false }
+    let stats=properties(tessellate(dest),false)
+    !stats.is_empty() && stats[17]==1.0 && stats[19]==2.0
+}

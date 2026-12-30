@@ -1,0 +1,123 @@
+namespace bloodform
+
+// Products of degree m and n polynomials in the Bernstein basis.
+// A cubic on a circle needs degree six, one on another cubic degree nine.
+priv fn sketch_product(a:[f64],b:[f64]) -> Vec<f64> {
+    let m=a.len()-1
+    let n=b.len()-1
+    let left=binomial_row(m)
+    let right=binomial_row(n)
+    let total=binomial_row(m+n)
+    let out=Vec.filled<f64>(m+n+1,0.0)
+    for i in 0..a.len() {
+        for j in 0..b.len() {
+            out[i+j]+=a[i]*b[j]*left[i]*right[j]/total[i+j]
+        }
+    }
+    out
+}
+
+// Return the residual in millimeters. Only roots on the actual arc
+// (positive half plane) or inside the cubic's chord are contacts.
+priv fn contact_parameters(mut coeff:Vec<f64>,start:bool,end:bool) -> Vec<f64> {
+    if start { coeff[0]=0.0 }
+    if end { coeff[coeff.len()-1]=0.0 }
+    let contacts=polynomial_roots(coeff)
+    let slope:Vec<f64>=[]
+    for i in 1..coeff.len() { slope.push(coeff[i]-coeff[i-1]) }
+    let work=Vec.filled<f64>(coeff.len(),0.0)
+    // Test stationary points for tangencies within the modeling tolerance.
+    for t in polynomial_roots(slope) {
+        if bernstein_value(coeff,t,mut work).abs()<=TOL { contacts.push(t) }
+    }
+    if coeff[0].abs()<=TOL { contacts.push(0.0) }
+    if coeff[coeff.len()-1].abs()<=TOL { contacts.push(1.0) }
+    contacts
+}
+
+priv fn spline_arc_clear(control:[XY],arc:ChordArc,start:bool,end:bool) -> bool {
+    let x:Vec<f64>=[]
+    let y:Vec<f64>=[]
+    let dx:Vec<f64>=[]
+    let dy:Vec<f64>=[]
+    for p in control {
+        let q=chord_xy(arc,p)
+        x.push(q.x)
+        y.push(q.y)
+        dx.push(q.x-arc.span)
+        dy.push(q.y+2.0*arc.drop)
+    }
+    let coeff=sketch_product(x,dx)
+    let normal=sketch_product(y,dy)
+    for i in 0..coeff.len() { coeff[i]=(coeff[i]+normal[i])/(2.0*(arc.height+arc.drop)) }
+    for t in contact_parameters(mut coeff,start,end) {
+        if (start && t<=EPS) || (end && t>=1.0-EPS) { continue }
+        if on_arc_side(arc,sketch_cubic(control,t)) { return false }
+    }
+    true
+}
+
+// A cubic with the longitudinal controls at thirds advances linearly
+// along its chord. Hence its transverse offset at station u is exactly
+// 3u(1-u)((1-u)a+ub). Substitute the other cubic into this equation.
+priv fn spline_pair_clear(control:[XY],a:XY,b:XY,edge:CurveSpan,start:bool,end:bool) -> bool {
+    let span=line_length(a,b)
+    if span<=TOL { return false }
+    let u:Vec<f64>=[]
+    let v:Vec<f64>=[]
+    let h:Vec<f64>=[]
+    let y:Vec<f64>=[]
+    for p in control {
+        let t=((p.x-a.x)*(b.x-a.x)+(p.y-a.y)*(b.y-a.y))/(span*span)
+        u.push(t)
+        v.push(1.0-t)
+        h.push(3.0*((1.0-t)*edge.a+t*edge.b))
+        y.push(turn(a,b,p)/span)
+    }
+    let coeff=sketch_product(y,Vec.filled<f64>(7,1.0))
+    let normal=sketch_product(sketch_product(u,v),h)
+    for i in 0..coeff.len() { coeff[i]-=normal[i] }
+    let work=[0.0f64,0.0,0.0,0.0]
+    for t in contact_parameters(mut coeff,start,end) {
+        if (start && t<=EPS) || (end && t>=1.0-EPS) { continue }
+        let x=bernstein_value(u,t,mut work)*span
+        if x>= -TOL && x<=span+TOL { return false }
+    }
+    true
+}
+
+priv fn mixed_clear(points:[XY],marks:[CurveSpan],curved:[bool]) -> bool {
+    let n=points.len()
+    for i in 0..marks.len() {
+        let f=marks[i]
+        let a=points[f.edge-1]
+        let b=points[f.edge%n]
+        if f.rise!=0.0 {
+            let arc=sketch_chord(a,b,f.rise) ?? { return false }
+            if !arc_clear(arc,points,f.edge-1,curved) { return false }
+            for j in 0..i {
+                let g=marks[j]
+                if g.rise==0.0 { continue }
+                let prior=sketch_chord(points[g.edge-1],points[g.edge%n],g.rise) ?? { return false }
+                let shared=if g.edge+1==f.edge { 1.0 } else if g.edge==1 && f.edge==n { -1.0 } else { 0.0 }
+                if !disjoint_arcs(prior,arc,shared) { return false }
+            }
+            continue
+        }
+        let control=spline_handles(a,b,f.a,f.b)
+        if control.len()!=4 || !spline_clear(points,f.edge-1,control,curved) { return false }
+        for j in 0..marks.len() {
+            let g=marks[j]
+            if g.rise==0.0 && j>=i { continue }
+            let start=g.edge%n+1==f.edge
+            let end=f.edge%n+1==g.edge
+            let p=points[g.edge-1]
+            let q=points[g.edge%n]
+            if g.rise!=0.0 {
+                let arc=sketch_chord(p,q,g.rise) ?? { return false }
+                if !spline_arc_clear(control,arc,start,end) { return false }
+            } else if !spline_pair_clear(control,p,q,g,start,end) { return false }
+        }
+    }
+    true
+}

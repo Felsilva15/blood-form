@@ -1,0 +1,102 @@
+namespace bloodform
+
+// Both constructors produce a straight planar guide, with the source's
+// sketch normal as its section X. Keep the contact and segment direction
+// independent so a reversed point tangent stays at the same station.
+priv fn line_tangent_issue(f:Feature) -> u32 {
+    if f.reference==0 || f.support!=0 || f.shape!=0 || f.pitch!=0.0 || f.turns!=0.0 ||
+        !f.rail.is_empty() || !f.profiles.is_empty() || f.offset_x!=0.0 ||
+        f.axis_x!=0.0 || f.end_scale!=1.0 || f.turn_degrees!=360.0 { return 98 }
+    if f.datum==60 {
+        if f.reference_b==0 || f.reference==f.reference_b { return 98 }
+    } else if f.reference_b!=0 || !f.edge_fraction.is_finite() ||
+        f.edge_fraction<0.0 || f.edge_fraction>1.0 { return 98 }
+    0
+}
+
+priv fn tangent_segment(mut h:History,id:u32,start:Point,end:Point,n:Point) -> Frame {
+    let delta=sub(end,start)
+    if !query_point(start) || !query_point(end) || norm(delta)<0.01-TOL ||
+        dot(n,delta).abs()>TOL { return Frame {error:98} }
+    let direction=unit(delta)
+    h.curves.push(SpatialCurve {index:id.to_u64(),line:true,points:[start,end]})
+    Frame {origin:start,u:n,v:cross(direction,n),n:direction}
+}
+
+// For a unit radial vector u at the first contact and centers separated by
+// d, the segment is d+(r2-r1)u. Orthogonality gives d·u=r1-r2. A signed
+// second radius selects contact across the center line. Its other component
+// chooses the left or right branch in the first sketch's coordinate system.
+priv fn common_tangent(mut h:History,fs:[Feature],f:Feature,id:u32,frame:Frame) -> Frame {
+    let bad=Frame {error:98}
+    let i=f.reference-1
+    let j=f.reference_b-1
+    if !tangent_circle_source(fs,i) || !tangent_circle_source(fs,j) { return bad }
+    if f.hidden || frame.error!=0 || h.frames[j].error!=0 { return Frame {error:25} }
+    let a=guide_circle(h,fs[i],i,frame) ?? { return bad }
+    let b=guide_circle(h,fs[j],j,h.frames[j]) ?? { return bad }
+    let normal=if fs[i].sketch { frame.n } else { frame.u }
+    let d=sub(b.center,a.center)
+    let z=dot(normal,d)
+    if norm(cross(normal,b.axis))>EPS || z.abs()>TOL { return bad }
+    let chord=sub(d,times(normal,z))
+    let span=norm(chord)
+    let r=norm(a.arm)
+    let s=if f.symmetric { -norm(b.arm) } else { norm(b.arm) }
+    let diff=r-s
+    if span<=diff.abs() { return bad }
+    let along=((span-diff)*(span+diff)).sqrt()
+    if along<0.01 { return bad }
+    let side=if f.reverse { -along } else { along }
+    let u=times(add(times(chord,diff),times(cross(normal,chord),side)),1.0/(span*span))
+    let first=times(u,r)
+    let last=times(u,s)
+    if !on_contact_span(a,first) || !on_contact_span(b,last) { return bad }
+    tangent_segment(mut h,id,add(a.center,first),add(b.center,last),normal)
+}
+
+// A polyline has no single tangent at a kink. In particular, don't
+// silently select one side when a distance parameter reaches a miter.
+priv fn smooth_station(h:History,index:u64,point:Point) -> bool {
+    for curve in h.curves {
+        if curve.index!=index { continue }
+        if curve.arc.is_some() || !curve.controls.is_empty() || curve.line { return true }
+        for i in 1..curve.points.len()-1 {
+            let p=curve.points[i]
+            if norm(sub(p,point))>TOL { continue }
+            let a=unit(sub(p,curve.points[i-1]))
+            let b=unit(sub(curve.points[i+1],p))
+            if norm(sub(a,b))>TOL { return false }
+        }
+        return true
+    }
+    false
+}
+
+priv fn point_tangent(mut h:History,fs:[Feature],f:Feature,id:u32,base:Frame) -> Frame {
+    let bad=Frame {error:98}
+    let i=f.reference-1
+    let row:view Feature=fs[i]
+    let station=row.datum==35
+    if station {
+        if row.reference==0 || row.reference>i || !open_sketch(fs[row.reference-1].datum) ||
+            f.edge_fraction!=0.5 { return bad }
+    } else if !open_sketch(row.datum) && !tangent_circle_source(fs,i) { return bad }
+    if f.hidden || base.error!=0 { return Frame {error:25} }
+    let r=base.clone()
+    if row.sketch {
+        let arc=guide_circle(h,row,i,base) ?? { return bad }
+        let arm=arc_direction(arc,f.edge_fraction*arc.sweep)
+        r.origin=add(arc.center,arm)
+        r.n=unit(cross(arc.axis,arm))
+        r.u=arc.axis
+    } else {
+        if !station {
+            r=guide_station(h,fs,Feature {datum:35,reference:f.reference,edge_fraction:f.edge_fraction})
+        }
+        let guide=if station { row.reference-1 } else { i }
+        if r.error!=0 || !smooth_station(h,guide,r.origin) { return bad }
+    }
+    let length=if f.reverse { -f.length } else { f.length }
+    tangent_segment(mut h,id,r.origin,add(r.origin,times(r.n,length)),r.u)
+}

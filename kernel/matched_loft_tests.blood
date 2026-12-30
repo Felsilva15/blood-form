@@ -1,0 +1,38 @@
+namespace bloodform
+
+test "matched loft carries a concave corner between offset stations in both directions" {
+    // Parallel sides keep each dimension linear. Simpson integration of
+    // the quadratic section area is exact: 12/6 * (200 + 4*148 + 104).
+    let doc=matched_sections()
+    for data in [doc.clone(),doc.replace("[1,2]","[2,1]")] {
+        let p=EvaluatedPart {}
+        assert evaluate_build(std.bytes.of_str(data),mut p)==0
+        assert (p.stats[0]-1792.0).abs()<TOL && p.stats[17]==1.0 && p.stats[19]==2.0
+    }
+}
+
+test "matched loft keeps empty corners open through three station joins and cuts" {
+    let doc=matched_sections()
+    let rows=std.json.decode<Vec<Feature>>(doc)?
+    let cap=rows[0].clone()
+    cap.z=24.0
+    let loft=rows[2].clone()
+    loft.profiles=[1,2,3]
+    let result=History {}
+    assert replay([rows[0].clone(),rows[1].clone(),cap.clone(),loft.clone()],mut result)==0
+    assert (volume_of(result.model.faces)-3584.0).abs()<TOL
+    let blank=Feature {width:48.0,length:40.0,z:-2.0,depth:28.0}
+    loft.profiles=[2,3,4]
+    loft.cut=true
+    let stock=History {}
+    assert replay([blank,rows[0].clone(),rows[1].clone(),cap,loft],mut stock)==0
+    assert (volume_of(stock.model.faces)-50176.0).abs()<TOL
+}
+
+test "matched loft rejects incompatible reflex sections and vanishing intervals" {
+    let doc=matched_sections()
+    for data in [doc.replace("\"x\":3","\"angle\":10"),doc.replace("\"z\":12","\"z\":0.001")] {
+        let p=EvaluatedPart {}
+        assert evaluate_build(std.bytes.of_str(data),mut p)==344 && p.stats.is_empty()
+    }
+}

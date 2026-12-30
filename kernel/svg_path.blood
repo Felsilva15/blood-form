@@ -1,0 +1,186 @@
+namespace bloodform
+
+priv struct SvgSegment {
+    a:XY,b:XY
+    kind:u32=0
+    control:XY=XY{x:0.0,y:0.0}
+    next:XY=XY{x:0.0,y:0.0}
+    height:f64=0.0
+}
+
+priv fn svg_move(p:XY,x:f64,y:f64,relative:bool) -> XY {
+    if relative { XY{x:p.x+x,y:p.y+y} } else { XY{x,y} }
+}
+
+priv fn svg_arc_segment(a:XY,b:XY,r:f64,major:bool,sweep:bool,mirror:bool) -> Option<SvgSegment> {
+    let half=line_length(a,b)/2.0
+    if half<TOL || r<=0.0 { return .None }
+    // SVG scales both radii up when the chord is longer than a diameter.
+    let radius=std.num.max(half,r)
+    let d=((radius-half)*(radius+half)).sqrt()
+    let rise=if major { radius+d } else { half*half/(radius+d) }
+    let h=if sweep==mirror { rise } else { -rise }
+    if !h.is_finite() || h.abs()<1e-6 { return .None }
+    .Some(SvgSegment {a,b,kind:5,height:h})
+}
+
+priv fn svg_arc_middle(seg:SvgSegment) -> XY {
+    let ratio=seg.height/line_length(seg.a,seg.b)
+    XY{x:0.5*(seg.a.x+seg.b.x)-(seg.b.y-seg.a.y)*ratio,
+       y:0.5*(seg.a.y+seg.b.y)+(seg.b.x-seg.a.x)*ratio}
+}
+
+// A path command may repeat without its letter. Subsequent moveto pairs
+// are absolute or relative lines. Arc flags consume exactly one character.
+priv fn svg_path_data(s:str,m:SvgMap,mut rows:Vec<Feature>) -> bool {
+    let i=0u64
+    let op=0u8
+    let relative=false
+    let edges:Vec<SvgSegment>=[]
+    let point=XY{x:0.0,y:0.0}
+    let moved=false
+    let closed=false
+    while i<s.len() {
+        svg_skip(s,mut i)
+        if i==s.len() { break }
+        if closed || edges.len()>=96 { return false }
+        let explicit=svg_alpha(s.byte(i))
+        if explicit {
+            op=s.byte(i)
+            i+=1
+            relative=op>=97
+            if relative { op-=32 }
+        }
+        if moved==(op==77) { return false }
+        if op==90 { closed=true; continue }
+        let n=match op { 77 | 76=>2u64,72 | 86=>1u64,65=>7u64,67=>6u64,81=>4u64,_=>return false }
+        let v:Vec<f64>=[]
+        for k in 0..n {
+            svg_skip(s,mut i)
+            if i<s.len() && s.byte(i)==44 {
+                if explicit && k==0 { return false }
+                i+=1
+                svg_skip(s,mut i)
+            }
+            if op==65 && (k==3 || k==4) {
+                if i>=s.len() || (s.byte(i)!=48 && s.byte(i)!=49) { return false }
+                v.push(if s.byte(i)==49 {1.0} else {0.0})
+                i+=1
+            } else {
+                let x=svg_number(s,mut i) ?? { return false }
+                v.push(x)
+            }
+        }
+        let dest=if op==72 { XY{x:if relative {point.x+v[0]} else {v[0]},y:point.y} }
+            else if op==86 { XY{x:point.x,y:if relative {point.y+v[0]} else {v[0]}} }
+            else { svg_move(point,v[n-2],v[n-1],relative) }
+        if op==77 { point=dest; moved=true; op=76; continue }
+        let a=svg_map(m,point)
+        let b=svg_map(m,dest)
+        let seg=SvgSegment {a,b}
+        if op==65 {
+            if v[0]!=v[1] || !svg_uniform(m) { return false }
+            let (scale,_)=svg_axes(m)
+            seg=svg_arc_segment(a,b,v[0]*scale,v[3]==1.0,v[4]==1.0,m.a*m.d<m.b*m.c) ?? { return false }
+        } else if op==67 || op==81 {
+            seg.kind=6
+            let c=svg_map(m,svg_move(point,v[0],v[1],relative))
+            if op==67 {
+                seg.control=c
+                seg.next=svg_map(m,svg_move(point,v[2],v[3],relative))
+            } else {
+                seg.control=XY{x:(a.x+2.0*c.x)/3.0,y:(a.y+2.0*c.y)/3.0}
+                seg.next=XY{x:(b.x+2.0*c.x)/3.0,y:(b.y+2.0*c.y)/3.0}
+            }
+        }
+        edges.push(seg)
+        point=dest
+    }
+    svg_edges(edges,closed,mut rows)
+}
+
+priv fn svg_point(p:XY) -> Point { vec(p.x,p.y,0.0) }
+
+priv fn svg_guide(edges:[SvgSegment],mut rows:Vec<Feature>) -> bool {
+    let first:view SvgSegment=edges[0]
+    let rail:Vec<Point>=[svg_point(first.a)]
+    let kind=39u32
+    if edges.len()==1 && first.kind==5 {
+        kind=40
+        rail.push(svg_point(svg_arc_middle(first)))
+    } else if edges.len()==1 && first.kind==6 {
+        kind=41
+        rail.push(svg_point(first.control))
+        rail.push(svg_point(first.next))
+    }
+    for seg in edges {
+        if kind==39 && seg.kind!=0 { return false }
+        rail.push(svg_point(seg.b))
+    }
+    dxf_open(rail,kind,mut rows)
+}
+
+priv fn svg_edges(edges:[SvgSegment],closed:bool,mut rows:Vec<Feature>) -> bool {
+    if edges.is_empty() { return false }
+    let first=edges[0].a
+    let end=edges[edges.len()-1].b
+    let gap=line_length(first,end)
+    if !closed && gap>EPS { return svg_guide(edges,mut rows) }
+    let two=(edges.len()==1 && gap>EPS) || (edges.len()==2 && gap<=EPS)
+    if two && edges.len()==2 && edges[0].kind==5 && edges[1].kind==5 {
+        // Complementary arcs give one disk. Their midpoints form a diameter.
+        let span=line_length(edges[0].a,edges[0].b)
+        let h=edges[0].height
+        let k=edges[1].height
+        if span>TOL && h*k>0.0 && (k-span*span/(4.0*h)).abs()<=EPS {
+            let p=svg_arc_middle(edges[0])
+            let q=svg_arc_middle(edges[1])
+            rows.push(Feature {sketch:true,shape:1,x:(p.x+q.x)*0.5,y:(p.y+q.y)*0.5,width:line_length(p,q)})
+            return true
+        }
+    }
+    let pieces:Vec<SvgSegment>=[]
+    for seg in edges {
+        let half=line_length(seg.a,seg.b)*0.5
+        if half<TOL { return false }
+        if seg.kind!=5 || (!two && seg.height.abs()<=half+EPS) { pieces.push(seg.clone()); continue }
+        // The closed arc tool accepts at most half a turn and its chord
+        // polygon needs at least three vertices. Split on the actual circle.
+        let middle=svg_arc_middle(seg)
+        let h=seg.height.abs()
+        let radius=(half*half+h*h)/(2.0*h)
+        for pair in [SvgSegment{a:seg.a,b:middle},SvgSegment{a:middle,b:seg.b}] {
+            let part=svg_arc_segment(pair.a,pair.b,radius,false,seg.height>0.0,true) ?? { return false }
+            pieces.push(part)
+        }
+    }
+    let vertices:Vec<Point>=[]
+    let edits:Vec<Feature>=[]
+    for seg in pieces {
+        let span=line_length(seg.a,seg.b)
+        if span<TOL { return false }
+        vertices.push(svg_point(seg.a))
+        if seg.kind==0 { continue }
+        let f=Feature {sketch:true,shape:4,sketch_op:seg.kind,reference:edits.len()+1,guide_edge:vertices.len()}
+        if seg.kind==5 {
+            if seg.height.abs()>span*0.5+EPS { return false }
+            f.arc_height=seg.height
+        } else {
+            // Existing editable handles are signed normal offsets from
+            // chord thirds. Never silently move an SVG control point.
+            f.spline_start=turn(seg.a,seg.b,seg.control)/span
+            f.spline_end=turn(seg.a,seg.b,seg.next)/span
+            let actual=spline_handles(seg.a,seg.b,f.spline_start,f.spline_end)
+            if actual.len()!=4 || line_length(actual[1],seg.control)>EPS ||
+                line_length(actual[2],seg.next)>EPS { return false }
+        }
+        edits.push(move f)
+    }
+    if gap>EPS { vertices.push(svg_point(end)) }
+    if vertices.len()<3 || vertices.len()>96 || edits.len()>24 { return false }
+    let base=step_profile(vertices,Frame {},0)
+    if issue(base,0)!=0 { return false }
+    rows.push(move base)
+    for f in edits { rows.push(f.clone()) }
+    true
+}

@@ -1,0 +1,52 @@
+namespace workbench
+
+priv fn trim_join_draft(s:State) -> str {
+    let count=1u32
+    let refs:Vec<u32>=[]
+    for i in 0..s.rows.len() {
+        if s.rows[i].datum==64 { count+=1 }
+        if trimmed_candidate(s,i) && (s.picks.len()<2 || s.picks.contains(i.to_i32())) {
+            refs.push(i.to_u32()+1)
+        }
+    }
+    if refs.len()!=2 { return r#"{"error":"Select two adjacent trimmed sheets on one spline support."}"# }
+    std.json.encode(SurfaceDraft {datum:64,name:"Join trimmed surfaces $count",profiles:move refs})
+}
+
+priv fn trim_join_editor(s:State,f:Row) -> str {
+    let out=editor_title(f.name,true)
+    out.push("<div class=\"section\"><div class=\"fields\">")
+    for j in 0..f.profiles.len() {
+        let options=""
+        for i in 0..s.selected.to_u64() {
+            let chosen=f.profiles[j].to_u64()==i+1
+            if chosen || trimmed_candidate(s,i) {
+                options.push(option("${i+1}",s.rows[i].name,chosen))
+            }
+        }
+        let label=if j==0 { "First panel" } else { "Second panel" }
+        out.push(select_field("surface.$j",SelectLabel {text:label.clone(),name:label.clone()},options))
+    }
+    out.push("</div><p>Choose two trims on the same support that share an edge without overlapping. Their common edges disappear and openings remain.</p></div>")
+    out
+}
+
+test "join offers active trim results and preserves both panel references" {
+    let row=Row {name:"Roof",datum:54,shape:0,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let s=State {region_name:"surface-draft",tool_id:64,rows:[row.clone()]}
+    assert panel(s).contains("error")
+    row.datum=34
+    row.profiles=[1]
+    row.name="Left"
+    s.rows.push(row.clone())
+    row.name="Right"
+    s.rows.push(row.clone())
+    let draft=std.json.decode<SurfaceDraft>(panel(s))?
+    assert draft.datum==64 && draft.profiles==[2u32,3u32]
+    row.datum=64
+    row.profiles=move draft.profiles
+    s.selected=3
+    s.rows.push(row.clone())
+    let text=surface_editor(s,row)
+    assert text.contains("Second panel") && !text.contains("Roof") && !trimmable(s,3)
+}

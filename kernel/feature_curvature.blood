@@ -1,0 +1,168 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct CurvatureProbe {
+    surface:bool=false
+    signed:bool=false
+    u:f64=0.0,v:f64=0.0
+    point:Point=Point{x:0.0,y:0.0,z:0.0}
+    axis:Point=Point{x:0.0,y:0.0,z:0.0}
+    k1:f64=0.0,k2:f64=0.0
+    radius1:Option<f64> = .None
+    radius2:Option<f64> = .None
+    direction1:Option<Point> = .None
+    direction2:Option<Point> = .None
+    mean:f64=0.0,gaussian:f64=0.0
+}
+
+// Parameters are fractions of each knot domain. Do not interpolate
+// sampled wires or the display mesh.
+priv fn probe_seam(k:KnotAxis,t:f64) -> bool {
+    t>k.knots[k.degree] && t<k.knots[axis_count(k)] && knot_count(k,t)>0
+}
+
+priv fn curvature_zero(k:f64) -> f64 { if k.abs()<1e-12 { 0.0 } else { k } }
+priv fn curvature_radius(k:f64) -> Option<f64> {
+    if k==0.0 { .None } else { .Some(1.0/k.abs()) }
+}
+
+priv fn curve_probe(path:SpatialCurve,frame:Frame,planar:bool,u:f64,mut hit:CurvatureProbe) -> bool {
+    let s=spatial_section(path)
+    if !spline_valid(s,false) { return false }
+    let t=trim_knot(s.u,u)
+    let b=spline_basis(s.u,t)
+    let dummy=BasisRow {first:0,b:[1.0],d:[0.0]}
+    let pt=spline_sample(s,b,dummy)
+    let speed=norm(pt.du)
+    if speed<1e-14 { return false }
+    let tangent=unit(pt.du)
+    // The only non-smooth joins here are polyline corners. Circular
+    // spans always meet with a common tangent and radius.
+    if path.controls.is_empty() && path.arc is .None && probe_seam(s.u,t) {
+        let incoming=spline_sample(s,basis_limit(s.u,t,true),dummy)
+        if norm(sub(unit(incoming.du),tangent))>TOL { return false }
+    }
+    let d=partials(s,pt,b,dummy,basis_second(s.u,t,b.first),[0.0])
+    let bending=times(cross(tangent,d.uu),1.0/(speed*speed))
+    let k=curvature_zero(if planar { dot(frame.u,bending) } else { norm(bending) })
+    if !k.is_finite() { return false }
+    hit=CurvatureProbe {u,point:pt.point,axis:tangent,signed:planar,k1:k,radius1:curvature_radius(k)}
+    if k!=0.0 { hit.direction1=.Some(unit(cross(bending,tangent))) }
+    true
+}
+
+// Use an orthonormal tangent frame X,Y, not the (possibly skew and
+// unequally scaled) parametric derivatives. In this frame Su = a X
+// and Sv = b X + c Y. Transform the second fundamental form before
+// diagonalizing its real symmetric 2 by 2 matrix.
+priv fn principal_probe(s:Spline,u:f64,v:f64,left:bool,below:bool,mut hit:CurvatureProbe) -> bool {
+    let bu=basis_limit(s.u,u,left)
+    let bv=basis_limit(s.v,v,below)
+    let pt=spline_sample(s,bu,bv)
+    if !regular_normal(pt) { return false }
+    let d=partials(s,pt,bu,bv,second_limit(s.u,u,bu.first,left),second_limit(s.v,v,bv.first,below))
+    let n=unit(cross(pt.du,pt.dv))
+    let x=unit(pt.du)
+    let y=cross(n,x)
+    let a=norm(pt.du)
+    let b=dot(pt.dv,x)
+    let c=dot(pt.dv,y)
+    let xx=dot(n,d.uu)/(a*a)
+    let xy=(dot(n,d.uv)/a-b*xx)/c
+    let yy=(dot(n,d.vv)-b*b*xx-2.0*b*c*xy)/(c*c)
+    let mid=(xx+yy)*0.5
+    let diff=(xx-yy)*0.5
+    let spread=(diff*diff+xy*xy).sqrt()
+    let k1=curvature_zero(mid+spread)
+    let k2=curvature_zero(mid-spread)
+    if !(k1*k2).is_finite() || !(k1+k2).is_finite() { return false }
+    hit=CurvatureProbe {surface:true,signed:true,point:pt.point,axis:n,k1,k2,mean:(k1+k2)*0.5,
+        gaussian:k1*k2,radius1:curvature_radius(k1),radius2:curvature_radius(k2)}
+    if spread>1e-12*std.num.max(1.0,mid.abs()) {
+        let (sn,cs)=(0.5*xy.atan2(diff)).sin_cos()
+        let first=add(times(x,cs),times(y,sn))
+        hit.direction1=.Some(first)
+        hit.direction2=.Some(cross(n,first))
+    }
+    true
+}
+
+priv fn same_curvature(a:CurvatureProbe,b:CurvatureProbe) -> bool {
+    let tol=1e-9*std.num.max(1.0,std.num.max(a.k1.abs(),a.k2.abs()))
+    if norm(sub(a.axis,b.axis))>TOL || (a.k1-b.k1).abs()>tol || (a.k2-b.k2).abs()>tol { return false }
+    if (a.k1-a.k2).abs()<=tol { return true }
+    let x=a.direction1 ?? { return false }
+    let y=b.direction1 ?? { return false }
+    norm(cross(x,y))*(a.k1-a.k2)<=tol
+}
+
+priv fn surface_probe(source:LinkedSurface,u:f64,v:f64,mut hit:CurvatureProbe) -> i32 {
+    let s:view Spline=source.patch
+    if !spline_valid(s,true) { return 0 }
+    let a=trim_knot(s.u,u)
+    let b=trim_knot(s.v,v)
+    if source.domain is .Some(r) && inside_trim(r,TrimUV{u:a,v:b})<0 { return -2 }
+    if !principal_probe(s,a,b,false,false,mut hit) { return -3 }
+    let seam_u=probe_seam(s.u,a)
+    let seam_v=probe_seam(s.v,b)
+    for left in [false,true] {
+        if left && !seam_u { continue }
+        for below in [false,true] {
+            if (below && !seam_v) || (!below && !left) { continue }
+            let side=CurvatureProbe {}
+            if !principal_probe(s,a,b,left,below,mut side) || !same_curvature(hit,side) { return -3 }
+        }
+    }
+    hit.u=u
+    hit.v=v
+    1
+}
+
+priv fn probe_curvature(input:[Feature],index:u64,u:f64,v:f64,mut result:CurvatureProbe) -> i32 {
+    if !u.is_finite() || !v.is_finite() || u<0.0 || u>1.0 || v<0.0 || v>1.0 { return -1 }
+    if index>=input.len() || input[index].hidden { return 0 }
+    let rows:Vec<Feature>=[]
+    let links:Vec<BoundDimension>=[]
+    let h=History {}
+    if resolve_dimensions(input,mut rows,mut links)!=0 || replay_resolved(rows,mut h)!=0 ||
+        h.frames[index].error!=0 { return 0 }
+    let f:view Feature=rows[index]
+    if surface_datum(f.datum) {
+        for source in h.patches {
+            if source.index.to_u64()==index { return surface_probe(source,u,v,mut result) }
+        }
+    } else if f.datum==62 {
+        return if equation_probe(rows,h,index,u,mut result) { 1 } else { -3 }
+    } else if f.datum==22 {
+        let frame=guide_station(h,rows,Feature {reference:index+1,edge_fraction:u})
+        if frame.error!=0 { return 0 }
+        let r=f.width*0.5
+        let advance=f.pitch/(2.0*PI)
+        let k=r/(r*r+advance*advance)
+        result=CurvatureProbe {u,k1:k,radius1:curvature_radius(k),point:frame.origin,
+            axis:frame.n,direction1:.Some(times(frame.u,-1.0))}
+        return 1
+    } else if surface_source(f.datum) {
+        for path in h.curves {
+            if path.index!=index { continue }
+            if !curve_probe(path,h.frames[index],open_sketch(f.datum),u,mut result) { return -3 }
+            return 1
+        }
+    }
+    0
+}
+
+// Negative codes distinguish an invalid parameter, a trimmed-away
+// sample and a location without a well-defined curvature.
+@export("cad_feature_curvature")
+pub fn feature_curvature(data:[u8],index:u32,u:f64,v:f64,mut out:[u8]) -> i32 {
+    if data.len()>1048576 { return 0 }
+    let text=data.to_str() ?? { return 0 }
+    let rows=std.json.decode<Vec<Feature>>(text) ?? { return 0 }
+    let hit=CurvatureProbe {}
+    let status=probe_curvature(rows,index.to_u64(),u,v,mut hit)
+    if status!=1 { return status }
+    let encoded=std.json.encode(hit)
+    if encoded.len()<=out.len() { std.slice.copy_from(mut out,std.bytes.of_str(encoded)) }
+    encoded.len().to_i32()
+}

@@ -66,3 +66,16 @@ test('restoration fails when no readable document remains', () => {
   assert.throws(() => restoreProjects(JSON.stringify({ openTabs: { current: 0, others: [null] } })))
   assert.throws(() => restoreProjects('{}'))
 })
+
+test('a single tab remembers either workspace override without changing the source document', () => {
+  for (const original of [false, true]) {
+    const doc = { ...empty(), ...(original ? { start_in_assembly: true } : {}), features: [feature({})] }
+    const raw = JSON.stringify(doc)
+    const active = session(doc, !original)
+    const stored = serializeProjects([active], 0)
+    assert.deepEqual(restoreProjects(stored), { projects: [active], current: 0, damaged: false })
+    assert.equal(JSON.stringify(doc), raw)
+    active.assembly = original
+    assert.equal(serializeProjects([active], 0), raw)
+  }
+})

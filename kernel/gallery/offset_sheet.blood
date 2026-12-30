@@ -1,0 +1,32 @@
+namespace bloodform
+
+priv fn gallery_offset_sheet() -> GalleryCase {
+    GalleryCase {
+        group:"Surfaces",kind:.LinkedSheet,title:"Inset canopy lining"
+        check:"Reverse the normals of a swept canopy and fit an inward offset of 1.75 mm. The center drops from 17.25 to 15.5 mm."
+        input:r#"[{"name":"Front arch","datum":23,"rail":[{"x":10,"y":0,"z":15},{"x":20,"y":0,"z":15},{"x":30,"y":0,"z":0}]},
+            {"name":"Side crown","datum":23,"rail":[{"x":0,"y":8,"z":8},{"x":0,"y":16,"z":8},{"x":0,"y":24,"z":0}]},
+            {"name":"Canopy","datum":29,"profiles":[1,2]},
+            {"name":"Inside normals","datum":38,"profiles":[3]},
+            {"name":"Inset lining","datum":37,"profiles":[4],"z":1.75}]"#
+        midpoint:vec(15.0,12.0,15.5)
+    }
+}
+
+priv fn gallery_lining(sheets:[LinkedSurface],lining:LinkedSurface) -> bool {
+    if sheets.len()!=2 || sheets[0].index!=2 || sheets[1].index!=3 || lining.index!=4 { return false }
+    let p=XY {x:0.5,y:0.5}
+    let source=trim_point(sheets[0].patch,p)
+    let flipped=trim_point(sheets[1].patch,p)
+    let fitted=trim_point(lining.patch,p)
+    let z=vec(0.0,0.0,1.0)
+    norm(sub(source.point,vec(15.0,12.0,17.25)))<TOL && norm(sub(source.point,flipped.point))<TOL &&
+        dot(z,cross(source.du,source.dv))>0.0 && dot(z,cross(flipped.du,flipped.dv))<0.0 &&
+        dot(z,cross(fitted.du,fitted.dv))<0.0
+}
+
+test "offset sheet gallery keeps all three linked patches and an editable STEP lining" {
+    let c=gallery_offset_sheet()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.sheet && run.row.editable && !gallery_project(c).is_empty()
+}

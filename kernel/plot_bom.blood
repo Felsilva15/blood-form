@@ -1,0 +1,299 @@
+namespace bloodform
+
+priv const BAD_PARTS_LAYOUT:u32=90016
+priv const BALLOON_RADIUS:f64=4.5
+priv const PARTS_BUDGET:u64=20000000
+
+@derive(Copy)
+priv struct Balloon { tip:Point,center:Point }
+
+priv struct PartsView {
+    faces:Vec<GapFacet>=[]
+    nodes:Vec<GapNode>=[]
+    bounds:Vec<Bounds>=[]
+    origin:Point=vec(0.0,0.0,0.0)
+    size:Point=vec(0.0,0.0,0.0)
+    scale:f64
+}
+
+// Build a depth query over the same projected front facets used for
+// line visibility. Members of a nested group share their outer item ID.
+priv fn parts_view(body:Output,mesh:Incidence,pose:Frame,count:u64,mut view:PartsView) -> bool {
+    for _ in 0..count { view.bounds.push(empty_box()) }
+    for i in 0..mesh.normals.len() {
+        if direction(pose,mesh.normals[i]).z<=1e-12 { continue }
+        let face=gap_facet(body,i,mesh.normals[i],pose)
+        let owner=body.owners[i].to_u64()
+        if owner>=count { return false }
+        grow(mut view.bounds[owner],face.bounds.lo)
+        grow(mut view.bounds[owner],face.bounds.hi)
+        face.source=owner
+        view.faces.push(move face)
+    }
+    if view.faces.is_empty() { return false }
+    view.nodes=gap_tree(mut view.faces)
+    let box=view.nodes[0].bounds
+    view.origin=box.lo
+    view.size=times(sub(box.hi,box.lo),view.scale)
+    view.size.z=0.0
+    true
+}
+
+priv fn bom_contains(p:Point,b:Bounds) -> bool {
+    p.x>=b.lo.x-TOL && p.x<=b.hi.x+TOL && p.y>=b.lo.y-TOL && p.y<=b.hi.y+TOL
+}
+
+// Projected triangles have positive winding. Count a seam shared by
+// facets of one member once, but refuse a depth tie between members.
+priv fn bom_visible(view:PartsView,id:u64,p:Point,mut work:u64) -> bool {
+    let z= -1e30f64
+    let member=view.bounds.len()
+    let stack:Vec<u64>=[0]
+    while stack.try_pop() is .Some(k) {
+        let node:view GapNode=view.nodes[k]
+        work+=1
+        if work>PARTS_BUDGET { return false }
+        if node.bounds.hi.z<z-TOL || !bom_contains(p,node.bounds) { continue }
+        if node.left!=0 {
+            stack.push(node.left)
+            stack.push(node.left+1)
+            continue
+        }
+        for j in node.first..node.limit {
+            let f:view GapFacet=view.faces[j]
+            work+=1
+            if f.bounds.hi.z<z-TOL || !bom_contains(p,f.bounds) { continue }
+            let inside=true
+            let pts=[f.a,f.b,f.c]
+            for i in 0..3u64 {
+                let a=pts[i]
+                let d=sub(pts[(i+1)%3],a)
+                if cross(d,sub(p,a)).z< -TOL*norm(d) { inside=false; break }
+            }
+            if !inside { continue }
+            let depth=f.a.z-((p.x-f.a.x)*f.n.x+(p.y-f.a.y)*f.n.y)/f.n.z
+            if depth>z+TOL { member=f.source; z=depth }
+            else if depth>=z-TOL && f.source!=member { member=view.bounds.len() }
+        }
+    }
+    member==id
+}
+
+priv fn bom_distance(p:Point,a:Point,b:Point) -> f64 {
+    let d=sub(b,a)
+    let t=std.num.clamp(dot(sub(p,a),d)/std.num.max(dot(d,d),1e-30),0.0,1.0)
+    norm(sub(p,add(a,times(d,t))))
+}
+
+// Reject crossing or nearly touching leaders, including collinear and
+// endpoint cases. The first and last millimeters belong to the arrow
+// and balloon, so reserve those regions too.
+priv fn balloon_clear(next:Balloon,prior:[Balloon]) -> bool {
+    let a=next.tip
+    let b=next.center
+    for item in prior {
+        let c=item.tip
+        let d=item.center
+        if norm(sub(b,d))<2.0*BALLOON_RADIUS+1.5 ||
+            bom_distance(d,a,b)<BALLOON_RADIUS+1.0 || bom_distance(b,c,d)<BALLOON_RADIUS+1.0 ||
+            bom_distance(c,a,b)<1.5 || bom_distance(a,c,d)<1.5 { return false }
+        let u=sub(b,a)
+        let v=sub(d,c)
+        if cross(u,sub(c,a)).z*cross(u,sub(d,a)).z<0.0 &&
+            cross(v,sub(a,c)).z*cross(v,sub(b,c)).z<0.0 { return false }
+    }
+    true
+}
+
+priv fn bom_sites(size:Point) -> Vec<Point> {
+    let sites:Vec<Point>=[]
+    for i in 0..2u64 {
+        let extent=if i==0 { size.x } else { size.y }
+        let n=(extent/5.5).ceil().to_u64()+1
+        for j in 0..(n+1) {
+            let u=extent*0.5+(j.to_f64()-n.to_f64()*0.5)*5.5
+            if i==0 {
+                sites.push(vec(u,-13.0,0.0))
+                sites.push(vec(u,size.y+13.0,0.0))
+            } else {
+                sites.push(vec(-13.0,u,0.0))
+                sites.push(vec(size.x+13.0,u,0.0))
+            }
+        }
+    }
+    sites
+}
+
+// Keep arrowheads clear of visible silhouettes and creases. A broad
+// surface should fit the full arrow. A thin sleeve gets as much inset
+// as the projected width permits. Ignore rear edges for this ranking.
+priv fn bom_inset(p:Point,scale:f64,strokes:[DrawingStroke]) -> f64 {
+    let near=2.5/scale
+    for line in strokes {
+        if line.hidden { continue }
+        let a=line.a
+        let b=line.b
+        if (a.x<p.x-near && b.x<p.x-near) || (a.x>p.x+near && b.x>p.x+near) ||
+            (a.y<p.y-near && b.y<p.y-near) || (a.y>p.y+near && b.y>p.y+near) { continue }
+        a.z=0.0
+        b.z=0.0
+        near=std.num.min(near,bom_distance(p,a,b))
+    }
+    near*scale
+}
+
+// Search the projected member, including faces whose bounding-box
+// center is empty. Verify the tip and a paper-space neighborhood against
+// the complete assembly. Decline the view if no clear site is found.
+priv fn bom_balloon(view:PartsView,id:u64,strokes:[DrawingStroke],sites:[Point],prior:[Balloon],mut work:u64) -> Option<Balloon> {
+    let box=view.bounds[id]
+    let span=sub(box.hi,box.lo)
+    if span.x*view.scale<1.0 || span.y*view.scale<1.0 { return .None }
+    let best:Option<Balloon>=.None
+    let cost=1e30f64
+    let d=0.5/view.scale
+    for k in 0..121u64 {
+        let x=(k%11).to_f64()+0.5
+        let y=(k/11).to_f64()+0.5
+        let p=vec(box.lo.x+span.x*x/11.0,box.lo.y+span.y*y/11.0,0.0)
+        if work>PARTS_BUDGET { return .None }
+        if !bom_visible(view,id,p,mut work) { continue }
+        let inset=bom_inset(p,view.scale,strokes)
+        if inset<0.4 { continue }
+        let tip=vec((p.x-view.origin.x)*view.scale,(p.y-view.origin.y)*view.scale,0.0)
+        let checked=false
+        for center in sites {
+            // Prefer near-normal leaders, then the shorter path from the
+            // interior of the member to the nearest side of the drawing.
+            let offset=sub(center,tip)
+            let across=if center.y< -6.0 || center.y>view.size.y+6.0 { offset.x.abs() } else { offset.y.abs() }
+            let score=norm(offset)-4.0*inset+0.4*across+0.03*((x-5.5).abs()+(y-5.5).abs())
+            if score>=cost { continue }
+            let next=Balloon {tip,center}
+            if !balloon_clear(next,prior) { continue }
+            if !checked {
+                if !bom_visible(view,id,vec(p.x+d,p.y,0.0),mut work) ||
+                   !bom_visible(view,id,vec(p.x-d,p.y,0.0),mut work) ||
+                   !bom_visible(view,id,vec(p.x,p.y+d,0.0),mut work) ||
+                   !bom_visible(view,id,vec(p.x,p.y-d,0.0),mut work) { break }
+                checked=true
+            }
+            best=.Some(next)
+            cost=score
+        }
+    }
+    best
+}
+
+priv fn bom_marks(mut ink:PlotPage,b:Balloon,item:str) {
+    let direction=unit(sub(b.center,b.tip))
+    let base=add(b.tip,times(direction,2.25))
+    let normal=vec(-direction.y*0.45,direction.x*0.45,0.0)
+    let end=sub(b.center,times(direction,BALLOON_RADIUS))
+    plot_segment(mut ink,"BOM_LEADERS",b.tip,end,false)
+    plot_arrow(mut ink,"BOM_LEADERS",b.tip,add(base,normal),sub(base,normal))
+    ink.marks.push(PlotMark {kind:2,layer:"BOM_BALLOONS",a:b.center,radius:BALLOON_RADIUS})
+    ink.marks.push(PlotMark {kind:3,layer:"BOM_BALLOONS",a:b.center,text:item.clone(),middle:true,align:1})
+}
+
+priv fn bom_line(mut ink:PlotPage,a:f64,b:f64,x:f64,y:f64) {
+    plot_segment(mut ink,"BOM_TABLE",vec(a,b,0.0),vec(x,y,0.0),false)
+}
+
+priv fn bom_cell(mut ink:PlotPage,x:f64,y:f64,label:str,width:f64) {
+    let factor=std.num.min(1.0,(width-3.0)/(label.len().to_f64()*3.2))
+    ink.marks.push(PlotMark {kind:3,layer:"BOM_TABLE",a:vec(x,y,0.0),text:label.clone(),size:2.2,factor,align:1,middle:true})
+}
+
+priv fn bom_table(mut ink:PlotPage,left:f64,top:f64,width:f64,names:[str],numbers:[str]) {
+    let right=left+width
+    let height=7.0*(names.len()+2).to_f64()
+    bom_line(mut ink,left,top,left,top-height)
+    bom_line(mut ink,right,top,right,top-height)
+    bom_line(mut ink,left+16.0,top-7.0,left+16.0,top-height)
+    for i in 0..(names.len()+3) {
+        let y=top-i.to_f64()*7.0
+        bom_line(mut ink,left,y,right,y)
+    }
+    let mid=(left+16.0+right)*0.5
+    bom_cell(mut ink,left+width*0.5,top-3.5,"PARTS LIST",width)
+    bom_cell(mut ink,left+8.0,top-10.5,"ITEM",16.0)
+    bom_cell(mut ink,mid,top-10.5,"COMPONENT",width-16.0)
+    for i in 0..names.len() {
+        let y=top-17.5-i.to_f64()*7.0
+        bom_cell(mut ink,left+8.0,y,numbers[i],16.0)
+        bom_cell(mut ink,mid,y,names[i],width-16.0)
+    }
+}
+
+priv fn plot_bom(r:DrawingRequest,normal:Point,roll:f64,mut page:PlotPage) -> u32 {
+    if r.dimensions || r.annotation.is_some() || r.section.is_some() || r.detail.is_some() ||
+        r.hole_table.is_some() || !r.views.is_empty() { return BAD_PARTS_LAYOUT }
+    let items=r.instances ?? { return BAD_PARTS_LAYOUT }
+    let pose=auxiliary_frame(normal,roll) ?? { return BAD_PROJECTION }
+    let frame=r.frame ?? { return 13 }
+    let paper=paper_span(frame.paper) ?? { return 13 }
+    if !r.scale.is_finite() || r.scale<0.001 || r.scale>100.0 || items.len()>32 { return 13 }
+
+    let names:Vec<str>=[]
+    let numbers:Vec<str>=[]
+    let ids:Vec<u64>=[]
+    let table_width=65.0f64
+    for i in 0..items.len() {
+        if items[i].suppressed { continue }
+        let slot=items[i].component
+        if slot>r.components.len() { return 13 }
+        let name=if slot==0 { "Part 1" } else { r.components[slot-1].name.trim() }
+        if name.is_empty() { name="Component $slot" }
+        if name.len()>48 { return BAD_PARTS_LAYOUT }
+        for c in name.chars() { if pdf_advance(c)==0 { return BAD_PARTS_LAYOUT } }
+        table_width=std.num.max(table_width,19.0+name.len().to_f64()*2.0)
+        names.push(move name)
+        numbers.push("${i+1}")
+        ids.push(i)
+    }
+    let table_height=7.0*(ids.len()+2).to_f64()
+    if ids.is_empty() || table_height>paper.y-46.0 { return BAD_PARTS_LAYOUT }
+
+    let body=Output {box:empty_box()}
+    let mesh=Incidence {}
+    let cut=DrawingCut {}
+    let annotations:Vec<SheetDimension>=[]
+    let holes=HoleSchedule {}
+    let work=0u64
+    let status=drawing_mesh(r,mut body,mut work,mut cut,mut annotations,mut holes,mut mesh)
+    if status!=0 { return status }
+    let view=PartsView {scale:r.scale}
+    if !parts_view(body,mesh,pose,items.len(),mut view) { return BAD_PARTS_LAYOUT }
+    let w=view.size.x
+    let h=view.size.y
+    // Reserve the entire 18 mm balloon gutter, then 8 mm of white
+    // space before the table. Center both on the view's midline.
+    let half=std.num.max(h*0.5+18.0,table_height*0.5)
+    let box=Bounds {lo:vec(-18.0,h*0.5-half,0.0),hi:vec(w+26.0+table_width,h*0.5+half,0.0)}
+    let fit=frame_layout(frame,mut box)
+    if fit!=0 { return fit }
+    let strokes:Vec<DrawingStroke>=[]
+    let code=drawing_view(body,mesh,pose,r.hidden,mut work,mut strokes)
+    if code!=0 { return code }
+
+    let sites=bom_sites(view.size)
+    let labels:Vec<Balloon>=[]
+    let checks=0u64
+    for id in ids {
+        let b=bom_balloon(view,id,strokes,sites,labels,mut checks) ?? { return BAD_PARTS_LAYOUT }
+        labels.push(b)
+    }
+    let ink=PlotPage {width:paper.x,height:paper.y,title:frame.name.clone()}
+    let file=""
+    frame_geometry(mut file,mut ink,box,frame,r.scale,false)
+    for stroke in strokes {
+        drawing_line(mut file,mut ink,"BOM",stroke,view.origin,vec(0.0,0.0,0.0),r.scale,0,"")
+    }
+    for i in 0..labels.len() { bom_marks(mut ink,labels[i],numbers[i]) }
+    bom_table(mut ink,w+26.0,(h+table_height)*0.5,table_width,names,numbers)
+    if ink.marks.len()>PAGE_MARKS { return 12 }
+    plot_origin(mut ink,box.lo)
+    page=move ink
+    0
+}

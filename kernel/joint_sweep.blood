@@ -1,0 +1,174 @@
+namespace bloodform
+
+// Input indices are zero based, like clearance and interference queries.
+// Only independent motion coordinates may drive a study. A gear or rack
+// always follows its upstream joint through the normal placement solver.
+@derive(std.Json)
+priv struct SweepRequest { assembly:Assembly, driver:u32, axis:u32, samples:u32 }
+
+@derive(Copy,std.Json)
+priv struct SweepSample {
+    position:f64
+    pairs:u32
+    first:u32=0
+    second:u32=0
+    volume:f64=0.0
+}
+
+@derive(std.Json)
+priv struct SweepReport {
+    first_hit:u32=0
+    affected:u32=0
+    axis:u32=0
+    rows:Vec<SweepSample>=[]
+    between:Vec<SweepSample>=[]
+    csv:str=""
+}
+
+priv fn sweep_limits(input:MateInput,axis:u32,mut low:f64,mut high:f64) -> bool {
+    if axis>2 || input.link_target==axis+1 || input.suppressed || input.parent==0 || input.mate==0 || input.mate>6 { return false }
+    if axis==0 && input.mate!=2 { low=input.spin_min; high=input.spin_max }
+    else if axis==1 && input.mate!=1 && input.mate!=4 { low=input.travel_min; high=input.travel_max }
+    else if axis==2 && input.mate==5 { low=input.cross_min; high=input.cross_max }
+    else { return false }
+    true
+}
+
+// One placement row per occurrence retains all linked and suppressed frames.
+// A further pair row records each positive intersection exactly once. Using
+// numerical occurrence IDs keeps the report independent of user labels.
+priv fn sweep_sample(index:u32,driver:u32,position:f64,poses:[Instance],
+    overlaps:[f64],mut report:SweepReport) {
+    let coordinate=if report.axis==0 { "Spin deg" } else if report.axis==1 { "Travel mm" } else { "Cross travel mm" }
+    let prefix="$index,${driver+1},$coordinate,$position"
+    let row=SweepSample {position,pairs:overlaps[0].to_u32()}
+    for i in 0..poses.len() {
+        let p:view Instance=poses[i]
+        let status=if p.suppressed { "Suppressed" } else { "Active" }
+        report.csv.push("$prefix,Placement,${i+1},,,$status,${p.x},${p.y},${p.z},${p.angle_x},${p.angle_y},${p.angle},${p.spin},${p.travel},${p.cross_travel}\r\n")
+    }
+    if row.pairs!=0 {
+        if report.first_hit==0 { report.first_hit=index }
+        report.affected+=1
+        for j in 0..row.pairs.to_u64() {
+            let first=overlaps[3*j+1].to_u32()+1
+            let second=overlaps[3*j+2].to_u32()+1
+            let volume=overlaps[3*j+3]
+            if volume>row.volume { row.first=first; row.second=second; row.volume=volume }
+            report.csv.push("$prefix,Interference,$first,$second,$volume,,,,,,,,,,\r\n")
+        }
+    }
+    report.rows.push(row)
+}
+
+// Inspect each source only once, even for nonuniform limit searches. Keep
+// the root occurrence indices for reporting while measuring nested leaves.
+priv struct MotionStudy {
+    low:f64=0.0, high:f64=0.0, pairs:u32=0
+    poses:Vec<Instance>=[], parts:Vec<InspectedPart>=[], overlaps:Vec<f64>=[]
+    nested:bool=false, plan:NestedPlan=NestedPlan {}
+}
+
+priv fn prepare_study(q:SweepRequest,mut study:MotionStudy) -> u32 {
+    if !component_links(q.assembly) { return 13 }
+    let driver=q.driver.to_u64()
+    if driver>=q.assembly.instances.len() || q.samples<2 || q.samples>101 { return 100 }
+    if !sweep_limits(q.assembly.instances[driver],q.axis,mut study.low,mut study.high) { return 100 }
+    let active=0u32
+    for item in q.assembly.instances { if !item.suppressed { active+=1 } }
+    if active<2 { return 100 }
+    if q.samples*active*(active-1)/2>8192 { return 101 }
+    // Validate the stored drive as well as every requested position.
+    let initial=mate_positions(q.assembly.instances,mut study.poses)
+    if initial!=0 { return initial }
+    study.pairs=active*(active-1)/2
+    study.nested=has_nested(q.assembly.components)
+    if study.nested {
+        let status=nested_plan(q.assembly,mut study.plan)
+        if status!=0 { return status }
+        let leaves=0u32
+        for item in study.plan.flat.instances { if !item.suppressed { leaves+=1 } }
+        if leaves<2 { return 100 }
+        study.pairs=leaves*(leaves-1)/2
+        if q.samples*study.pairs>8192 { return 101 }
+    }
+    let code=if study.nested { inspected_parts(study.plan.flat.features,study.plan.flat.components,study.plan.flat.instances,mut study.parts) }
+        else { inspected_parts(q.assembly.features,q.assembly.components,q.assembly.instances,mut study.parts) }
+    if code!=0 { return code%100 }
+    study.overlaps=Vec.filled<f64>(1+3*active.to_u64()*(active-1).to_u64()/2,0.0)
+    0
+}
+
+priv fn study_pose(mut q:SweepRequest,mut study:MotionStudy,value:f64) -> u32 {
+    let driver=q.driver.to_u64()
+    if q.axis==0 { q.assembly.instances[driver].spin=value }
+    else if q.axis==1 { q.assembly.instances[driver].travel=value }
+    else { q.assembly.instances[driver].cross_travel=value }
+    study.poses.clear()
+    let error=mate_positions(q.assembly.instances,mut study.poses)
+    if error!=0 { return error }
+    if study.nested {
+        let placed=nested_poses(study.plan,study.poses)
+        return measured_interference(study.plan.flat.instances,placed,study.parts,study.plan.owners,mut study.overlaps)
+    }
+    measured_interference(q.assembly.instances,study.poses,study.parts,[],mut study.overlaps)
+}
+
+// Preserve requested placements and their row numbers. Separately verify
+// intervals that contain no sampled overlap and report actual witnesses.
+priv fn sweep_between(mut q:SweepRequest,mut study:MotionStudy,windows:[ContactWindow],mut report:SweepReport) -> u32 {
+    let drive=if q.axis==1 { "Travel mm" } else { "Cross travel mm" }
+    let checks=q.samples
+    for w in windows {
+        let sampled=for row in report.rows {
+            if row.position>w.low && row.position<w.high && row.pairs>0 { break true }
+        } else { false }
+        if sampled { continue }
+        checks+=1
+        if checks*study.pairs>8192 { return 101 }
+        let at=(w.low+w.high)*0.5
+        let code=study_pose(mut q,mut study,at)
+        if code!=0 { return code }
+        for j in 0..study.overlaps[0].to_u64() {
+            if study.overlaps[3*j+1].to_u32()+1!=w.first || study.overlaps[3*j+2].to_u32()+1!=w.second { continue }
+            let volume=study.overlaps[3*j+3]
+            report.between.push(SweepSample {position:at,pairs:1,first:w.first,second:w.second,volume})
+            report.csv.push(",${q.driver+1},$drive,$at,Between,${w.first},${w.second},$volume,,,,,,,,,,\r\n")
+        }
+    }
+    0
+}
+
+priv fn evaluate_sweep(mut q:SweepRequest,mut report:SweepReport) -> u32 {
+    let study=MotionStudy {}
+    let status=prepare_study(q,mut study)
+    if status!=0 { return status }
+    let windows=contact_windows(q,study)
+    windows.sort_by_key { w => (w.low*1e10).round().to_i64() }
+    let low=study.low
+    let high=study.high
+    report.axis=q.axis
+    report.csv="Sample,Driver,Coordinate,Position,Record,Instance,Partner,Overlap mm3,Status,X mm,Y mm,Z mm,Rotation X deg,Rotation Y deg,Rotation Z deg,Spin deg,Travel mm,Cross travel mm\r\n"
+    let end=q.samples-1
+    for i in 0..q.samples {
+        // Assign the last stop directly to avoid rounding it outside its limits.
+        let value=if i==end { high } else { low+(high-low)*i.to_f64()/end.to_f64() }
+        let check=study_pose(mut q,mut study,value)
+        if check!=0 { return check }
+        sweep_sample(i+1,q.driver,value,study.poses,study.overlaps,mut report)
+    }
+    sweep_between(mut q,mut study,windows,mut report)
+}
+
+@export("cad_joint_sweep")
+pub fn joint_sweep(data:[u8],mut out:[u8]) -> i32 {
+    if data.len()>2097152 { return -12 }
+    let raw=data.to_str() ?? { return -13 }
+    let request=std.json.decode<SweepRequest>(raw) ?? { return -13 }
+    let report=SweepReport {}
+    let status=evaluate_sweep(mut request,mut report)
+    if status!=0 { return -status.to_i32() }
+    let text=std.json.encode(report)
+    if text.len()>out.len() { return text.len().to_i32() }
+    std.slice.copy_from(mut out,std.bytes.of_str(text)).to_i32()
+}

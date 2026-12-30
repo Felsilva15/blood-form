@@ -1,0 +1,21 @@
+namespace workbench
+
+test "dogbone relief uses the existing search, corner selector and radius binding" {
+    let f=Row {name:"Pocket",shape:4,sketch:true,cut:false,through:false,hidden:false,
+        intersect:false,polar:false,nx:1,ny:1,reference:0,path:[
+            Corner{x:0.0,y:0.0},Corner{x:20.0,y:0.0},Corner{x:20.0,y:8.0},Corner{x:0.0,y:8.0}]}
+    let s=State {region_name:"search",rows:[f],selected:0,tool_id:14}
+    assert sketch_tool_commands(s).contains("Dogbone relief")
+    let draft=std.json.decode<SketchToolDraft>(sketch_tool_draft(s))?
+    assert draft.sketch_op==14 && draft.reference==1 && draft.guide_edge==0 && draft.radius>0.0
+    let feature=s.rows[0].clone()
+    feature.reference=1
+    feature.sketch_op=14
+    feature.path=[]
+    assert config_fields(s,feature)=="radius"
+    let fields=sketch_tool_editor(s,feature)
+    assert fields.contains("All eligible corners") && fields.contains("Vertex 4") && fields.contains("Cutter radius")
+    s.rows.push(move feature)
+    s.selected=1
+    assert sketch_tool_commands(s)==""
+}

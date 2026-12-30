@@ -1,0 +1,105 @@
+namespace workbench
+
+priv fn plate_commands(s:State) -> str {
+    let visible=0u64
+    for row in s.rows { if !row.hidden { visible+=1 } }
+    if visible<2 { return "" }
+    let a=button("finger-joint","Finger joint",Caption {icon:"cad-assembly",help:"Interlock plate edges with alternating fingers"})
+    let b=button("tab-slot","Tab and slot",Caption {icon:"cad-assembly",help:"Fit plate tabs into matching through slots"})
+    "$a$b"
+}
+
+priv fn plate_optional(key:str,label:str,unit:str) -> str {
+    let editor=entry(label,Entry {attrs:"type=\"number\" data-key=\"$key\" data-optional step=\"any\"",placeholder:"Auto"})
+    "<label>${label_text(label)}<span class=\"field\">$editor<span class=\"unit\">$unit</span></span></label>"
+}
+
+priv fn plate_form(s:State) -> str {
+    let fingers=s.name=="finger-joint"
+    let out=heading(if fingers { "Finger joint" } else { "Tab and slot" })
+    let ids:Vec<u64>=[]
+    for i in 0..s.rows.len() { if !s.rows[i].hidden { ids.push(i) } }
+    if ids.len()<2 {
+        out.push("<p>Insert two plates first.</p>")
+        out.push(push_button("id=\"cancel\" type=\"button\" class=\"primary\"","Done"))
+        return out
+    }
+    let first=if selected(s) && !s.rows[s.selected.to_u64()].hidden { s.selected.to_u64() } else { ids[0] }
+    let second=if first==ids[0] { ids[1] } else { ids[0] }
+    let left=""
+    let right=""
+    let more=option("-1","None",true)
+    for i in ids {
+        left.push(option("$i",s.rows[i].name,i==first))
+        right.push(option("$i",s.rows[i].name,i==second))
+        more.push(option("$i",s.rows[i].name,false))
+    }
+    out.push("<form><div class=\"fields\">")
+    out.push(select_field("first",SelectLabel {text:"Tab plate",name:"Tab plate"},left))
+    out.push(select_field("other",SelectLabel {text:"Slot plate",name:"Slot plate"},right))
+    out.push("</div>")
+    if ids.len()>2 {
+        let extras=""
+        for i in 2..ids.len() {
+            extras.push(select_field("other",SelectLabel {text:"Plate $i",name:"Slot plate $i"},more))
+        }
+        out.push(section("extra-plates","More slot plates",false,extras))
+    }
+    out.push("<div class=\"fields\">")
+    if fingers {
+        out.push(field("count","Pairs",Quantity {unit:"",value:"3"}))
+        out.push(field("clearance","Clearance",Quantity {unit:"mm",value:"0.1"}))
+        out.push(field("edge_offset","End offset",Quantity {unit:"mm",value:"0"}))
+        let choices=option("0","Slot",true)
+        choices.push(option("1","Tab",false))
+        out.push(select_field("inverted",SelectLabel {text:"Start with",name:"Start with"},choices))
+        out.push("</div><p>Start with two perpendicular plates touching at an edge or overlapping by one plate thickness. Use positive clearance for assembly STL.</p>")
+    } else {
+        out.push(plate_optional("count","Tabs",""))
+        out.push(plate_optional("width","Tab width","mm"))
+        out.push(plate_optional("spacing","Pitch","mm"))
+        out.push(plate_optional("end_gap","End distance","mm"))
+        out.push(field("clearance","End clearance",Quantity {unit:"mm",value:"0.1"}))
+        out.push(plate_optional("side_gap","Side clearance","mm"))
+        out.push("</div><p>Butt the tab plate against the receiving face. Enter a count or pitch, or leave both blank for automatic spacing.</p>")
+        let extra=field("overhang","Protrusion",Quantity {unit:"mm",value:"0"})
+        extra.push(field("chamfer","Tip chamfer",Quantity {unit:"mm",value:"0"}))
+        extra.push(field("jitter","Width variation",Quantity {unit:"mm",value:"0"}))
+        extra.push(field("seed","Seed",Quantity {unit:"",value:"1000"}))
+        out.push(section("tab-options","Tab details",false,extra))
+        let kind=option("0","None",true)
+        kind.push(option("1","Dogbone",false))
+        kind.push(option("2","T-bone",false))
+        let cutter=select_field("relief",SelectLabel {text:"Corners",name:"Corner relief"},kind)
+        cutter.push(field("bit","Bit diameter",Quantity {unit:"mm",value:"0"}))
+        let side=option("0","Longer",true)
+        side.push(option("1","Shorter",false))
+        cutter.push(select_field("short_side",SelectLabel {text:"T-bone wall",name:"T-bone wall"},side))
+        let roots=option("1","Yes",true)
+        roots.push(option("0","No",false))
+        cutter.push(select_field("roots",SelectLabel {text:"Tab roots",name:"Relieve tab roots"},roots))
+        cutter.push("<p>Use a bit that fits the slot. Reliefs require four enclosed corners and clearance between neighboring cuts.</p>")
+        out.push(section("slot-relief","Router relief",false,cutter))
+    }
+    out.push("<div id=\"joint-fit\" aria-live=\"polite\"></div>${form_actions("Cancel","Apply")}</form>")
+    out
+}
+
+priv fn plate_summary(s:State) -> str {
+    let label=if s.tool_id==1 { "Matched tab" } else { "Matched tabs" }
+    "<div class=\"stat\">$label<b>${s.tool_id}</b></div><p>Apply adds editable features to the parts at their current positions.</p>"
+}
+
+test "plate joinery is assembly search only and labels are escaped" {
+    let row=Row {name:"Strip <1>",component:1,shape:9,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let s=State {rows:[row.clone(),row],region_name:"plate-form",name:"tab-slot"}
+    assert !search(s).contains("Tab and slot")
+    s.assembly=true
+    assert search(s).contains("Finger joint") && search(s).contains("Tab and slot")
+    assert !ribbon(s).contains("Finger joint") && !ribbon(s).contains("Tab and slot")
+    assert panel(s).contains("Strip &lt;1&gt;") && panel(s).contains("Tip chamfer")
+    s.name="finger-joint"
+    assert panel(s).contains("End offset") && !panel(s).contains("Tip chamfer")
+    s.preview=true
+    assert !search(s).contains("Finger joint")
+}

@@ -1,0 +1,162 @@
+namespace bloodform
+
+// Boolean splits leave extra vertices on a straight line. Remove only a
+// forward continuation. A backtrack, zero edge or collapsed loop is invalid.
+priv fn step_corners(points:[Point]) -> Vec<Point> {
+    let ring:Vec<Point>=[]
+    for i in 0..points.len() {
+        let a=sub(points[i],points[(i+points.len()-1)%points.len()])
+        let b=sub(points[(i+1)%points.len()],points[i])
+        if norm(a)<=TOL || norm(b)<=TOL { return [] }
+        if norm(cross(a,b))<=TOL*std.num.min(norm(a),norm(b)) {
+            if dot(a,b)<0.0 { return [] }
+        } else { ring.push(points[i]) }
+    }
+    ring
+}
+
+priv fn step_ring_match(a:[Point],b:[Point],shift:Point) -> bool {
+    if a.len()!=b.len() { return false }
+    for start in 0..b.len() {
+        if norm(sub(add(a[0],shift),b[start]))>TOL { continue }
+        let forward=true
+        let reverse=true
+        for i in 1..a.len() {
+            let p=add(a[i],shift)
+            if norm(sub(p,b[(start+i)%b.len()]))>TOL { forward=false }
+            if norm(sub(p,b[(start+a.len()-i)%b.len()]))>TOL { reverse=false }
+        }
+        if forward || reverse { return true }
+    }
+    false
+}
+
+priv fn step_face_match(original:StepPatch,rebuilt:StepPatch) -> bool {
+    if original.rings.len()!=rebuilt.rings.len() { return false }
+    let used:Set<u64>=Set.new()
+    for i in 0..original.rings.len() {
+        let j=for k in 0..rebuilt.rings.len() {
+            if (i==0)==(k==0) && !used.contains(k) &&
+                step_ring_match(original.rings[i],rebuilt.rings[k],vec(0.0,0.0,0.0)) &&
+                dot(polygon_area_vector(original.rings[i]),polygon_area_vector(rebuilt.rings[k]))>0.0 { break k }
+        } else { return false }
+        used.insert(j)
+    }
+    true
+}
+
+// Test the recovered model against every supplied face, including interior
+// walls and floors. Each reconstructed loop and face can be used only once.
+priv fn step_boundary_match(patches:[StepPatch],part:EvaluatedPart) -> bool {
+    let result=PlanarBody {}
+    let mesh:view Mesh=part.body.mesh
+    planar_body(mesh.vertices,mesh.indices,[],mut result) && result.shells.len()==1 &&
+        step_shell_match(patches,result.shells[0],mesh)
+}
+
+priv fn step_shell_match(patches:[StepPatch],shell:PlanarShell,mesh:Mesh) -> bool {
+    if shell.faces.len()!=patches.len() { return false }
+    let used:Set<u64>=Set.new()
+    for face in shell.faces {
+        let rebuilt=StepPatch {}
+        for cycle in face.loops {
+            let points:Vec<Point>=[]
+            for id in cycle { points.push(at3(mesh.vertices,id)) }
+            let ring=step_corners(points)
+            if ring.len()<3 { return false }
+            rebuilt.rings.push(move ring)
+        }
+        let j=for k in 0..patches.len() {
+            if !used.contains(k) && step_face_match(patches[k],rebuilt) { break k }
+        } else { return false }
+        used.insert(j)
+    }
+    true
+}
+
+// A pocket floor (or the opening on the opposite face) is the nearest
+// congruent parallel cycle reached along the inward normal.
+priv fn step_depth(patches:[StepPatch],ring:[Point],axis:Point) -> f64 {
+    let depth=0.0
+    for patch in patches {
+        for candidate in patch.rings {
+            if ring.len()!=candidate.len() { continue }
+            let d=dot(axis,sub(candidate[0],ring[0]))
+            if d<=TOL || (depth>0.0 && d>=depth) { continue }
+            if step_ring_match(ring,candidate,times(axis,d)) { depth=d }
+        }
+    }
+    depth
+}
+
+priv fn step_pocket_body(patches:[StepPatch],first:u64,mut rows:Vec<Feature>) -> bool {
+    let ring:view Vec<Point>=patches[first].rings[0]
+    let axis=unit(cross(sub(ring[1],ring[0]),sub(ring[2],ring[0])))
+    let thickness=step_depth(patches,ring[..],axis)
+    if thickness==0.0 { axis=times(axis,-1.0); thickness=step_depth(patches,ring[..],axis) }
+    if thickness==0.0 { return false }
+    let opposite=for i in 0..patches.len() {
+        if step_ring_match(ring[..],patches[i].rings[0],times(axis,thickness)) { break i }
+    } else { return false }
+    let a=if axis.z<0.0 { opposite } else { first }
+    let b=if axis.z<0.0 { first } else { opposite }
+    if a!=first { axis=times(axis,-1.0) }
+    if !step_seed(patches[a].rings[0],times(axis,thickness),mut rows) { return false }
+    let cuts:Vec<StepOpening>=[]
+    for side in [b,a] {
+        let inward=if side==b { times(axis,-1.0) } else { axis }
+        for j in 1..patches[side].rings.len() {
+            let opening:view Vec<Point>=patches[side].rings[j]
+            let d=step_depth(patches,opening[..],inward)
+            if d==0.0 {
+                if !step_terraces(patches,side,j,inward,thickness,mut cuts) { return false }
+                continue
+            }
+            if d>thickness+TOL { return false }
+            let through=(d-thickness).abs()<=TOL
+            if side==a && through { continue }
+            if cuts.len()>=96 { return false }
+            let sum=vec(0.0,0.0,0.0)
+            for p in opening { sum=add(sum,p) }
+            cuts.push(StepOpening {face:side,ring:j,center:times(sum,1.0/opening.len().to_f64()),depth:d,through})
+        }
+    }
+    if !step_pocket_rows(patches,mut cuts,a,axis,mut rows) { return false }
+    let part=EvaluatedPart {}
+    if rebuild(rows,false,[],3,0.0,mut part)!=0 || part.stats.is_empty() || !part.inactive.is_empty() { return false }
+    step_boundary_match(patches,part)
+}
+
+priv fn step_touches_rim(opening:[Point],p:Point) -> bool {
+    for i in 0..opening.len() {
+        let e=sub(opening[(i+1)%opening.len()],opening[i])
+        let q=sub(p,opening[i])
+        let t=std.num.max(0.0,std.num.min(1.0,dot(e,q)/dot(e,e)))
+        if norm(sub(q,times(e,t)))<=TOL { return true }
+    }
+    false
+}
+
+// Adjoining blind cuts of unequal depth share an opening, but the floor
+// profiles remain distinct. Propose only flat interior floors meeting an
+// opening edge. The rebuilt solid must reproduce every loop on every
+// supplied face, including the risers between the proposed cuts.
+priv fn step_terraces(patches:[StepPatch],side:u64,j:u64,inward:Point,thickness:f64,mut cuts:Vec<StepOpening>) -> bool {
+    let opening:view Vec<Point>=patches[side].rings[j]
+    let start=cuts.len()
+    for k in 0..patches.len() {
+        if patches[k].rings.len()!=1 { continue }
+        let ring:view Vec<Point>=patches[k].rings[0]
+        let depth=dot(inward,sub(ring[0],opening[0]))
+        if depth<=TOL || depth>=thickness-TOL { continue }
+        let flat=for p in ring { if dot(inward,sub(p,ring[0])).abs()>TOL { break false } } else { true }
+        if !flat { continue }
+        let delta=times(inward,depth)
+        let incident=for p in ring { if step_touches_rim(opening[..],sub(p,delta)) { break true } } else { false }
+        if !incident { continue }
+        if cuts.len()>=16 { return false }
+        for cut in cuts { if cut.floor_face==k+1 { return false } }
+        cuts.push(StepOpening {face:side,ring:j,floor_face:k+1,depth,through:false,center:ring[0]})
+    }
+    cuts.len()>=start+2
+}

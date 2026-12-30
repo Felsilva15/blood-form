@@ -1,0 +1,123 @@
+namespace bloodform
+
+// Only the source sketch and extension are accumulated. Rebuild the
+// boundary in sketch space, never by offsetting a faceted preview.
+priv struct PlanarSheet {
+    index:u32,source:u64,extension:f64
+    outline:Vec<XY>=[]
+    frame:Frame,mesh:Mesh=Mesh {},area:f64=0.0
+    width:f64=0.0,length:f64=0.0,radius:f64=0.0,ellipse:bool=false
+}
+
+priv fn sheet_parameters(f:Feature) -> bool {
+    f.reference!=0 && f.reference_b==0 && f.support==0 && f.dress==0 &&
+        f.shape==0 && !f.reverse && f.offset_x.is_finite() && f.offset_x.abs()<=10000.0 &&
+        f.offset_y==0.0 && f.bevel==0.0 && f.radius==0.0 && f.path.is_empty() && f.extra_edges.is_empty()
+}
+
+priv fn sheet_outline(mut sheet:PlanarSheet,s:Feature) -> bool {
+    let delta=sheet.extension
+    let length=if s.equal { s.width } else { s.length }
+    let pose=placement(s,0)
+    let (sn,cs)=pose.angle.sin_cos()
+    let frame=sheet.frame.clone()
+    sheet.frame.origin=world(frame,vec(pose.x,pose.y,0.0))
+    sheet.frame.u=direction(frame,vec(cs,sn,0.0))
+    sheet.frame.v=direction(frame,vec(-sn,cs,0.0))
+    // A parallel curve to a noncircular ellipse is not an ellipse.
+    if s.shape==5 && s.width!=length && delta!=0.0 { return false }
+    let inset=if s.shape==3 { delta/(PI/s.sides.to_f64()).cos() } else { delta }
+    sheet.width=s.width+2.0*inset
+    sheet.length=if s.shape==1 || s.shape==3 { sheet.width } else { length+2.0*delta }
+    if sheet.width<0.01 || sheet.length<0.01 { return false }
+    if s.shape==2 || (s.shape==0 && s.radius>0.0) {
+        sheet.radius=if s.shape==2 { sheet.length*0.5 } else { s.radius+delta }
+        if sheet.radius<0.001 { return false }
+    }
+    sheet.ellipse=s.shape==1 || s.shape==5 || (sheet.width==sheet.length && sheet.radius*2.0==sheet.width)
+    let local=Mesh {}
+    let profile=s.clone()
+    profile.length=length
+    if s.shape==5 && s.width==length { profile.shape=1 }
+    ring(mut local,profile,Pose {x:0.0,y:0.0,angle:0.0},0.0,-delta)
+    let points:Vec<XY>=[]
+    for i in 0..(local.vertices.len()/3) {
+        points.push(XY { x:local.vertices[3*i],y:local.vertices[3*i+1] })
+    }
+    if s.shape==4 && delta!=0.0 {
+        points=miter_profile(points,delta)
+        if !simple(points) { return false }
+    }
+    let n=points.len()
+    if n<3 { return false }
+    if s.shape==4 {
+        if !triangulate_outline(mut sheet.mesh,points,false) { return false }
+    } else {
+        for i in 1..(n-1) { triangle(mut sheet.mesh,0,i.to_u32(),i.to_u32()+1) }
+    }
+    for i in 0..n {
+        let a=points[i]
+        let b=points[(i+1)%n]
+        if line_length(a,b)<1e-6 { return false }
+        sheet.area+=0.5*(a.x*b.y-b.x*a.y)
+        let p=world(sheet.frame,vec(a.x,a.y,0.0))
+        if !query_point(p) { return false }
+        sheet.mesh.vertices.push(p.x)
+        sheet.mesh.vertices.push(p.y)
+        sheet.mesh.vertices.push(p.z)
+    }
+    if s.shape==4 { sheet.outline=move points }
+    if sheet.ellipse { sheet.area=PI*sheet.width*sheet.length*0.25 }
+    else if sheet.radius>0.0 { sheet.area=sheet.width*sheet.length-(4.0-PI)*sheet.radius*sheet.radius }
+    sheet.area>TOL && sheet.area.is_finite()
+}
+
+priv fn apply_sheet(mut h:History,f:Feature,id:u32,fs:[Feature],source:Frame) -> u32 {
+    let parent=f.reference-1
+    let row:view Feature=fs[parent]
+    if (!row.sketch && row.datum!=21) || row.nx!=1 || row.ny!=1 || row.polar { return 93 }
+    let r=shifted(source,f.z)
+    if f.hidden { r.error=25 }
+    if r.error!=0 {
+        if !f.hidden { h.inactive.push(id) }
+    } else {
+        let sheet=PlanarSheet { index:id,source:parent,extension:f.offset_x,frame:r.clone() }
+        if row.datum==21 {
+            for previous in h.sheets {
+                if previous.index.to_u64()!=parent { continue }
+                sheet.source=previous.source
+                sheet.extension+=previous.extension
+                break
+            }
+            if sheet.source==parent { return 93 }
+        }
+        if !sheet_outline(mut sheet,fs[sheet.source]) { return 93 }
+        h.sheets.push(move sheet)
+    }
+    h.planes.push(r.origin.z)
+    h.frames.push(move r)
+    0
+}
+
+priv fn sheet_history(data:[u8],mut h:History) -> bool {
+    if data.len()>1048576 { return false }
+    let raw=data.to_str() ?? { return false }
+    let fs=std.json.decode<Vec<Feature>>(raw) ?? { return false }
+    replay(fs,mut h)==0
+}
+
+@derive(std.Json)
+priv struct SheetPreview { index:u32,vertices:Vec<f64>,area:f64 }
+
+@export("cad_planar_sheets")
+pub fn planar_sheets(data:[u8],mut out:[u8]) -> u32 {
+    let h=History {}
+    if !sheet_history(data,mut h) { return 0 }
+    let views:Vec<SheetPreview>=[]
+    for sheet in h.sheets {
+        views.push(SheetPreview { index:sheet.index,vertices:sheet.mesh.vertices.clone(),area:sheet.area })
+    }
+    let text=std.json.encode(views)
+    if text.len()>out.len() { return text.len().to_u32() }
+    std.slice.copy_from(mut out,std.bytes.of_str(text)).to_u32()
+}

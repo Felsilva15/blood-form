@@ -1,0 +1,69 @@
+namespace workbench
+
+priv fn face_drill_name(kind:u32) -> str {
+    match kind {1=>"Counterbore",2=>"Countersink",_=>"Hole on face"}
+}
+
+@derive(std.Json)
+priv struct FaceDrill {
+    name:str,shell_kind:u32=25,reference:u32,face:u32,open_face:u32
+    cut:bool=true,through:bool=true,width:f64=4.0,length:f64=8.0,depth:f64=10.0
+    thickness:f64=0.0,angle:f64=0.0
+}
+
+priv fn face_drill_draft(s:State) -> str {
+    if s.assembly || s.preview || !s.has_part || s.picks.len()!=1 || !s.face_selected ||
+        s.face_owner<0 || s.face_code==0 {
+        return r#"{"error":"Select one planar face to drill first."}"#
+    }
+    let kind=s.tool_id.to_u32()-27
+    let count=1u32
+    for row in s.rows { if row.shell_kind==25 && row.open_face==kind { count+=1 } }
+    let draft=FaceDrill {name:"${face_drill_name(kind)} $count",open_face:kind,reference:s.face_owner.to_u32()+1,face:s.face_code}
+    if kind==1 { draft.thickness=2.0 }
+    if kind==2 { draft.angle=90.0 }
+    std.json.encode(draft)
+}
+
+priv fn drill_fields(f:Row) -> str {
+    let fields="width offset_x offset_y"
+    if f.open_face==1 { fields.push(" length thickness") }
+    if f.open_face==2 { fields.push(" length angle") }
+    if !f.through { fields.push(" depth") }
+    fields
+}
+
+priv fn face_drill_editor(s:State,f:Row) -> str {
+    let support=escape(face_name(s,f.reference.to_i32()-1,f.face))
+    let out="<div class=\"section\"><div class=\"reference\">${glyph("plane")}$support</div>"
+    out.push("<div class=\"segments\">${segment("blind","Blind",!f.through)}${segment("through","Through all",f.through)}</div>")
+    out.push("<div class=\"fields\">")
+    out.push(mm(s,"width","Diameter"))
+    if !f.through { out.push(mm(s,"depth","Total depth")) }
+    if f.open_face!=0 { out.push(mm(s,"length","Seat diameter")) }
+    if f.open_face==1 { out.push(mm(s,"thickness","Seat depth")) }
+    if f.open_face==2 {
+        out.push(field("angle","Included angle",Quantity {value:value(s,"angle"),unit:"°",linked:driven(s,"angle")}))
+    }
+    out.push(mm(s,"offset_x","Face X"))
+    out.push(mm(s,"offset_y","Face Y"))
+    out.push("</div><p>Offsets start at the face center. Depth runs inward from the face and includes the seat.</p></div>")
+    out
+}
+
+test "face drilling preserves the support and limits parameters to active dimensions" {
+    let s=State {region_name:"body-draft",tool_id:29,has_part:true}
+    assert panel(s).contains("Select one planar face") && !ribbon(s).contains("Countersink")
+    s.picks.push(0)
+    s.face_selected=true
+    s.face_owner=0
+    s.face_code=12
+    let draft=std.json.decode<FaceDrill>(panel(s))?
+    assert draft.reference==1 && draft.face==12 && draft.angle==90.0 && draft.open_face==2 && draft.through
+    let f=Row {name:draft.name,shape:0,shell_kind:25,open_face:2,cut:true,intersect:false,
+        through:true,hidden:false,polar:false,nx:1,ny:1,reference:1,face:12}
+    assert config_fields(s,f).contains("angle") && !config_fields(s,f).contains("depth")
+    f.open_face=1
+    f.through=false
+    assert config_fields(s,f).contains("thickness") && config_fields(s,f).contains("depth")
+}

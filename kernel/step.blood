@@ -5,16 +5,24 @@ priv struct StepVertex { point:u64, vertex:u64 }
 priv struct StepFile {
     text:str = ""
     last:u64 = 16
+    solids:str = ""
+    scope_name:str=""
+    scope_id:u32=0
+    number:u64 = 0
     points:Map<u32,StepVertex> = Map.new()
     edges:Map<u64,u64> = Map.new()
 }
 
 priv fn step_header(mut file:StepFile,stamp:str) {
+    named_step_header(mut file,stamp,"BloodForm")
+}
+
+priv fn named_step_header(mut file:StepFile,stamp:str,title:str) {
     file.text.push("ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('BloodForm solids'),'2;1');\n")
     file.text.push("FILE_NAME('BloodForm.step','$stamp',(''),(''),'BloodForm','BloodForm','');\n")
     file.text.push("FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n")
     file.text.push("#1=APPLICATION_CONTEXT('automotive design');\n#2=APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#1);\n")
-    file.text.push("#3=PRODUCT_CONTEXT('',#1,'mechanical');\n#4=PRODUCT('BloodForm','BloodForm','',(#3));\n")
+    file.text.push("#3=PRODUCT_CONTEXT('',#1,'mechanical');\n#4=PRODUCT('BloodForm','$title','',(#3));\n")
     file.text.push("#5=PRODUCT_DEFINITION_FORMATION('','',#4);\n#6=PRODUCT_DEFINITION_CONTEXT('part definition',#1,'design');\n")
     file.text.push("#7=PRODUCT_DEFINITION('design','',#5,#6);\n#8=PRODUCT_DEFINITION_SHAPE('','',#7);\n")
     file.text.push("#9=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));\n")
@@ -29,6 +37,19 @@ priv fn step_entity(mut file:StepFile,body:str) -> u64 {
     file.last+=1
     file.text.push("#${file.last}=$body;\n")
     file.last
+}
+
+// Keep the representation item's readable name separate from the shell's
+// part-local numeric identity. Neither label defines or replaces geometry.
+priv fn step_closed_shell(mut file:StepFile,faces:str) -> u64 {
+    let marker=if file.scope_name.is_empty() { "" } else { "Body ${file.scope_id}" }
+    step_entity(mut file,"CLOSED_SHELL('$marker',($faces))")
+}
+
+priv fn step_brep(mut file:StepFile,shell:u64,number:u64,holes:str) -> u64 {
+    let label=if file.scope_name.is_empty() { "Solid $number" } else { file.scope_name.clone() }
+    if holes.is_empty() { return step_entity(mut file,"MANIFOLD_SOLID_BREP('$label',#$shell)") }
+    step_entity(mut file,"BREP_WITH_VOIDS('$label',#$shell,($holes))")
 }
 
 priv fn step_ref(mut list:str,id:u64) {
@@ -76,7 +97,11 @@ priv fn step_edge(mut file:StepFile,v:[f64],a:u32,b:u32) -> u64 {
 // Encode the same ordered loops returned by cad_boundary. A cavity is
 // reversed once here, then referenced with negative shell orientation.
 priv fn step_face(mut file:StepFile,v:[f64],face:PlanarFace,reverse:bool) -> u64 {
-    let n=times(face.normal,if reverse { -1.0 } else { 1.0 })
+    placed_step_face(mut file,v,face,face.normal,reverse)
+}
+
+priv fn placed_step_face(mut file:StepFile,v:[f64],face:PlanarFace,normal:Point,reverse:bool) -> u64 {
+    let n=times(normal,if reverse { -1.0 } else { 1.0 })
     let bounds=""
     for i in 0..face.loops.len() {
         let cycle:view Vec<u32>=face.loops[i]
@@ -102,10 +127,11 @@ priv fn step_face(mut file:StepFile,v:[f64],face:PlanarFace,reverse:bool) -> u64
     step_entity(mut file,"ADVANCED_FACE('',($bounds),#$plane,.T.)")
 }
 
-priv fn step_solids(mut file:StepFile,v:[f64],ids:[u32],owners:[u32]) -> bool {
-    let boundary=PlanarBody {}
-    if !planar_body(v,ids,owners,mut boundary) { return false }
-    let shells=move boundary.shells
+// Shell parents and vertex indices are local to a part. An occurrence may
+// reuse the boundary, but never the STEP vertices and edges of another one.
+priv fn step_solids(mut file:StepFile,v:[f64],shells:[PlanarShell],placement:Frame) -> bool {
+    file.points=Map.new()
+    file.edges=Map.new()
     let records:Vec<u64>=[]
     let holes:Vec<str>=[]
     for shell in shells {
@@ -113,11 +139,11 @@ priv fn step_solids(mut file:StepFile,v:[f64],ids:[u32],owners:[u32]) -> bool {
         // and apply their negative orientation once, on the void reference.
         let faces=""
         for patch in shell.faces {
-            let face=step_face(mut file,v,patch,shell.volume<0.0)
+            let face=placed_step_face(mut file,v,patch,direction(placement,patch.normal),shell.volume<0.0)
             if face==0 { return false }
             step_ref(mut faces,face)
         }
-        records.push(step_entity(mut file,"CLOSED_SHELL('',($faces))"))
+        records.push(step_closed_shell(mut file,faces))
         holes.push("")
     }
     for i in 0..shells.len() {
@@ -125,18 +151,22 @@ priv fn step_solids(mut file:StepFile,v:[f64],ids:[u32],owners:[u32]) -> bool {
         let void_id=step_entity(mut file,"ORIENTED_CLOSED_SHELL('',*,#${records[i]},.F.)")
         step_ref(mut holes[shells[i].parent-1],void_id)
     }
-    let solids=""
-    let count=0u64
     for i in 0..shells.len() {
         if shells[i].volume<0.0 { continue }
-        count+=1
-        let body=if holes[i].is_empty() { "MANIFOLD_SOLID_BREP('Solid $count',#${records[i]})" } else {
-            "BREP_WITH_VOIDS('Solid $count',#${records[i]},(${holes[i]}))"
-        }
-        step_ref(mut solids,step_entity(mut file,body))
+        file.number+=1
+        let count=file.number
+        let solid=step_brep(mut file,records[i],count,holes[i])
+        step_ref(mut file.solids,solid)
     }
-    file.text.push("#16=ADVANCED_BREP_SHAPE_REPRESENTATION('',($solids),#13);\nENDSEC;\nEND-ISO-10303-21;\n")
     true
+}
+
+priv fn finish_step_solids(mut file:StepFile,mut out:[u8]) -> u32 {
+    if file.solids.is_empty() { return 0 }
+    let label=if file.scope_name.is_empty() { "" } else { "BloodForm bodies" }
+    file.text.push("#16=ADVANCED_BREP_SHAPE_REPRESENTATION('$label',(${file.solids}),#13);\nENDSEC;\nEND-ISO-10303-21;\n")
+    if file.text.len()>out.len() { return file.text.len().to_u32() }
+    std.slice.copy_from(mut out,std.bytes.of_str(file.text)).to_u32()
 }
 
 // Zero indicates invalid topology. On short buffers return the required
@@ -151,9 +181,9 @@ priv fn encode_step(v:[f64],ids:[u32],owners:[u32],timestamp:[u8],mut out:[u8]) 
     if stamp.len()!=24 || stamp.contains("'") { return 0 }
     let file=StepFile {}
     step_header(mut file,stamp)
-    if !step_solids(mut file,v,ids,owners) { return 0 }
-    if file.text.len()>out.len() { return file.text.len().to_u32() }
-    std.slice.copy_from(mut out,std.bytes.of_str(file.text)).to_u32()
+    let boundary=PlanarBody {}
+    if !planar_body(v,ids,owners,mut boundary) || !step_solids(mut file,v,boundary.shells,Frame {}) { return 0 }
+    finish_step_solids(mut file,mut out)
 }
 
 test "STEP sizes a complete file without emitting partial or open shells" {

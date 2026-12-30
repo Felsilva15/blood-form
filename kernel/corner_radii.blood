@@ -1,0 +1,129 @@
+namespace bloodform
+
+// Each radius belongs to an authored vertex, before any reversal needed
+// by the solid. Generated sketches can change the samples behind an index.
+priv fn corner_spec(fs:[Feature],i:u64) -> bool {
+    let f:view Feature=fs[i]
+    if f.corner_radii.is_empty() { return true }
+    if f.sketch || f.sketch_op!=0 || f.form!=0 || f.dress!=0 || f.datum!=0 || f.shell_kind!=0 ||
+       f.transform!=0 || f.bevel!=0.0 || f.draft!=0.0 || f.profile>i ||
+       f.nx!=1 || f.ny!=1 || f.polar || f.pattern_guide!=0 { return false }
+    let source=if f.profile==0 { i } else { f.profile-1 }
+    let shape:view Feature=fs[source]
+    if shape.shape!=4 || shape.sketch_op!=0 || (f.profile!=0 && !shape.sketch) ||
+        shape.path.len()!=f.corner_radii.len() || shape.path.len()<3 || shape.path.len()>96 { return false }
+    for r in f.corner_radii { if !valid_prism_radius(r) { return false } }
+    true
+}
+
+priv struct CornerPrism {
+    edges:Vec<PrismEdge>=[]
+    frame:Frame=Frame {}
+    height:f64=0.0
+}
+
+priv fn corner_tool(f:Feature,p:Pose,h:Span,basis:Frame,id:u32,
+    mut prism:CornerPrism,mut faces:Vec<Polygon>) -> bool {
+    let points=unit_path(f.path)
+    if points.len()!=f.corner_radii.len() || points.len()<3 { return false }
+    for q in mut points { q.x*=f.width; q.y*=f.length }
+    let height=h.high-h.low
+    let (s,c)=p.angle.sin_cos()
+    let local=Frame {origin:vec(p.x,p.y,h.low),u:vec(c,s,0.0),v:vec(-s,c,0.0)}
+    let frame=in_parent(basis,local)
+    let edges=fillet_wire(FilletPrism {points:move points,radii:f.corner_radii.clone(),height})
+    prism=CornerPrism {edges:move edges,frame,height}
+    wire_faces(prism,f.cut,id,mut faces)
+}
+
+priv fn wire_faces(prism:CornerPrism,cut:bool,id:u32,mut faces:Vec<Polygon>) -> bool {
+    let edges=prism.edges[..]
+    let body=Output {box:empty_box()}
+    if !prism_wire_mesh(edges,prism.height,prism.frame,mut body) { return false }
+    // The wire mesh emits paired cap triangles first, lower then upper.
+    // Preserve the normal extrusion's cap and straight wall numbers.
+    let vertices=body.mesh.vertices[..]
+    let ids=body.mesh.indices[..]
+    let n=(vertices.len()/6).to_u32()
+    if n<3 || ids.len()!=(n.to_u64()-1)*12 { return false }
+    for k in 0..((n-2)*2) {
+        let j=k.to_u64()*3
+        let cap:u32=if (k%2==1)!=cut { 1 } else { 2 }
+        poly(mut faces,[at3(vertices,ids[j]),at3(vertices,ids[j+1]),at3(vertices,ids[j+2])],id)
+        if faces.len()!=k.to_u64()+1 { return false }
+        faces[k].support=support_key(id,cap)
+    }
+    let a=0u32
+    let wall=10u32
+    for i in 0..edges.len() {
+        let straight=edges[i].radius==0.0
+        if straight { wall+=1 }
+        let steps=if straight { 1u64 } else { prism_sample_count(edges,i) }
+        for _ in 0..steps {
+            if a>=n { return false }
+            let b=(a+1)%n
+            let k=faces.len()
+            poly(mut faces,[at3(vertices,a),at3(vertices,b),at3(vertices,b+n),at3(vertices,a+n)],id)
+            if faces.len()!=k+1 { return false }
+            if straight { faces[k].support=support_key(id,wall) }
+            a+=1
+        }
+    }
+    a==n
+}
+
+// A whole-body similarity preserves the exact wire. Later material
+// operations and retained copies instead measure the resulting mesh.
+priv fn standalone_corners(fs:[Feature],id:u32) -> bool {
+    for i in 0..fs.len() {
+        let f:view Feature=fs[i]
+        if i>id.to_u64() && f.transform!=0 && !f.keep { continue }
+        if i!=id.to_u64() && !f.hidden && f.datum==0 && !f.sketch { return false }
+    }
+    true
+}
+
+priv fn move_corner_prism(mut p:CornerPrism,t:BodyMap) {
+    // A mirror reverses the basis. Start at the mapped upper cap and
+    // extrude toward the lower one to retain a right-handed wire frame.
+    let origin=if t.reflect { shifted(p.frame,p.height).origin } else { p.frame.origin }
+    p.frame.origin=map_point(t,origin)
+    p.frame.u=direction(t.basis,p.frame.u)
+    p.frame.v=direction(t.basis,p.frame.v)
+    p.frame.n=cross(p.frame.u,p.frame.v)
+    if t.scale==1.0 { return }
+    p.height*=t.scale
+    scale_wire(mut p.edges,t.scale)
+}
+
+priv fn scale_wire(mut edges:Vec<PrismEdge>,scale:f64) {
+    for edge in mut edges {
+        edge.a=times(edge.a,scale)
+        edge.b=times(edge.b,scale)
+        edge.center=times(edge.center,scale)
+        edge.radius*=scale
+    }
+}
+
+priv fn corner_measures(p:CornerPrism,items:[Instance],assembly:bool,mut stats:Vec<f64>) {
+    let part:Vec<f64>=[]
+    if !prism_wire_stats(p.edges,p.height,p.frame,mut part) { return }
+    placed_measures(part[0],part[1],vec(part[2],part[3],part[4]),items,assembly,mut stats)
+}
+
+test "corner setbacks leave a straight wall and reject an overrun before Boolean replay" {
+    let fs=[Feature {shape:4,sketch:true,width:24.0,length:15.0,
+        path:[XY {x:0.0,y:0.0},XY {x:1.0,y:0.0},XY {x:1.0,y:1.0},XY {x:0.0,y:1.0}]},
+        Feature {profile:1,corner_radii:[4.0,0.0,0.0,11.0]}]
+    let bad=History {}
+    assert replay(fs,mut bad)==261 && bad.model.faces.is_empty()
+    fs[1].corner_radii[3]=6.0
+    let good=History {}
+    assert replay(fs,mut good)==0 && good.corners.edges.len()==6
+    for face in good.model.faces {
+        if face.support!=0 { assert face.support<=support_key(1,14) }
+    }
+    fs[1].corner_radii.push(3.0)
+    let mismatch=History {}
+    assert replay(fs,mut mismatch)==260
+}

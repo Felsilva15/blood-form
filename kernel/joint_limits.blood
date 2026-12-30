@@ -1,0 +1,150 @@
+namespace bloodform
+
+// A blocked sample is either a strictly positive overlap (1) or a kinematic
+// refusal from the validated mate chain (2). Never infer a collision from a
+// failed Boolean, an invalid source, or an exceeded resource budget.
+@derive(Copy,std.Json)
+priv struct LimitEdge {
+    stop:f64=0.0, clear:f64=0.0, blocked:f64=0.0
+    reason:u32=0, first:u32=0, second:u32=0
+}
+
+@derive(std.Json)
+priv struct LimitReport {
+    axis:u32=0, current:f64=0.0, checks:u32=0
+    lower:LimitEdge=LimitEdge {}, upper:LimitEdge=LimitEdge {}
+    low_key:str="", high_key:str="", applicable:bool=false
+}
+
+priv fn limit_probe(mut q:SweepRequest,mut study:MotionStudy,at:f64,mut checks:u32,mut hit:LimitEdge) -> u32 {
+    checks+=1
+    if checks*study.pairs>8192 { return 101 }
+    let code=study_pose(mut q,mut study,at)
+    hit=LimitEdge {blocked:at}
+    if code==67 { hit.reason=2; return 0 }
+    if code!=0 { return code }
+    if study.overlaps[0]>0.0 {
+        hit.reason=1
+        hit.first=study.overlaps[1].to_u32()+1
+        hit.second=study.overlaps[2].to_u32()+1
+    }
+    0
+}
+
+// Walk outwards from the current pose. A clear endpoint alone says nothing
+// about intervening geometry. Bisect a witnessed transition, never the
+// entire stroke (which can have many disconnected intervals of free motion).
+priv fn limit_side(mut q:SweepRequest,mut study:MotionStudy,windows:[ContactWindow],origin:f64,stop:f64,mut checks:u32,mut edge:LimitEdge) -> u32 {
+    edge=LimitEdge {stop,clear:stop,blocked:stop}
+    if stop==origin { return 0 }
+    let hit=LimitEdge {}
+    let target=stop
+    // Rescan each shortened interval including the proposed stop. If the
+    // denser samples encounter another obstruction, narrow again or fail
+    // closed rather than applying limits known to be inconsistent.
+    for pass in 0..3u32 {
+        let clear=origin
+        // Add one interior witness for each swept interval. Keep these
+        // probes in travel order alongside the user's equally spaced poses.
+        let probes:Vec<f64>=[]
+        for w in windows {
+            let low=std.num.max(w.low,std.num.min(origin,target))
+            let high=std.num.min(w.high,std.num.max(origin,target))
+            if high-low>TOL { probes.push((low+high)*0.5) }
+        }
+        for i in 1..(q.samples+1) {
+            probes.push(if i==q.samples { target } else { origin+(target-origin)*i.to_f64()/q.samples.to_f64() })
+        }
+        probes.sort_by_key { value => (value-origin).abs().to_bits() }
+        for at in probes {
+            let code=limit_probe(mut q,mut study,at,mut checks,mut hit)
+            if code!=0 { return code }
+            if hit.reason!=0 { break }
+            clear=at
+        }
+        if hit.reason==0 { return 0 }
+        if pass==2 { return 103 }
+        let bad=hit
+        while (bad.blocked-clear).abs()>0.000001 {
+            // A vanishing corner intersection can be too thin to close.
+            // Keep both measured witnesses and try off-center cuts rather
+            // than classifying a failed Boolean as free space or contact.
+            let code=33u32
+            for fraction in [0.5f64,0.25,0.75] {
+                let mid=clear+(bad.blocked-clear)*fraction
+                code=limit_probe(mut q,mut study,mid,mut checks,mut hit)
+                if code==33 { continue }
+                if code!=0 { return code }
+                if hit.reason==0 { clear=mid } else { bad=hit }
+                break
+            }
+            if code==33 {
+                if (bad.blocked-clear).abs()>0.00001 { return 103 }
+                break
+            }
+        }
+        let code=limit_probe(mut q,mut study,bad.blocked,mut checks,mut hit)
+        if code!=0 { return code }
+        if hit.reason==0 { return 103 }
+        // Keep four decimal places on the clear side, except when doing so
+        // would exclude the starting position. Recheck this exact number.
+        target=if stop<origin { std.num.min(origin,(clear*10000.0).ceil()/10000.0) }
+            else { std.num.max(origin,(clear*10000.0).floor()/10000.0) }
+        edge=hit
+        edge.stop=stop
+        edge.clear=target
+        if target==origin { return 0 }
+    }
+    103
+}
+
+priv fn evaluate_limits(mut q:SweepRequest,mut report:LimitReport) -> u32 {
+    let study=MotionStudy {}
+    let status=prepare_study(q,mut study)
+    if status!=0 { return status }
+    let windows=contact_windows(q,study)
+    let current=motion_value(study.poses[q.driver],q.axis+1)
+    let hit=LimitEdge {}
+    status=limit_probe(mut q,mut study,current,mut report.checks,mut hit)
+    if status!=0 { return status }
+    if hit.reason!=0 { return 102 }
+    report.current=current
+    report.axis=q.axis
+    let axis=if q.axis==0 { "spin" } else if q.axis==1 { "travel" } else { "cross" }
+    report.low_key="${axis}_min"
+    report.high_key="${axis}_max"
+    let start=study.low
+    let end=study.high
+    status=limit_side(mut q,mut study,windows,current,start,mut report.checks,mut report.lower)
+    if status!=0 { return status }
+    status=limit_side(mut q,mut study,windows,current,end,mut report.checks,mut report.upper)
+    if status!=0 { return status }
+    let low=report.lower.clear
+    let high=report.upper.clear
+    if low>=high || (low==start && high==end) { return 0 }
+    // Verify the actual edited mate and both endpoints with the whole chain.
+    let index=q.driver.to_u64()
+    if q.axis==0 { q.assembly.instances[index].spin_min=low; q.assembly.instances[index].spin_max=high }
+    else if q.axis==1 { q.assembly.instances[index].travel_min=low; q.assembly.instances[index].travel_max=high }
+    else { q.assembly.instances[index].cross_min=low; q.assembly.instances[index].cross_max=high }
+    for value in [low,high,current] {
+        status=limit_probe(mut q,mut study,value,mut report.checks,mut hit)
+        if status!=0 { return status }
+        if hit.reason!=0 { return 103 }
+    }
+    report.applicable=true
+    0
+}
+
+@export("cad_joint_limits")
+pub fn joint_limits(data:[u8],mut out:[u8]) -> i32 {
+    if data.len()>2097152 { return -12 }
+    let raw=data.to_str() ?? { return -13 }
+    let request=std.json.decode<SweepRequest>(raw) ?? { return -13 }
+    let report=LimitReport {}
+    let status=evaluate_limits(mut request,mut report)
+    if status!=0 { return -status.to_i32() }
+    let text=std.json.encode(report)
+    if text.len()>out.len() { return text.len().to_i32() }
+    std.slice.copy_from(mut out,std.bytes.of_str(text)).to_i32()
+}

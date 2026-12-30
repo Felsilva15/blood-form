@@ -1,0 +1,49 @@
+namespace bloodform
+
+priv fn gallery_as_built() -> GalleryCase {
+    GalleryCase {
+        title:"Tilting inspection table",kind:.Assembly,group:"Motion",
+        check:"Edit the revolute mate on deck 7. Spin from 0° to 75° around the cross bore. The joint sits 25 mm behind the deck origin and 4 mm above it. Its Z axis aligns with the axle along X.",
+        input:r#"{"features":[
+            {"name":"Fixture bed","width":82,"length":84,"depth":6,"radius":5},
+            {"name":"Hold-down holes","shape":1,"width":5.5,"nx":2,"ny":2,"dx":68,"dy":68,"through":true,"cut":true}],
+          "components":[
+            {"name":"Bearing block","material":"Steel","features":[
+              {"name":"Cheek","width":20,"length":14,"depth":6},
+              {"name":"Shaft bore","shape":1,"width":4.4,"x":-4,"through":true,"cut":true}]},
+            {"name":"Axle","material":"Brass","features":[
+              {"name":"Pin","shape":1,"width":4,"depth":72}]},
+            {"name":"Retaining collar","material":"Steel","features":[
+              {"name":"Stop","shape":1,"width":10,"depth":3}]},
+            {"name":"Tilting deck","material":"Aluminum","features":[
+              {"name":"Platform","width":52,"length":62,"depth":8,"radius":2},
+              {"name":"Gauge slots","shape":2,"width":30,"length":4,"y":6,"ny":3,"dy":14,"through":true,"cut":true},
+              {"name":"Hinge center","shape":1,"width":4.4,"x":-25,"y":4,"support":2,"sketch":true,"z":-30},
+              {"name":"Cross bore","profile":3,"cut":true,"through":true}]}],
+          "instances":[
+            {"x":0,"y":0,"z":0,"angle":0,"fixed":true},
+            {"x":-34,"y":-25,"z":16,"angle":0,"angle_y":90,"parent":1,"component":1},
+            {"x":28,"y":-25,"z":16,"angle":0,"angle_y":90,"parent":1,"component":1},
+            {"x":-36,"y":-25,"z":20,"angle":0,"angle_y":90,"parent":1,"component":2},
+            {"x":-39,"y":-25,"z":20,"angle":0,"angle_y":90,"parent":1,"component":3},
+            {"x":36,"y":-25,"z":20,"angle":0,"angle_y":90,"parent":1,"component":3},
+            {"x":0,"y":0,"z":16,"angle":0,"parent":1,"component":4,"mate":1,"joint_x":0,"joint_y":-25,"joint_z":4,"joint_ry":90,"spin":30,"spin_min":0,"spin_max":75}]}"#,
+        shells:7,euler:.Some(-6),last_pose:[0.0,-1.34936490538903,29.03589838486224,0.0]
+    }
+}
+
+test "as-built joint inspection table exports and the hinge stays on its shaft" {
+    let c=gallery_as_built()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    if run.row.status!="pass" { assert run.row.note=="" }
+    assert run.row.status=="pass" && run.row.editable && !run.step.is_empty() && !run.stl.is_empty()
+    let doc=std.json.decode<Assembly>(gallery_project(c))?
+    for spin in [0.0f64,30.0,75.0] {
+        doc.instances[6].spin=spin
+        let posed:Vec<Instance>=[]
+        assert mate_positions(doc.instances,mut posed)==0
+        let axis=joint_frame(doc.instances[6],occurrence_frame(posed[6]))
+        assert norm(sub(axis.origin,vec(0.0,-25.0,20.0)))<TOL
+        assert norm(sub(axis.n,vec(1.0,0.0,0.0)))<TOL
+    }
+}

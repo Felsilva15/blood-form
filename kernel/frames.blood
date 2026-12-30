@@ -8,6 +8,7 @@ priv struct Frame {
     v: Point = Point { x:0.0,y:1.0,z:0.0 }
     n: Point = Point { x:0.0,y:0.0,z:1.0 }
     error: u32 = 0
+    applied: bool = false
 }
 
 priv fn principal(axis:u32) -> Frame {
@@ -61,7 +62,16 @@ priv fn line_plane(history:History,f:Feature,base:Frame) -> Frame {
         }
     }
     if hi-lo<TOL { return r }
-    r.origin=add(anchor,times(u,(lo+hi)*0.5-dot(anchor,u)))
+    let t=if f.datum==16 { f.edge_fraction } else { 0.5 }
+    r.origin=add(anchor,times(u,lo+(hi-lo)*t-dot(anchor,u)))
+    if f.datum==15 {
+        r.n=u
+        r.u=base.n
+        r.v=cross(r.n,r.u)
+        r.error=0
+        return r
+    }
+    if f.datum==16 { r.error=0; return r }
     let (s,c)=(f.angle*PI/180.0).sin_cos()
     r.u=u
     r.n=add(times(base.n,c),times(cross(u,base.n),s))
@@ -69,9 +79,53 @@ priv fn line_plane(history:History,f:Feature,base:Frame) -> Frame {
     r.error=0
     r
 }
+// Datum coordinates are local to the chosen support. A referenced point
+// supplies a world position, so changing its own support also moves the axis.
+priv fn construction_frame(history:History,f:Feature,fs:[Feature],base:Frame) -> Frame {
+    let r=base.clone()
+    r.origin=world(base,vec(f.x,f.y,f.z))
+    if f.datum==3 { return r }
+    r.error=69
+    if f.datum==6 && !point_datum(fs[f.reference-1].datum) { return r }
+    for ref in [f.reference_b,f.reference_c] {
+        if ref==0 { continue }
+        if !point_datum(fs[ref-1].datum) { return r }
+        if history.frames[ref-1].error!=0 { r.error=25; return r }
+    }
+    let d=if f.reference_b==0 { direction(base,vec(f.dir_x,f.dir_y,f.dir_z)) }
+        else { sub(history.frames[f.reference_b-1].origin,r.origin) }
+    if norm(d)<TOL { return r }
+    if f.datum==6 {
+        // AB defines +X and the side of AB containing C defines +Y.
+        r.u=unit(d)
+        let normal=cross(r.u,sub(history.frames[f.reference_c-1].origin,r.origin))
+        if norm(normal)<TOL { return r }
+        r.n=unit(normal)
+    } else {
+        r.n=unit(d)
+        // Project local X onto the transverse plane, falling back to local Y
+        // only when X is parallel to the requested direction.
+        let x=if norm(cross(r.n,base.u))<TOL { base.v } else { base.u }
+        let y=unit(cross(r.n,x))
+        let (s,c)=(f.angle*PI/180.0).sin_cos()
+        r.u=add(times(cross(y,r.n),c),times(y,s))
+    }
+    r.v=cross(r.n,r.u)
+    r.error=0
+    r
+}
+
 priv fn datum_frame(history:History,f:Feature,fs:[Feature]) -> Frame {
     let r=principal(f.support)
-    if f.reference>0 {
+    if f.datum>=17 && f.datum<=19 {
+        r=round_reference(history,f,fs)
+        if f.reverse { r.n=times(r.n,-1.0); r.v=times(r.v,-1.0) }
+        return r
+    }
+    if f.face!=0 {
+        r=sketch_support(history.model.faces,f)
+        if r.error!=0 { return r }
+    } else if f.reference>0 {
         let j=f.reference-1
         r=history.frames[j].clone()
         let src:view Feature=fs[j]
@@ -87,7 +141,9 @@ priv fn datum_frame(history:History,f:Feature,fs:[Feature]) -> Frame {
             if !found { r.error=25; return r }
         }
     }
-    if f.datum==2 { r=line_plane(history,f,r) }
+    if f.datum==2 || f.datum==15 || f.datum==16 { r=line_plane(history,f,r) }
+    else if f.datum>=7 { r=linked_frame(history,f,fs,r) }
+    else if f.datum>=3 { r=construction_frame(history,f,fs,r) }
     else { r=shifted(r,f.z) }
     if f.reverse { r.n=times(r.n,-1.0); r.v=times(r.v,-1.0) }
     r

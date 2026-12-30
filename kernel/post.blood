@@ -1,0 +1,93 @@
+namespace bloodform
+
+// Annular boss with a closed floor on one stock face. The two walls
+// taper toward each other by the same amount over their common height.
+@derive(Copy)
+priv struct AnnularPost { x:f64,y:f64,top:bool,height:f64,outer:f64,inner:f64,inset:f64 }
+
+priv fn machined(d:Drilled) -> bool { !d.holes.is_empty() || !d.posts.is_empty() }
+
+priv fn post_spec(f:Feature,fs:[Feature]) -> AnnularPost {
+    let inner=f.width*0.5
+    let rule=if f.reference_b==0 { f.clone() } else { fs[f.reference_b-1].clone() }
+    let inset=draft_inset(Feature {draft:rule.draft,depth:f.depth})
+    AnnularPost {x:0.0,y:0.0,top:true,height:f.depth,outer:inner+rule.thickness,inner,inset}
+}
+
+priv fn clear_of_posts(d:Drilled,x:f64,y:f64,r:f64) -> bool {
+    for p in d.posts {
+        if norm(vec(x-p.x,y-p.y,0.0))<=r+p.outer+TOL { return false }
+    }
+    true
+}
+
+priv fn record_post(mut d:Drilled,tip:Frame,spec:AnnularPost) -> bool {
+    if d.height<=0.0 || !orient_drill_stock(mut d,tip) { return false }
+    let post=spec
+    let q=unrotate(d.frame,sub(tip.origin,d.frame.origin))
+    post.top=dot(d.frame.n,tip.n)>0.0
+    if (q.z-if post.top { d.height+post.height } else { -post.height }).abs()>TOL { return false }
+    post.x=q.x
+    post.y=q.y
+    if d.round {
+        if norm(vec(q.x,q.y,0.0))+post.outer+TOL>=d.a*(PI/128.0).cos() { return false }
+    } else if q.x.abs()+post.outer+TOL>=d.a || q.y.abs()+post.outer+TOL>=d.b { return false }
+    if !clear_of_posts(d,q.x,q.y,post.outer) { return false }
+    for hole in d.holes {
+        if norm(vec(q.x-hole.x,q.y-hole.y,0.0))<=post.outer+hole.radius+TOL { return false }
+    }
+    d.posts.push(post)
+    true
+}
+
+// The sum of the two section radii is constant. The difference is linear
+// in height, so integrating the ring area gives both volume and first moment.
+priv fn post_measures(p:AnnularPost,height:f64,mut volume:f64,mut area:f64,mut moment:Point) {
+    let sum=p.outer+p.inner
+    let t=p.outer-p.inner
+    let h=p.height
+    let d=p.inset
+    let weight=PI*sum*(t-d)*h
+    let center=h*(0.5*t-2.0*d/3.0)/(t-d)
+    let z=if p.top { height+center } else { -center }
+    volume+=weight
+    area+=2.0*PI*sum*((h*h+d*d).sqrt()-d)
+    moment=add(moment,times(vec(p.x,p.y,z),weight))
+}
+
+priv fn post_query(b:AnnularPost,height:f64,p:Point,mut hit:NearestBoundary,mut bottom:bool,mut top:bool) -> bool {
+    let base=if b.top { height } else { 0.0 }
+    let sign=if b.top { 1.0 } else { -1.0 }
+    let tip=base+sign*b.height
+    let delta=vec(p.x-b.x,p.y-b.y,0.0)
+    let r=norm(delta)
+    let dir=if r==0.0 { vec(1.0,0.0,0.0) } else { unit(delta) }
+    let start=vec(b.x,b.y,base)
+    let end=vec(b.x,b.y,tip)
+    let inner=b.inner+b.inset
+    let outer=b.outer-b.inset
+    test_segment(mut hit,p,add(start,times(dir,b.inner)),add(end,times(dir,inner)))
+    test_segment(mut hit,p,add(start,times(dir,b.outer)),add(end,times(dir,outer)))
+    if r>=inner && r<=outer { offer_boundary(mut hit,p,vec(p.x,p.y,tip)) }
+    if r<=b.inner || r>=b.outer { return false }
+    if b.top { top=false } else { bottom=false }
+    let z=sign*(p.z-base)
+    let shrink=b.inset*z/b.height
+    z>=0.0 && z<=b.height && r>=b.inner+shrink && r<=b.outer-shrink
+}
+
+priv fn post_faces(mut file:StepFile,mut faces:str,r:Frame,p:AnnularPost,height:f64,mut lower:str,mut upper:str) {
+    let axis=r.clone()
+    axis.origin=world(r,vec(p.x,p.y,if p.top {height} else {0.0}))
+    if !p.top { axis.v=times(axis.v,-1.0); axis.n=times(axis.n,-1.0) }
+    let a=section_ring(mut file,axis,0.0,p.outer)
+    let b=section_ring(mut file,axis,p.height,p.outer-p.inset)
+    let c=section_ring(mut file,axis,p.height,p.inner+p.inset)
+    let d=section_ring(mut file,axis,0.0,p.inner)
+    round_wall(mut file,mut faces,axis,a,b,false)
+    round_wall(mut file,mut faces,axis,d,c,true)
+    annulus(mut file,mut faces,axis,b,c,true)
+    annulus(mut file,mut faces,axis,d,SectionRing {},true)
+    let loop_ref=trim_loop(mut file,[a.first,a.second],2,true,true)
+    if p.top { step_ref(mut upper,loop_ref) } else { step_ref(mut lower,loop_ref) }
+}

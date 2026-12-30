@@ -1,0 +1,33 @@
+namespace bloodform
+
+priv fn gallery_svg_import() -> GalleryCase {
+    let source=r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-2 0 26 15" width="26mm" height="15mm">
+        <path d="M0 0 H24 V12 c-8 4 -16 4 -24 0 A10 10 0 0 1 0 0 Z"/>
+    </svg>"#
+    let rows:Vec<Feature>=[]
+    let input=""
+    if svg_recover(std.bytes.of_str(source),mut rows) && rows.len()==3 {
+        let doc=imported_profile_document(rows,true)
+        let solid=std.json.Value.parse(r#"{"name":"Raise shoe","profile":3,"depth":4}"#) ?? .Bool {value:false}
+        doc.features.push(move solid)
+        input=std.json.encode(doc.features)
+    }
+    // The cubic increases the area by 48 mm² before sampling. The arc is
+    // the difference of a 10 mm sector and a triangle 12 mm by 8 mm.
+    let sweep=4.0*(1.0f64).atan2(3.0)
+    let area=288.0+48.0*(1.0-1.0/2304.0)+50.0*(28.0*(sweep/28.0).sin()-0.96)
+    GalleryCase {
+        title:"Imported cam shoe",group:"Exchange",kind:.Build,input:move input,
+        check:"Edit the crown spline or the 2 mm arc height. Export the final sketch to SVG and reopen it to recover both curve features.",
+        volume:.Some(4.0*area),euler:.Some(2)
+    }
+}
+
+test "SVG import gallery rebuilds a cam shoe directly from its vector outline" {
+    let c=gallery_svg_import()
+    assert !c.input.is_empty()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && !run.stl.is_empty() && !run.step.is_empty()
+    let file=std.json.decode<PartDocument>(gallery_project(c))?
+    assert file.features.len()==4
+}

@@ -1,0 +1,38 @@
+namespace bloodform
+
+// For a centered rectangular wire, the miter wedges cancel on each leg.
+// Reference lengths use the chord sum of the control polygon's cubic, at
+// parameter increments of 1/48, independent of the sweep evaluator.
+priv fn gallery_guide(k:u32) -> GalleryCase {
+    if k==22 {
+        let chord=40.0*(PI/32.0).sin()
+        return GalleryCase {
+            title:"Square wire spring",group:"Sweeps",
+            check:"A 2 × 2 mm wire follows 40 equal chords around a 40 mm diameter helix with 16 mm pitch.",
+            input:r#"[{"name":"Helix","datum":22,"width":40,"pitch":16,"turns":1.25},
+                {"name":"Wire","sketch":true,"width":2,"length":2,"reference":1},
+                {"name":"Spring","form":4,"profile":2,"reference_c":1}]"#,
+            volume:.Some(160.0*(chord*chord+0.25).sqrt()),euler:.Some(2)
+        }
+    }
+    if k==23 {
+        return GalleryCase {
+            title:"Spline handle",group:"Sweeps",
+            check:"A cubic from (0, 0, 0) to (30, 20, 40) has a sampled centerline length of 58.441811 mm.",
+            input:r#"[{"name":"Handle guide","datum":23,"rail":[{"x":0,"y":0,"z":20},{"x":30,"y":0,"z":20},{"x":30,"y":20,"z":40}]},
+                {"name":"Square grip","sketch":true,"width":4,"length":4,"reference":1},
+                {"name":"Handle","form":4,"profile":2,"reference_c":1}]"#,
+            volume:.Some(16.0*58.44181102692248),euler:.Some(2)
+        }
+    }
+    GalleryCase {
+        title:"Tangent bridge",group:"Sweeps",
+        check:"Two 10 mm handles connect Z and X directions. The sampled spine of the 2 × 2 mm strut measures 48.024667 mm.",
+        input:r#"[{"name":"Foot","datum":3,"x":10,"y":2,"z":1},
+            {"name":"End frame","datum":5,"x":30,"y":12,"z":41,"dir_x":1,"dir_z":0},
+            {"name":"Bridge curve","datum":24,"reference":1,"reference_b":2,"width":10,"length":10},
+            {"name":"Section","sketch":true,"width":2,"length":2,"reference":3},
+            {"name":"Strut","form":4,"profile":4,"reference_c":3}]"#,
+        volume:.Some(4.0*48.02466705475704),euler:.Some(2)
+    }
+}

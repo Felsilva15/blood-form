@@ -1,0 +1,20 @@
+namespace bloodform
+
+priv fn gallery_alignment() -> GalleryCase {
+    GalleryCase {
+        title:"Upright drill template",group:"History",analytic:true,
+        check:"Align body maps the center plane to the upright datum. Twist the template or change the target offset. The four bore axes follow the new plane.",
+        input:r#"[{"name":"Tooling plate","width":64,"length":36,"depth":8},
+            {"name":"Guide bores","shape":1,"width":8,"nx":2,"ny":2,"dx":48,"dy":20,"through":true,"cut":true},
+            {"name":"Center plane","datum":1,"z":4},
+            {"name":"Upright","datum":1,"support":1,"z":6},
+            {"name":"Align body","transform":4,"reference":3,"reference_b":4,"y":25,"angle":8}]"#,
+        volume:.Some((64.0*36.0-4.0*PI*16.0)*8.0),euler:.Some(-6)
+    }
+}
+
+test "aligned drill template keeps four transverse cylindrical walls in STEP" {
+    let result=gallery_execute(gallery_alignment(),"2026-01-01T00:00:00.000Z")
+    assert result.row.status=="pass" && result.row.analytic && result.row.editable
+    assert result.step.to_str()?.split("=CYLINDRICAL_SURFACE(").len()==5
+}

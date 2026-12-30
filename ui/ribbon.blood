@@ -4,8 +4,13 @@ priv fn command_group(title:str,body:str) -> str {
     "<div class=\"command-group\" role=\"group\" aria-label=\"$title\">$body</div>"
 }
 
-priv fn assembly_commands(s:State) -> str {
-    let place=tool("insert","Insert",Caption { icon:"cad-insert",help:"Insert a part from this document" },s.mode=="Insert")
+// Ribbon captions are short. The title explains the operation or the prerequisite.
+priv fn ribbon_action(key:str,label:str,caption:Caption,enabled:bool) -> str {
+    control("data-act=\"$key\" title=\"${hint(caption.help)}\"",label,Control {lead:glyph(caption.icon),wrap:true,disabled:!enabled})
+}
+
+priv fn assembly_commands(s:State,searching:bool) -> str {
+    let place=tool("insert","Insert",Caption { icon:"cad-insert",help:"Insert a part from this document or an open tab" },s.mode=="Insert")
     place.push(tool("fasten","Fastened mate",Caption { icon:"cad-mate",help:"Fastened mate with an earlier origin" },s.mode=="Mate"))
     place.push(button("edit","Transform",Caption { icon:"cad-transform",help:"Transform the selected instance" }))
     place.push(button("fix","Fix / Unfix",Caption { icon:"pin",help:"Fix or unfix the selected instance" }))
@@ -13,6 +18,11 @@ priv fn assembly_commands(s:State) -> str {
     let show=button("isolate","Isolate",Caption { icon:"cad-hide",help:"Isolate the selected instance" })
     show.push(button("show-all","Show all",Caption { icon:"cad-show",help:"Show all instances" }))
     let out=command_group("Assemble",place)
+    if !searching {
+        let available=!s.preview && has_active_geometry(s)
+        show.push(ribbon_action("explode","Explode",Caption {icon:"cad-assembly",help:"Exploded view · Temporarily separate placed instances"},available))
+        show.push(ribbon_action("occurrence-appearance","Appearance",Caption {icon:"cad-display",help:"Occurrence appearance · Change one instance finish"},available))
+    }
     out.push(command_group("Visibility",show))
     out.push(command_group("Report",button("bom","Bill of materials",Caption { icon:"list",help:"Bill of materials for active instances" })))
     out
@@ -39,16 +49,24 @@ priv fn sketch_commands(s:State) -> str {
 
 priv fn model_commands(s:State,searching:bool) -> str {
     let active=preview_name(s)
-    let sketch=control("data-act=\"sketch\" aria-label=\"Sketch\" title=\"Sketch on a planar face or reference plane (S)\"",
+    let profiles=control("data-act=\"sketch\" aria-label=\"Sketch\" title=\"Sketch on a planar face or reference plane (S)\"",
         if searching { "Sketch" } else { "New Sketch" },Control { lead:glyph("cad-sketch"),wrap:true })
-    let out=command_group("Sketch",sketch)
-    let create=tool("extrude","Extrude",Caption { icon:"cad-extrude",help:"Extrude a selected sketch region (E)" },active=="Extrude")
+    if !searching {
+        profiles.push(ribbon_action("sketch-regions","Regions",Caption {icon:"cad-regions",help:"Sketch regions · Group closed contours and openings"},!s.preview))
+        let link=sketch_tool_available(s) && first_link_source(s)!=0
+        profiles.push(ribbon_action("sketch-tool15","Link sketch",Caption {icon:"cad-link",help:"Link sketch geometry · Select a polyline with a second source sketch"},link))
+    }
+    let out=command_group("Sketch",profiles)
+    let create=tool("extrude","Extrude",Caption { icon:"cad-extrude",help:"Extrude a sketch region (E)" },active=="Extrude")
     // Search lists the full set of form and body operations separately.
     if !searching {
-        create.push(tool("form1","Revolve",Caption { icon:"cad-revolve",help:"Revolve a selected sketch region" },active=="Revolve"))
+        create.push(tool("form1","Revolve",Caption { icon:"cad-revolve",help:"Revolve a sketch region" },active=="Revolve"))
         create.push(menu("solids","Solid","cad-solid"))
     }
     create.push(button("hole","Hole",Caption { icon:"cad-hole",help:"Pick a point for a through hole (D)" }))
+    if !searching {
+        create.push(ribbon_action("body-targets","Bodies",Caption {icon:"cad-bodies",help:"Body targets · Select a sketch or edit an existing solid"},body_source(s)>=0))
+    }
     out.push(command_group("Create",create))
     let change=tool("fillet","Fillet",Caption { icon:"cad-fillet",help:"Fillet selected edges with a shared radius" },s.mode=="Fillet")
     change.push(tool("chamfer","Chamfer",Caption { icon:"cad-chamfer",help:"Chamfer selected edges with a shared distance" },s.mode=="Chamfer"))
@@ -75,7 +93,7 @@ priv fn inspect_commands(s:State) -> str {
 
 priv fn workspace_commands(s:State,searching:bool) -> str {
     if !s.assembly && s.mode=="Sketch" { return sketch_commands(s) }
-    let out=if s.assembly { assembly_commands(s) } else { model_commands(s,searching) }
+    let out=if s.assembly { assembly_commands(s,searching) } else { model_commands(s,searching) }
     out.push(inspect_commands(s))
     out
 }
@@ -88,7 +106,12 @@ priv fn inspection_tools(s:State) -> str {
     } else {
         button("dependencies","Dependencies",Caption { icon:"links",help:"Inspect feature references" })
     }
-    "${inspect_commands(s)}${command_group("Properties",properties)}${command_group("Report",report)}"
+    properties.push(ribbon_action("inertia","Inertia",Caption {icon:"axis",help:"Principal moments of inertia"},can_draw(s)))
+    let out=inspect_commands(s)
+    out.push(command_group("Properties",properties))
+    out.push(command_group("Report",report))
+    out.push(analysis_ribbon(s))
+    out
 }
 
 priv fn manage_commands(s:State) -> str {
@@ -101,13 +124,22 @@ priv fn manage_commands(s:State) -> str {
         history.push(button("dependencies","Dependencies",Caption { icon:"links",help:"Inspect feature references" }))
         out.push(command_group("History",history))
     }
+    let setup=""
+    if !s.assembly {
+        setup.push(ribbon_action("parameters","Parameters",Caption {icon:"cad-parameters",help:"Edit feature dimensions and expressions"},!s.preview))
+    }
+    setup.push(ribbon_action(if s.assembly { "assembly-configurations" } else { "configurations" },
+        "Configurations",Caption {icon:"cad-config",help:"Save or restore a named configuration"},!s.preview))
+    setup.push(ribbon_action("replay-actions","Replay",Caption {icon:"history",help:"Replay actions · Preview and apply a list of edits"},!s.preview))
+    out.push(command_group("Configure",setup))
     let exports=""
     for format in ["STEP","STL"] {
         let key=if format=="STEP" { "step" } else { "stl" }
         exports.push(control("data-act=\"$key\" title=\"Export $format\"",format,
-            Control { lead:glyph("download"),wrap:true,disabled:!s.has_part }))
+            Control { lead:glyph("download"),wrap:true,disabled:!s.has_part || s.preview }))
     }
     out.push(command_group("Export",exports))
+    out.push(exchange_ribbon(s))
     out
 }
 
@@ -144,7 +176,19 @@ priv fn ribbon(s:State) -> str {
     let base=if sketch { "Sketch" } else { label }
     let categories:Vec<str>=[base.clone()]
     if !sketch {
-        if !s.assembly { categories.push("Insert") }
+        if s.assembly {
+            categories.push("Components")
+            categories.push("Motion")
+        } else {
+            categories.push("Insert")
+            categories.push("Modify")
+            categories.push("Construct")
+            categories.push("Surface")
+            categories.push("Sheet Metal")
+            categories.push("Weldments")
+            categories.push("Mold")
+        }
+        categories.push("Drawings")
         categories.push("Inspect")
         categories.push("Manage")
         categories.push("View")
@@ -157,18 +201,29 @@ priv fn ribbon(s:State) -> str {
     out.push("<div class=\"ribbon-panel\"><div class=\"ribbon-menus\" role=\"tablist\" aria-label=\"Command categories\">")
     for i in 0..categories.len() {
         let key=categories[i]
-        out.push(control("id=\"category-$key\" data-ribbon=\"$key\" aria-controls=\"category-tools\"",key,
+        let id=key.replace(" ","-")
+        out.push(control("id=\"category-$id\" data-ribbon=\"$key\" aria-controls=\"category-tools\"",key,
             Control { kind:.Tab,active:key==active }))
     }
     out.push("</div>")
     let body=match active {
-        "Insert"=>"${command_group("Primitives",primitives(true))}${command_group("Forms",form_commands(true))}"
+        "Insert"=>insert_ribbon(s)
+        "Modify"=>modify_ribbon(s)
+        "Construct"=>construct_ribbon(s)
+        "Surface"=>surface_ribbon(s)
+        "Sheet Metal"=>sheet_ribbon(s)
+        "Weldments"=>weld_ribbon(s)
+        "Mold"=>mold_ribbon(s)
+        "Components"=>component_ribbon(s)
+        "Motion"=>motion_ribbon(s)
+        "Drawings"=>drawing_ribbon(s)
         "Inspect"=>inspection_tools(s)
         "Manage"=>manage_commands(s)
         "View"=>view_commands(s)
         _=>workspace_commands(s,false)
     }
-    out.push("<div id=\"category-tools\" class=\"ribbon-groups\" role=\"tabpanel\" aria-labelledby=\"category-$active\" data-context=\"$active\">$body</div></div>")
+    let panel=active.replace(" ","-")
+    out.push("<div id=\"category-tools\" class=\"ribbon-groups\" role=\"tabpanel\" aria-labelledby=\"category-$panel\" data-context=\"$active\">$body</div></div>")
     out
 }
 
@@ -201,7 +256,9 @@ test "Manage exports follow the current solid and View reflects grid visibility"
     assert ribbon(s).contains("disabled")
     assert ribbon(s).contains("Rollback")
     s.has_part=true
-    assert !ribbon(s).contains("disabled")
+    let full=ribbon(s)
+    assert full.contains("data-act=\"step\" title=\"Export STEP\"><")
+    assert full.contains("data-act=\"stl\" title=\"Export STL\"><")
     s.ribbon_tab="View"
     s.values.insert("grid","true")
     assert ribbon(s).contains("Orientation")

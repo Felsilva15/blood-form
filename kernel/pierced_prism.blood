@@ -1,0 +1,123 @@
+namespace bloodform
+
+// A Boolean cut may leave several collinear edges in a cap. Discard those
+// seams before applying the same miter test to every perimeter. Convert
+// window loops to CCW so their own outward offsets enlarge the keep-outs.
+priv fn window_cycle(v:[f64],ring:[u32],inner:bool) -> Vec<WallEdge> {
+    let points:Vec<Point>=[]
+    let n=ring.len()
+    for i in 0..n {
+        let p=at3(v,ring[(i+n-1)%n])
+        let q=at3(v,ring[i])
+        let r=at3(v,ring[(i+1)%n])
+        if norm(cross(unit(sub(q,p)),unit(sub(r,q))))>EPS { points.push(q) }
+    }
+    if points.len()<3 || points.len()>96 { return [] }
+    if inner { points.reverse() }
+    let edges:Vec<WallEdge>=[]
+    for i in 0..points.len() {
+        let a=points[i]
+        let b=points[(i+1)%points.len()]
+        edges.push(WallEdge {a,b,n:unit(vec(b.y-a.y,a.x-b.x,0.0))})
+    }
+    edges
+}
+
+priv fn wall_extent(face:Polygon) -> Span {
+    let n=face.plane.n
+    let span=Span {low:1e30,high: -1e30}
+    for p in face.pts {
+        let u=n.x*p.y-n.y*p.x
+        span.low=std.num.min(span.low,u)
+        span.high=std.num.max(span.high,u)
+    }
+    span
+}
+
+// Number surviving inset supports by their source keys. Sorting before
+// matching makes this independent of cap triangulation and window order.
+// The cavity and the original skin have parallel outward normals until
+// the final subtraction reverses the cavity faces.
+priv fn inset_supports(faces:[Polygon],mut inset:Vec<Polygon>,t:f64,id:u32) {
+    let keys:Vec<u32>=[]
+    let seen:Set<u32>=Set.new()
+    for face in faces {
+        if face.plane.n.z.abs()<=EPS && seen.insert(face.support) { keys.push(face.support) }
+    }
+    keys.sort_by_key { key => key }
+    let labels:Map<u32,u32>=Map.new()
+    for i in 0..keys.len() { labels.insert(keys[i],support_key(id,11+i.to_u32())) }
+    for face in mut inset {
+        if face.plane.n.z.abs()>EPS { continue }
+        // Coplanar walls in a pattern belong to different sleeves. Match
+        // each patch by the overlap of its tangential interval as well.
+        let best= -1e30
+        let span=wall_extent(face)
+        for source in faces {
+            let p=source.plane
+            if norm(sub(p.n,face.plane.n))>TOL || (p.h-t-face.plane.h).abs()>TOL { continue }
+            let original=wall_extent(source)
+            let overlap=std.num.min(span.high,original.high)-std.num.max(span.low,original.low)
+            if overlap<=best { continue }
+            face.support=labels.lookup(source.support) ?? 0
+            best=overlap
+        }
+    }
+}
+
+// A single straight solid with continuous top and bottom faces and no
+// intermediate elevations. Require real wall supports, never chords of a
+// curved cut. The volume and genus of the inset have to agree with all
+// disjoint, fully contained window loops before touching the input model.
+priv fn pierced_prism(faces:[Polygon],f:Feature,id:u32,mut tool:Vec<Polygon>) -> u32 {
+    if faces.len()>2500 || f.open_face>2 { return 43 }
+    let b=shell_box(faces)
+    for face in faces {
+        let nz=face.plane.n.z.abs()
+        if nz<EPS {
+            if face.support==0 { return 43 }
+        } else if nz<1.0-EPS { return 43 }
+        for p in face.pts {
+            if (p.z-b.lo.z).abs()>TOL && (p.z-b.hi.z).abs()>TOL { return 43 }
+        }
+    }
+    let mesh=tessellate(faces)
+    let body=PlanarBody {}
+    if !planar_body(mesh.mesh.vertices,mesh.mesh.indices,[],mut body) || body.shells.len()!=1 { return 43 }
+    let patches=body.shells[0].faces[..]
+    let top=patches.len()
+    let bottom=0u64
+    for i in 0..patches.len() {
+        if patches[i].normal.z>0.99 {
+            if top<patches.len() { return 43 }
+            top=i
+        } else if patches[i].normal.z< -0.99 {
+            if bottom>0 { return 43 }
+            bottom=patches[i].loops.len()
+        }
+    }
+    if top==patches.len() || bottom<2 || bottom>17 || bottom!=patches[top].loops.len() { return 43 }
+    let t=f.thickness
+    let low=if f.open_face==2 { b.lo.z } else { b.lo.z+t }
+    let high=if f.open_face==1 { b.hi.z } else { b.hi.z-t }
+    let cavity=Model {}
+    let expected=0.0
+    for i in 0..bottom {
+        let cycle=window_cycle(mesh.mesh.vertices,patches[top].loops[i],i!=0)
+        if cycle.is_empty() { return 43 }
+        let prism:Vec<Polygon>=[]
+        let d=if i==0 { -t } else { t }
+        if mitered_prism(cycle,d,low,high,id,mut prism)!=0 { return 41 }
+        let volume=volume_of(prism)
+        expected+=if i==0 { volume } else { -volume }
+        if volume<=TOL || expected<=TOL { return 41 }
+        let code=apply_solid(mut cavity,move prism,if i==0 { 0 } else { 1 },id)
+        if code!=0 { return 41 }
+    }
+    let stats=properties(tessellate(cavity.faces),false)
+    if stats.is_empty() || stats[17]!=1.0 || stats[19]!=4.0-2.0*bottom.to_f64() ||
+        (stats[0]-expected).abs()>std.num.max(TOL,expected*EPS) { return 41 }
+    inset_supports(faces,mut cavity.faces,t,id)
+    tool=move cavity.faces
+    0
+}

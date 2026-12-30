@@ -1,0 +1,8 @@
+namespace workbench
+
+test "closed weldment keeps its command off the ribbon" {
+    let s=State {region_name:"search",tool_id:45}
+    assert search(s).contains("Closed structural member")
+    assert !ribbon(s).contains("Closed structural member")
+    assert body_draft(s).contains(r#""shell_kind":37"#)
+}

@@ -1,0 +1,15 @@
+namespace bloodform
+
+test "tangent patterns never expose an inactive contact circle placeholder" {
+    let raw=r#"[{"sketch":true,"shape":4,"hidden":true,"width":12,"length":9,
+        "path":[{"x":0,"y":0},{"x":12,"y":0},{"x":0,"y":9}]},
+        {"sketch":true,"shape":1,"sketch_op":16,"reference":1,"reference_b":1,"guide_edge":1,"link_edge":3,"radius":3},
+        {"sketch":true,"shape":1,"sketch_op":4,"nx":2,"dx":20,"reference":2}]"#
+    let out=Vec.filled<u8>(8192,0)
+    let size=resolve_sketches(std.bytes.of_str(raw),mut out)
+    assert size>0
+    let resolved=std.json.decode<Vec<ResolvedSketch>>(out[0..size.to_u64()].to_str()?)?
+    assert resolved.len()==2 && resolved[0].hidden && resolved[1].hidden
+    assert resolved[0].width==0.0
+    assert resolved[1].width==0.0
+}

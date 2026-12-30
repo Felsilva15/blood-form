@@ -53,6 +53,12 @@ priv fn gallery_before(c:GalleryCase,mut part:EvaluatedPart) -> bool {
 }
 
 priv fn gallery_write_step(c:GalleryCase,part:EvaluatedPart,stamp:[u8],mut out:[u8]) -> u32 {
+    if c.kind==.Build && c.input.contains("\"body_id\"") {
+        let fs=std.json.decode<Vec<Feature>>(c.input) ?? { return 0 }
+        return encode_body_export(BodyExport {name:c.title.clone(),features:move fs,all_bodies:true},stamp,mut out)
+    }
+    if c.structured_step { return encode_assembly_step(std.bytes.of_str(c.input),stamp,mut out) }
+    if c.occurrence_step { return window_exchange(c,stamp,mut out) }
     let body:view Output=part.body
     if part.stats.len()!=26 {
         // Only occurrence IDs partition an assembly. Ordinary face owners are feature IDs.
@@ -79,6 +85,45 @@ priv fn gallery_probe(c:GalleryCase,q:GalleryProbe) -> bool {
 }
 
 priv fn gallery_measure(c:GalleryCase,part:EvaluatedPart,mut row:GalleryRow) -> str {
+    if !c.drawings.is_empty() && !gallery_frame_check(c) { return "Unexpected drawing sheet or title block." }
+    if c.check_inertia && !gallery_inertia_check(c) { return "Unexpected principal moments or weighted center." }
+    if c.check_compare && !gallery_compare_check(c) { return "Unexpected added, removed or shared volume." }
+    if c.check_section_drawing && !gallery_section_drawing_check(c) { return "Unexpected section drawing." }
+    if c.check_dimensions && !gallery_dimensioned_drawing_check(c) { return "Unexpected overall drawing dimensions." }
+    if c.check_svg && !gallery_svg_check(c) { return "Unexpected SVG slot count, radius or page size." }
+    if c.check_drawing && !gallery_drawing_check(c) { return "Unexpected visible or hidden drawing lines." }
+    if c.check_access && !gallery_access_check(c) { return "Unexpected shadow or parallel wall area." }
+    if c.check_draft && !gallery_draft_check(c) { return "Unexpected draft angles or wall areas." }
+    if c.check_points && !gallery_classify_check(c) { return "Unexpected point classification or closest point." }
+    if c.check_clearance {
+        let issue=gallery_clearance_check(c)
+        if !issue.is_empty() { return issue }
+    }
+    if c.check_section_curves && !gallery_section_curve_check(c) { return "Unexpected section contours or DXF." }
+    if c.check_rank {
+        let fs=std.json.decode<Vec<Feature>>(c.input) ?? { return "Missing constraint input." }
+        let solved=fs[0].path.clone()
+        let report=SketchReport {}
+        if solve_path(mut solved,fs[0].constraints)!=0 || !sketch_rank(solved,fs[0].path,fs[0].constraints,mut report) ||
+            report.degrees!=0 || report.rank!=6 || report.equations!=7 ||
+            report.redundant.len()!=1 || report.redundant[0]!=2 { return "Unexpected constraint rank." }
+    }
+    if !c.last_pose.is_empty() {
+        let doc=std.json.decode<Assembly>(c.input) ?? { return "Missing motion input." }
+        let poses:Vec<Instance>=[]
+        if mate_positions(doc.instances,mut poses)!=0 || poses.is_empty() || c.last_pose.len()!=4 { return "Missing final pose." }
+        let p=poses[poses.len()-1]
+        let actual=[p.x,p.y,p.z,p.angle]
+        for j in 0..4u64 {
+            if (actual[j]-c.last_pose[j]).abs()>1e-7 { return "Unexpected motion at the final occurrence." }
+        }
+    }
+    if c.overlap is .Some(expected) {
+        let doc=std.json.decode<Assembly>(c.input) ?? { return "Missing interference input." }
+        let out=Vec.filled<f64>(4,0.0)
+        if component_interference(doc.features,doc.instances,doc.components,mut out)!=0 || out[0]!=1.0 ||
+            out[1]!=0.0 || out[2]!=1.0 || (out[3]-expected).abs()>1e-7 { return "Unexpected overlap volume." }
+    }
     let stats=part.stats[..]
     if stats.len()!=21 && stats.len()!=26 { return "Missing body." }
     let exact=stats.len()==26
@@ -100,10 +145,14 @@ priv fn gallery_measure(c:GalleryCase,part:EvaluatedPart,mut row:GalleryRow) -> 
     }
     row.volume=volume
     row.area=area
+    let center=if exact { 23u64 } else { 8u64 }
+    row.centroid=[stats[center],stats[center+1],stats[center+2]]
+    row.voids=stats[18].to_u64()
     row.euler=stats[19].to_i64()
     row.shells=stats[17].to_u64()
     row.triangles=part.body.mesh.indices.len()/3
     row.analytic=exact
+    row.mixed=part.weighed.len()==6 && part.weighed[5]!=0.0
     row.spline=c.kind==.SewSurfaces || c.kind==.ExtrudeSurface
     row.assembly=part.assembly
     ""

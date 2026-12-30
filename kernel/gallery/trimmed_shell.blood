@@ -1,0 +1,44 @@
+namespace bloodform
+
+priv fn wedge_net() -> str {
+    r#"[
+        {"name":"Floor","datum":54,"control_net":{"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},
+            "points":[{"x":0,"y":0,"z":0},{"x":0,"y":8,"z":0},{"x":6,"y":0,"z":0},{"x":6,"y":8,"z":0}]},
+            "trim_wires":[[{"u":0,"v":0},{"u":1,"v":0},{"u":0,"v":1}]]},
+        {"name":"Roof support","datum":54,"control_net":{"u":{"degree":2,"knots":[0,0,0,1,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},
+            "points":[{"x":0,"y":0,"z":4},{"x":3,"y":0,"z":7},{"x":6,"y":0,"z":4},
+            {"x":0,"y":8,"z":4},{"x":3,"y":8,"z":7},{"x":6,"y":8,"z":4}]}},
+        {"name":"Curved roof","datum":34,"profiles":[2],
+            "trim_wires":[[{"u":0,"v":0},{"u":1,"v":0},{"u":0,"v":1}]]},
+        {"name":"Front","datum":54,"control_net":{"u":{"degree":2,"knots":[0,0,0,1,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},
+            "points":[{"x":0,"y":0,"z":0},{"x":3,"y":0,"z":0},{"x":6,"y":0,"z":0},
+            {"x":0,"y":0,"z":4},{"x":3,"y":0,"z":7},{"x":6,"y":0,"z":4}]}},
+        {"name":"Diagonal","datum":54,"control_net":{"u":{"degree":2,"knots":[0,0,0,1,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},
+            "points":[{"x":6,"y":0,"z":0},{"x":3,"y":4,"z":0},{"x":0,"y":8,"z":0},
+            {"x":6,"y":0,"z":4},{"x":3,"y":4,"z":7},{"x":0,"y":8,"z":4}]}},
+        {"name":"End","datum":54,"control_net":{"u":{"degree":1,"knots":[0,0,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},
+            "points":[{"x":0,"y":8,"z":0},{"x":0,"y":0,"z":0},{"x":0,"y":8,"z":4},{"x":0,"y":0,"z":4}]}},
+        {"name":"Sew sheets","shell_kind":16,"profiles":[1,3,4,5,6]}]"#
+}
+
+priv fn parabolic_wedge() -> GalleryCase {
+    GalleryCase {title:"Parabolic wedge",group:"Patch solids",input:wedge_net(),
+        check:"Sew a triangular floor to an independently trimmed curved roof and three walls. The integrated volume is 120 mm³.",
+        analytic:true,volume:.Some(120.0),euler:.Some(2)}
+}
+
+priv fn sight_port_canopy() -> GalleryCase {
+    GalleryCase {group:"Surfaces",kind:.LinkedSheet,sheet_operation:64,title:"Sight port canopy",midpoint:vec(8.0,5.0,3.0),
+        check:"Join two trimmed halves of a parabolic canopy. A 4 × 4 mm projected sight port remains open after both seams disappear.",
+        input:r#"[
+        {"name":"Canopy","datum":54,"control_net":{"u":{"degree":2,"knots":[0,0,0,1,1,1]},"v":{"degree":1,"knots":[0,0,1,1]},
+            "points":[{"x":0,"y":0,"z":0},{"x":8,"y":0,"z":6},{"x":16,"y":0,"z":0},
+            {"x":0,"y":10,"z":0},{"x":8,"y":10,"z":6},{"x":16,"y":10,"z":0}]}},
+        {"name":"Left panel","datum":34,"profiles":[1],"trim_wires":[[
+            {"u":0,"v":0},{"u":0.5,"v":0},{"u":0.5,"v":0.3},{"u":0.375,"v":0.3},
+            {"u":0.375,"v":0.7},{"u":0.5,"v":0.7},{"u":0.5,"v":1},{"u":0,"v":1}]]},
+        {"name":"Right panel","datum":34,"profiles":[1],"trim_wires":[[
+            {"u":0.5,"v":0},{"u":1,"v":0},{"u":1,"v":1},{"u":0.5,"v":1},
+            {"u":0.5,"v":0.7},{"u":0.625,"v":0.7},{"u":0.625,"v":0.3},{"u":0.5,"v":0.3}]]},
+        {"name":"Joined panel","datum":64,"profiles":[2,3]}]"#}
+}

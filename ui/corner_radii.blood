@@ -1,0 +1,48 @@
+namespace workbench
+
+priv fn corner_count(s:State) -> u64 {
+    if s.assembly || !selected(s) { return 0 }
+    let i=s.selected.to_u64()
+    let f:view Row=s.rows[i]
+    if f.hidden || f.sketch || f.datum!=0 || f.dress!=0 || f.form!=0 || f.shell_kind!=0 ||
+       f.transform!=0 || f.profile.to_u64()>i || f.polar || f.nx!=1 || f.ny!=1 || f.pattern_guide!=0 { return 0 }
+    let source=if f.profile==0 { i } else { f.profile.to_u64()-1 }
+    let sketch:view Row=s.rows[source]
+    if sketch.hidden || sketch.shape!=4 || sketch.sketch_op!=0 || (f.profile!=0 && !sketch.sketch) ||
+        (i<s.issues.len() && s.issues[i]!=0) { return 0 }
+    sketch.path.len()
+}
+
+priv fn corner_fields(s:State,f:Row) -> str {
+    let count=corner_count(s)
+    if count<3 { return "" }
+    let out="<div class=\"section\"><h4>Corner radii</h4><p>Follow the outline's point order. Zero keeps a corner sharp.</p><div class=\"fields\">"
+    for i in 0..count {
+        let radius=if i<f.corner_radii.len() { f.corner_radii[i] } else { 0.0 }
+        out.push(field("corner_radii.$i","Corner ${i+1}",Quantity { value:"$radius",unit:"mm" }))
+    }
+    out.push("</div>")
+    out.push(button("clear-corners","Clear radii",Caption { icon:"",help:"Restore the sharp outline" }))
+    out.push("</div>")
+    out
+}
+
+test "corner radii are offered only for a single straight extrusion and follow authored point order" {
+    let seed=Row {name:"Base",shape:4,sketch:true,cut:false,intersect:false,through:false,hidden:false,
+        polar:false,nx:1,ny:1,reference:0,path:[Corner{x:0.0,y:0.0},Corner{x:1.0,y:0.0},Corner{x:0.0,y:1.0}]}
+    let tool=Row {name:"Wedge",shape:4,profile:1,cut:false,intersect:false,through:false,hidden:false,
+        polar:false,nx:1,ny:1,reference:0,corner_radii:[0.0,2.5,1.0]}
+    let s=State {region_name:"search",rows:[move seed,move tool],selected:1}
+    assert search(s).contains("corner-radii")
+    s.mode="Corner radii"
+    s.preview=true
+    let editor=inspector(s)
+    assert editor.contains("Corner 2") && editor.contains("2.5") && !editor.contains("Corner 4")
+    s.rows[0].sketch_op=5
+    assert corner_count(s)==0
+    s.rows[0].sketch_op=0
+    s.rows[1].nx=2
+    assert corner_count(s)==0
+    s.selected=0
+    assert corner_count(s)==0
+}

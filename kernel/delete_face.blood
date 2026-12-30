@@ -1,0 +1,117 @@
+namespace bloodform
+
+priv struct HealWall {
+    plane:Plane
+    owner:u32
+    support:u32
+    corners:Vec<Point>=[]
+}
+
+// Intersect two infinite supporting planes, then clip the line against
+// every retained inward half-space. A nonempty ray proves that removing
+// the face would open the solid. No temporary stock closes such a gap.
+priv fn heal_edge(walls:[HealWall],i:u64,j:u64,center:Point,mut ends:Vec<Point>) -> bool {
+    let a=walls[i].plane
+    let b=walls[j].plane
+    let line=cross(a.n,b.n)
+    let d=norm(line)
+    if d<TOL { return true }
+    let axis=times(line,1.0/d)
+    let p=add(center,times(a.n,a.h-dot(a.n,center)))
+    let q=add(p,times(cross(axis,a.n),(b.h-dot(b.n,p))/d))
+    let lo= -1e30
+    let hi=1e30
+    for k in 0..walls.len() {
+        if k==i || k==j { continue }
+        let plane=walls[k].plane
+        let span=plane.h-dot(plane.n,q)
+        let rate=dot(plane.n,axis)
+        if rate.abs()<1e-12 {
+            if span< -TOL { return true }
+        } else if rate>0.0 { hi=std.num.min(hi,span/rate) }
+        else { lo=std.num.max(lo,span/rate) }
+        if hi<lo { return true }
+    }
+    if hi-lo<TOL { return true }
+    if lo<= -1e30 || hi>=1e30 { return false }
+    let start=add(q,times(axis,lo))
+    let finish=add(q,times(axis,hi))
+    if !query_point(start) || !query_point(finish) { return false }
+    ends.push(start)
+    ends.push(finish)
+    true
+}
+
+// One polygon per surviving support. Splits from triangulating a convex
+// outline are safe to merge. Coincident faces of distinct origins are not.
+priv fn convex_walls(faces:[Polygon],key:u32,mut walls:Vec<HealWall>) -> bool {
+    let planes:Vec<Plane>=[]
+    if shell_planes(faces,Feature {},mut planes)!=0 || planes.len()>129 { return false }
+    for plane in planes {
+        let support=0u32
+        let owner=0u32
+        for face in faces {
+            if norm(sub(plane.n,face.plane.n))>TOL || (plane.h-face.plane.h).abs()>TOL { continue }
+            if face.support==0 || (support!=0 && face.support!=support) { return false }
+            support=face.support
+            owner=face.owner
+        }
+        if support==0 { return false }
+        if support!=key { walls.push(HealWall {plane,owner,support}) }
+    }
+    walls.len()>=4 && (if key==0 { walls.len()==planes.len() } else { walls.len()+1==planes.len() })
+}
+
+priv fn rebuild_walls(faces:[Polygon],mut walls:Vec<HealWall>,mut out:Vec<Polygon>) -> bool {
+    if properties(tessellate(faces),false).is_empty() { return false }
+    let box=shell_box(faces)
+    let center=times(add(box.lo,box.hi),0.5)
+    for i in 0..walls.len() {
+        for j in (i+1)..walls.len() {
+            let ends:Vec<Point>=[]
+            if !heal_edge(walls,i,j,center,mut ends) { return false }
+            for p in ends {
+                include_cap_point(mut walls[i].corners,p)
+                include_cap_point(mut walls[j].corners,p)
+            }
+        }
+    }
+    for i in 0..walls.len() {
+        let wall:view HealWall=walls[i]
+        for p in wall.corners {
+            for check in walls { if dot(check.plane.n,p)>check.plane.h+TOL { return false } }
+        }
+        if !convex_cap(mut out,wall.corners.clone(),wall.plane,wall.owner) || out.len()!=i+1 ||
+            norm(sub(out[i].plane.n,wall.plane.n))>TOL { return false }
+        out[i].support=wall.support
+    }
+    volume_of(out)>TOL*TOL && !properties(tessellate(out),false).is_empty()
+}
+
+priv fn heal_boundary(faces:[Polygon],key:u32,mut out:Vec<Polygon>) -> bool {
+    let walls:Vec<HealWall>=[]
+    convex_walls(faces,key,mut walls) && rebuild_walls(faces,mut walls,mut out) && volume_of(out)>volume_of(faces)+1e-9
+}
+
+// Healing produces no new face. The surviving supports retain their keys.
+priv fn finish_heal(mut history:History) {
+    history.turned.available=false
+    history.rounded.r=0.0
+    let b=shell_box(history.model.faces)
+    history.low=b.lo.z
+    history.high=b.hi.z
+    history.planes.push(b.hi.z)
+    history.frames.push(shifted(Frame {},b.hi.z))
+}
+
+test "delete face restores a sharp edge but rejects unbounded extensions" {
+    let fs=[Feature {width:40.0,length:30.0,depth:8.0},Feature {dress:2,reference:1,edge:1,bevel:2.0},
+        Feature {shell_kind:14,reference:2,face:201}]
+    let h=History {}
+    assert replay(fs,mut h)==0
+    assert h.model.faces.len()==6 && (volume_of(h.model.faces)-9600.0).abs()<TOL
+    h=History {}
+    fs[2].reference=1
+    fs[2].face=2
+    assert replay(fs,mut h)==390
+}

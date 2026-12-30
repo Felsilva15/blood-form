@@ -1,0 +1,71 @@
+namespace bloodform
+
+// Local U points from the heel to the tip. Local V spans the web.
+priv fn rib_tool(f:Feature,r:Frame,id:u32) -> Vec<Polygon> {
+    let run=times(r.u,0.5*f.length)
+    let half=times(r.v,0.5*f.thickness)
+    let rise=times(r.n,f.depth)
+    let a=sub(sub(r.origin,run),half)
+    let b=sub(add(r.origin,run),half)
+    let c=add(add(r.origin,run),half)
+    let d=add(sub(r.origin,run),half)
+    let e=add(a,rise)
+    let g=add(d,rise)
+    let tool:Vec<Polygon>=[]
+    poly(mut tool,[e,b,c,g],id)
+    poly(mut tool,[a,e,g,d],id)
+    poly(mut tool,[a,b,e],id)
+    poly(mut tool,[d,g,c],id)
+    poly(mut tool,[d,c,b,a],id)
+    if tool.len()!=5 { return [] }
+    tool[0].support=support_key(id,1)
+    for i in 1..4u32 { tool[i].support=support_key(id,10+i) }
+    tool
+}
+
+priv fn apply_rib(mut history:History,f:Feature,id:u32,fs:[Feature]) -> u32 {
+    if f.reference==0 || f.face==0 || f.sketch || f.profile!=0 || f.datum!=0 || f.transform!=0 ||
+        f.dress!=0 || f.form!=0 || f.open_face!=0 || f.through || f.reverse || f.intersect || f.cut ||
+        f.nx!=1 || f.ny!=1 || f.polar || f.shape!=0 || f.radius!=0.0 || f.bevel!=0.0 ||
+        f.x!=0.0 || f.y!=0.0 || f.z!=0.0 || f.axis_x!=0.0 || f.turn_degrees!=360.0 ||
+        f.end_scale!=1.0 || f.edge!=0 || !f.path.is_empty() || f.thickness<0.01 { return 80 }
+    for d in [f.thickness,f.offset_x,f.offset_y] {
+        if !d.is_finite() || d.abs()>10000.0 { return 80 }
+    }
+    let edits=treatments(fs,id)
+    if !edits.is_empty() { return (edits[0].feature.to_u32()+1)*100+21 }
+    if f.hidden || support_suppressed(history,fs,f.reference) {
+        if !f.hidden { history.inactive.push(id) }
+        history.planes.push(history.high)
+        history.frames.push(Frame { error:25 })
+        return 0
+    }
+    if history.count>=512 { return 12 }
+    let r=sketch_support(history.model.faces,f)
+    if r.error!=0 { return 80 }
+    let (s,c)=(f.angle*PI/180.0).sin_cos()
+    r.u=add(times(r.u,c),times(r.v,s))
+    r.v=cross(r.n,r.u)
+    r.origin=world(r,vec(f.offset_x,f.offset_y,0.0))
+    let key=support_key((f.reference-1).to_u32(),f.face)
+    let code=merge_on_face(mut history.model,rib_tool(f,r,id),key,f.length*f.thickness,false,80)
+    if code!=0 { return code }
+    history.count+=1
+    finish_on_face(mut history,id)
+    0
+}
+
+test "rib checks the full footprint and refuses to retarget another cap" {
+    let plate=Feature { width:40.0,length:30.0,depth:6.0 }
+    let hole=Feature { shape:1,width:1.0,x:2.0,cut:true,through:true }
+    let rib=Feature { shell_kind:9,reference:1,face:1,length:20.0,depth:8.0,thickness:2.0 }
+    let h=History {}
+    assert replay([plate.clone(),hole.clone(),rib.clone()],mut h)==380
+    h=History {}
+    rib.offset_y=4.0
+    assert replay([plate.clone(),hole,rib.clone()],mut h)==0
+    assert h.frames[2].error==0
+    h=History {}
+    rib.face=3
+    assert replay([plate,rib],mut h)==280
+}

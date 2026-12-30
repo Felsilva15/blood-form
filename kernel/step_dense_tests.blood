@@ -1,0 +1,39 @@
+namespace bloodform
+
+priv fn recover_dense_plate(p:EvaluatedPart,mut rows:Vec<Feature>) -> bool {
+    let mesh:view Mesh=p.body.mesh
+    let stamp=std.bytes.of_str("2026-01-01T00:00:00.000Z")
+    let out:Vec<u8>=[]
+    let n=encode_step(mesh.vertices,mesh.indices,[],stamp,mut out)
+    if n==0 { return false }
+    out=Vec.filled<u8>(n.to_u64(),0)
+    encode_step(mesh.vertices,mesh.indices,[],stamp,mut out)==n && step_recover(out,mut rows)
+}
+
+test "dense planar STEP arrays retain every through wall and every blind pocket floor" {
+    for family in [1u32,0,2] {
+        let stock=Feature {width:90.0,length:74.0,depth:44.0}
+        let grid=Feature {shell_kind:38,open_face:family,face:1,reference:1,cut:true,
+            through:family!=0,width:3.0,thickness:1.5,radius:1.6,nx:8,ny:8,depth:3.0}
+        let original=EvaluatedPart {}
+        assert rebuild([stock,grid],false,[],3,0.0,mut original)==0
+        let rows:Vec<Feature>=[]
+        assert recover_dense_plate(original,mut rows)
+        let count=0u64
+        for f in rows { if f.cut { count+=f.nx*f.ny } }
+        assert count==64 && rows.len()<=35
+        let recovered=EvaluatedPart {}
+        assert rebuild(rows,false,[],3,0.0,mut recovered)==0
+        for i in 0..11u64 { assert (original.stats[i]-recovered.stats[i]).abs()<0.00001 }
+    }
+}
+
+test "dense planar STEP accepts long chains of collinear edge splits without growing profile limits" {
+    let stock=Feature {width:280.0,length:480.0,depth:6.0}
+    let slots=Feature {cut:true,through:true,width:3.0,length:3.0,nx:64,dx:4.0}
+    let p=EvaluatedPart {}
+    assert rebuild([stock,slots],false,[],3,0.0,mut p)==0
+    let rows:Vec<Feature>=[]
+    assert recover_dense_plate(p,mut rows)
+    assert rows.len()==4 && rows[0].path.len()==4 && rows[2].path.len()==4 && rows[3].nx==64
+}

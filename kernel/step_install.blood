@@ -1,0 +1,125 @@
+namespace bloodform
+
+// One AP214 product per active local library entry. Links reference the
+// child's origin and the parent's solved installation frame, both explicitly
+// included in the corresponding representations.
+@derive(Copy)
+priv struct StepItem { definition:u64=0,representation:u64=0,origin:u64=0 }
+
+// A designation qualifies its product definition, independent of product
+// names and the position or multiplicity of any usage occurrence.
+priv fn install_material(mut file:StepFile,definition:u64,material:str) -> bool {
+    if component_density(material)==0.0 { return false }
+    let _=step_entity(mut file,"MATERIAL_DESIGNATION('$material',#$definition)")
+    true
+}
+
+priv fn install_definition(mut file:StepFile,item:StepItem,label:str) -> u64 {
+    let name=if label.trim().is_empty() { "Component ${item.representation}" } else { product_literal(label) }
+    let product=step_entity(mut file,"PRODUCT('P${item.representation}','$name','',(#3))")
+    let formation=step_entity(mut file,"PRODUCT_DEFINITION_FORMATION('','',#$product)")
+    let def=step_entity(mut file,"PRODUCT_DEFINITION('design','',#$formation,#6)")
+    let shape=step_entity(mut file,"PRODUCT_DEFINITION_SHAPE('','',#$def)")
+    let _=step_entity(mut file,"SHAPE_DEFINITION_REPRESENTATION(#$shape,#${item.representation})")
+    let _=step_entity(mut file,"PRODUCT_RELATED_PRODUCT_CATEGORY('part',$$,(#$product))")
+    def
+}
+
+priv fn install_link(mut file:StepFile,parent:StepItem,child:StepItem,placement:u64) {
+    let use=step_entity(mut file,"NEXT_ASSEMBLY_USAGE_OCCURRENCE('U$placement','','',#${parent.definition},#${child.definition},$$)")
+    let shape=step_entity(mut file,"PRODUCT_DEFINITION_SHAPE('','',#$use)")
+    let transform=step_entity(mut file,"ITEM_DEFINED_TRANSFORMATION('','',#${child.origin},#$placement)")
+    let pair=step_entity(mut file,"(REPRESENTATION_RELATIONSHIP('','',#${child.representation},#${parent.representation}) REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#$transform) SHAPE_REPRESENTATION_RELATIONSHIP())")
+    let _=step_entity(mut file,"CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#$pair,#$shape)")
+}
+
+priv fn install_part(mut file:StepFile,fs:[Feature],label:str,material:str,mut item:StepItem) -> bool {
+    file.solids=""
+    let scoped=for f in fs { if f.body_id!=0 { break true } } else { false }
+    if scoped {
+        let h=History {capture_bodies:true,capture_exchange:true}
+        if replay(fs,mut h)!=0 || !write_body_solids(mut file,h,fs,.None) { return false }
+        file.scope_name=""
+    } else {
+        let source=StepSource {}
+        if !step_source(fs,true,mut source) { return false }
+        let local=Instance {x:0.0,y:0.0,z:0.0,angle:0.0}
+        if !step_occurrence(mut file,source,local) || file.solids.is_empty() { return false }
+    }
+    item.origin=step_axis(mut file,Frame {},0.0,false)
+    let marker=if scoped { "BloodForm bodies" } else { "" }
+    let rep="ADVANCED_BREP_SHAPE_REPRESENTATION('$marker',(#${item.origin},${file.solids}),#13)"
+    item.representation=step_entity(mut file,rep)
+    item.definition=install_definition(mut file,item,label)
+    install_material(mut file,item.definition,material)
+}
+
+priv fn install_group(mut file:StepFile,fs:[Feature],rows:[MateInput],library:[ComponentPart],label:str,material:str,depth:u32,mut item:StepItem) -> bool {
+    if depth>4 || rows.is_empty() || library.len()>32 { return false }
+    let poses:Vec<Instance>=[]
+    if mate_positions(rows,mut poses)!=0 { return false }
+    let products=Vec.filled<StepItem>(library.len()+1,StepItem {})
+    let targets=Vec.filled<u64>(rows.len(),0)
+    item.origin=step_axis(mut file,Frame {},0.0,false)
+    let axes="#${item.origin}"
+    for i in 0..poses.len() {
+        if poses[i].suppressed { continue }
+        let slot=rows[i].component
+        if slot>=products.len() { return false }
+        if products[slot].definition==0 {
+            let child=StepItem {}
+            if slot==0 {
+                if !install_part(mut file,fs,"Part 1",material,mut child) { return false }
+            } else {
+                let member:view ComponentPart=library[slot-1]
+                if member.instances.is_empty() {
+                    if !install_part(mut file,member.features,member.name,member.material,mut child) { return false }
+                } else if !install_group(mut file,member.features,member.instances,member.components,member.name,member.material,depth+1,mut child) {
+                    return false
+                }
+            }
+            products[slot]=child
+        }
+        let target=step_axis(mut file,occurrence_frame(poses[i]),0.0,false)
+        targets[i]=target
+        step_ref(mut axes,target)
+    }
+    if !axes.contains(",") { return false }
+    let rep="SHAPE_REPRESENTATION('',($axes),#13)"
+    if depth==0 {
+        item.representation=16
+        item.definition=7
+        file.text.push("#16=$rep;\n")
+    } else {
+        item.representation=step_entity(mut file,rep)
+        item.definition=install_definition(mut file,item,label)
+    }
+    if !install_material(mut file,item.definition,material) { return false }
+    for i in 0..targets.len() {
+        if targets[i]!=0 { install_link(mut file,item,products[rows[i].component],targets[i]) }
+    }
+    true
+}
+
+@export("cad_assembly_step")
+pub fn assembly_step(data:[u8],timestamp:[u8],mut out:[u8]) -> u32 {
+    encode_assembly_step(data,timestamp,mut out)
+}
+
+priv fn encode_assembly_step(data:[u8],timestamp:[u8],mut out:[u8]) -> u32 {
+    if data.len()>2097152 || timestamp.len()!=24 { return 0 }
+    let stamp=timestamp.to_str() ?? { return 0 }
+    if stamp.contains("'") { return 0 }
+    let raw=data.to_str() ?? { return 0 }
+    let doc=std.json.decode<Assembly>(raw) ?? { return 0 }
+    let check=EvaluatedPart {}
+    if doc.instances.is_empty() || evaluate_assembly(data,mut check)!=0 || check.stats.is_empty() { return 0 }
+    let file=StepFile {}
+    let name=if doc.name.trim().is_empty() { "Assembly" } else { product_literal(doc.name) }
+    named_step_header(mut file,stamp,name)
+    let root=StepItem {}
+    if !install_group(mut file,doc.features,doc.instances,doc.components,doc.name,doc.material,0,mut root) { return 0 }
+    file.text.push("ENDSEC;\nEND-ISO-10303-21;\n")
+    if file.text.len()>out.len() { return file.text.len().to_u32() }
+    std.slice.copy_from(mut out,std.bytes.of_str(file.text)).to_u32()
+}

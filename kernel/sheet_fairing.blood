@@ -1,0 +1,163 @@
+namespace bloodform
+
+// Centered differences on Greville stations. The nonuniform weights
+// make the residual of every affine coordinate vanish on a straight net.
+priv struct FairNet {
+    nx:u64,ny:u64
+    movable:Vec<bool>=[]
+    u:Vec<f64>=[],v:Vec<f64>=[]
+    strength:f64
+}
+
+priv fn refine_fair(mut s:Spline,lock:u64) -> bool {
+    // Give a single linear or quadratic span enough degrees of freedom
+    // to bend smoothly, then refine the widest intervals without changing
+    // the input shape. Keep existing higher-degree bases.
+    if s.u.knots.len()==2*(s.u.degree+1) && !sheet_elevate(mut s,std.num.max(3u64,lock+1)) { return false }
+    while axis_count(s.u)<2*lock+3 {
+        let span=s.u.degree
+        let longest=0.0f64
+        for j in s.u.degree..axis_count(s.u) {
+            let gap=s.u.knots[j+1]-s.u.knots[j]
+            if gap>longest { longest=gap; span=j }
+        }
+        if longest<1e-10 || (axis_count(s.u)+1)*axis_count(s.v)>16384 { return false }
+        s=insert_once(s,(s.u.knots[span]+s.u.knots[span+1])*0.5)
+    }
+    spline_valid(s,true)
+}
+
+priv fn fair_stations(k:KnotAxis) -> Vec<f64> {
+    let out:Vec<f64>=[0.0]
+    for i in 1..(axis_count(k)-1) {
+        let a=blend_fraction(k,i-1)
+        let b=blend_fraction(k,i)
+        let c=blend_fraction(k,i+1)
+        out.push((b-a)/(c-a))
+    }
+    out.push(0.0)
+    out
+}
+
+priv fn fair_scatter(p:[Point],mut out:[Point],i:u64,step:u64,t:f64) {
+    let prev=i-step
+    let next=i+step
+    let d=add(times(sub(p[i],p[prev]),1.0-t),times(sub(p[i],p[next]),t))
+    out[i]=add(out[i],d)
+    out[prev]=sub(out[prev],times(d,1.0-t))
+    out[next]=sub(out[next],times(d,t))
+}
+
+// Return strength * DᵀD on free poles. D measures departures from
+// chords along both parameter axes. The mixed difference penalizes
+// twisting an otherwise ruled cell.
+priv fn fair_bending(net:FairNet,p:[Point]) -> Vec<Point> {
+    let zero=vec(0.0,0.0,0.0)
+    let out=Vec.filled<Point>(p.len(),zero)
+    let n=net.nx
+    for j in 0..net.ny {
+        for i in 0..n {
+            let a=j*n+i
+            if i>0 && i+1<n { fair_scatter(p,mut out[..],a,1,net.u[i]) }
+            if j>0 && j+1<net.ny { fair_scatter(p,mut out[..],a,n,net.v[j]) }
+            if i+1<n && j+1<net.ny {
+                let d=times(sub(sub(p[a],p[a+1]),sub(p[a+n],p[a+n+1])),0.5)
+                out[a]=add(out[a],d)
+                out[a+1]=sub(out[a+1],d)
+                out[a+n]=sub(out[a+n],d)
+                out[a+n+1]=add(out[a+n+1],d)
+            }
+        }
+    }
+    for i in 0..p.len() { out[i]=if net.movable[i] { times(out[i],net.strength) } else { zero } }
+    out
+}
+
+priv fn fair_dot(a:[Point],b:[Point]) -> f64 {
+    let sum=0.0f64
+    for i in 0..a.len() { sum+=dot(a[i],b[i]) }
+    sum
+}
+
+// Matrix-free conjugate gradients on the positive definite free-pole
+// system I + strength * DᵀD. Keep the displacement, never the absolute
+// coordinates, as the unknown. Locked poles stay bit-identical.
+priv fn fair_solve(net:FairNet,mut residual:Vec<Point>) -> Vec<Point> {
+    let r=fair_dot(residual,residual)
+    if r<1e-24 || !r.is_finite() { return [] }
+    let target=r*1e-22
+    let direction=residual.clone()
+    let out=Vec.filled<Point>(residual.len(),vec(0.0,0.0,0.0))
+    for _ in 0..384u32 {
+        let b=fair_bending(net,direction)
+        for i in 0..b.len() { b[i]=add(b[i],direction[i]) }
+        let denominator=fair_dot(direction,b)
+        if denominator<=0.0 || !denominator.is_finite() { return [] }
+        let alpha=r/denominator
+        for i in 0..b.len() {
+            out[i]=add(out[i],times(direction[i],alpha))
+            residual[i]=sub(residual[i],times(b[i],alpha))
+        }
+        let next=fair_dot(residual,residual)
+        if next<=target { return move out }
+        for i in 0..b.len() { direction[i]=add(residual[i],times(direction[i],next/r)) }
+        r=next
+    }
+    []
+}
+
+// A rational surface is linear in its Euclidean poles for fixed weights.
+// The exact vector of coefficients at the handle is the constraint row R.
+// Limit the minimum-energy motion to the free rows and columns.
+priv fn handle_load(net:FairNet,s:Spline,uv:XY) -> Vec<Point> {
+    let a=spline_basis(s.u,trim_knot(s.u,uv.x))
+    let b=spline_basis(s.v,trim_knot(s.v,uv.y))
+    let load=Vec.filled<Point>(s.points.len(),vec(0.0,0.0,0.0))
+    let sum=0.0f64
+    for j in 0..b.b.len() {
+        for i in 0..a.b.len() {
+            let m=(b.first+j)*net.nx+a.first+i
+            let w=a.b[i]*b.b[j]*spline_weight(s,m)
+            if net.movable[m] { load[m].x=w }
+            sum+=w
+        }
+    }
+    for p in mut load { p.x/=sum }
+    load
+}
+
+priv fn fair_sheet(f:Feature,mut a:Spline) -> Option<Spline> {
+    let lock=f.continuity.to_u64()+1
+    if !refine_fair(mut a,lock) { return .None }
+    let t=transpose_net(a)
+    if !refine_fair(mut t,lock) { return .None }
+    let s=transpose_net(t)
+    let net=FairNet {nx:axis_count(s.u),ny:axis_count(s.v),strength:f.tension,
+        u:fair_stations(s.u),v:fair_stations(s.v)}
+    for j in 0..net.ny {
+        for i in 0..net.nx { net.movable.push(i>=lock && j>=lock && i+lock<net.nx && j+lock<net.ny) }
+    }
+    if f.datum==50 {
+        let residual=fair_bending(net,s.points)
+        for p in mut residual { p=times(p,-1.0) }
+        let move_by=fair_solve(net,mut residual)
+        // Refinement of a translated plane can leave tiny residuals.
+        // Only create a feature if a pole actually moved at model scale.
+        let changed=for d in move_by { if norm(d)>TOL { break true } } else { false }
+        if !changed { return .None }
+        for i in 0..s.points.len() { s.points[i]=add(s.points[i],move_by[i]) }
+    } else {
+        let uv=XY {x:f.offset_x,y:f.offset_y}
+        let delta=vec(f.x,f.y,f.z)
+        let goal=add(trim_point(s,uv).point,delta)
+        let load=handle_load(net,s,uv)
+        let rhs=load.clone()
+        let response=fair_solve(net,mut rhs)
+        if response.is_empty() { return .None }
+        let scale=fair_dot(load,response)
+        if scale<1e-16 { return .None }
+        for i in 0..s.points.len() { s.points[i]=add(s.points[i],times(delta,response[i].x/scale)) }
+        if norm(sub(trim_point(s,uv).point,goal))>TOL { return .None }
+    }
+    .Some(move s)
+}

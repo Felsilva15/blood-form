@@ -58,7 +58,7 @@ priv fn check_finishes(fs:[Feature]) -> u32 {
             if target.reference==0 || target.reference>i || target.edge==0 || target.edge>65535 { return failure+21 }
             let src:view Feature=fs[target.reference-1]
             if src.datum!=0 || src.sketch { return failure+21 }
-            if (f.end_radius!=0.0 || f.second_bevel!=0.0) && (src.cut || src.dress!=0 || target.edge>=300) { return failure+21 }
+            if (f.end_radius!=0.0 || f.second_bevel!=0.0) && (src.dress!=0 || target.edge>=300) { return failure+21 }
             if src.dress==0 {
                 if target.edge>304 || (target.edge>302 && src.shape!=8) { return failure+21 }
             } else {
@@ -118,8 +118,7 @@ priv fn clip_face(f:Polygon,plane:Plane,mut cap:Vec<Point>) -> Vec<Point> {
     }
     for v in pts {
         if (dot(v,plane.n)-plane.h).abs()>TOL { continue }
-        let found = for prev in cap { if norm(sub(prev,v))<TOL { break true } } else { false }
-        if !found { cap.push(v) }
+        include_cap_point(mut cap,v)
     }
     pts
 }
@@ -131,6 +130,15 @@ priv fn trim_corner(mut faces:Vec<Polygon>,plane:Plane,owner:u32) -> bool {
         let pts = clip_face(f,plane,mut cap)
         poly(mut faces,move pts,f.owner)
     }
+    convex_cap(mut faces,move cap,plane,owner)
+}
+
+priv fn include_cap_point(mut cap:Vec<Point>,p:Point) {
+    for v in cap { if norm(sub(v,p))<TOL { return } }
+    cap.push(p)
+}
+
+priv fn convex_cap(mut faces:Vec<Polygon>,move cap:Vec<Point>,plane:Plane,owner:u32) -> bool {
     if cap.len()<3 { return false }
     let center = vec(0.0,0.0,0.0)
     for q in cap { center=add(center,q) }
@@ -218,7 +226,7 @@ priv fn dress_tool(mut faces:Vec<Polygon>,fs:[Feature],edits:[EdgeEdit],f:Featur
             if result!=0 { return (edit.feature.to_u32()+1)*100+result }
             return 0
         }
-        if (edges.curved || edges.cut) && (row.end_radius!=0.0 || row.second_bevel!=0.0) {
+        if edges.curved && (row.second_bevel!=0.0 || row.end_radius!=0.0) {
             return (edit.feature.to_u32()+1)*100+21
         }
     }

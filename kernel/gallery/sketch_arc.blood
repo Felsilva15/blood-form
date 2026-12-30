@@ -1,0 +1,13 @@
+namespace bloodform
+
+priv fn gallery_sketch_arc() -> GalleryCase {
+    GalleryCase {
+        title:"Arched end stop",group:"Sketches",kind:.Build,
+        check:"Bow the first edge of a 20 × 10 mm outline outward by 10 mm. The semicircular nose uses 64 chords in the solid.",
+        input:r#"[{"name":"Stock outline","shape":4,"sketch":true,"width":20,"length":10,
+            "path":[{"x":0,"y":0},{"x":20,"y":0},{"x":20,"y":10},{"x":0,"y":10}]},
+            {"name":"Rounded nose","sketch":true,"shape":4,"sketch_op":5,"reference":1,"guide_edge":1,"arc_height":-10},
+            {"name":"Raise stop","profile":2,"depth":4}]"#,
+        volume:.Some((200.0+3200.0*(PI/64.0).sin())*4.0),euler:.Some(2)
+    }
+}

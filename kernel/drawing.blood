@@ -1,0 +1,265 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct DrawingRequest {
+    features:Vec<Feature>,scale:f64=1.0,hidden:bool=true,dimensions:bool=false
+    views:Vec<DrawingView>=[]
+    hole_table:Option<DrawingHoleTable> = .None
+    section:Option<DrawingSection> = .None
+    detail:Option<DrawingDetail> = .None
+    annotation:Option<DrawingAnnotation> = .None
+    frame:Option<DrawingFrame> = .None
+    instances:Option<Vec<MateInput>> = .None
+    components:Vec<ComponentPart>=[]
+}
+
+priv fn sheet_layer(mut file:str,name:str,style:str,id:u32) {
+    file.push("0\nLAYER\n5\n$id\n330\n20\n100\nAcDbSymbolTableRecord\n100\nAcDbLayerTableRecord\n2\n$name\n70\n0\n62\n7\n6\n$style\n")
+}
+
+priv fn drawing_header(hidden:bool,box:Bounds,annotations:[SheetDimension],scale:f64,section:bool,framed:bool,detail:bool,custom:bool,holes:bool) -> str {
+    let seed=if framed { "920000" } else { "100000" }
+    let file="0\nSECTION\n2\nHEADER\n9\n$$ACADVER\n1\nAC1015\n9\n$$INSUNITS\n70\n4\n9\n$$MEASUREMENT\n70\n1\n9\n$$HANDSEED\n5\n$seed\n"
+    if annotations.is_empty() && !section && !framed && !detail && !custom {
+        file.push("9\n$$EXTMIN\n10\n0\n20\n0\n30\n0\n9\n$$EXTMAX\n10\n${box.hi.x}\n20\n${box.hi.y}\n30\n0\n0\nENDSEC\n")
+    } else {
+        file.push("9\n$$EXTMIN\n10\n${box.lo.x}\n20\n${box.lo.y}\n30\n0\n9\n$$EXTMAX\n10\n${box.hi.x}\n20\n${box.hi.y}\n30\n0\n0\nENDSEC\n")
+    }
+    file.push("0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLTYPE\n5\n10\n330\n0\n100\nAcDbSymbolTable\n70\n2\n")
+    let record="330\n10\n100\nAcDbSymbolTableRecord\n100\nAcDbLinetypeTableRecord\n"
+    file.push("0\nLTYPE\n5\n11\n${record}2\nCONTINUOUS\n70\n0\n3\nSolid line\n72\n65\n73\n0\n40\n0\n")
+    file.push("0\nLTYPE\n5\n12\n${record}2\nHIDDEN\n70\n0\n3\nHidden line\n72\n65\n73\n2\n40\n4.5\n49\n3\n74\n0\n49\n-1.5\n74\n0\n0\nENDTAB\n")
+    let count=if hidden { 7u32 } else { 4u32 }
+    if !annotations.is_empty() { count+=1 }
+    if section { count+=5 }
+    if framed { count+=1 }
+    if custom { count+=1 }
+    if holes { count+=3 }
+    if detail { count+=if hidden { 5u32 } else { 4u32 } }
+    file.push("0\nTABLE\n2\nLAYER\n5\n20\n330\n0\n100\nAcDbSymbolTable\n70\n$count\n")
+    sheet_layer(mut file,"0","CONTINUOUS",21)
+    let id=22u32
+    for view in ["FRONT","TOP","RIGHT"] {
+        sheet_layer(mut file,"${view}_VISIBLE","CONTINUOUS",id)
+        if hidden { sheet_layer(mut file,"${view}_HIDDEN","HIDDEN",id+1) }
+        id+=2
+    }
+    if section {
+        sheet_layer(mut file,"SECTION_OUTLINE","CONTINUOUS",83)
+        sheet_layer(mut file,"SECTION_HATCH","CONTINUOUS",84)
+        sheet_layer(mut file,"SECTION_REFERENCE","CONTINUOUS",85)
+        sheet_layer(mut file,"SECTION_TEXT","CONTINUOUS",86)
+        sheet_layer(mut file,"SECTION_BEYOND","CONTINUOUS",87)
+    }
+    if !annotations.is_empty() { sheet_layer(mut file,"DIMENSIONS","CONTINUOUS",28) }
+    if holes {
+        sheet_layer(mut file,"HOLE_TABLE","CONTINUOUS",29)
+        sheet_layer(mut file,"HOLE_LABELS","CONTINUOUS",98)
+        sheet_layer(mut file,"HOLE_LEADERS","CONTINUOUS",99)
+    }
+    if custom { sheet_layer(mut file,"VIEW_LABELS","CONTINUOUS",97) }
+    if framed { sheet_layer(mut file,"FRAME","CONTINUOUS",39) }
+    if detail {
+        sheet_layer(mut file,"DETAIL_REFERENCE","CONTINUOUS",92)
+        sheet_layer(mut file,"DETAIL_OUTLINE","CONTINUOUS",93)
+        sheet_layer(mut file,"DETAIL_VISIBLE","CONTINUOUS",94)
+        if hidden { sheet_layer(mut file,"DETAIL_HIDDEN","HIDDEN",95) }
+        sheet_layer(mut file,"DETAIL_TEXT","CONTINUOUS",96)
+    }
+    if !annotations.is_empty() || section || framed || detail || custom {
+        file.push("0\nENDTAB\n")
+        dimension_definitions(mut file,annotations,scale)
+    } else { file.push("0\nENDTAB\n0\nENDSEC\n") }
+    file.push("0\nSECTION\n2\nENTITIES\n")
+    file
+}
+
+priv fn drawing_line(mut file:str,mut ink:PlotPage,view:str,stroke:DrawingStroke,origin:Point,offset:Point,scale:f64,id:u32,owner:str) {
+    let a=add(times(sub(stroke.a,origin),scale),offset)
+    let b=add(times(sub(stroke.b,origin),scale),offset)
+    let layer=if stroke.hidden { "${view}_HIDDEN" } else { "${view}_VISIBLE" }
+    let style=if stroke.hidden { "HIDDEN" } else { "CONTINUOUS" }
+    if ink.width>0.0 { plot_segment(mut ink,layer,a,b,stroke.hidden); return }
+    file.push("0\nLINE\n5\n$id\n${owner}100\nAcDbEntity\n8\n$layer\n6\n$style\n100\nAcDbLine\n10\n${a.x}\n20\n${a.y}\n30\n0\n11\n${b.x}\n21\n${b.y}\n31\n0\n")
+}
+
+priv fn drawing_body(request:DrawingRequest,mut body:Output,mut work:u64,mut cut:DrawingCut,
+    mut annotations:Vec<SheetDimension>,mut holes:HoleSchedule) -> u32 {
+    if request.instances is .Some(items) {
+        let poses:Vec<Instance>=[]
+        let status=mate_positions(items,mut poses)
+        if status!=0 { return status }
+        let doc=Assembly {features:request.features.clone(),instances:items.clone(),components:request.components.clone()}
+        let part=EvaluatedPart {}
+        let result=rebuild_occurrences(doc,poses,mut part)
+        if result!=0 { return result }
+        if part.body.mesh.indices.is_empty() { return 15 }
+        body=move part.body
+        let code=linear_annotation(request,History {},body.box,mut annotations)
+        if code!=0 { return code }
+        if request.section is .Some(section) {
+            if body.mesh.indices.len()>150000 { return 12 }
+            return assembly_cut(doc,poses,section,body.box,view_scale(request,3),mut work,mut cut)
+        }
+        return 0
+    }
+    let h=History {}
+    let fs:Vec<Feature>=[]
+    let solved:Vec<Feature>=[]
+    let circular=match request.annotation { .Some(a)=>a.axis>=3,.None=>false }
+    let solve=circular || request.hole_table.is_some()
+    if solve {
+        let links:Vec<BoundDimension>=[]
+        let status=resolve_dimensions(request.features,mut fs,mut links)
+        if status!=0 { return status }
+        status=resolve_profiles(fs,mut solved,mut h)
+        if status!=0 { return status }
+    }
+    let status=if solve { replay_solved(solved,mut h) } else { replay(request.features,mut h) }
+    if status!=0 { return status }
+    if h.model.faces.is_empty() { return 15 }
+    body=tessellate(h.model.faces)
+    if request.hole_table is .Some(options) {
+        let issue=collect_holes(h,solved,body,options,mut holes)
+        if issue!=0 { return issue }
+    }
+    let code=if circular {
+        let spec=request.annotation ?? { return BAD_DRAWING_CIRCLE }
+        circular_annotation(request,h,body.box,fs,solved,spec,mut annotations)
+    } else { linear_annotation(request,h,body.box,mut annotations) }
+    if code!=0 { return code }
+    if request.section is .Some(section) {
+        if body.mesh.indices.len()>150000 { return 12 }
+        return drawing_cut(section,body.box,view_scale(request,3),mut h,mut work,mut cut)
+    }
+    0
+}
+
+priv fn drawing_sheet(request:DrawingRequest,mut file:str) -> u32 {
+    let ink=PlotPage {}
+    compose_sheet(request,mut file,mut ink)
+}
+
+priv fn drawing_mesh(request:DrawingRequest,mut body:Output,mut work:u64,mut cut:DrawingCut,
+    mut annotations:Vec<SheetDimension>,mut holes:HoleSchedule,mut mesh:Incidence) -> u32 {
+    let status=drawing_body(request,mut body,mut work,mut cut,mut annotations,mut holes)
+    if status!=0 { return status }
+    if body.mesh.indices.len()>150000 { return 12 }
+    let shells:Vec<Shell>=[]
+    let closed=if request.instances.is_some() {
+        boundary_shells(body.mesh.vertices,body.mesh.indices,body.owners,mut mesh,mut shells)
+    } else { boundary_shells(body.mesh.vertices,body.mesh.indices,[],mut mesh,mut shells) }
+    if !closed { return 33 }
+    0
+}
+
+priv fn compose_sheet(request:DrawingRequest,mut file:str,mut ink:PlotPage) -> u32 {
+    let scale=request.scale
+    if !scale.is_finite() || scale<0.001 || scale>100.0 { return 13 }
+    if !view_settings(request) { return BAD_LAYOUT }
+    let body=Output {box:empty_box()}
+    let work=0u64
+    let cut=DrawingCut {}
+    let annotations:Vec<SheetDimension>=[]
+    if request.hole_table is .Some(o) && !hole_options(request,o) { return BAD_HOLE_OPTIONS }
+    let holes=HoleSchedule {}
+    let mesh=Incidence {}
+    let status=drawing_mesh(request,mut body,mut work,mut cut,mut annotations,mut holes,mut mesh)
+    if status!=0 { return status }
+
+    // Third-angle alignment. The front and top share X, front and right
+    // share Z. Scale the geometry and leave both sheet gutters at 20 mm.
+    let extent=times(sub(body.box.hi,body.box.lo),scale)
+    let right=extent.x+20.0
+    let top=extent.z+20.0
+    let custom=!request.views.is_empty() || request.hole_table.is_some()
+    let layout:Vec<ViewInk>=[]
+    let size=sub(body.box.hi,body.box.lo)
+    if request.dimensions && annotations.is_empty() {
+        if custom {
+            for i in 0..3u32 {
+                let all=overall_dimensions(size,view_scale(request,witness_view(i)))
+                annotations.push(all[i].clone())
+            }
+        } else { annotations=overall_dimensions(size,scale) }
+    }
+    let section=request.section.is_some()
+    let detail=request.detail.is_some()
+    let plan=DetailLayout {}
+    let owner=if request.dimensions || section || detail || request.frame.is_some() || custom { "330\n41\n" } else { "" }
+    let box=empty_box()
+    if custom {
+        let code=view_layout(request,size,mut annotations,mut cut,mut plan,mut layout,mut box,mut holes)
+        if code!=0 { return code }
+    } else {
+        box=dimension_bounds(right+extent.y,top+extent.y,annotations)
+        if request.detail is .Some(d) {
+            let code=detail_parent(d,size,scale,mut plan,mut box,false)
+            if code!=0 { return code }
+        }
+        if section { layout_cut(mut cut,extent,scale,mut box) }
+        if detail { detail_layout(mut plan,mut box) }
+        if request.frame is .Some(f) {
+            let fit=frame_layout(f,mut box)
+            if fit!=0 { return fit }
+        }
+    }
+    if ink.width>0.0 {
+        for d in annotations { dimension_block(mut file,mut ink,d) }
+    } else {
+        file=drawing_header(request.hidden,box,annotations,scale,section,request.frame.is_some(),detail,custom,request.hole_table.is_some())
+    }
+    if request.frame is .Some(f) { frame_geometry(mut file,mut ink,box,f,scale,custom) }
+    let id=100u32
+    for axis in [1u32,0,2] {
+        let pose=relative_frame(principal(axis),Frame {})
+        let origin=world(pose,body.box.lo)
+        let offset=if custom { layout[axis].offset } else if axis==0 { vec(0.0,top,0.0) } else if axis==2 { vec(right,0.0,0.0) } else { vec(0.0,0.0,0.0) }
+        let name=if axis==0 { "TOP" } else if axis==1 { "FRONT" } else { "RIGHT" }
+        let strokes:Vec<DrawingStroke>=[]
+        let code=drawing_view(body,mesh,pose,request.hidden,mut work,mut strokes)
+        if code!=0 { return code }
+        for d in annotations {
+            if d.circular is .Some(c) && c.view==axis {
+                let visible=visible_rim(c,body,mesh,pose,mut work)
+                if visible!=0 { return visible }
+            }
+        }
+        if plan.axis==axis {
+            let capture=detail_capture(mut plan,origin,strokes,mut work)
+            if capture!=0 { return capture }
+        }
+        let factor=view_scale(request,axis)
+        for stroke in strokes {
+            drawing_line(mut file,mut ink,name,stroke,origin,offset,factor,id,owner)
+            id+=1
+            if ink.marks.len()>PAGE_MARKS || file.len()>4194280 { return 12 }
+        }
+    }
+    if section && !draw_cut(mut file,mut ink,cut,view_scale(request,3),mut id) { return 12 }
+    if detail && !draw_detail(mut file,mut ink,plan,mut id) { return 12 }
+    if !holes.rows.is_empty() { print_holes(mut file,mut ink,mut id,holes,layout[holes.axis].offset) }
+    if custom { print_view_labels(mut file,mut ink,layout,mut id) }
+    if ink.width>0.0 {
+        // Preserve the layout's origin while clipping hatches. Translate
+        // only once, to the physical lower left of the completed sheet.
+        plot_origin(mut ink,box.lo)
+        return 0
+    }
+    for d in annotations { dimension_entity(mut file,d) }
+    file.push("0\nENDSEC\n0\nEOF\n")
+    if file.len()>4194304 { return 12 }
+    0
+}
+
+@export("cad_drawing_dxf")
+pub fn drawing_dxf(data:[u8],mut out:[u8]) -> i32 {
+    if data.len()>1048576 { return -12 }
+    let raw=data.to_str() ?? { return -13 }
+    let request=std.json.decode<DrawingRequest>(raw) ?? { return -13 }
+    let file=""
+    let status=drawing_sheet(request,mut file)
+    if status!=0 { return -status.to_i32() }
+    if file.len()>out.len() { return file.len().to_i32() }
+    std.slice.copy_from(mut out,std.bytes.of_str(file)).to_i32()
+}

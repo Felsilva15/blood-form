@@ -1,0 +1,120 @@
+namespace bloodform
+
+// The lower arc has radius 20 and end slope 3/4. On the vertical chord
+// of length 18 the first handle is -8. B''(0)=(0,6*(b+16)) in that
+// frame, so k=18*6*(b+16)/30^3=1/20 fixes b at -3.5.
+test "curvature join solves both cubic controls for the adjacent arc" {
+    let arc=Feature {sketch:true,shape:4,sketch_op:5,reference:1,guide_edge:1,arc_height: -4.0}
+    let cubic=std.json.decode<Feature>(r#"{"sketch":true,"shape":4,"sketch_op":6,"reference":2,"guide_edge":2,"spline_start":-1,"spline_end":-2,"curve_tangent":1,"curve_curvature":1}"#)?
+    let rows=[join_layout(),arc,cubic,Feature {profile:3,depth:4.0}]
+    let h=History {}
+    let solved:Vec<Feature>=[]
+    assert resolve_profiles(rows,mut solved,mut h)==0
+    let marks=CurveSeries {}
+    assert mixed_annotations(rows,solved,2,mut marks)
+    assert (marks.curve_segments[1].a+8.0).abs()<TOL && (marks.curve_segments[1].b+3.5).abs()<TOL
+    let info=CurveSolution {}
+    assert constrain_curves(rows,solved,2,true,mut info)==0
+    assert info.report.rank==10 && info.report.degrees==0 && info.report.equations==10
+    assert replay(rows,mut h)==0
+}
+
+test "curvature join rejects directed tangent arcs with unequal radii" {
+    let arc=Feature {sketch:true,shape:4,sketch_op:5,reference:1,guide_edge:1,arc_height: -4.0}
+    let right=std.json.decode<Feature>(r#"{"sketch":true,"shape":4,"sketch_op":5,"reference":2,"guide_edge":2,"arc_height":-1,"curve_tangent":1,"curve_curvature":1}"#)?
+    let h=History {}
+    assert replay([join_layout(),arc,right],mut h)==337
+}
+
+test "curvature join gallery uses both ends without changing the earlier side" {
+    let c=gallery_curvature_join()
+    let rows=std.json.decode<Vec<Feature>>(c.input)?
+    let h=History {}
+    let solved:Vec<Feature>=[]
+    assert resolve_profiles(rows,mut solved,mut h)==0
+    let marks=CurveSeries {}
+    assert mixed_annotations(rows,solved,3,mut marks)
+    assert marks.curve_segments[0].spans==20 && marks.curve_segments[1].spans==36
+    assert (marks.curve_segments[2].a+3.5).abs()<TOL && (marks.curve_segments[2].b+8.0).abs()<TOL
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && !run.stl.is_empty() && !run.step.is_empty()
+    let project=gallery_project(c)
+    assert project.contains("\"curve_curvature\":2") && !project.contains("\"curve_curvature\":0")
+}
+
+test "curvature join links two cubics with signed curvature and rejects the opposite bend" {
+    let first=Feature {sketch:true,shape:4,sketch_op:6,reference:1,guide_edge:1,spline_start: -6.0,spline_end: -6.0}
+    let side=Feature {sketch:true,shape:4,sketch_op:6,reference:2,guide_edge:2,spline_start: -1.0,spline_end: -2.0,
+        curve_tangent:1,curve_curvature:1}
+    let rows=[join_layout(),first,side]
+    let h=History {}
+    let solved:Vec<Feature>=[]
+    assert resolve_profiles(rows,mut solved,mut h)==0
+    let marks=CurveSeries {}
+    assert mixed_annotations(rows,solved,2,mut marks)
+    // k = 24*6*6 / 30³, so the opposite handle is 8 - 16 = -8.
+    assert (marks.curve_segments[1].b+8.0).abs()<TOL
+    rows[2].slope_end=.Some(53.13010235415598)
+    assert replay(rows,mut h)==0
+    rows[1].spline_start= -18.0
+    assert replay(rows,mut h)==337
+    rows[2].slope_end=.None
+    assert replay(rows,mut h)==0
+}
+
+test "curvature join adjusts an unpinned chord, checks stale masks and rejects private equations" {
+    let layout=join_layout()
+    layout.constraints=[
+        SketchConstraint{kind:5,a:0},SketchConstraint{kind:5,a:1},SketchConstraint{kind:2,a:1,b:2},
+        SketchConstraint{kind:1,a:2,b:3},SketchConstraint{kind:2,a:3,b:0}]
+    let arc=Feature {sketch:true,shape:4,sketch_op:5,reference:1,guide_edge:1,arc_height: -4.0}
+    let right=Feature {sketch:true,shape:4,sketch_op:5,reference:2,guide_edge:2,arc_height: -1.0,curve_tangent:1,curve_curvature:1}
+    let rows=[layout,arc,right]
+    let h=History {}
+    let solved:Vec<Feature>=[]
+    assert resolve_profiles(rows,mut solved,mut h)==0
+    let report=CurveSolution {}
+    assert constrain_curves(rows,solved,2,true,mut report)==0
+    assert (line_length(report.corners[1],report.corners[2])-32.0).abs()<TOL
+    assert report.report.degrees==0 && report.report.rank==9
+    for mask in [2u32,4] {
+        rows[2].curve_curvature=mask
+        assert replay(rows,mut h)==335
+    }
+    rows[2].curve_curvature=1
+    rows[2].curve_tangent=0
+    assert replay(rows,mut h)==335
+    let points=rows[0].path.clone()
+    assert solve_path(mut points,[SketchConstraint {kind:23,a:0}])==35
+}
+
+test "curvature join analytic Jacobian matches central differences for both winding signs and live and fixed controls" {
+    let points=[XY{x: -5.0,y:1.0},XY{x:12.0,y: -3.0},XY{x:23.0,y:10.0},XY{x:2.0,y:0.0},XY{x: -3.0,y:0.0}]
+    for row in [Feature {sketch_op:5,guide_edge:1,arc_height: -3.0},Feature {sketch_op:5,guide_edge:1,arc_height:4.0},
+                Feature {sketch_op:6,guide_edge:1,spline_start: -4.0,spline_end:2.0}] {
+        for start in [true,false] {
+            for slot in [0u64,3] {
+                for other in [0u64,4] {
+                    let e=curve_end(row,3,points,slot,start)
+                    e.far_slot=other
+                    let grads:Vec<PartialXY>=[]
+                    let k=signed_bend(points,e,start,1.0,mut grads) ?? 1e9
+                    assert k.abs()<1e9
+                    let step=1e-5
+                    for j in 0..10u64 {
+                        let p=points
+                        let q=points
+                        if j%2==0 { p[j/2].x+=step; q[j/2].x-=step }
+                        else { p[j/2].y+=step; q[j/2].y-=step }
+                        let scratch:Vec<PartialXY>=[]
+                        let left=signed_bend(q,e,start,1.0,mut scratch) ?? 1e9
+                        let right=signed_bend(p,e,start,1.0,mut scratch) ?? 1e9
+                        let d=0.0
+                        for g in grads { if g.id==j/2 { d+=if j%2==0 { g.x } else { g.y } } }
+                        assert ((right-left)/(2.0*step)-d).abs()<1e-9
+                    }
+                }
+            }
+        }
+    }
+}

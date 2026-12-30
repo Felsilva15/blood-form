@@ -1,0 +1,55 @@
+namespace bloodform
+
+priv fn gallery_boundary_fill() -> GalleryCase {
+    let hole=64.0*9.0*(PI/64.0).sin()
+    GalleryCase {
+        title:"Opposed fixture jaws",group:"Body",
+        check:"Select two diagonal cells of the keyed divider and cross strip. Each jaw has one notch and a through bore. Shift tool 2 along X to widen one jaw and narrow the other.",
+        input:r#"[{"name":"Jaw stock","width":64,"length":44,"depth":12},
+            {"name":"Select diagonal jaws","shell_kind":42,
+                "rail":[{"x":-16,"y":12,"z":5},{"x":16,"y":-12,"z":5}],
+                "operand":{"name":"Keyed divider","material":"Steel","features":[
+                    {"name":"Spine","width":8,"length":50,"depth":16,"z":-2},
+                    {"name":"Left key","width":8,"length":8,"depth":16,"x":-6,"y":12,"z":-2},
+                    {"name":"Right key","width":8,"length":8,"depth":16,"x":6,"y":-12,"z":-2}]},
+                "operand_b":{"name":"Cross strip","material":"Steel","features":[
+                    {"name":"Web","width":72,"length":4,"depth":16,"z":-2}]}},
+            {"name":"Mounting holes","shape":1,"width":6,"cut":true,"through":true,"nx":2,"ny":2,"dx":36,"dy":24}]"#,
+        shells:2,volume:.Some(2.0*(28.0*20.0-6.0*8.0-hole)*12.0),euler:.Some(0)
+    }
+}
+
+priv fn gallery_cast_insert() -> GalleryCase {
+    GalleryCase {
+        title:"Cast locator insert",group:"Body",
+        check:"The point selects a sealed pocket outside both mold halves. Edit tool 2 X to shift the rectangular recess. Raising the lid opens the pocket and invalidates the cell.",
+        input:r#"[{"name":"Lower mold","width":58,"length":44,"depth":20},
+            {"name":"Pocket","width":42,"length":28,"depth":14,"z":20,"cut":true},
+            {"name":"Fill cavity","shell_kind":42,"rail":[{"x":-16,"y":0,"z":10}],
+                "operand":{"name":"Upper mold","material":"Steel","features":[
+                    {"name":"Lid","width":60,"length":46,"depth":4,"z":20},
+                    {"name":"Locator","width":20,"length":12,"depth":7,"z":14}]}}]"#,
+        volume:.Some(42.0*28.0*14.0-20.0*12.0*6.0),euler:.Some(2)
+    }
+}
+
+test "boundary fill editable gallery saves both tools and selects sealed air only" {
+    for c in [gallery_boundary_fill(),gallery_cast_insert()] {
+        let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+        assert run.row.status=="pass" && run.row.editable && !run.step.is_empty() && !run.stl.is_empty()
+        let doc=std.json.decode<PartDocument>(gallery_project(c))?
+        let rows=std.json.decode<Vec<Feature>>(std.json.encode(doc.features))?
+        let .Some(expected)=c.volume else { assert false; return }
+        let h=History {}
+        assert replay(rows,mut h)==0
+        assert (volume_of(h.model.faces)-expected).abs()<1e-6
+        if rows[1].shell_kind==42 {
+            let .Some(second)=rows[1].operand_b else { assert false; return }
+            assert second.features[0].get_view("inch").is_some()
+        } else {
+            rows[2].z=0.5
+            let open=History {}
+            assert replay(rows,mut open)!=0
+        }
+    }
+}

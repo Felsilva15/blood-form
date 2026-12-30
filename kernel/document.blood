@@ -1,0 +1,23 @@
+namespace bloodform
+
+// Native editable v1 file shared by gallery downloads and file import.
+@derive(std.Json)
+priv struct PartDocument {
+    version:u32=1
+    name:str
+    material:str="Aluminum"
+    features:Vec<std.json.Value>=[]
+    instances:Vec<std.json.Value>=[]
+}
+
+priv fn document_optional(key:str) -> bool {
+    key=="body_id" || key=="target_body" || key=="reducer" ||
+    key=="equation_x" || key=="equation_y" || key=="equation_z" || key=="t_start" || key=="t_end" ||
+    key=="trim_wires" || key=="pole_u" || key=="pole_v" || key=="control_net" || key=="facets" || key=="sheet_edge" || key=="target_edge" || key=="continuity" || key=="target_continuity" ||
+    key=="tension" || key=="target_tension" ||
+    key=="spline_tangent" || key=="slope_start" || key=="slope_end" ||
+    key=="curve_curvature" || key=="curve_tangent" || key=="arc_tangent" || key=="seam_kind" || key=="seam_size" || key=="seam_opposite" ||
+    key=="sketch_link" || key=="link_edge" ||
+    key=="right_hem" || key=="left_hem" || key=="right_hem_angle" || key=="left_hem_angle" ||
+    key=="corner_radii" || key=="opening_faces" || key=="operand" || key=="operand_b" || key=="lettering" || key=="parameters" || key=="extra_edges" || key=="constraints" || key=="profiles"
+}

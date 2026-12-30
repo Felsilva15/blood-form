@@ -1,0 +1,16 @@
+namespace bloodform
+
+priv fn gallery_arc_relations() -> GalleryCase {
+    GalleryCase {
+        title:"Tangent nose plate",group:"Sketches",kind:.Build,
+        check:"Change the 12 mm arc radius. Both tangent sides follow the nose, while the pin and 10 mm flank lengths stay fixed.",
+        input:r#"[{"name":"Flank layout","shape":4,"sketch":true,"width":20,"length":10,
+            "path":[{"x":0,"y":0},{"x":20,"y":0},{"x":20,"y":10},{"x":0,"y":10}],
+            "constraints":[{"kind":5,"a":0},{"kind":1,"a":0,"b":1},{"kind":2,"a":1,"b":2},
+            {"kind":1,"a":2,"b":3},{"kind":2,"a":3,"b":0},{"kind":3,"a":1,"b":2,"value":10}]},
+            {"name":"Tangent nose","sketch":true,"shape":4,"sketch_op":5,"reference":1,
+                "guide_edge":1,"arc_height":-2,"radius":12,"arc_tangent":3},
+            {"name":"Plate","profile":2,"depth":3}]"#,
+        volume:.Some(3.0*(240.0+32.0*144.0*(PI/64.0).sin())),euler:.Some(2)
+    }
+}

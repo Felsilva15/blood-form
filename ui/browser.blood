@@ -85,7 +85,7 @@ priv fn tree(s:State) -> str {
         out.push("</div>")
     }
     if s.rows.is_empty() && s.query=="" {
-        if s.assembly && !s.has_part { out.push(empty_state("Choose Design → Model to create a part first.")) }
+        if s.assembly && !s.has_part && s.components.is_empty() && s.open_parts.is_empty() { out.push(empty_state("Choose Design → Model to create a part first.")) }
         else if s.assembly { out.push(empty_state("Insert a part to begin.")) }
         else { out.push(empty_state("Start a sketch or add a solid.")) }
     }

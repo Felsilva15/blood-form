@@ -1,0 +1,120 @@
+namespace bloodform
+
+priv fn relief_profile(mut history:History,sketch:Feature,r:Frame,f:Feature,id:u32,index:u64,fs:[Feature]) -> u32 {
+    let shape=Feature {
+        shape:sketch.shape,width:sketch.width,length:if sketch.equal { sketch.width } else { sketch.length },
+        radius:sketch.radius,sides:sketch.sides,x:sketch.x,y:sketch.y,angle:sketch.angle,
+        path:sketch.path.clone(),depth:f.depth,cut:f.cut
+    }
+    let pose=placement(shape,0)
+    let tool=prism(shape,pose,heights(shape,0.0,0.0,0.0),id)
+    if tool.is_empty() { return 83 }
+    tag_supports(mut tool,shape,id,index,pose,fs,mut history.chamfer_faces)
+    orient_tool(mut tool,r)
+    let key=support_key((sketch.reference-1).to_u32(),sketch.face)
+    let cap=support_key(id,index.to_u32()*1000+1)
+    let area=support_area(tool,cap)
+    if area<=0.0 { return 83 }
+    let code=merge_on_face(mut history.model,move tool,key,area,f.cut,83)
+    if code!=0 { return code }
+    // A blind cut ending exactly on the opposite skin would have the right
+    // volume but no floor. Each relief must retain its own complete end cap.
+    if (support_area(history.model.faces,cap)-area).abs()>TOL*std.num.max(1.0,area.sqrt()) { return 83 }
+    0
+}
+
+// Derived sketches inherit their source frame, while keeping their own
+// local outline and position. Resolve only the face identity on a copy.
+// The strictly earlier links prevent cycles and exclude projected datums.
+priv fn relief_face_sketch(fs:[Feature],link:u64) -> Option<Feature> {
+    let profile=fs[link-1].clone()
+    let cursor=link
+    while cursor>0 {
+        let row:view Feature=fs[cursor-1]
+        if !row.sketch || row.reference==0 || row.reference>=cursor || row.z!=0.0 ||
+            row.support!=0 || row.nx!=1 || row.ny!=1 || row.polar { return .None }
+        profile.hidden=profile.hidden || row.hidden
+        if row.face!=0 {
+            profile.reference=row.reference
+            profile.face=row.face
+            return .Some(move profile)
+        }
+        cursor=row.reference
+    }
+    .None
+}
+
+priv fn apply_relief(mut history:History,f:Feature,id:u32,fs:[Feature]) -> u32 {
+    if f.profiles.is_empty() || f.profiles.len()>64 || f.reference!=0 || f.support!=0 ||
+        f.face!=0 || f.sketch || f.profile!=0 || f.datum!=0 || f.transform!=0 || f.dress!=0 ||
+        f.form!=0 || f.open_face!=0 || f.through || f.reverse || f.intersect || f.thickness!=0.0 ||
+        f.nx!=1 || f.ny!=1 || f.polar || f.shape!=0 || f.radius!=0.0 || f.bevel!=0.0 ||
+        f.x!=0.0 || f.y!=0.0 || f.z!=0.0 || f.axis_x!=0.0 || f.turn_degrees!=360.0 ||
+        f.offset_x!=0.0 || f.offset_y!=0.0 || f.angle!=0.0 || f.end_scale!=1.0 ||
+        f.edge!=0 || !f.path.is_empty() { return 83 }
+    let edits=treatments(fs,id)
+    if !edits.is_empty() { return (edits[0].feature.to_u32()+1)*100+21 }
+    let seen:Set<u64>=Set.new()
+    let profiles:Vec<Feature>=[]
+    let first=0u32
+    let suppressed=f.hidden
+    for link in f.profiles {
+        if link==0 || link>id.to_u64() || seen.contains(link) { return 83 }
+        seen.insert(link)
+        let sketch=relief_face_sketch(fs,link) ?? { return 83 }
+        let key=support_key((sketch.reference-1).to_u32(),sketch.face)
+        if first!=0 && key!=first { return 83 }
+        first=key
+        if sketch.hidden || support_suppressed(history,fs,sketch.reference) { suppressed=true }
+        profiles.push(move sketch)
+    }
+    if suppressed {
+        if !f.hidden { history.inactive.push(id) }
+        history.planes.push(history.high)
+        history.frames.push(Frame { error:25 })
+        return 0
+    }
+    history.count+=f.profiles.len()
+    if history.count>512 { return 12 }
+    for i in 0..f.profiles.len() {
+        let j=f.profiles[i]-1
+        let r=history.frames[j].clone()
+        if r.error!=0 { return 83 }
+        let support=sketch_support(history.model.faces,profiles[i])
+        if support.error!=0 || norm(sub(r.n,support.n))>TOL ||
+            dot(r.n,sub(r.origin,support.origin)).abs()>TOL { return 83 }
+        let code=relief_profile(mut history,profiles[i],r,f,id,i,fs)
+        if code!=0 { return code }
+    }
+    finish_on_face(mut history,id)
+    0
+}
+
+test "relief rejects a through depth and a profile meeting only the outer rim" {
+    let fs=[Feature {width:30.0,length:12.0,depth:3.0},
+        Feature {sketch:true,reference:1,face:1,width:6.0,length:5.0},
+        Feature {shell_kind:10,profiles:[2],depth:3.0,cut:true}]
+    let h=History {}
+    assert replay(fs,mut h)==383
+    fs[2].depth=2.0
+    h=History {}
+    assert replay(fs,mut h)==0 && (volume_of(h.model.faces)-1020.0).abs()<TOL
+    fs[1].x=18.0
+    h=History {}
+    assert replay(fs,mut h)==383
+}
+
+test "relief follows a face through a linked offset and rejects a plane without a face" {
+    let rows=[
+        Feature {width:40.0,length:20.0,depth:4.0},
+        Feature {sketch:true,reference:1,face:1,shape:4,width:8.0,length:6.0,
+            path:[XY{x:0.0,y:0.0},XY{x:8.0,y:0.0},XY{x:8.0,y:6.0},XY{x:0.0,y:6.0}]},
+        Feature {sketch:true,reference:2,shape:4,sketch_op:1,sketch_offset:1.0},
+        Feature {shell_kind:10,profiles:[3],depth:1.0}]
+    let h=History {}
+    assert replay(rows,mut h)==0 && (volume_of(h.model.faces)-3280.0).abs()<TOL
+    rows[1].face=0
+    rows[1].reference=0
+    h=History {}
+    assert replay(rows,mut h)==483
+}

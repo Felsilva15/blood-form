@@ -1,0 +1,81 @@
+namespace bloodform
+
+// Binary STL already stores exact float32 values. Packing this indexed
+// boundary keeps those bits and the original triangle winding without
+// expanding each value to its decimal spelling in a project.
+@derive(std.Json)
+pub struct CompactStock {
+    xyz_f32_le:str
+    tri_u16_le:str
+}
+
+// An xyz triple uses twelve bytes and an index triple uses six. Both
+// comprise complete groups of three, so no base64 padding is legal.
+priv fn stock_text(data:[u8]) -> str {
+    let alphabet=b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    let text:Vec<u8>=[]
+    for i in 0..(data.len()/3) {
+        let a=data[3*i].to_u32()
+        let b=data[3*i+1].to_u32()
+        let c=data[3*i+2].to_u32()
+        text.push(alphabet[a>>2])
+        text.push(alphabet[((a & 3)<<4) | (b>>4)])
+        text.push(alphabet[((b & 15)<<2) | (c>>6)])
+        text.push(alphabet[c & 63])
+    }
+    text[..].to_str() ?? ""
+}
+
+priv fn stock_bytes(text:str) -> Vec<u8> {
+    let data:Vec<u8>=[]
+    for i in 0..(text.len()/4) {
+        let n=0u32
+        for j in 0..4u64 {
+            let c=text.byte(4*i+j).to_u32()
+            let sextet=if c>=65 && c<=90 { c-65 }
+                else if c>=97 && c<=122 { c-71 }
+                else if c>=48 && c<=57 { c+4 }
+                else if c==43 { 62u32 } else if c==47 { 63u32 } else { return [] }
+            n=(n<<6) | sextet
+        }
+        data.push((n>>16).to_u8())
+        data.push((n>>8).to_u8())
+        data.push(n.to_u8())
+    }
+    data
+}
+
+priv fn compact_size(p:CompactStock) -> bool {
+    let v=p.xyz_f32_le.len()
+    let t=p.tri_u16_le.len()
+    v>=64 && v<=STL_BINARY_TRIANGLES*16 && v%16==0 &&
+        t>=32 && t<=STL_BINARY_TRIANGLES*8 && t%8==0
+}
+
+priv fn compact_stock(mesh:Mesh) -> Option<CompactStock> {
+    let coords:Vec<u8>=[]
+    let ids:Vec<u8>=[]
+    for x in mesh.vertices {
+        let value=x.to_f32()
+        if value.to_f64()!=x { return .None }
+        coords.push_u32_le(value.to_bits())
+    }
+    for i in mesh.indices {
+        if i>=65536 { return .None }
+        ids.push_u16_le(i.to_u16())
+    }
+    .Some(CompactStock {xyz_f32_le:stock_text(coords),tri_u16_le:stock_text(ids)})
+}
+
+priv fn expand_stock(p:CompactStock) -> Option<StockBoundary> {
+    if !compact_size(p) { return .None }
+    let coords=stock_bytes(p.xyz_f32_le)
+    let ids=stock_bytes(p.tri_u16_le)
+    if coords.is_empty() || ids.is_empty() { return .None }
+    let out=StockBoundary {vertices:[],indices:[]}
+    for i in 0..(coords.len()/4) {
+        out.vertices.push(std.f32.from_bits(std.bytes.load_u32_le(coords,4*i)).to_f64())
+    }
+    for i in 0..(ids.len()/2) { out.indices.push(std.bytes.load_u16_le(ids,2*i).to_u32()) }
+    .Some(move out)
+}

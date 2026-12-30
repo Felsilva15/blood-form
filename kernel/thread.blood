@@ -1,0 +1,81 @@
+namespace bloodform
+
+// A single-start 60 degree groove. The user dimensions specify the section
+// at the cylinder, independent of the small cutter extension into free space.
+priv fn thread_issue(f:Feature) -> u32 {
+    if f.shape!=0 || !f.cut || f.intersect || f.through || f.sketch || f.datum!=0 || f.profile!=0 ||
+        f.form!=0 || f.dress!=0 || f.transform!=0 || f.support!=0 || f.reference!=0 || f.face!=0 ||
+        f.reference_b!=0 || f.reference_c!=0 || f.pattern_guide!=0 || f.nx!=1 || f.ny!=1 || f.polar ||
+        f.edge!=0 || f.open_face>1 || f.equal || f.symmetric || f.draft!=0.0 || f.radius!=0.0 ||
+        f.bevel!=0.0 || f.x!=0.0 || f.y!=0.0 || f.offset_x!=0.0 || f.offset_y!=0.0 || f.angle!=0.0 ||
+        f.axis_x!=0.0 || f.end_scale!=1.0 || f.turn_degrees!=360.0 || !f.path.is_empty() ||
+        !f.rail.is_empty() || !f.constraints.is_empty() { return 45 }
+    for v in [f.z,f.pitch,f.turns,f.thickness,f.second] {
+        if !v.is_finite() || v<0.0 || v>10000.0 { return 45 }
+    }
+    if f.turns<0.01 || f.turns>32.0 || f.thickness<0.01 || f.second<0.01 ||
+        f.pitch<=f.second+2.0*f.thickness/3.0f64.sqrt()+TOL { return 45 }
+    0
+}
+
+priv fn apply_thread(mut h:History,f:Feature,id:u32,fs:[Feature]) -> u32 {
+    if f.hidden {
+        h.planes.push(h.high)
+        h.frames.push(Frame {error:25})
+        return 0
+    }
+    let blank=h.turned.clone()
+    if !blank.available || blank.bands.is_empty() || !blank.reliefs.is_empty() || blank.cavity ||
+        blank.ball>0.0 || blank.torus_major>0.0 { return 45 }
+    let internal=f.open_face==1
+    let depth=f.thickness
+    let flat=f.second*0.5
+    let half=flat+depth/3.0f64.sqrt()
+    let start=blank.bands[0].low+f.z
+    let finish=start+2.0*half+f.pitch*f.turns
+    let band=for span in blank.bands {
+        if start>=span.low-TOL && finish<=span.high+TOL { break span }
+    } else { return 45 }
+    if band.outer!=band.end || (internal && band.inner<=0.0) || depth+TOL>=band.outer-band.inner { return 45 }
+    let r=if internal { band.inner } else { band.outer }
+    // The drawn wall has 128 sides and the helical sweep has 64 stations
+    // per turn. Clear the chord error at both the root and crest.
+    let sag=r*(1.0-(PI/64.0).cos())
+    if depth<=2.0*sag+TOL || (internal && r+depth>=(PI/128.0).cos()*band.outer-TOL) { return 45 }
+    // At half a station the root chord is closer to the axis than the
+    // nominal minor radius. A thin tube can break through at every turn.
+    if !internal && (r-depth)*(PI/64.0).cos()<=band.inner+TOL { return 45 }
+    let pad=std.num.max(0.01,2.0*sag)
+    let side=if internal { -1.0 } else { 1.0 }
+    let outer=half+pad/3.0f64.sqrt()
+    if 2.0*outer+TOL>=f.pitch || (internal && r<=pad+TOL) { return 45 }
+    // A tool extending past the crest must also miss the adjacent
+    // shoulder. Leave the ends of a free shaft available for a runout.
+    let overhang=outer-half
+    for span in blank.bands {
+        if span.low==band.low || span.high<start-overhang-TOL || span.low>finish+overhang+TOL { continue }
+        if internal && span.inner*(PI/128.0).cos()<=r+depth+TOL { return 45 }
+        if !internal && std.num.max(span.outer,span.end)>=(r-depth)*(PI/64.0).cos()-TOL { return 45 }
+    }
+    let axis=blank.axis.clone()
+    let basis=Frame {origin:axis.origin,u:axis.u,v:axis.n,n:times(axis.v,-1.0)}
+    // Local sketch Y runs along the spindle. A positive screw angle
+    // rotates toward -V, so a right-handed thread needs reverse rotation.
+    let path:Vec<XY>=[XY {x:-side,y:-flat},XY {x:side,y:-outer},XY {x:side,y:outer},XY {x:-side,y:flat}]
+    let cutter=Feature {shape:4,form:6,cut:true,pitch:f.pitch,turns:f.turns,reverse:!f.reverse,
+        x:r+side*(pad-depth)*0.5,y:start+half,width:pad+depth,length:2.0*outer,path:move path}
+    apply_form(mut h,cutter,id,fs,basis)
+}
+
+test "a thread must leave material around the bore even between helical stations" {
+    let stock=Feature {shape:8,width:30.0,length:28.18,depth:15.0}
+    let cutter=Feature {shell_kind:29,cut:true,pitch:2.0,turns:3.0,thickness:0.9,second:0.25,z:2.0}
+    let h=History {}
+    assert replay([stock.clone(),cutter.clone()],mut h)==245
+    stock.length=27.0
+    let valid=History {}
+    assert replay([stock.clone(),cutter.clone()],mut valid)==0
+    assert !valid.turned.available && valid.inactive.is_empty()
+    cutter.pitch=1.0
+    assert thread_issue(cutter)==45
+}

@@ -1,0 +1,119 @@
+namespace bloodform
+
+// All axes pass through the area centroid. The product uv is the integral
+// of u*v (positive sign), so the inertia matrix has -uv off the diagonal.
+@derive(Copy, std.Json)
+priv struct SectionMoments {
+    uu:f64=0.0,vv:f64=0.0,uv:f64=0.0,polar:f64=0.0
+    principal_min:f64=0.0,principal_max:f64=0.0,angle_deg:f64=0.0
+}
+
+// A hole can remove nearly all of an outer loop. Keep the low-order bits
+// when adding contributions of either sign, independent of contour order.
+@derive(Copy)
+priv struct SectionSum { value:f64=0.0,tail:f64=0.0 }
+
+priv fn section_term(mut sum:SectionSum,x:f64) {
+    let next=sum.value+x
+    sum.tail+=if sum.value.abs()>=x.abs() { (sum.value-next)+x } else { (x-next)+sum.value }
+    sum.value=next
+}
+
+priv fn section_total(sum:SectionSum) -> f64 { sum.value+sum.tail }
+
+// Use an independent signed fan per contour. Determinants involve only
+// differences within that contour, even for widely separated islands.
+priv fn section_centroid(loops:[SectionContour]) -> XY {
+    let base=loops[0].points[0]
+    let area=SectionSum {}
+    let x=SectionSum {}
+    let y=SectionSum {}
+    for ring in loops {
+        let a=ring.points[0]
+        for i in 2..ring.points.len() {
+            let b=ring.points[i-1]
+            let c=ring.points[i]
+            let twice=turn(a,b,c)
+            section_term(mut area,twice)
+            section_term(mut x,twice*((a.x-base.x)+(b.x-base.x)+(c.x-base.x)))
+            section_term(mut y,twice*((a.y-base.y)+(b.y-base.y)+(c.y-base.y)))
+        }
+    }
+    let scale=3.0*section_total(area)
+    XY { x:base.x+section_total(x)/scale,y:base.y+section_total(y)/scale }
+}
+
+priv fn section_local(p:XY,center:XY,s:f64,c:f64) -> XY {
+    let x=p.x-center.x
+    let y=p.y-center.y
+    XY {x:c*x+s*y,y:c*y-s*x}
+}
+
+// Integrate the quadratic monomials directly about the centroid. For an
+// affine coordinate t on a triangle, integral(t²) = A*((sum t)²+sum t²)/12.
+// Polarization gives the product. Negative fans remove material exactly.
+priv fn section_integrals(loops:[SectionContour],center:XY,angle:f64) -> SectionMoments {
+    let (s,c)=angle.sin_cos()
+    let uu=SectionSum {}
+    let vv=SectionSum {}
+    let uv=SectionSum {}
+    for ring in loops {
+        let anchor=ring.points[0]
+        let p=section_local(anchor,center,s,c)
+        let q=section_local(ring.points[1],center,s,c)
+        for i in 2..ring.points.len() {
+            let r=section_local(ring.points[i],center,s,c)
+            let weight=turn(anchor,ring.points[i-1],ring.points[i])/24.0
+            let x=p.x+q.x+r.x
+            let y=p.y+q.y+r.y
+            section_term(mut uu,weight*(y*y+p.y*p.y+q.y*q.y+r.y*r.y))
+            section_term(mut vv,weight*(x*x+p.x*p.x+q.x*q.x+r.x*r.x))
+            section_term(mut uv,weight*(x*y+p.x*p.y+q.x*q.y+r.x*r.y))
+            q=r
+        }
+    }
+    SectionMoments {uu:section_total(uu),vv:section_total(vv),uv:section_total(uv)}
+}
+
+priv fn section_properties(r:Frame,mut cut:SectionCurves) -> bool {
+    if cut.loops.is_empty() || cut.area<=0.0 { return false }
+    let center=section_centroid(cut.loops)
+    if !center.x.is_finite() || !center.y.is_finite() { return false }
+    let m=section_integrals(cut.loops,center,0.0)
+    m.polar=m.uu+m.vv
+    if !m.polar.is_finite() || m.uu<=0.0 || m.vv<=0.0 || !m.uv.is_finite() { return false }
+    let delta=m.vv-m.uu
+    let spread=(delta*delta+4.0*m.uv*m.uv).sqrt()
+    if spread<=m.polar*1e-12 {
+        // No preferred axis for a section with isotropic second moments.
+        m.principal_min=0.5*m.polar
+        m.principal_max=m.principal_min
+    } else {
+        let angle=0.5*(2.0*m.uv).atan2(delta)
+        m.angle_deg=angle*180.0/PI
+        m.principal_min=0.5*(m.polar-spread)
+        if m.principal_min<1e-5*m.polar {
+            // A thin strip can lose its entire weak-axis moment by subtraction.
+            m.principal_min=section_integrals(cut.loops,center,angle).uu
+        }
+        m.principal_max=m.polar-m.principal_min
+    }
+    if !m.principal_min.is_finite() || m.principal_min<=0.0 { return false }
+    cut.centroid=center
+    cut.world_centroid=world(r,vec(center.x,center.y,0.0))
+    cut.moments=m
+    true
+}
+
+test "section query returns centroidal properties atomically and handles a non-square cross section" {
+    let request=b"{\"features\":[{\"width\":4,\"length\":12,\"depth\":10,\"x\":9,\"y\":-3}],\"axis\":2}"
+    let tiny:Vec<u8>=[19,81]
+    let size=section_curves(request,0,mut tiny)
+    assert size>2 && tiny[0]==19 && tiny[1]==81
+    let output=Vec.filled<u8>(size.to_u64(),0)
+    assert section_curves(request,0,mut output)==size
+    let cut=std.json.decode<SectionCurves>(output.to_str()?)?
+    assert norm(sub(cut.world_centroid,vec(9.0,-3.0,5.0)))<TOL
+    assert (cut.moments.uu-576.0).abs()<TOL && (cut.moments.vv-64.0).abs()<TOL
+    assert (cut.moments.angle_deg.abs()-90.0).abs()<TOL
+}

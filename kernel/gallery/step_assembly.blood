@@ -1,0 +1,16 @@
+namespace bloodform
+
+priv fn gallery_step_assembly() -> GalleryCase {
+    GalleryCase {
+        kind:.Assembly,group:"Exchange",title:"Inclined drill jig",
+        check:"Save STEP and reopen it. The tilted jig plate and both bored guide bushes become three independently editable assembly components.",
+        input:r#"{"features":[{"name":"Jig plate","width":90,"length":40,"depth":8},
+            {"name":"Chip window","cut":true,"through":true,"width":24,"length":18}],
+            "components":[{"name":"Guide bush","material":"Steel","features":[
+                {"name":"Hollow pin","shape":8,"width":16,"length":8,"depth":12}]}],
+            "instances":[{"x":8,"y":5,"z":12,"angle":22,"angle_x":30,"fixed":true},
+                {"component":1,"x":-26,"y":0,"z":8,"angle":0,"parent":1},
+                {"component":1,"x":26,"y":0,"z":8,"angle":0,"parent":1}]}"#,
+        shells:3,euler:.Some(0),analytic:true,volume:.Some(8.0*(90.0*40.0-24.0*18.0)+2.0*48.0*PI*12.0)
+    }
+}

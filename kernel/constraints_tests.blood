@@ -59,3 +59,93 @@ test "the full 96 point and 192 constraint budget remains in bounds" {
     assert solve_path(mut points,rules)==0
     assert (points[95].x-190.0).abs()<TOL && (points[95].y-100.0).abs()<TOL
 }
+
+test "directed turn, signed height and length ratio drive a closed trapezoid" {
+    let path:Vec<XY>=[XY { x:0.0,y:0.0 },XY { x:20.0,y:0.0 },XY { x:18.0,y:10.0 },XY { x:1.0,y:11.0 }]
+    let rules=[
+        SketchConstraint { kind:5,a:0 }, SketchConstraint { kind:5,a:1 },
+        SketchConstraint { kind:13,a:0,b:1,c:1,d:2,value:90.0 },
+        SketchConstraint { kind:16,a:2,b:0,c:1,value:12.0 },
+        SketchConstraint { kind:7,a:0,b:1,c:2,d:3 },
+        SketchConstraint { kind:17,a:2,b:3,c:0,d:1,value:0.8 }
+    ]
+    assert solve_path(mut path,rules)==0
+    assert (path[2].x-20.0).abs()<TOL && (path[2].y-12.0).abs()<TOL
+    assert (path[3].x-4.0).abs()<TOL && (path[3].y-12.0).abs()<TOL
+}
+
+test "a collinear extension can run backwards past the end of its guide" {
+    let path:Vec<XY>=[XY { x:0.0,y:0.0 },XY { x:3.0,y:4.0 },XY { x:8.0,y:12.0 },XY { x:7.0,y:6.0 }]
+    let rules=[
+        SketchConstraint { kind:5,a:0 }, SketchConstraint { kind:5,a:1 },
+        SketchConstraint { kind:14,a:0,b:1,c:2,d:3 },
+        SketchConstraint { kind:10,a:0,b:2,value:9.0 },
+        SketchConstraint { kind:10,a:0,b:3,value:6.0 }
+    ]
+    assert solve_path(mut path,rules)==0
+    assert (path[2].y-12.0).abs()<TOL && (path[3].y-8.0).abs()<TOL
+}
+
+test "a moving mirror line bisects the pinned pair perpendicularly" {
+    let path:Vec<XY>=[XY { x:1.0,y:6.0 },XY { x:5.0,y:2.0 },XY { x:0.0,y:2.0 },XY { x:8.0,y:7.0 }]
+    let rules=[
+        SketchConstraint { kind:5,a:0 }, SketchConstraint { kind:5,a:1 },
+        SketchConstraint { kind:15,a:0,b:1,c:2,d:3 },
+        SketchConstraint { kind:10,a:0,b:2,value:-1.0 },
+        SketchConstraint { kind:10,a:0,b:3,value:7.0 }
+    ]
+    assert solve_path(mut path,rules)==0
+    assert (path[2].y-1.0).abs()<TOL && (path[3].y-9.0).abs()<TOL
+}
+
+test "signed distance uses the line normal even beyond the segment" {
+    let path:Vec<XY>=[XY { x:0.0,y:0.0 },XY { x:3.0,y:4.0 },XY { x:6.0,y:8.0 }]
+    assert solve_path(mut path,[
+        SketchConstraint { kind:5,a:0 }, SketchConstraint { kind:5,a:1 },
+        SketchConstraint { kind:16,a:2,b:0,c:1,value:-5.0 }
+    ])==0
+    assert (path[2].x-10.0).abs()<TOL && (path[2].y-5.0).abs()<TOL
+}
+
+test "new relations reject bad dimensions, shared mirror points and collapsed guides" {
+    let path:Vec<XY>=[XY { x:0.0,y:0.0 },XY { x:3.0,y:4.0 },XY { x:6.0,y:8.0 },XY { x:6.0,y:8.0 }]
+    assert solve_path(mut path,[SketchConstraint { kind:13,a:0,b:1,c:1,d:2,value:-361.0 }])==35
+    assert solve_path(mut path,[SketchConstraint { kind:14,a:0,b:1,c:1,d:0 }])==35
+    assert solve_path(mut path,[SketchConstraint { kind:14,a:0,b:1,c:2,d:3 }])==36
+    assert solve_path(mut path,[SketchConstraint { kind:15,a:0,b:1,c:1,d:2 }])==35
+    assert solve_path(mut path,[SketchConstraint { kind:16,a:0,b:1,c:2 }])==35
+    assert solve_path(mut path,[SketchConstraint { kind:16,a:0,b:2,c:3,value:0.0 }])==36
+    assert solve_path(mut path,[SketchConstraint { kind:17,a:0,b:1,c:1,d:2,value:0.0 }])==35
+    assert solve_path(mut path,[SketchConstraint { kind:17,a:0,b:1,c:2,d:3,value:1.0 }])==36
+}
+
+test "diagnostics count partially dependent collinearity and whole-sketch motion" {
+    let path:Vec<XY>=[XY { x:1.0,y:2.0 },XY { x:4.0,y:6.0 },XY { x:7.0,y:10.0 },XY { x:10.0,y:14.0 }]
+    let rules=[
+        SketchConstraint { kind:7,a:0,b:1,c:2,d:3 },
+        SketchConstraint { kind:14,a:0,b:1,c:2,d:3 },
+        SketchConstraint { kind:16,a:2,b:0,c:1,value:0.0 }
+    ]
+    assert solve_path(mut path,rules)==0
+    let report=SketchReport {}
+    assert sketch_rank(path,path,rules,mut report)
+    assert report.rank==2 && report.equations==4
+    assert report.degrees==6 && report.internal==3 && report.rigid==3
+    assert report.partial.len()==1 && report.partial[0]==1
+    assert report.redundant.len()==1 && report.redundant[0]==2
+}
+
+test "all pins can be diagnosed twice within the full constraint budget" {
+    let path:Vec<XY>=[]
+    let rules:Vec<SketchConstraint>=[]
+    for i in 0..96u64 {
+        path.push(XY { x:i.to_f64(),y:1.0 })
+        rules.push(SketchConstraint { kind:5,a:i })
+        rules.push(SketchConstraint { kind:5,a:i })
+    }
+    let report=SketchReport {}
+    assert sketch_rank(path,path,rules,mut report)
+    assert report.rank==192 && report.equations==384 && report.degrees==0
+    assert report.rigid==0 && report.internal==0
+    assert report.partial.is_empty() && report.redundant.len()==96 && report.redundant[95]==191
+}

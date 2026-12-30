@@ -1,0 +1,99 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct BodyRepeat {
+    name:str,body_id:u32,target_body:u32,transform:u32,keep:bool=true
+    x:f64=0.0,y:f64=0.0,z:f64=0.0
+    dir_x:f64=0.0,dir_y:f64=0.0,dir_z:f64=0.0
+    pivot_x:f64=0.0,pivot_y:f64=0.0,pivot_z:f64=0.0
+}
+
+@derive(std.Json)
+priv struct BodyCopies { error:str="",rows:Vec<BodyRepeat>=[] }
+
+priv fn body_repeat_panel(s:State,mirror:bool) -> str {
+    if s.preview || s.assembly { return "" }
+    let current=0u32
+    if s.selected>=0 && s.selected.to_u64()<s.rows.len() {
+        let row:view Row=s.rows[s.selected.to_u64()]
+        current=if row.body_id!=0 { row.body_id } else { row.target_body }
+    }
+    let sources=""
+    for m in s.body_measures {
+        if m.id!=0 { sources.push(option("${m.id}",body_volume_label(s,m),m.id==current)) }
+    }
+    let title=if mirror { "Mirror body copies" } else { "Linear body pattern" }
+    let out="<form>${heading(title)}"
+    if sources.is_empty() {
+        out.push("<p>Create a separate body with Body targets first.</p>${form_actions("Close","")}</form>")
+        return out
+    }
+    out.push("<div class=\"fields\">")
+    out.push(select_field("body",SelectLabel {text:"Source",name:"Source body"},sources))
+    let axes=""
+    for axis in ["X","Y","Z"] { axes.push(option(axis,axis,axis=="X")) }
+    let label=if mirror { "Plane normal" } else { "Direction" }
+    out.push(select_field("axis",SelectLabel {text:label.clone(),name:label},axes))
+    if mirror {
+        out.push(field("shift","Plane offset",Quantity {value:"0",unit:"mm"}))
+    } else {
+        out.push(field("shift","Pitch",Quantity {value:"20",unit:"mm"}))
+        out.push(field("copies","New bodies",Quantity {value:"2",unit:""}))
+    }
+    out.push("</div><p>Each copy has its own body number and follows earlier changes to its source. Leave clearance between bodies.</p>")
+    out.push("<div role=\"alert\"></div>${form_actions("Cancel","Apply")}</form>")
+    out
+}
+
+priv fn body_repeat_change(s:State,mirror:bool) -> BodyCopies {
+    let source=for item in s.body_measures {
+        if item.id!=0 && value(s,"body")=="${item.id}" { break item.id }
+    } else { return BodyCopies {error:"Select an active body."} }
+    let axis=value(s,"axis")
+    if axis!="X" && axis!="Y" && axis!="Z" { return BodyCopies {error:"Select an axis."} }
+    let shift=std.num.parse_f64(value(s,"shift")) ?? { return BodyCopies {error:"Enter a distance."} }
+    if !shift.is_finite() || (!mirror && shift==0.0) { return BodyCopies {error:"Enter a valid distance."} }
+    let copies=if mirror { 1u64 } else { std.num.parse_u64(value(s,"copies")) ?? 0 }
+    if copies==0 || copies>32 || copies+s.rows.len()>128 {
+        return BodyCopies {error:"Choose 1 to 32 new bodies and stay within 128 history steps."}
+    }
+    let taken:Set<u32>=Set.new()
+    for row in s.rows { taken.insert(row.body_id) }
+    let next=1u32
+    let plan=BodyCopies {}
+    for i in 1..(copies+1) {
+        while taken.contains(next) { next+=1 }
+        let name=if mirror { "Mirrored body $next" } else { "Pattern body $next" }
+        let step=BodyRepeat {name,body_id:next,target_body:source,transform:if mirror { 2 } else { 1 }}
+        if mirror {
+            if axis=="X" { step.dir_x=1.0; step.pivot_x=shift }
+            else if axis=="Y" { step.dir_y=1.0; step.pivot_y=shift }
+            else { step.dir_z=1.0; step.pivot_z=shift }
+        } else {
+            step.dir_z=1.0
+            let distance=i.to_f64()*shift
+            if axis=="X" { step.x=distance }
+            else if axis=="Y" { step.y=distance }
+            else { step.z=distance }
+        }
+        plan.rows.push(move step)
+        next+=1
+    }
+    move plan
+}
+
+test "body copies reserve suppressed identities and reject fractional counts" {
+    let row=Row {name:"Blank",shape:0,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let s=State {region_name:"search",rows:[row.clone(),row],selected:0,has_part:true}
+    s.rows[0].body_id=15; s.rows[1].body_id=1; s.rows[1].hidden=true
+    s.body_measures=[BodyVolume {id:15,source:1,volume:528.0}]
+    assert search(s).contains("Linear body pattern") && !ribbon(s).contains("Linear body pattern")
+    s.values.insert("body","15"); s.values.insert("axis","Y"); s.values.insert("shift","-16")
+    s.values.insert("copies","2")
+    let plan=body_repeat_change(s,false)
+    assert plan.rows.len()==2 && plan.rows[0].body_id==2 && plan.rows[1].y== -32.0
+    s.values.insert("copies","1.5")
+    assert !body_repeat_change(s,false).error.is_empty()
+    let other=body_repeat_change(s,true)
+    assert other.rows.len()==1 && other.rows[0].pivot_y== -16.0
+}

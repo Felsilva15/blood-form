@@ -1,0 +1,139 @@
+namespace bloodform
+
+// The reader works in user coordinates until the last affine map.
+// One CSS pixel is 1/96 inch. A viewBox can replace that scale.
+priv const SVG_PIXEL:f64=25.4/96.0
+
+priv fn svg_space(c:u8) -> bool { c==32 || c==9 || c==10 || c==13 }
+
+priv fn svg_alpha(c:u8) -> bool { (c>=65 && c<=90) || (c>=97 && c<=122) }
+
+priv fn svg_skip(s:str,mut i:u64) {
+    while i<s.len() && svg_space(s.byte(i)) { i+=1 }
+}
+
+priv fn svg_number(s:str,mut i:u64) -> Option<f64> {
+    let start=i
+    if i<s.len() && (s.byte(i)==43 || s.byte(i)==45) { i+=1 }
+    while i<s.len() && digit(s.byte(i)) { i+=1 }
+    if i<s.len() && s.byte(i)==46 {
+        i+=1
+        while i<s.len() && digit(s.byte(i)) { i+=1 }
+    }
+    if i<s.len() && (s.byte(i)==69 || s.byte(i)==101) {
+        i+=1
+        if i<s.len() && (s.byte(i)==43 || s.byte(i)==45) { i+=1 }
+        while i<s.len() && digit(s.byte(i)) { i+=1 }
+    }
+    if i==start || i-start>48 { return .None }
+    let n=dxf_real(s[start..i]) ?? { return .None }
+    if n.abs()>1e9 { return .None }
+    .Some(n)
+}
+
+priv fn svg_list(s:str,limit:u64) -> Vec<f64> {
+    let i=0u64
+    svg_skip(s,mut i)
+    let result:Vec<f64>=[]
+    while i<s.len() {
+        if result.len()>=limit { return [] }
+        let n=svg_number(s,mut i) ?? { return [] }
+        result.push(n)
+        let prev=i
+        svg_skip(s,mut i)
+        if i<s.len() {
+            if s.byte(i)==44 {
+                i+=1
+                svg_skip(s,mut i)
+                if i==s.len() { return [] }
+            } else if i==prev { return [] }
+        }
+    }
+    result
+}
+
+// In a primitive, physical lengths are expressed in CSS px before
+// applying a local transform. Only the root names physical viewport sizes.
+priv fn svg_length(s:str) -> Option<f64> {
+    let i=0u64
+    let n=svg_number(s,mut i) ?? { return .None }
+    let scale=match s[i..s.len()] {
+        "" | "px"=>1.0f64
+        "mm"=>1.0/SVG_PIXEL
+        "cm"=>10.0/SVG_PIXEL
+        "in"=>96.0
+        "pt"=>96.0/72.0
+        "pc"=>16.0
+        _=>return .None
+    }
+    .Some(n*scale)
+}
+
+@derive(Copy)
+priv struct SvgMap { a:f64=1.0,b:f64=0.0,c:f64=0.0,d:f64=1.0,x:f64=0.0,y:f64=0.0 }
+
+priv fn svg_map(m:SvgMap,p:XY) -> XY {
+    XY { x:m.a*p.x+m.c*p.y+m.x,y:m.b*p.x+m.d*p.y+m.y }
+}
+
+priv fn svg_product(m:SvgMap,n:SvgMap) -> SvgMap {
+    let q=svg_map(m,XY{x:n.x,y:n.y})
+    SvgMap {a:m.a*n.a+m.c*n.b,b:m.b*n.a+m.d*n.b,
+            c:m.a*n.c+m.c*n.d,d:m.b*n.c+m.d*n.d,x:q.x,y:q.y}
+}
+
+priv fn svg_axes(m:SvgMap) -> (f64,f64) {
+    ((m.a*m.a+m.b*m.b).sqrt(),(m.c*m.c+m.d*m.d).sqrt())
+}
+
+priv fn svg_uniform(m:SvgMap) -> bool {
+    let (u,v)=svg_axes(m)
+    (u-v).abs()<=1e-11*u && (m.a*m.c+m.b*m.d).abs()<=1e-11*u*v
+}
+
+priv fn svg_transform(parent:SvgMap,s:str) -> Option<SvgMap> {
+    let result=parent
+    let i=0u64
+    let count=0u32
+    while i<s.len() {
+        count+=1
+        if count>16 { return .None }
+        let start=i
+        while i<s.len() && svg_alpha(s.byte(i)) { i+=1 }
+        let name=s[start..i]
+        svg_skip(s,mut i)
+        if i>=s.len() || s.byte(i)!=40 { return .None }
+        i+=1
+        let args=i
+        while i<s.len() && s.byte(i)!=41 { i+=1 }
+        if i>=s.len() { return .None }
+        let v=svg_list(s[args..i],6)
+        i+=1
+        let n=v.len()
+        let step=match name {
+            "translate" if n==1 || n==2=>SvgMap{x:v[0],y:if n==2 {v[1]} else {0.0}}
+            "scale" if n==1 || n==2=>SvgMap{a:v[0],d:if n==2 {v[1]} else {v[0]}}
+            "matrix" if n==6=>SvgMap{a:v[0],b:v[1],c:v[2],d:v[3],x:v[4],y:v[5]}
+            "rotate" if n==1 || n==3=>{
+                let (sn,cs)=(v[0]*PI/180.0).sin_cos()
+                let x=if n==3 {v[1]} else {0.0}
+                let y=if n==3 {v[2]} else {0.0}
+                SvgMap{a:cs,b:sn,c: -sn,d:cs,x:x-cs*x+sn*y,y:y-sn*x-cs*y}
+            }
+            _=>return .None
+        }
+        result=svg_product(result,step)
+        let (u,w)=svg_axes(result)
+        let det=result.a*result.d-result.b*result.c
+        if u<1e-10 || w<1e-10 || u>1e10 || w>1e10 || det.abs()<1e-10*u*w ||
+            result.x.abs()>1e10 || result.y.abs()>1e10 { return .None }
+        let prev=i
+        svg_skip(s,mut i)
+        if i<s.len() && s.byte(i)==44 {
+            i+=1
+            svg_skip(s,mut i)
+            if i==s.len() { return .None }
+        } else if i==prev && i<s.len() { return .None }
+    }
+    if count==0 { .None } else { .Some(result) }
+}

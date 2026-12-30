@@ -1,0 +1,82 @@
+namespace bloodform
+
+test "dome replaces the picked circular face with a half ellipsoid or a spherical cap" {
+    for mode in [0u32,1] {
+        let fs=[Feature {shape:1,width:24.0,depth:8.0},
+            Feature {shell_kind:43,reference:1,face:1,thickness:6.0,open_face:mode}]
+        let h=History {}
+        assert replay(fs,mut h)==0
+        let stats=properties(tessellate(h.model.faces),false)
+        assert !stats.is_empty() && stats[19]==2.0
+        assert (h.high-14.0).abs()<TOL
+        let added=if mode==0 { 576.0*PI } else { 468.0*PI }
+        let expected=1152.0*PI+added
+        assert (volume_of(h.model.faces)/expected-1.0).abs()<0.005
+        assert sketch_support(h.model.faces,Feature {reference:1,face:1}).error!=0
+        assert sketch_support(h.model.faces,Feature {reference:1,face:2}).error==0
+        for patch in h.model.faces {
+            if patch.owner!=1 { continue }
+            assert patch.support==0
+            for p in patch.pts {
+                let radial=p.x*p.x+p.y*p.y
+                let measure=if mode==0 { radial+4.0*(p.z-8.0)*(p.z-8.0)-144.0 }
+                    else { radial+(p.z+1.0)*(p.z+1.0)-225.0 }
+                assert measure.abs()<TOL
+            }
+        }
+    }
+}
+
+test "dome elliptic meridians follow a transformed rim, its height parameter and both end normals" {
+    let fs=[Feature {shape:5,width:32.0,length:20.0,depth:9.0},
+        Feature {transform:1,dir_x:1.0,dir_y: -2.0,dir_z:1.0,x:21.0,y:7.0,z:3.0,angle:70.0},
+        Feature {shell_kind:43,reference:1,face:1,thickness:1.0,parameters:"let rise = 6\nthickness = rise"}]
+    for face in [1u32,2] {
+        fs[2].face=face
+        let h=History {}
+        assert replay(fs,mut h)==0
+        assert (volume_of(h.model.faces)/(160.0*13.0*PI)-1.0).abs()<0.005
+    }
+}
+
+test "dome refuses inner loops, concavity, missing rims and incompatible settings" {
+    let fs=[Feature {width:30.0,length:20.0,depth:12.0},
+        Feature {shape:1,width:6.0,through:true,cut:true},
+        Feature {shell_kind:43,reference:1,face:1,thickness:5.0}]
+    for x in [0.0f64,14.0] {
+        fs[1].x=x
+        let h=History {}
+        assert replay(fs,mut h)==386
+    }
+    fs[1].hidden=true
+    let valid=History {}
+    assert replay(fs,mut valid)==0
+    assert (volume_of(valid.model.faces)-9200.0).abs()<4.0
+    fs[2].open_face=1
+    let bad=History {}
+    assert replay(fs,mut bad)==386
+    fs[2].open_face=0
+    for d in [0.0f64,-3.0,0.0001,10001.0] {
+        fs[2].thickness=d
+        assert issue(fs[2],2)!=0
+    }
+    fs[2].thickness=1.0
+    fs[2].face=0
+    assert issue(fs[2],2)!=0
+    fs[2].face=1
+    fs[2].reference=3
+    assert issue(fs[2],2)!=0
+}
+
+test "dome leaves room for a taller distant neighbor and rejects an overhanging collision" {
+    let fs=[Feature {width:80.0,length:40.0,depth:8.0},
+        Feature {shape:1,width:12.0,x: -20.0,depth:6.0,reference:1},
+        Feature {shape:1,width:12.0,x:20.0,depth:20.0,reference:1},
+        Feature {shell_kind:43,reference:2,face:1,open_face:1,thickness:25.0}]
+    let h=History {}
+    assert replay(fs,mut h)==0
+    assert (h.high-39.0).abs()<TOL
+    fs[2].x= -5.0
+    let bad=History {}
+    assert replay(fs,mut bad)==486
+}

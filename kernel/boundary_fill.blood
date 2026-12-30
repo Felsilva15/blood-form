@@ -1,0 +1,196 @@
+namespace bloodform
+
+// Valid feature owners lie in 0..127. Reserve this tag for the outer enclosure.
+priv const FILL_EXTERIOR:u32=128
+
+// The active solid is always the first tool. Rail stations here are independent
+// world-space samples, not a path, and each must select one bounded cell.
+priv fn fill_issue(f:Feature,index:u64) -> u32 {
+    if index==0 || f.rail.is_empty() || f.rail.len()>8 { return 47 }
+    if f.datum!=0 || f.sketch || f.transform!=0 || f.reference!=0 || f.reference_b!=0 || f.reference_c!=0 ||
+        f.face!=0 || f.support!=0 || f.open_face!=0 || f.thickness!=0.0 || f.through || f.reverse ||
+        f.symmetric || f.second!=0.0 || f.draft!=0.0 || f.nx!=1 || f.ny!=1 || f.polar || f.shape!=0 ||
+        f.radius!=0.0 || f.bevel!=0.0 || f.offset_x!=0.0 || f.offset_y!=0.0 || f.axis_x!=0.0 ||
+        f.end_scale!=1.0 || f.turn_degrees!=360.0 || f.edge!=0 || f.pitch!=0.0 || f.turns!=0.0 ||
+        !f.path.is_empty() || !f.constraints.is_empty() || f.equal { return 43 }
+    if (f.keep && (f.cut || f.intersect)) || (f.cut && f.intersect) { return 38 }
+    for x in [f.x,f.y,f.z,f.angle] { if !x.is_finite() || x.abs()>10000.0 { return 2 } }
+    for sample in f.rail {
+        if !query_point(vec(sample.x,sample.y,sample.z)) || sample.angle!=0.0 || sample.scale!=1.0 { return 2 }
+    }
+    0
+}
+
+priv struct CellTool { faces:Vec<Polygon>, inside:Vec<bool>=[] }
+
+// Classify against the same resolved facets used by the Boolean operations.
+// A sample on any tool boundary is ambiguous even when the other tools hide it.
+priv fn fill_membership(mut tool:CellTool,points:[RailSection]) -> u32 {
+    let out=tessellate(tool.faces)
+    let mesh=Incidence {}
+    let shells:Vec<Shell>=[]
+    let v=out.mesh.vertices[..]
+    let ids=out.mesh.indices[..]
+    if !boundary_shells(v,ids,[],mut mesh,mut shells) { return 33 }
+    for p in points {
+        let hit=facet_query(vec(p.x,p.y,p.z),v,ids,mesh,shells)
+        if !hit.squared.is_finite() || hit.squared<=TOL*TOL { return 48 }
+        tool.inside.push(hit.inside)
+    }
+    0
+}
+
+// The smallest enclosing positive shell identifies the material island.
+// An inner shell excludes its void, but not an island floating in that void.
+priv fn fill_island(out:Output,shells:[Shell],seed:RailSection) -> u64 {
+    let v=out.mesh.vertices[..]
+    let ids=out.mesh.indices[..]
+    let p=vec(seed.x,seed.y,seed.z)
+    let chosen=0u64
+    for i in 0..shells.len() {
+        if shells[i].volume<=0.0 || (chosen!=0 && shells[i].volume>=shells[chosen-1].volume) { continue }
+        if encloses(v,ids,shells[i],p) { chosen=i+1 }
+    }
+    if chosen!=0 {
+        for shell in shells {
+            if shell.parent==chosen && encloses(v,ids,shell,p) { return 0 }
+        }
+    }
+    chosen
+}
+
+// Use the tessellation only to find connectivity. Recover the original polygons
+// for CSG and assign one new face key per connected planar patch.
+priv fn pick_fill_cell(move faces:Vec<Polygon>,points:[RailSection],index:u64,id:u32,
+    mut code:u32,mut selected:Model) -> u32 {
+    let marked=Vec.filled<u32>(faces.len(),0)
+    for i in 0..faces.len() {
+        if faces[i].owner==FILL_EXTERIOR { marked[i]=1 }
+        faces[i].owner=i.to_u32()
+    }
+    let out=tessellate(faces)
+    let mesh=Incidence {}
+    let shells:Vec<Shell>=[]
+    if !boundary_shells(out.mesh.vertices,out.mesh.indices,[],mut mesh,mut shells) { return 33 }
+    let island=fill_island(out,shells,points[index])
+    if island==0 { return 48 }
+    for j in 0..index { if fill_island(out,shells,points[j])==island { return 48 } }
+    for j in 0..shells.len() {
+        if j+1!=island && shells[j].parent!=island { continue }
+        for patch in shells[j].patches {
+            if code>=64000 { return 12 }
+            for triangle_id in patch {
+                let source=out.owners[triangle_id].to_u64()
+                // An exposed face of the temporary exterior box is unbounded.
+                if marked[source]==1 { return 48 }
+                marked[source]=support_key(id,code)
+            }
+            code+=1
+        }
+    }
+    let part:Vec<Polygon>=[]
+    for face in move faces {
+        let key=marked[face.owner.to_u64()]
+        if key<=1 { continue }
+        face.owner=id
+        face.support=key
+        part.push(move face)
+    }
+    apply_solid(mut selected,move part,0,id)
+}
+
+priv fn make_fill_cell(tools:[CellTool],points:[RailSection],index:u64,id:u32,
+    mut code:u32,mut selected:Model) -> u32 {
+    let cell=Model {}
+    for tool in tools {
+        if !tool.inside[index] { continue }
+        let op=if cell.faces.is_empty() { 0u32 } else { 2u32 }
+        let status=apply_solid(mut cell,tool.faces.clone(),op,id)
+        if status!=0 { return status }
+    }
+    // A seed outside every solid may still be in a sealed cavity. Bound the
+    // exterior temporarily and discard any cell incident on the artificial skin.
+    if cell.faces.is_empty() {
+        let box=empty_box()
+        for tool in tools {
+            let b=shell_box(tool.faces)
+            grow(mut box,b.lo)
+            grow(mut box,b.hi)
+        }
+        let p=points[index]
+        if p.x<=box.lo.x || p.x>=box.hi.x || p.y<=box.lo.y || p.y>=box.hi.y ||
+            p.z<=box.lo.z || p.z>=box.hi.z { return 48 }
+        let mid=times(add(box.lo,box.hi),0.5)
+        let extent=sub(box.hi,box.lo)
+        let block=Feature {width:extent.x+2.0,length:extent.y+2.0,depth:extent.z+2.0}
+        let faces=prism(block,Pose {x:mid.x,y:mid.y,angle:0.0},Span {low:box.lo.z-1.0,high:box.hi.z+1.0},FILL_EXTERIOR)
+        let status=apply_solid(mut cell,move faces,0,id)
+        if status!=0 { return status }
+    }
+    for tool in tools {
+        if tool.inside[index] { continue }
+        let status=apply_solid(mut cell,tool.faces.clone(),1,id)
+        if status!=0 { return status }
+    }
+    pick_fill_cell(move cell.faces,points,index,id,mut code,mut selected)
+}
+
+priv fn fill_tool(source:ToolSource,placement:BodyMap,mut count:u64,mut tools:Vec<CellTool>) -> u32 {
+    let rows=std.json.decode<Vec<Feature>>(std.json.encode(source.features)) ?? { return 47 }
+    let h=History {}
+    if replay(rows,mut h)!=0 || h.model.faces.is_empty() { return 47 }
+    count+=h.count
+    if count>512 { return 12 }
+    let box=empty_box()
+    let status=map_boundary(mut h.model.faces,placement,0,false,mut box)
+    if status!=0 { return status }
+    tools.push(CellTool {faces:move h.model.faces})
+    0
+}
+
+priv fn fill_cells(mut h:History,f:Feature,id:u32,fs:[Feature]) -> u32 {
+    let .Some(source)=f.operand else { return 47 }
+    if !tool_source(source,1) { return 47 }
+    if f.operand_b is .Some(extra) { if !tool_source(extra,1) { return 47 } }
+    if !treatments(fs,id).is_empty() { return 21 }
+    if f.hidden {
+        h.planes.push(h.high)
+        h.frames.push(Frame {error:25})
+        return 0
+    }
+    if h.model.faces.is_empty() { return 47 }
+    let tools:Vec<CellTool>=[CellTool {faces:h.model.faces.clone()}]
+    let status=fill_tool(source,body_map(f),mut h.count,mut tools)
+    if status!=0 { return status }
+    if f.operand_b is .Some(extra) {
+        status=fill_tool(extra,body_map(Feature {}),mut h.count,mut tools)
+        if status!=0 { return status }
+    }
+    for tool in mut tools {
+        status=fill_membership(mut tool,f.rail)
+        if status!=0 { return status }
+    }
+    let selected=Model {}
+    let code=1u32
+    for i in 0..f.rail.len() {
+        status=make_fill_cell(tools,f.rail,i,id,mut code,mut selected)
+        if status!=0 { return status }
+    }
+    if f.keep || f.cut || f.intersect {
+        let op:u32=if f.cut { 1 } else if f.intersect { 2 } else { 0 }
+        let before=volume_of(h.model.faces)
+        status=apply_solid(mut h.model,move selected.faces,op,id)
+        if status==16 { return 48 }
+        if status!=0 { return status }
+        if (volume_of(h.model.faces)-before).abs()<1e-9 { h.inactive.push(id) }
+    } else { h.model=move selected }
+    if properties(tessellate(h.model.faces),false).is_empty() { return 33 }
+    h.turned=Meridian {available:false}
+    h.rounded=BallBox {}
+    let box=shell_box(h.model.faces)
+    h.low=box.lo.z
+    h.high=box.hi.z
+    h.planes.push(h.high)
+    h.frames.push(shifted(Frame {},h.high))
+    0
+}

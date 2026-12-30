@@ -1,0 +1,17 @@
+namespace bloodform
+
+priv fn gallery_delete_face() -> GalleryCase {
+    GalleryCase {
+        title:"Healed edge chamfer",group:"Body",
+        check:"Remove the 2 mm chamfer, recover 80 mm³ and restore the six faces of a 40 × 30 × 8 mm block.",
+        input:r#"[{"name":"Base","width":40,"length":30,"depth":8},
+            {"name":"Chamfer","dress":2,"reference":1,"edge":1,"bevel":2},
+            {"name":"Delete face","shell_kind":14,"reference":2,"face":201}]"#,
+        volume:.Some(9600.0),euler:.Some(2)
+    }
+}
+
+test "delete face gallery emits a closed editable solid" {
+    let run=gallery_execute(gallery_delete_face(),"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable
+}

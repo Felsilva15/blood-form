@@ -1,0 +1,15 @@
+namespace bloodform
+
+priv fn gallery_spline_relations() -> GalleryCase {
+    GalleryCase {
+        title:"Flared casting shoe",group:"Sketches",kind:.Build,
+        check:"Change a signed spline slope. The straight flanks remain tangent and the two chord endpoints stay pinned.",
+        input:r#"[{"name":"Pinned layout","shape":4,"sketch":true,"width":30,"length":8,
+            "path":[{"x":0,"y":0},{"x":18,"y":0},{"x":24,"y":8},{"x":-6,"y":8}],
+            "constraints":[{"kind":5,"a":0},{"kind":5,"a":1},{"kind":1,"a":2,"b":3},{"kind":11,"a":1,"b":2,"value":8}]},
+            {"name":"Tangent shoe","sketch":true,"shape":4,"sketch_op":6,"reference":1,"guide_edge":1,
+                "spline_start":-1,"spline_end":-1,"spline_tangent":3,"slope_start":-45,"slope_end":45},
+            {"name":"Casting","profile":2,"depth":3}]"#,
+        volume:.Some(3.0*(208.0+54.0*(1.0-1.0/2304.0))),euler:.Some(2)
+    }
+}

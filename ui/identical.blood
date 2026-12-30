@@ -1,0 +1,67 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct CopySource {slot:u32,name:str,material:str,owners:Vec<u32>}
+@derive(std.Json)
+priv struct CopyGroup {count:u32,sources:Vec<CopySource>,selection:Vec<u32>}
+@derive(std.Json)
+priv struct CopyReport {active:u32,incomplete:bool,groups:Vec<CopyGroup>}
+
+priv fn copy_report(s:State) -> str {
+    let .Some(report)=s.copies else { return "" }
+    let out=heading("Find identical copies")
+    if report.active<2 {
+        out.push("<p>Use at least two active parts. Suppressed placements are excluded.</p>")
+    } else {
+        out.push("<div class=\"stat\">Active parts<b>${report.active}</b></div>")
+        if report.groups.is_empty() && !report.incomplete {
+            out.push("<p>No identical copies found.</p>")
+        }
+        if report.incomplete {
+            out.push("<p>Partial results. Some boundaries were too large or ambiguous to compare. Shared sources are still counted.</p>")
+        }
+        for i in 0..report.groups.len() {
+            let group:view CopyGroup=report.groups[i]
+            let kind=if group.sources.len()>1 { "Matching shapes" } else { "Shared source" }
+            out.push("<div class=\"stat\">$kind · Group ${i+1}<b>${group.count} parts</b></div>")
+            for source in group.sources {
+                let label=if source.name.is_empty() { "Part" } else { escape(source.name) }
+                let source_id=if source.slot==0 { "Root" } else { "Source ${source.slot}" }
+                let owners=""
+                let start=0u64
+                let total=0u64
+                while start<source.owners.len() {
+                    let row=source.owners[start]
+                    let end=start+1
+                    while end<source.owners.len() && source.owners[end]==row { end+=1 }
+                    if !owners.is_empty() { owners.push(", ") }
+                    owners.push("${row+1}")
+                    if end-start>1 { owners.push(" ×${end-start}") }
+                    total+=1
+                    start=end
+                }
+                let prefix=if total>1 { "Shared by instances" } else { "Instance" }
+                out.push("<div class=\"stat\"><span class=\"ellipsis\" title=\"$label\">$label · ${escape(source.material)}</span><b>×${source.owners.len()}</b></div>")
+                out.push("<p>$source_id · $prefix $owners</p>")
+            }
+            out.push(push_button("type=\"button\" data-copy-group=\"$i\"","Select group ${i+1}"))
+        }
+        out.push("<p>Shape matching uses faceted boundaries and ignores material and placement. Selecting a nested part highlights its parent instance.</p>")
+    }
+    out.push("<div class=\"group\">${push_button("type=\"button\" id=\"cancel\" class=\"primary\"","Done")}</div>")
+    out
+}
+
+test "identical copies appear only in Assemble search and render escaped source names" {
+    let s=State {region_name:"search"}
+    assert !search(s).contains("Find identical copies")
+    s.assembly=true
+    assert search(s).contains("Find identical copies") && !ribbon(s).contains("Find identical copies")
+    s.preview=true
+    assert !search(s).contains("Find identical copies")
+    let source=CopySource {slot:2,name:"Side <A>",material:"Brass",owners:[1,1]}
+    s.copies=.Some(CopyReport {active:2,incomplete:true,groups:[CopyGroup {count:2,sources:[source],selection:[1]}]})
+    let text=copy_report(s)
+    assert text.contains("Side &lt;A&gt;") && text.contains("Instance 2 ×2")
+    assert text.contains("Partial results") && text.contains("Select group 1")
+}

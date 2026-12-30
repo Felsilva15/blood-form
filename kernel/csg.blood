@@ -22,7 +22,12 @@ priv fn bisect(f: Polygon, divider: Plane, mut sides: Sides) {
     for q in f.pts {
         let next = dot(q,divider.n)-divider.h
         if sign(d)*sign(next) < 0 {
-            let p = add(last,times(sub(q,last),d/(d-next)))
+            // Adjacent faces cross a common edge in opposite directions.
+            // Interpolate from the closer endpoint (negative for ties) so
+            // both faces compute bit-identical coordinates at large scales.
+            let p=if d.abs()<next.abs() || (d.abs()==next.abs() && d<next) {
+                add(last,times(sub(q,last),d/(d-next)))
+            } else { add(q,times(sub(last,q),next/(next-d))) }
             a.push(p)
             b.push(p)
         }
@@ -193,4 +198,19 @@ priv fn merge_boundary(mut model:Model,move tool:Vec<Polygon>,move body:Operand)
     if model.faces.is_empty() { return 16 }
     if model.faces.len() > 100000 { return 12 }
     0
+}
+
+test "opposite traversals of a long shared edge produce identical cut vertices" {
+    let a=vec(-5e7,-5e7,0.0)
+    let b=vec(-5e7,5e7,0.0)
+    let c=vec(-5e7,5e7,1e8)
+    let faces:Vec<Polygon>=[]
+    poly(mut faces,[a,b,c],0)
+    poly(mut faces,[b,a,c],1)
+    let sides=partition(move faces,Plane { n:unit(vec(2.0,3.0,4.0)),h:0.0 },0)
+    assert sides.back.len()==2
+    for p in sides.back[0].pts {
+        let shared=for q in sides.back[1].pts { if norm(sub(q,p))==0.0 { break true } } else { false }
+        assert shared
+    }
 }

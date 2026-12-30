@@ -56,6 +56,19 @@ pub fn stl(v: [f64], ids: [u32], mut out: [u8]) -> u32 {
     encode_stl(v,ids,mut out)
 }
 
+priv fn stl_separated(v:[f64],ids:[u32],rounded:[f64]) -> bool {
+    let original:Map<Key3,u32>=Map.new()
+    for i in ids {
+        if i.to_u64()>=v.len()/3 { return false }
+        let p=at3(rounded,i)
+        let key=Key3 { x:stl_key(p.x),y:stl_key(p.y),z:stl_key(p.z) }
+        if original.lookup(key) is .Some(j) {
+            if i!=j && norm(sub(at3(v,i),at3(v,j)))>0.0 { return false }
+        } else { original.insert(key,i) }
+    }
+    true
+}
+
 priv fn encode_stl(v: [f64], ids: [u32], mut out: [u8]) -> u32 {
     let count = ids.len() / 3
     let bytes = 84 + count * 50
@@ -66,18 +79,13 @@ priv fn encode_stl(v: [f64], ids: [u32], mut out: [u8]) -> u32 {
     for x in v { rounded.push(x.to_f32().to_f64()) }
     // Different shell vertices can coincide after rounding even if each
     // individual triangle survives. Never close a clearance silently.
-    let original:Map<Key3,u32>=Map.new()
-    for i in ids {
-        if i.to_u64()>=v.len()/3 { return 0 }
-        let p=at3(rounded,i)
-        let key=Key3 { x:stl_key(p.x),y:stl_key(p.y),z:stl_key(p.z) }
-        if original.lookup(key) is .Some(j) {
-            if i!=j && norm(sub(at3(v,i),at3(v,j)))>0.0 { return 0 }
-        } else { original.insert(key,i) }
+    if !stl_separated(v,ids,rounded) {
+        if !stl_contact(v,ids,mut rounded) || !stl_separated(v,ids,rounded) { return 0 }
     }
     let mesh=Incidence {}
     let shells:Vec<Shell>=[]
     if !boundary_shells(rounded,ids,[],mut mesh,mut shells) { return 0 }
+    if !stl_clearances(v,ids,rounded,mesh.normals) { return 0 }
     for i in 0..count {
         let a=at3(v,ids[i*3])
         let n=cross(sub(at3(v,ids[i*3+1]),a),sub(at3(v,ids[i*3+2]),a))
@@ -135,10 +143,17 @@ priv fn dxf_ellipse(f:Feature,p:Pose,mut out:str) {
 }
 
 // Export the nominal sketch, before edge bevel and boolean evaluation.
-priv fn sketch(f: Feature) -> str {
-    let out = "0\nSECTION\n2\nHEADER\n9\n$$ACADVER\n1\nAC1015\n9\n$$INSUNITS\n70\n4\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n"
-    for n in 0..(f.nx * f.ny) {
-        let p = placement(f, n)
+priv fn sketch(f: Feature) -> str { sketch_at(f,[]) }
+
+priv fn dxf_header() -> str {
+    "0\nSECTION\n2\nHEADER\n9\n$$ACADVER\n1\nAC1015\n9\n$$INSUNITS\n70\n4\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n"
+}
+
+priv fn sketch_at(f: Feature,stations:[Pose]) -> str {
+    let out=dxf_header()
+    let count=if stations.is_empty() { f.nx*f.ny } else { stations.len() }
+    for n in 0..count {
+        let p=if stations.is_empty() { placement(f,n) } else { stations[n] }
         if f.shape==8 || circular_profile(f) {
             dxf_circle(p,f.width/2.0,mut out)
             if f.shape==8 { dxf_circle(p,f.length/2.0,mut out) }
@@ -154,14 +169,5 @@ priv fn sketch(f: Feature) -> str {
 
 @export("cad_dxf")
 pub fn dxf(data: [u8], mut out: [u8]) -> u32 {
-    let json = data.to_str() ?? { return 0 }
-    let f = std.json.decode<Feature>(json) ?? { return 0 }
-    // A linked feature must be resolved to its sketch by the document owner.
-    if f.shape==6 || f.shape==7 || f.datum!=0 || f.dress!=0 || f.profile!=0 || f.form!=0 || f.shell_kind!=0 || f.transform!=0 { return 0 }
-    if solve_profile(mut f)!=0 { return 0 }
-    if f.equal { f.length=f.width }
-    if issue(f, 128) != 0 { return 0 }
-    let text = sketch(f)
-    if text.len() > out.len() { return 0 }
-    std.slice.copy_from(mut out, std.bytes.of_str(text)).to_u32()
+    profile_file(data,.Dxf,mut out)
 }

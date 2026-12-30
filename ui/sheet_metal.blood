@@ -1,0 +1,209 @@
+namespace workbench
+
+priv fn folded_channel(s:State) -> str {
+    if s.has_part || s.assembly { return r#"{"error":"Start a new Part Studio for a sheet metal channel."}"# }
+    r#"{"name":"Sheet metal channel 1","shell_kind":22,"width":60,"length":100,"depth":25,"second":18,"angle":90,"draft":90,"radius":3,"thickness":2,"edge_fraction":0.4}"#
+}
+
+// Older projects have no return dimensions. Use the same initial values
+// in the inspector and when saving an unhemmed channel configuration.
+priv fn hem_default(key:str) -> str {
+    match key {
+        "right_hem" | "left_hem"=>"0.00"
+        "right_hem_angle" | "left_hem_angle"=>"180.00"
+        _=>""
+    }
+}
+
+priv fn hem_field(s:State,key:str,label:str) -> str {
+    let initial=s.values.lookup(key) ?? hem_default(key)
+    let unit=if key.ends_with("_angle") { "°" } else { "mm" }
+    field(key,label,Quantity {value:initial,unit,linked:driven(s,key)})
+}
+
+priv fn sheet_metal_editor(s:State) -> str {
+    let stock=mm(s,"width","Web width")
+    stock.push(mm(s,"length","Stock length"))
+    stock.push(mm(s,"thickness","Thickness"))
+    stock.push(mm(s,"radius","Inside radius"))
+    stock.push(field("edge_fraction","K-factor",Quantity { value:value(s,"edge_fraction"),unit:"",linked:driven(s,"edge_fraction") }))
+    let bends=mm(s,"depth","Right flange")
+    bends.push(field("angle","Right bend",Quantity {value:value(s,"angle"),unit:"°",linked:driven(s,"angle")}))
+    bends.push(mm(s,"second","Left flange"))
+    bends.push(field("draft","Left bend",Quantity {value:value(s,"draft"),unit:"°",linked:driven(s,"draft")}))
+    let location=mm(s,"x","Center X")
+    location.push(mm(s,"y","Center Y"))
+    location.push(mm(s,"z","Base Z"))
+    let out=section("size","Sheet",s.size,stock)
+    out.push("<div class=\"section\"><div class=\"fields\">$bends</div><p>Widths and flange lengths stop at the bend tangents. Negative angles bend down. Set both left values to zero for one flange.</p></div>")
+    let hems=hem_field(s,"right_hem","Right hem")
+    hems.push(hem_field(s,"right_hem_angle","Right return angle"))
+    hems.push(hem_field(s,"left_hem","Left hem"))
+    hems.push(hem_field(s,"left_hem_angle","Left return angle"))
+    hems.push("<p>Enter a straight length, or zero to omit a return. Use 180° for an open hem. A negative angle folds toward the other skin.</p>")
+    let active=(std.num.parse_f64(value(s,"right_hem")) ?? 0.0)>0.0 || (std.num.parse_f64(value(s,"left_hem")) ?? 0.0)>0.0
+    out.push(section("hems","Hems and returns",active,hems))
+    out.push(section("position","Position",s.position,location))
+    out
+}
+
+// Search and the ribbon share the action list. A final Unfold or Refold
+// reuses its history entry instead of appending another one.
+priv fn sheet_edit(id:u32,help:str) -> ToolOption {
+    ToolOption {key:"modify$id",title:body_label(id),help:help.clone()}
+}
+
+priv fn sheet_toggle(id:u32,help:str) -> ToolOption {
+    ToolOption {key:"modify$id",title:body_label(id),help:help.clone(),action:"suppress"}
+}
+
+priv fn sheet_tools(s:State) -> Vec<ToolOption> {
+    let out:Vec<ToolOption>=[]
+    if s.assembly || s.preview { return out }
+    let sides=sheet_sides(s)
+    conversion_commands(s,sides,mut out)
+    if sides.root!=0 { return out }
+    for k in 0..5u32 {
+        if perforation_wall(s,k,false) {
+            out.push(ToolOption {key:"modify31",title:body_label(31),icon:"array",help:"Punch a grid or staggered rows in one flat wall before bending"})
+            break
+        }
+    }
+    if tab_available(s) {
+        out.push(sheet_edit(58,"Extend a wall at one end with optional mounting holes"))
+    }
+    if bead_available(s) {
+        out.push(sheet_edit(56,"Stamp a raised or recessed stiffener on the flat web"))
+    }
+    unfold_commands(s,mut out)
+    if !selected(s) { return out }
+    let f:view Row=s.rows[s.selected.to_u64()]
+    if f.shell_kind==32 && f.open_face==1 && f.hidden && s.selected.to_u64()+1==s.rows.len() {
+        out.push(ToolOption {key:"developed-dxf",title:"Export developed DXF",icon:"download",help:"Check the blank and mark the remaining bend segments"})
+    }
+    if (f.shell_kind!=22 && f.shell_kind!=30 && f.shell_kind!=48 && f.shell_kind!=49 && f.shell_kind!=31 && f.shell_kind!=32) || f.hidden { return out }
+    if f.shell_kind==22 {
+        out.push(ToolOption {key:"flat-dxf",title:"Export flat pattern DXF",icon:"download",help:"Develop the selected sheet feature before later cuts or transforms"})
+    }
+    out.push(ToolOption {key:"bend-csv",title:"Export bend table CSV",icon:"download",help:"Download the bend positions, angles, radii and allowances"})
+    let help=if f.shell_kind==22 { "Measure the sheet stock before cuts" } else { "Measure net stock through the selected feature" }
+    out.push(ToolOption {key:"sheet-stock",title:"Sheet metal properties",icon:"cad-measure",help})
+    if s.selected==0 || f.shell_kind==49 || f.shell_kind==48 || f.shell_kind==30 || f.shell_kind==31 || f.shell_kind==32 {
+        for row in s.rows {
+            if ((row.cut && row.through) || row.shell_kind==31 || row.shell_kind==49 || row.shell_kind==48) && !row.hidden {
+                out.push(ToolOption {key:"developed-dxf",title:"Export developed DXF",icon:"download",help:"Unfold the sheet including through cuts in flat walls"})
+                break
+            }
+        }
+    }
+    out
+}
+
+priv fn flat_pattern_command(s:State) -> str { search_options(sheet_tools(s)) }
+
+test "sheet metal tools use the existing part editor and only export an active channel" {
+    let s=State {region_name:"body-draft",tool_id:22}
+    assert body_draft(s).contains("edge_fraction") && search(s).contains("Sheet metal channel")
+    assert !ribbon(s).contains("Sheet metal channel") && flat_pattern_command(s)==""
+    s.has_part=true
+    assert body_draft(s).contains("error")
+    s.rows=[Row {name:"Bent sheet",shell_kind:22,shape:0,cut:false,intersect:false,
+        through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}]
+    s.selected=0
+    assert flat_pattern_command(s).contains("Export flat pattern DXF")
+    assert inspector(s).contains("K-factor")
+    assert !flat_pattern_command(s).contains("Export developed DXF")
+    s.rows.push(Row {name:"Opening",shape:1,cut:true,intersect:false,through:true,hidden:false,polar:false,nx:1,ny:1,reference:0})
+    assert flat_pattern_command(s).contains("Export developed DXF")
+    s.rows[0].hidden=true
+    assert flat_pattern_command(s)==""
+}
+
+
+@derive(std.Json)
+priv struct BendReport {side:str,angle:f64,flange:f64,allowance:f64,flat_center:f64,run_length:Option<f64> = .None}
+@derive(std.Json)
+priv struct StockReport {
+    recognized:bool=false,converted:bool=false
+    tab_count:u64=0,bead_count:u64=0
+    refolded:bool=false,opening_count:u64=0,opening_area:f64=0.0
+    web_width:f64,blank_width:f64,blank_length:f64,thickness:f64,inside_radius:f64,k_factor:f64
+    straight_length:f64,allowance:f64,folded_length:f64
+    blank_area:f64,blank_volume:f64,folded_volume:f64
+    bends:Vec<BendReport>
+}
+
+priv fn stock_report(s:State) -> str {
+    let sheet=s.stock_info ?? { return "" }
+    let out=heading("Sheet metal properties")
+    let folded=sheet.recognized && !sheet.bends.is_empty()
+    if folded {
+        out.push("<p>Recognized folded stock</p>")
+        out.push("<p>The blank is an estimate at K = 0.5. For an imported channel, use Convert to sheet metal and choose Existing bends to set your K-factor.</p>")
+    } else if sheet.recognized || sheet.converted {
+        if sheet.recognized { out.push("<p>Recognized flat stock</p>") }
+        else { out.push("<p>Converted sheet</p>") }
+        out.push(section_stat("Openings",sheet.opening_count.to_f64(),""))
+        out.push(section_stat("Open area",sheet.opening_area,"mm²"))
+    } else if sheet.tab_count!=0 {
+        out.push(section_stat("Tabs",sheet.tab_count.to_f64(),""))
+        if sheet.bead_count!=0 { out.push(section_stat("Beads",sheet.bead_count.to_f64(),"")) }
+        out.push(section_stat("Openings",sheet.opening_count.to_f64(),""))
+        out.push("<p>Stock length includes the longest tab at each end. Bend lines stop at the shoulders.</p>")
+    } else if sheet.bead_count!=0 {
+        out.push(section_stat("Beads",sheet.bead_count.to_f64(),""))
+        out.push(section_stat("Openings",sheet.opening_count.to_f64(),""))
+        out.push("<p>Forming preserves the nominal blank outline. The folded model assumes constant thickness.</p>")
+    } else if sheet.opening_count==0 { out.push("<p>Nominal stock before cuts and later edits</p>") }
+    else {
+        let refold=sheet.refolded
+        out.push(if refold { "<p>Net stock after refolding</p>" } else { "<p>Net stock after perforation</p>" })
+        out.push(section_stat(if refold { "Openings" } else { "Holes" },sheet.opening_count.to_f64(),""))
+        out.push(section_stat("Open area",sheet.opening_area,"mm²"))
+    }
+    out.push(section_stat("Blank width",sheet.blank_width,"mm"))
+    out.push(section_stat("Stock length",sheet.blank_length,"mm"))
+    out.push(section_stat("Thickness",sheet.thickness,"mm"))
+    out.push(section_stat("Blank area",sheet.blank_area,"mm²"))
+    out.push(section_stat("Blank volume",sheet.blank_volume,"mm³"))
+    if sheet.recognized && !folded {
+        out.push("<p>Use Convert to sheet metal to set a bend radius and K-factor.</p>")
+        let done=push_button("class=\"primary\"","Done")
+        out.push("<div class=\"group\">$done</div>")
+        return out
+    }
+    out.push(section_stat("Straight length",sheet.straight_length,"mm"))
+    out.push(section_stat("Total allowance",sheet.allowance,"mm"))
+    out.push(section_stat("Inside radius",sheet.inside_radius,"mm"))
+    out.push(section_stat("K-factor",sheet.k_factor,""))
+    for bend in sheet.bends {
+        out.push("<p>${escape(bend.side)} bend</p>")
+        out.push(section_stat("Angle",bend.angle,"°"))
+        out.push(section_stat("Flange",bend.flange,"mm"))
+        out.push(section_stat("Allowance",bend.allowance,"mm"))
+        out.push(section_stat("Bend line X",bend.flat_center,"mm"))
+        if bend.run_length is .Some(run) { out.push(section_stat("Net bend length",run,"mm")) }
+    }
+    out.push("<p>Ideal folded shape at constant thickness</p>")
+    out.push(section_stat("Web width",sheet.web_width,"mm"))
+    out.push(section_stat("Mid-surface length",sheet.folded_length,"mm"))
+    out.push(section_stat("Folded volume",sheet.folded_volume,"mm³"))
+    out.push("<div class=\"group\">${push_button("class=\"primary\"","Done")}</div>")
+    out
+}
+
+
+test "legacy sheet dimensions are explicit in saved configurations and optional in the inspector" {
+    let f=Row {name:"Channel",shell_kind:22,shape:0,cut:false,intersect:false,through:false,hidden:false,
+        polar:false,nx:1,ny:1,reference:0}
+    let values:Map<str,f64>=Map.new()
+    for key in "width length depth second angle draft thickness radius edge_fraction x y z".split(" ") {
+        values.insert(key.clone(),1.0)
+    }
+    let s=State {region_name:"configuration-change",rows:[f],mode:"save",name:"Flat tips",config_values:[values]}
+    let saved=capture_configuration(s).save ?? PartConfig {name:""}
+    assert saved.overrides.len()==1
+    assert (saved.overrides[0].dimensions.lookup("right_hem") ?? -1.0)==0.0
+    assert (saved.overrides[0].dimensions.lookup("left_hem_angle") ?? -1.0)==180.0
+    assert sheet_metal_editor(s).contains("Hems and returns")
+}

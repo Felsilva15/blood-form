@@ -1,0 +1,23 @@
+namespace workbench
+
+test "optional detail controls on part and assembly drawings" {
+    let s=State {region_name:"drawing-form"}
+    for assembly in [false,true] {
+        s.assembly=assembly
+        let form=drawing_form(s)
+        assert form.contains("Detail view") && form.contains("Magnification") && form.contains("data-detail hidden")
+        assert drawing_sheets(s).contains("Detail diameter")
+    }
+}
+
+test "a sheet remembers its detail position and rejects a magnification of one" {
+    let d=DrawingDetail {view:"Right",u:35.0,v:65.0,magnification:3.5}
+    let sheet=DrawingSheet {name:"Port",detail:.Some(d)}
+    let s=State {region_name:"drawing-sheets",drawing_sheets:[sheet.clone()],selected:0}
+    assert drawing_sheets(s).contains("3.5") && !drawing_sheets(s).contains("data-detail hidden")
+    s.drawing_draft=.Some(sheet.clone())
+    assert sheet_change(s).save.is_some()
+    sheet.detail=.Some(DrawingDetail {view:"Front",magnification:1.0})
+    s.drawing_draft=.Some(sheet)
+    assert sheet_change(s).error.contains("magnification")
+}

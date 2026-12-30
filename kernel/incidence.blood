@@ -49,6 +49,60 @@ priv fn index_shells(v:[f64], ids:[u32], mut mesh:Incidence) -> bool {
     visited==ids.len()
 }
 
+priv const EDGE_ROUNDOFF:f64=8.881784197001252e-16 // Four binary64 epsilons.
+
+// A short altitude amplifies world-coordinate rounding when the cross
+// product is normalized. If the angular test becomes inconclusive, check
+// the three unnormalized edges against the unchanged seed normal. Allow
+// only roundoff of the two stored endpoints, never the model tolerance.
+priv fn tangent_edges(v:[f64],ids:[u32],j:u64,n:Point) -> bool {
+    let a=at3(v,ids[j*3])
+    let b=at3(v,ids[j*3+1])
+    let c=at3(v,ids[j*3+2])
+    let scale=std.num.max(norm(a),std.num.max(norm(b),norm(c)))
+    let bound=std.num.min(1e-11,EDGE_ROUNDOFF*scale)
+    dot(n,sub(b,a)).abs()<=bound && dot(n,sub(c,a)).abs()<=bound && dot(n,sub(c,b)).abs()<=bound
+}
+
+priv fn triangle_inradius(v:[f64],ids:[u32],j:u64) -> f64 {
+    let a=at3(v,ids[3*j])
+    let b=at3(v,ids[3*j+1])
+    let c=at3(v,ids[3*j+2])
+    let u=sub(a,b)
+    let w=sub(c,b)
+    norm(cross(u,w))/(norm(u)+norm(w)+norm(sub(a,c)))
+}
+
+// Prefer a larger inradius if rounding the seed could tilt the plane
+// by more than TOL over the 10,000 mm modeling range. The bounded
+// walk only picks a seed. No provisional grouping survives the walk.
+priv fn plane_seed(v:[f64],ids:[u32],mut mesh:Incidence,seed:u64) -> u64 {
+    let best=seed
+    let score=triangle_inradius(v,ids,seed)
+    if score*TOL>=10000.0*EDGE_ROUNDOFF*norm(at3(v,ids[3*seed])) { return seed }
+    let trial:Vec<u64>=[seed]
+    let n=mesh.normals[seed]
+    mesh.groups[seed]=seed+1
+    let i=0u64
+    while i<trial.len() && trial.len()<128 {
+        let j=trial[i]
+        for k in (3*j)..(3*j+3) {
+            let t=mesh.twin[k]/3
+            if mesh.groups[t]!=0 || dot(n,mesh.normals[t])<=1.0-TOL { continue }
+            let radius=triangle_inradius(v,ids,t)
+            if radius>score { score=radius; best=t }
+            mesh.groups[t]=seed+1
+            trial.push(t)
+        }
+        i+=1
+    }
+    for j in trial { mesh.groups[j]=0 }
+    // Preserve the original traversal and integration order whenever the
+    // two normals differ by less than one tolerance over a meter.
+    if norm(sub(mesh.normals[best],n))*1000.0<TOL { return seed }
+    best
+}
+
 // Flood a plane from one triangle. Test against the original plane throughout
 // the flood so successive small angular changes cannot flatten a curved wall.
 priv fn flood_plane(v:[f64],ids:[u32],mut mesh:Incidence,seed:u64,mut jobs:Vec<u64>) -> Vec<u64> {
@@ -64,7 +118,8 @@ priv fn flood_plane(v:[f64],ids:[u32],mut mesh:Incidence,seed:u64,mut jobs:Vec<u
             let j=other/3
             if mesh.groups[j]!=0 { continue }
             let p=at3(v,ids[next_use(next_use(other))])
-            if norm(sub(n,mesh.normals[j]))<TOL && dot(n,sub(p,origin)).abs()<TOL {
+            if dot(n,sub(p,origin)).abs()<TOL && (norm(sub(n,mesh.normals[j]))<TOL ||
+                (dot(n,mesh.normals[j])>1.0-TOL && tangent_edges(v,ids,j,n))) {
                 mesh.groups[j]=seed+1
                 patch.push(j)
             } else { jobs.push(j) }
@@ -126,7 +181,9 @@ priv fn boundary_shells(v:[f64],ids:[u32],owners:[u32],mut mesh:Incidence,mut sh
         let origin=at3(v,ids[seed*3])
         while jobs.try_pop() is .Some(i) {
             if mesh.groups[i]!=0 { continue }
-            let patch=flood_plane(v,ids,mut mesh,i,mut jobs)
+            let anchor=plane_seed(v,ids,mut mesh,i)
+            if anchor!=i { jobs.push(i) }
+            let patch=flood_plane(v,ids,mut mesh,anchor,mut jobs)
             for j in patch {
                 if !owners.is_empty() && owners[j]!=shell.instance { return false }
                 let a=sub(at3(v,ids[j*3]),origin)

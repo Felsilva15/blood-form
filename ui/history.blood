@@ -3,7 +3,10 @@ namespace workbench
 // Profile and reference are one-based document links. The same links drive
 // the inspector and the dependency navigator, even when a feature is inactive.
 priv fn parent(row:Row,i:u64) -> bool {
+    for opening in row.opening_faces { if opening.reference.to_u64()==i+1 { return true } }
+    for link in row.profiles { if link.to_u64()==i+1 { return true } }
     for target in row.extra_edges { if target.reference.to_u64()==i+1 { return true } }
+    if row.pattern_guide.to_u64()==i+1 || row.reference_b.to_u64()==i+1 || row.reference_c.to_u64()==i+1 { return true }
     row.profile.to_u64()==i+1 || (row.profile==0 && row.reference.to_u64()==i+1)
 }
 priv fn nav_row(s:State,i:u64) -> str {
@@ -21,7 +24,7 @@ priv fn dependencies(s:State) -> str {
         if parent(row,j) { out.push(nav_row(s,j)); parents+=1 }
     }
     if parents==0 {
-        let label=if row.sketch || row.datum==1 { plane_name(s,-1-row.support.to_i32()) } else { "No earlier feature" }
+        let label=if row.sketch || row.datum!=0 { plane_name(s,-1-row.support.to_i32()) } else { "No earlier feature" }
         out.push("<p>$label</p>")
     }
     out.push("<div class=\"link-current\">${glyph(symbol(row))}<b class=\"ellipsis\">${escape(row.name)}</b>")
@@ -43,6 +46,12 @@ priv fn history_panel(s:State) -> str {
     out.push("<div class=\"links\"><div class=\"stat\">After<span>$count / $end</span></div><b class=\"ellipsis\">$where_at</b>")
     out.push(slider(count,end))
     out.push("<div class=\"steps\">${choice("step-back","Previous",Caption { icon:"undo", help:"" },count==0)}${choice("step-next","Next",Caption { icon:"redo", help:"" },count>=end)}</div>")
+    if !s.playback.is_empty() {
+        let running=s.playback=="play" && count<end
+        let text=if running { "Pause playback" } else if count<end { "Resume playback" } else { "Replay history" }
+        let toggle=button("play-history",text.clone(),Caption {icon:if running { "pause" } else { "history" },help:text.clone()})
+        out.push("<div data-playback>$toggle</div>")
+    }
     out.push("<p>Preview earlier geometry. Editing resumes at the end of history.</p>${button("discard","Roll to end",Caption { icon:"history", help:"Restore all features" })}</div>")
     out
 }
@@ -92,18 +101,14 @@ priv fn folder_form(s:State) -> str {
 }
 priv fn assembly_info(s:State) -> str {
     let out="<div class=\"editor-title\"><strong>Bill of materials</strong>${button("dismiss","",Caption { icon:"close", help:"Close bill of materials" })}</div><div class=\"links\">"
-    let qty=0u32
-    for f in s.rows { if !f.hidden { qty+=1 } }
-    out.push("<div class=\"stat\"><b>Item</b><b>Qty</b></div><div class=\"stat\">Part 1<b>$qty</b></div><div class=\"stat\">Material<b>${escape(s.name)}</b></div>")
+    out.push(materials(s,false))
     out.push("<p>Suppressed instances are excluded. Hidden instances still count.</p>")
     out.push(button("bom-export","Download CSV",Caption { icon:"download", help:"Export this list" }))
     out.push("</div>")
     out
 }
 priv fn bom_csv(s:State) -> str {
-    let qty=0u32
-    for f in s.rows { if !f.hidden { qty+=1 } }
-    "Item,Part,Material,Quantity\r\n1,Part 1,${s.name},$qty\r\n"
+    materials(s,true)
 }
 priv fn selection_hint(s:State) -> str {
     if s.mode=="Box" || s.mode=="Lasso" { return "${s.mode} selection · Drag to select · Ctrl or Shift to add · Esc to cancel" }
@@ -112,6 +117,10 @@ priv fn selection_hint(s:State) -> str {
     if s.face_selected {
         if s.face_code==0 { return "Face selected · Choose a planar face to sketch" }
         return "Face selected · ${face_name(s,s.face_owner,s.face_code)} · Sketch or Pocket"
+    }
+    if selected(s) && s.rows[s.selected.to_u64()].sketch {
+        if s.has_part { return "Region selected · Choose Pocket or Extrude." }
+        return "Region selected · Choose Extrude or press E."
     }
     "Select"
 }
@@ -147,7 +156,7 @@ priv fn contextual(s:State) -> str {
         let hide=s.concealed.contains(i.to_u32())
         if s.assembly {
             out.push(choice("edit","Transform",Caption { icon:"move", help:"" },f.fixed || f.hidden))
-            if i>0 { out.push(choice("fasten",if f.parent>0 { "Edit fastened mate" } else { "Fastened mate" },Caption { icon:"links", help:"" },f.hidden || f.fixed)) }
+            if i>0 { out.push(choice("fasten",if f.mate!=0 { "Edit mate" } else if f.parent>0 { "Edit fastened mate" } else { "Fastened mate" },Caption { icon:"links", help:"" },f.hidden || f.fixed)) }
             out.push(choice("fix",if f.fixed { "Unfix" } else { "Fix" },Caption { icon:"pin", help:"" },f.parent>0))
             out.push(item("copy-instance","Copy instance","copy"))
             out.push("${rule()}")
@@ -215,6 +224,27 @@ priv fn named_views(s:State) -> str {
     out
 }
 
+priv fn mate_name(kind:u32) -> str {
+    match kind {
+        1 => "Revolute",
+        2 => "Slider",
+        3 => "Cylindrical",
+        4 => "Screw",
+        5 => "Planar",
+        6 => "Pin-slot",
+        7 => "Gear",
+        8 => "Rack",
+        9 => "Mirror",
+        10 => "Coupler",
+        11 => "Rocker",
+        12 => "Connecting rod",
+        13 => "Carriage",
+        15 => "Rigid group",
+        14 => "Cam follower",
+        _ => "Fastened"
+    }
+}
+
 priv fn mate_links(s:State) -> str {
     let count=0u32
     let links=""
@@ -222,7 +252,7 @@ priv fn mate_links(s:State) -> str {
         let f:view Row=s.rows[i]
         if f.parent==0 { continue }
         count+=1
-        let label="Fastened · ${i+1} to ${f.parent}"
+        let label="${mate_name(f.mate)} · ${i+1} to ${f.parent}"
         links.push(button("mate$i",label,Caption { icon:"links", help:"Edit origin offsets" }))
     }
     "<div class=\"section-title\">Mate features ${badge("$count")}</div><div class=\"mates\">$links</div>"

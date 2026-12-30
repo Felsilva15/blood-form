@@ -1,0 +1,30 @@
+namespace bloodform
+
+priv fn gallery_cell_grid() -> GalleryCase {
+    let stock=(112.0*64.0-4.0*8.0*8.0/2.0-4.0*7.0*5.0)*6.0
+    let hexagons=35.0*32.0*3.0f64.sqrt()*6.0
+    let triangles=12.0*12.0*3.0f64.sqrt()*3.0
+    GalleryCase {
+        title:"Honeycomb service cover",group:"Body",euler:.Some(-76),
+        volume:.Some(stock-hexagons-triangles),
+        check:"The 35 honeycomb cells pass through the cover. Two triangular grids leave a 3 mm floor beside the mounting slots. Reduce Edge clearance on the center grid to 2 mm to fit two more rows.",
+        input:r#"[{"name":"Cover","shape":4,"width":112,"length":64,"depth":6,
+            "path":[{"x":48,"y":32},{"x":-48,"y":32},{"x":-56,"y":24},{"x":-56,"y":-24},
+                    {"x":-48,"y":-32},{"x":48,"y":-32},{"x":56,"y":-24},{"x":56,"y":24}]},
+            {"name":"Mounting slots","cut":true,"through":true,"width":7,"length":5,"nx":2,"ny":2,"dx":92,"dy":44},
+            {"name":"Center grid","shell_kind":38,"reference":1,"face":1,"cut":true,"through":true,
+             "open_face":3,"nx":7,"ny":7,"width":8,"thickness":1.5,"radius":3},
+            {"name":"Left recesses","shell_kind":38,"reference":1,"face":1,"cut":true,"open_face":2,
+             "nx":2,"ny":3,"width":4,"thickness":1,"radius":2,"offset_x":-46,"depth":3},
+            {"name":"Right recesses","shell_kind":38,"reference":1,"face":1,"cut":true,"open_face":2,
+             "nx":2,"ny":3,"width":4,"thickness":1,"radius":2,"offset_x":46,"depth":3,"angle":180}]"#
+    }
+}
+
+test "cell grid gallery regenerates all 47 openings in the editable service cover" {
+    let c=gallery_cell_grid()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && !run.step.is_empty() && !run.stl.is_empty()
+    let doc=gallery_project(c)
+    assert doc.contains("Center grid") && doc.contains("Right recesses")
+}

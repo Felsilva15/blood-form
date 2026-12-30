@@ -1,0 +1,36 @@
+namespace bloodform
+
+priv fn gallery_folded_stock() -> GalleryCase {
+    // For each bend, sum the signed triangles of both polygonal skins.
+    let right=43.0*(PI/(3.0*43.0)).sin()
+    let left=75.0*(7.0*PI/(12.0*75.0)).sin()
+    GalleryCase {
+        title:"Inclined gauge rail",group:"Body",
+        check:"Recognize a 74 mm web, 1.5 mm gauge and 3.5 mm inside radius after STEP exchange. Choose Existing bends to develop the 60° and −105° flanges.",
+        input:r#"[{"name":"Gauge rail","shell_kind":22,"width":74,"length":86,"x":9,"y":-6,"z":4,
+            "depth":21,"angle":60,"second":16,"draft":-105,"thickness":1.5,"radius":3.5,"edge_fraction":0.32}]"#,
+        volume:.Some(86.0*(1.5*111.0+6.375*(right+left))),euler:.Some(2)
+    }
+}
+
+test "folded stock measured from a STEP rail keeps the gauge, tangencies and midpoint positions" {
+    let source=gallery_folded_stock()
+    let run=gallery_execute(source,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && !run.step.is_empty()
+    let out:Vec<u8>=[]
+    let n=import_step(run.step,mut out)
+    assert n>0
+    out=Vec.filled<u8>(n.to_u64(),0)
+    assert import_step(run.step,mut out)==n
+    let doc=std.json.decode<PartDocument>(out.to_str()?)?
+    let data=std.bytes.of_str(std.json.encode(doc.features))
+    let result=Vec.filled<u8>(4096,0)
+    let size=recognize_sheet(data,mut result)
+    assert size>0 && size<4096
+    let s=std.json.decode<SheetStock>(result[..size.to_u64()].to_str()?)?
+    assert s.bends.len()==2 && (s.thickness-1.5).abs()<TOL
+    assert (s.inside_radius-3.5).abs()<TOL && (s.web_width-74.0).abs()<TOL
+    assert (s.bends[0].angle+105.0).abs()<1e-7 && (s.bends[1].angle-60.0).abs()<1e-7
+    assert (s.bends[1].mid_x-48.125).abs()<TOL && (s.bends[1].mid_y+6.0).abs()<TOL
+    assert (s.bends[1].mid_z-9.0+4.25*3.0f64.sqrt()*0.5).abs()<TOL
+}

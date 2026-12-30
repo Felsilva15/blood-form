@@ -26,7 +26,11 @@ export function renderer() {
   light.position.set(-2, -3, 5)
   stage.add(light, new T.HemisphereLight(0xf4faff, 0xb7c0d2, 1.8))
 
-  return function prepare(view: Preview, material: keyof typeof materialTint = 'Aluminum') {
+  return function prepare(
+    view: Preview,
+    material: keyof typeof materialTint = 'Aluminum',
+    occurrences?: (keyof typeof materialTint)[],
+  ) {
     const tint = new T.Vector3(0.92, 0.97, 1.02).multiply(new T.Vector3(...materialTint[material]))
     const body = 'mesh' in view
     const group = new T.Group()
@@ -130,6 +134,10 @@ export function renderer() {
         u.depthMap.value = depth.depthTexture
         u.ao.value = 0.053 * size
         u.tint.value.copy(tint)
+        u.mixed.value = !!occurrences?.length
+        occurrences?.forEach((finish, index) => {
+          u.occurrenceTint.value[index].set(0.92, 0.97, 1.02).multiply(new T.Vector3(...materialTint[finish]))
+        })
       }
       r.render(stage, camera)
       canvas.width = width

@@ -1,0 +1,29 @@
+namespace bloodform
+
+test "STEP keeps the two tilted relieved plates valid near the position limit" {
+    let stock=r#"{"features":[{"name":"Shelf","width":70,"length":36,"depth":4}],
+        "components":[{"name":"Riser","material":"Steel","features":[{"name":"Wall","width":70,"length":24,"depth":3}]}],
+        "instances":[{"x":9990,"y":-9980,"z":9950,"angle":19,"angle_x":-17,"angle_y":21,"fixed":true},
+            {"component":1,"parent":1,"x":0,"y":21,"z":2,"angle":0,"angle_x":90}]}"#
+    let doc=joint_example(stock,PlateOptions {first:0,others:[1],count:2,width:10.0,
+        clearance:0.25,side_gap:0.15,chamfer:0.2,relief:2,bit:1.0,short_side:true})
+    let part=EvaluatedPart {}
+    assert evaluate_assembly(std.bytes.of_str(doc),mut part)==0
+    let mesh:view Mesh=part.body.mesh
+    let out:Vec<u8>=[]
+    let n=encode_step(mesh.vertices,mesh.indices,part.body.owners,b"2026-01-01T00:00:00.000Z",mut out)
+    assert n>0
+}
+
+test "STEP plane grouping keeps a shallow crease that exceeds coordinate roundoff" {
+    // Two triangles share the horizontal edge. The last vertex is inside
+    // the distance tolerance, but resolves a real tilt over its 0.01 mm span.
+    let v:Vec<f64>=[9990.0,9990.0,9990.0,9991.0,9990.0,9990.0,9990.0,9991.0,9990.0,
+        9990.0,9989.99,9990.000000001]
+    let ids:Vec<u32>=[0,1,2,1,0,3]
+    let n=unit(cross(sub(at3(v,0),at3(v,1)),sub(at3(v,3),at3(v,1))))
+    let mesh=Incidence {twin:[3,1,2,0,4,5],groups:[0,0],normals:[vec(0.0,0.0,1.0),n]}
+    let jobs:Vec<u64>=[]
+    assert flood_plane(v,ids,mut mesh,0,mut jobs).len()==1
+    assert mesh.groups[1]==0
+}

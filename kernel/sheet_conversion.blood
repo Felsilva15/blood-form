@@ -1,0 +1,147 @@
+namespace bloodform
+
+priv fn conversion_issue(f:Feature,index:u64) -> u32 {
+    if index==0 || f.reference==0 || f.reference>index || f.reference_b!=0 || f.reference_c!=0 ||
+        f.support!=0 || f.datum!=0 || f.transform!=0 || f.face!=0 || f.edge!=0 || f.sketch ||
+        f.cut || f.intersect || f.through || f.reverse || f.polar || f.nx!=1 || f.ny!=1 ||
+        f.pattern_guide!=0 || f.shape!=0 || f.bevel!=0.0 || f.draft!=0.0 || f.thickness!=0.0 ||
+        f.symmetric || f.second!=0.0 || f.x!=0.0 || f.y!=0.0 || f.z!=0.0 || f.equal ||
+        f.axis_x!=0.0 || f.turn_degrees!=360.0 || f.end_scale!=1.0 || f.offset_x!=0.0 || f.offset_y!=0.0 ||
+        f.pitch!=0.0 || f.turns!=0.0 || !f.rail.is_empty() || !f.path.is_empty() ||
+        !f.extra_edges.is_empty() || !f.constraints.is_empty() { return 43 }
+    if f.shell_kind==33 {
+        if f.reference!=index || f.open_face>2 || f.angle!=0.0 || !f.radius.is_finite() ||
+            (f.radius<0.01 && (f.open_face!=2 || f.radius!=0.0)) || f.radius>10000.0 || !f.edge_fraction.is_finite() ||
+            f.edge_fraction<0.0 || f.edge_fraction>0.5 { return 43 }
+    } else if f.radius!=0.0 || f.edge_fraction!=0.5 || f.open_face>2 || !f.depth.is_finite() ||
+        f.depth<0.01 || f.depth>10000.0 || !f.angle.is_finite() || f.angle.abs()<1.0 ||
+        f.angle.abs()>170.0 { return 43 }
+    0
+}
+
+// Conversion is a non-destructive recognition step. The original boundary,
+// face identities and any exact machining data stay in place until a bend.
+priv fn convert_sheet(mut h:History,f:Feature,id:u32,fs:[Feature]) -> u32 {
+    let converted=ConvertedSheet {}
+    let cuts:Vec<FlatCut>=[]
+    // A suppressed construction guide can disable its own flange without
+    // invalidating the independent solid that supplies the stock.
+    for index in h.inactive { if fs[index].datum==0 { return 43 } }
+    let profile=stock_profile(h.model.faces) ?? { return 43 }
+    if f.open_face==2 {
+        if !recognize_folded(profile,mut converted) { return 43 }
+    } else {
+        if !recognize_plate(profile,f.open_face==1,mut converted,mut cuts) { return 43 }
+        converted.stock.radius=f.radius
+    }
+    converted.root=id.to_u64()+1
+    converted.last=converted.root
+    converted.stock.edge_fraction=f.edge_fraction
+    let upper=shifted(converted.frame,converted.stock.thickness)
+    h.planes.push(upper.origin.z)
+    h.frames.push(upper)
+    h.converted=move converted
+    h.flat_cuts=move cuts
+    0
+}
+
+// An added flange extends beyond the existing tangent. A bend consumes
+// the flange and neutral arc from the blank, leaving the cut stations in
+// the same positions relative to the two free edges of the original stock.
+priv fn turn_stock(mut sheet:ConvertedSheet,mut cuts:Vec<FlatCut>,f:Feature) -> bool {
+    let stock=sheet.stock.clone()
+    let left=f.open_face!=0
+    let right=f.open_face!=1
+    if (right && stock.depth!=0.0) || (left && stock.second!=0.0) { return false }
+    if stock.shell_kind==41 { return false }
+    let length=f.depth+bend_allowance(stock,f.angle)
+    if f.shell_kind==35 {
+        if left { stock.width-=length; stock.x+=0.5*length }
+        if right { stock.width-=length; stock.x-=0.5*length }
+        if stock.width<0.01 { return false }
+    } else if left {
+        for c in mut cuts { c.center.x+=length }
+    }
+    if left { stock.second=f.depth; stock.draft=f.angle }
+    if right { stock.depth=f.depth; stock.angle=f.angle }
+    if blank_layout(stock).width>10000.0+TOL { return false }
+    sheet.stock=move stock
+    true
+}
+
+priv fn developed_stock(sheet:ConvertedSheet) -> Feature {
+    let stock:view Feature=sheet.stock
+    let width=blank_layout(stock).width
+    let center=stock.x+0.5*width-flat_wall(stock,0).flat_x
+    Feature {shell_kind:22,x:center,width,length:stock.length,depth:0.0,thickness:stock.thickness,
+        radius:stock.radius,edge_fraction:stock.edge_fraction}
+}
+
+priv fn converted_boundary(mut h:History,id:u32) -> u32 {
+    let sheet:view ConvertedSheet=h.converted
+    let stock=if sheet.developed { developed_stock(sheet) } else { sheet.stock.clone() }
+    let path:Vec<FoldSection>=[]
+    let web=folded_path(stock,mut path)
+    if web==0 { return 43 }
+    let solid=folded_tool(stock,id,path,web)
+    if solid.is_empty() { return 43 }
+    orient_tool(mut solid,sheet.frame)
+    let model=Model {}
+    let status=apply_solid(mut model,move solid,0,id)
+    if status!=0 { return status }
+    if !h.flat_cuts.is_empty() {
+        let tool:Vec<Polygon>=[]
+        let cells:Vec<Partition>=[]
+        let removed=0.0
+        for cut in h.flat_cuts {
+            let punch=strip_tool(stock,cut,id)
+            if punch.is_empty() { return 43 }
+            removed+=volume_of(punch)
+            orient_tool(mut punch,sheet.frame)
+            let cell=build_partition(punch)
+            if cell.nodes.is_empty() { return 43 }
+            cells.push(move cell)
+            tool.append_move(move punch)
+        }
+        let before=volume_of(model.faces)
+        let code=merge_boundary(mut model,move tool,Operand {cells:move cells,op:1})
+        if code!=0 { return code }
+        if (before-volume_of(model.faces)-removed).abs()>TOL*std.num.max(1.0,removed) { return 43 }
+    }
+    h.model=move model
+    h.converted.last=id.to_u64()+1
+    finish_on_face(mut h,id)
+    0
+}
+
+priv fn converted_operation(mut h:History,f:Feature,id:u32,fs:[Feature]) -> u32 {
+    let is_flat=f.shell_kind==31
+    if is_flat && (f.reference==0 || f.open_face!=0 || f.thickness!=0.0 || f.shape!=0 || f.cut ||
+        f.through || f.intersect || f.reverse || f.symmetric || f.radius!=0.0 || f.angle!=0.0 ||
+        f.x!=0.0 || f.y!=0.0 || f.z!=0.0 || f.datum!=0 || f.transform!=0 || f.sketch ||
+        f.support!=0 || f.edge!=0 || f.pattern_guide!=0 || f.nx!=1 || f.ny!=1 || f.polar ||
+        f.bevel!=0.0 || f.second!=0.0 || f.offset_x!=0.0 || f.offset_y!=0.0) { return 43 }
+    if !treatments(fs,id).is_empty() { return 43 }
+    if f.shell_kind!=33 && fs[f.reference-1].shell_kind!=33 { return 43 }
+    let guide=f.shell_kind==41 && f.reference_b!=0
+    if guide && fs[f.reference_b-1].datum!=39 { return 43 }
+    if f.hidden || (f.shell_kind!=33 && fs[f.reference-1].hidden) || (guide && h.frames[f.reference_b-1].error!=0) {
+        if !f.hidden { h.inactive.push(id) }
+        h.planes.push(h.high)
+        h.frames.push(Frame {error:25})
+        return 0
+    }
+    if f.shell_kind==33 { return convert_sheet(mut h,f,id,fs) }
+    if h.converted.root!=f.reference || h.converted.developed { return 43 }
+    for i in h.converted.last..id.to_u64() {
+        if !fs[i].hidden && !(guide && i+1==f.reference_b) { return 43 }
+    }
+    if !is_flat && fs[f.reference-1].open_face==2 { return 43 }
+    if is_flat { h.converted.developed=true }
+    else if f.shell_kind==41 {
+        let points:Vec<RailSection>=[]
+        if !flange_points(h,fs,f,mut points) || !flange_stock(mut h.converted,mut h.flat_cuts,f.open_face,points) { return 43 }
+    }
+    else if !turn_stock(mut h.converted,mut h.flat_cuts,f) { return 43 }
+    converted_boundary(mut h,id)
+}

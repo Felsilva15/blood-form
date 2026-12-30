@@ -1,0 +1,56 @@
+namespace bloodform
+
+test "folded stock measures both signed bends, developed width and ideal sector volume" {
+    let input=std.bytes.of_str(gallery_sheet_metal().input)
+    let out:Vec<u8>=[17,26]
+    let n=recognize_sheet(input,mut out)
+    assert n>400 && out[0]==17 && out[1]==26
+    out=Vec.filled<u8>(n.to_u64(),0)
+    assert recognize_sheet(input,mut out)==n
+    let s=std.json.decode<SheetStock>(out.to_str()?)?
+    assert s.recognized && !s.converted && s.bends.len()==2
+    assert (s.bends[0].angle+75.0).abs()<1e-7 && (s.bends[1].angle-90.0).abs()<1e-7
+    assert (s.bends[0].flange-18.0).abs()<TOL && (s.bends[1].flange-25.0).abs()<TOL
+    assert (s.thickness-2.0).abs()<TOL && (s.web_width-60.0).abs()<TOL
+    assert (s.inside_radius-3.0).abs()<TOL && (s.blank_length-100.0).abs()<TOL
+    // The shape determines the midpoint arc but cannot tell us its forming K-factor.
+    let sweep=165.0*PI/180.0
+    assert s.k_factor==0.5 && (s.blank_width-(103.0+4.0*sweep)).abs()<TOL
+    assert (s.folded_volume-100.0*(206.0+8.0*sweep)).abs()<1e-5
+    let z=4.0*0.5f64.sqrt()
+    assert (s.bends[1].mid_x-30.0-z).abs()<TOL && (s.bends[1].mid_z-5.0+z).abs()<TOL
+}
+
+test "folded stock recognizes a single downward bend after rotation" {
+    let raw=r#"[{"shell_kind":22,"width":57,"length":66,"depth":17,"angle":-55,
+        "radius":2.4,"thickness":1.3,"x":-12,"y":5,"z":11},
+        {"transform":1,"dir_x":1,"dir_z":0,"angle":35,"x":10,"y":3,"z":-8}]"#
+    let out=Vec.filled<u8>(4096,0)
+    let n=recognize_sheet(std.bytes.of_str(raw),mut out)
+    assert n>0 && n<4096
+    let s=std.json.decode<SheetStock>(out[..n.to_u64()].to_str()?)?
+    assert s.bends.len()==1 && (s.web_width-57.0).abs()<TOL
+    assert (s.bends[0].angle+55.0).abs()<1e-7 && (s.bends[0].flange-17.0).abs()<TOL
+    assert (s.inside_radius-2.4).abs()<TOL && (s.thickness-1.3).abs()<TOL
+    assert (s.folded_area-2.0*((74.0+3.05*55.0*PI/180.0)*67.3+66.0*1.3)).abs()<1e-5
+}
+
+test "folded stock converted with a chosen K-factor returns the starting fold after development" {
+    let rows=std.json.decode<Vec<Feature>>(gallery_sheet_metal().input)?
+    rows.push(Feature {shell_kind:33,reference:1,open_face:2,radius:3.0,edge_fraction:0.25})
+    let h=History {}
+    assert replay(rows,mut h)==0
+    let base=volume_of(h.model.faces)
+    let width=103.0+3.5*165.0*PI/180.0
+    rows.push(Feature {shell_kind:31,reference:2})
+    let flat=History {}
+    assert replay(rows,mut flat)==0 && (volume_of(flat.model.faces)-width*200.0).abs()<1e-5
+    rows[2].hidden=true
+    let back=History {}
+    assert replay(rows,mut back)==0 && (volume_of(back.model.faces)-base).abs()<1e-5
+    rows[2].hidden=false
+    rows[0].angle=60.0
+    let edit=History {}
+    let changed=103.0+3.5*135.0*PI/180.0
+    assert replay(rows,mut edit)==0 && (volume_of(edit.model.faces)-changed*200.0).abs()<1e-5
+}

@@ -1,0 +1,29 @@
+namespace bloodform
+
+test "annotation projects two points and writes a native tolerance style" {
+    let data=std.bytes.of_str(r#"{"features":[{"width":40,"length":24,"depth":12},
+        {"datum":3,"x":-10,"y":-4,"z":2},{"datum":3,"x":11,"y":5,"z":9}],
+        "dimensions":true,"scale":0.5,"annotation":{"axis":0,"from":2,"to":3,"upper":0.03,"lower":0.01}}"#)
+    let out:Vec<u8>=[23,24]
+    let n=drawing_dxf(data,mut out)
+    assert n>2 && out[0]==23 && out[1]==24
+    out=Vec.filled<u8>(n.to_u64(),0)
+    assert drawing_dxf(data,mut out)==n
+    let file=out.to_str()?
+    assert file.split("0\nDIMENSION\n").len()==2
+    assert file.contains("1\n21 +0.03/-0.01\n")
+    assert file.contains("47\n0.03\n48\n0.01\n")
+    assert file.contains("144\n2.0\n")
+}
+
+test "annotation failure leaves destination intact" {
+    let out:Vec<u8>=[23,24]
+    for raw in [
+        r#"{"features":[{}],"dimensions":true,"annotation":{"axis":0,"from":1,"to":0,"upper":0,"lower":0}}"#,
+        r#"{"features":[{}],"dimensions":true,"annotation":{"axis":2,"from":0,"to":0,"upper":-1,"lower":0}}"#,
+        r#"{"features":[{}],"dimensions":false,"annotation":{"axis":0,"from":0,"to":0,"upper":0,"lower":0}}"#
+    ] {
+        assert drawing_dxf(std.bytes.of_str(raw),mut out)<0
+        assert out[0]==23 && out[1]==24
+    }
+}

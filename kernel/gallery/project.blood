@@ -4,21 +4,19 @@ namespace bloodform
 // A sketch solver may change positions during replay. The editable file
 // must preserve the author's inputs and the optional fields on each row.
 @derive(std.Json)
+priv struct GalleryComponent {
+    name:str,material:str,features:Vec<std.json.Value>
+    instances:Vec<std.json.Value>=[],components:Vec<GalleryComponent>=[]
+}
+
+@derive(std.Json)
 priv struct GalleryProjectAssembly {
+    components:Vec<GalleryComponent>=[]
     features:Vec<std.json.Value>
     instances:Vec<std.json.Value>
 }
 
-@derive(std.Json)
-priv struct GalleryDocument {
-    version:u32=1
-    name:str
-    material:str="Aluminum"
-    features:Vec<std.json.Value>=[]
-    instances:Vec<std.json.Value>=[]
-}
-
-priv fn gallery_document_feature(raw:std.json.Value,defaults:std.json.Value,mut doc:GalleryDocument) -> bool {
+priv fn gallery_document_feature(raw:std.json.Value,defaults:std.json.Value,mut names:Map<str,FormulaNumber>,mut doc:PartDocument) -> bool {
     let .Some(label)=raw.get_view("name") else { return false }
     let .Some(name)=label.as_str() else { return false }
     if name.len()>64 || name.trim().is_empty() { return false }
@@ -36,13 +34,49 @@ priv fn gallery_document_feature(raw:std.json.Value,defaults:std.json.Value,mut 
         out.push("inch",inch)
         authored+=1
     } else { out.push("inch",.Bool {value:false}) }
+    // Store the same numeric cache the editor writes on opening a formula.
+    // Keep the expression itself, including its original line breaks.
+    let derived:Map<str,f64>=Map.new()
+    let measures:Map<u64,f64>=Map.new()
+    if raw.get_view("parameters") is .Some(_) {
+        let f=std.json.decode<Feature>(std.json.encode(raw)) ?? { return false }
+        let links:Vec<BoundDimension>=[]
+        if feature_dimensions(mut f,doc.features.len(),mut names,mut links)!=0 { return false }
+        for link in links {
+            if link.constraint is .Some(index) { measures.insert(index,link.value) }
+            else { derived.insert(link.key.clone(),link.value) }
+        }
+    }
     let .Object {keys,values}=defaults else { return false }
     for i in 0..keys.len() {
         let key=keys.get(i).clone()
-        if raw.get_view(key) is .Some(value) {
-            out.push(key,value)
+        if derived.lookup(key) is .Some(number) {
+            let encoded=if key=="nx" || key=="ny" { std.json.encode(number.to_u64()) } else { std.json.encode(number) }
+            let cache=std.json.Value.parse(encoded) ?? { return false }
+            out.push(key,cache)
+            if raw.get_view(key) is .Some(_) { authored+=1 }
+        } else if raw.get_view(key) is .Some(value) {
+            if key=="constraints" && measures.len()>0 {
+                let rules=std.json.decode<Vec<std.json.Value>>(std.json.encode(value)) ?? { return false }
+                for j in 0..rules.len() {
+                    let .Some(number)=measures.lookup(j+1) else { continue }
+                    let .Object {keys:labels,values:fields}=rules[j] else { return false }
+                    let rule=std.json.object()
+                    for k in 0..labels.len() {
+                        if labels.get(k)!="value" { rule.push(labels.get(k).clone(),fields.get(k)) }
+                    }
+                    rule.push("value",std.json.Value.parse(std.json.encode(number)) ?? { return false })
+                    rules[j]=std.json.ObjectBuilder.finish(move rule)
+                }
+                out.push(key,std.json.Value.parse(std.json.encode(rules)) ?? { return false })
+            } else if key=="operand" || key=="operand_b" {
+                let source=std.json.decode<GalleryComponent>(std.json.encode(value)) ?? { return false }
+                if !source.instances.is_empty() || !source.components.is_empty() { return false }
+                let tool=gallery_component(source,defaults) ?? { return false }
+                out.push(key,tool)
+            } else { out.push(key,value) }
             authored+=1
-        } else if key!="extra_edges" && key!="constraints" {
+        } else if !document_optional(key) {
             out.push(key,values.get(i))
         }
     }
@@ -51,8 +85,32 @@ priv fn gallery_document_feature(raw:std.json.Value,defaults:std.json.Value,mut 
     true
 }
 
+// Tool and assembly histories both use a fresh set of local dimension names.
+priv fn gallery_component(source:GalleryComponent,defaults:std.json.Value) -> Option<std.json.Value> {
+    if source.name.trim().is_empty() || source.name.len()>64 || component_density(source.material)==0.0 { return .None }
+    let local=PartDocument { name:source.name.clone() }
+    let variables:Map<str,FormulaNumber>=Map.new()
+    for row in source.features {
+        if !gallery_document_feature(row,defaults,mut variables,mut local) { return .None }
+    }
+    let out=std.json.object()
+    out.push("name",.Str {value:move local.name})
+    out.push("material",.Str {value:source.material.clone()})
+    out.push("features",std.json.Value.parse(std.json.encode(local.features)) ?? { return .None })
+    if !source.instances.is_empty() {
+        let children:Vec<std.json.Value>=[]
+        for child in source.components {
+            children.push(gallery_component(child,defaults) ?? { return .None })
+        }
+        out.push("instances",std.json.Value.parse(std.json.encode(source.instances)) ?? { return .None })
+        out.push("components",std.json.Value.parse(std.json.encode(children)) ?? { return .None })
+    }
+    .Some(std.json.ObjectBuilder.finish(move out))
+}
+
 priv fn gallery_project(c:GalleryCase) -> str {
-    if c.error!=0 || (c.kind!=.Build && c.kind!=.Assembly) ||
+    let sheet=c.kind==.Planar || c.kind==.LinkedSheet
+    if c.error!=0 || (c.kind!=.Build && c.kind!=.Assembly && !sheet) ||
         c.title.trim().is_empty() || c.title.len()>64 || c.input.len()>1000000 { return "" }
     let input=if c.kind==.Assembly {
         std.json.decode<GalleryProjectAssembly>(c.input) ?? { return "" }
@@ -60,19 +118,57 @@ priv fn gallery_project(c:GalleryCase) -> str {
         let rows=std.json.decode<Vec<std.json.Value>>(c.input) ?? { return "" }
         GalleryProjectAssembly {features:move rows,instances:[]}
     }
-    if input.features.is_empty() || input.features.len()>128 || input.instances.len()>32 { return "" }
-    let doc=GalleryDocument {name:c.title.clone(),instances:move input.instances}
+    if (input.features.is_empty() && input.components.is_empty()) || input.features.len()>128 || input.instances.len()>32 { return "" }
+    let doc=PartDocument {name:c.title.clone(),instances:move input.instances}
     let defaults=std.json.Value.parse(std.json.encode(Feature {})) ?? { return "" }
+    let names:Map<str,FormulaNumber>=Map.new()
     for row in input.features {
-        if !gallery_document_feature(row,defaults,mut doc) { return "" }
+        if !gallery_document_feature(row,defaults,mut names,mut doc) { return "" }
     }
     // Validate both the history and the instance links with the normal
     // evaluator before offering a project download.
     let bytes=std.bytes.of_str(c.input)
-    let part=EvaluatedPart {}
-    let status=if c.kind==.Assembly { evaluate_assembly(bytes,mut part) } else { evaluate_build(bytes,mut part) }
-    if status!=0 || part.stats.is_empty() { return "" }
+    if sheet {
+        let h=History {}
+        if !sheet_history(bytes,mut h) || h.model.faces.is_empty()==(c.sheet_operation==63) { return "" }
+        let last=doc.features.len()-1
+        if c.kind==.Planar {
+            let face=h.sheets.pop() ?? { return "" }
+            if face.index.to_u64()!=last { return "" }
+        } else {
+            let patch=h.patches.pop() ?? { return "" }
+            if patch.index.to_u64()!=last { return "" }
+        }
+    } else {
+        let part=EvaluatedPart {}
+        let status=if c.kind==.Assembly { evaluate_assembly(bytes,mut part) } else { evaluate_build(bytes,mut part) }
+        if status!=0 || part.stats.is_empty() { return "" }
+    }
     let text=std.json.encode(doc)
+    // Only assembly examples start in Assemble. Leave ordinary part files
+    // in the same sparse v1 format used by STEP import.
+    if c.kind==.Assembly || c.variants is .Some(_) || !c.drawings.is_empty() {
+        let value=std.json.Value.parse(text) ?? { return "" }
+        let .Object {keys,values}=value else { return "" }
+        let fields=std.json.object()
+        for i in 0..keys.len() { fields.push(keys.get(i).clone(),values.get(i)) }
+        if !input.components.is_empty() {
+            let library:Vec<std.json.Value>=[]
+            for source in input.components {
+                library.push(gallery_component(source,defaults) ?? { return "" })
+            }
+            let members=std.json.Value.parse(std.json.encode(library)) ?? { return "" }
+            fields.push("components",members)
+        }
+        if !c.drawings.is_empty() {
+            fields.push("drawing_sheets",std.json.Value.parse(std.json.encode(c.drawings)) ?? { return "" })
+        }
+        if c.variants is .Some(rows) {
+            fields.push(if c.kind==.Assembly { "assembly_configurations" } else { "configurations" },rows)
+        }
+        if c.kind==.Assembly { fields.push("start_in_assembly",.Bool {value:true}) }
+        text=std.json.encode(std.json.ObjectBuilder.finish(move fields))
+    }
     if text.len()>1000000 { return "" }
     text
 }
@@ -86,6 +182,7 @@ test "gallery document expands the modeling defaults and preserves a quoted feat
     assert text.contains(r#""name":"Stock \"A\"""#) && text.contains(r#""name":"A plate""#)
     assert text.contains(r#""width":20"#) && text.contains(r#""depth":5"#) && text.contains(r#""length":34"#)
     assert text.contains(r#""folder":"""#) && text.contains(r#""inch":false"#)
+    assert !text.contains("start_in_assembly")
     assert text.contains(r#""instances":[]"#) && !text.contains("constraints") && !text.contains("extra_edges")
 }
 
@@ -94,6 +191,7 @@ test "gallery assembly keeps implicit placement flags absent" {
         title:"Pair",kind:.Assembly
         input:r#"{"features":[{"name":"Body"}],"instances":[{"x":0,"y":0,"z":0,"angle":0},{"x":32,"y":0,"z":0,"angle":0,"parent":1}]}"#
     })
+    assert doc.contains(r#""start_in_assembly":true"#)
     assert doc.contains(r#""parent":1"#) && !doc.contains("fixed") && !doc.contains("suppressed")
 }
 

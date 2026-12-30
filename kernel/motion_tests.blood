@@ -1,0 +1,18 @@
+namespace bloodform
+
+test "unwrapped screw angles move downstream origins, even when the screw is suppressed" {
+    let items:Vec<MateInput>=[
+        MateInput {x:0.0,y:0.0,z:3.0,angle:90.0,fixed:true},
+        MateInput {x:12.0,y:0.0,z:1.0,angle:0.0,parent:1,mate:4,spin:450.0,spin_max:450.0,lead:8.0,suppressed:true},
+        MateInput {x:6.0,y:0.0,z:0.0,angle:0.0,parent:2,mate:2,travel:8.0}
+    ]
+    let poses:Vec<Instance>=[]
+    assert mate_positions(items,mut poses)==0
+    assert poses.len()==3 && poses[1].suppressed
+    assert (poses[2].x+6.0).abs()<1e-9 && (poses[2].y-12.0).abs()<1e-9
+    assert poses[2].z==22.0 && poses[2].angle==540.0
+    items[1].spin=451.0
+    let rejected:Vec<Instance>=[]
+    assert mate_positions(items,mut rejected)==67
+    assert rejected.len()==1
+}

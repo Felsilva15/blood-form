@@ -1,0 +1,72 @@
+namespace bloodform
+
+// A DXF LINE has no unique support. Prefer a principal orientation for
+// any guide in a constant-coordinate plane. Otherwise find a normal
+// from a long chord and the point furthest off that line. A straight
+// inclined path uses a plane containing the chord and world Z.
+priv fn dxf_support(points:[Point]) -> Frame {
+    let origin=points[0]
+    for axis in 0..3u32 {
+        let r=principal(axis)
+        let d=dot(r.n,origin)
+        let parallel=for p in points {
+            if (dot(r.n,p)-d).abs()>EPS { break false }
+        } else { true }
+        if parallel { return shifted(r,d) }
+    }
+    let chord=vec(0.0,0.0,0.0)
+    for p in points {
+        let delta=sub(p,origin)
+        if norm(delta)>norm(chord) { chord=delta }
+    }
+    let normal=vec(0.0,0.0,0.0)
+    let tangent=unit(chord)
+    for p in points {
+        let d=cross(tangent,sub(p,origin))
+        if norm(d)>norm(normal) { normal=d }
+    }
+    if norm(normal)<=EPS { normal=cross(tangent,vec(0.0,0.0,1.0)) }
+    let n=unit(normal)
+    let p=times(n,dot(origin,n))
+    construction_frame(History {},Feature {datum:5,x:p.x,y:p.y,z:p.z,dir_x:n.x,dir_y:n.y,dir_z:n.z},[],Frame {})
+}
+
+// A translated work plane may put valid coordinates beyond ±10 m
+// in world space. Shift its origin only as far as the local limits
+// require. Replay checks both the new origin and every local point.
+priv fn dxf_shift(lo:f64,hi:f64) -> f64 {
+    if hi>10000.0 { return hi-10000.0 }
+    if lo< -10000.0 { return lo+10000.0 }
+    0.0
+}
+
+priv fn dxf_open(points:[Point],kind:u32,mut rows:Vec<Feature>) -> bool {
+    if points.len()<2 || points.len()>64 { return false }
+    for p in points { if !query_point(p) { return false } }
+    let r=dxf_support(points)
+    if r.error!=0 { return false }
+    let box=empty_box()
+    for q in points {
+        let local=unrotate(r,sub(q,r.origin))
+        if local.z.abs()>TOL { return false }
+        grow(mut box,local)
+    }
+    let row=Feature {datum:kind}
+    let dx=dxf_shift(box.lo.x,box.hi.x)
+    let dy=dxf_shift(box.lo.y,box.hi.y)
+    let p=world(r,vec(dx,dy,0.0))
+    let n=r.n
+    let axis=for i in 0..3u32 { if norm(sub(n,principal(i).n))==0.0 { break i } } else { 3u32 }
+    if axis==3 || dx!=0.0 || dy!=0.0 {
+        rows.push(Feature {datum:5,x:p.x,y:p.y,z:p.z,dir_x:n.x,dir_y:n.y,dir_z:n.z})
+    } else if norm(p)>0.0 {
+        rows.push(Feature {datum:1,support:axis,z:dot(n,p)})
+    } else { row.support=axis }
+    row.reference=rows.len()
+    for q in points {
+        let local=unrotate(r,sub(q,p))
+        row.rail.push(RailSection {x:local.x,y:local.y,z:0.0})
+    }
+    rows.push(move row)
+    true
+}

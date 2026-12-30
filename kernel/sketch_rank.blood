@@ -1,0 +1,117 @@
+namespace bloodform
+
+// Results are local to the solved sketch. A dependency at a singular pose
+// does not guarantee that removing the relation preserves all solutions.
+@derive(std.Json)
+priv struct SketchReport {
+    degrees:u64=0
+    rigid:u64=0
+    internal:u64=0
+    rank:u64=0
+    equations:u64=0
+    redundant:Vec<u64>=[]
+    partial:Vec<u64>=[]
+}
+
+priv fn sketch_inner(a:[f64],b:[f64]) -> f64 {
+    let total=0.0
+    for i in 0..a.len() { total+=a[i]*b[i] }
+    total
+}
+
+// Twice-modified Gram-Schmidt on the Jacobian itself avoids squaring the
+// condition number. Process in document order to identify later dependences.
+priv fn extend_basis(mut basis:Vec<Vec<f64>>,move row:Vec<f64>) {
+    if basis.len()>=row.len() { return }
+    for _ in 0..2u64 {
+        for unit_row in basis {
+            let projection=sketch_inner(row,unit_row)
+            for k in 0..row.len() { row[k]-=projection*unit_row[k] }
+        }
+    }
+    let length=sketch_inner(row,row).sqrt()
+    if length<=1e-9 { return }
+    for x in mut row { x/=length }
+    basis.push(move row)
+}
+
+// Restrict a normalized Jacobian row to global translations and rotation.
+// Rotate about the first point, using relative coordinates so a large world
+// translation cannot affect the test. A single location has no rotation.
+priv fn rigid_row(points:[XY],row:[f64],extent:f64) -> Vec<f64> {
+    let motion:Vec<f64>=[0.0,0.0]
+    let turn=0.0
+    for i in 0..points.len() {
+        let dx=row[2*i]
+        let dy=row[2*i+1]
+        motion[0]+=dx
+        motion[1]+=dy
+        turn+=(points[i].x-points[0].x)*dy-(points[i].y-points[0].y)*dx
+    }
+    if extent>=1e-7 { motion.push(turn/extent) }
+    motion
+}
+
+priv fn sketch_rank(points:[XY],seed:[XY],rules:[SketchConstraint],mut report:SketchReport) -> bool {
+    system_rank(points,seed,rules,points.len(),[],mut report)
+}
+
+priv fn system_rank(points:[XY],seed:[XY],rules:[SketchConstraint],vertices:u64,joins:[CurveJoin],mut report:SketchReport) -> bool {
+    rank_with_anchors(points,seed,rules,vertices,joins,0,mut report)
+}
+
+// Project the Jacobian onto the editable unknowns. External witness
+// coordinates are fixed data, not additional degrees of freedom.
+priv fn rank_with_anchors(points:[XY],seed:[XY],rules:[SketchConstraint],vertices:u64,joins:[CurveJoin],anchors:u64,mut report:SketchReport) -> bool {
+    if points.is_empty() { return false }
+    let extent=0.0
+    for p in points[0..vertices] { extent=std.num.max(extent,line_length(points[0],p)) }
+    let dimensions=if extent>=1e-7 { 3u64 } else { 2u64 }
+    let basis:Vec<Vec<f64>>=[]
+    let motions:Vec<Vec<f64>>=[]
+    for i in 0..rules.len() {
+        let r=rules[i]
+        let sys=NormalSystem { capture:2*points.len() }
+        if r.kind==5 {
+            // Pins are eliminated in the solve. Here they supply two rows.
+            add_residual(mut sys,0.0,[partial_xy(r.a,1.0,0.0)])
+            add_residual(mut sys,0.0,[partial_xy(r.a,0.0,1.0)])
+        } else if !sketch_residuals(points,seed,[r],joins,mut sys) { return false }
+        let before=basis.len()
+        report.equations+=sys.rows.len()
+        for row in sys.rows {
+            let normalized=row.clone()
+            for col in (2*(points.len()-anchors))..normalized.len() { normalized[col]=0.0 }
+            let length=sketch_inner(normalized,normalized).sqrt()
+            if length==0.0 { continue }
+            for x in mut normalized { x/=length }
+            extend_basis(mut motions,rigid_row(points[0..vertices],normalized,extent))
+            extend_basis(mut basis,move normalized)
+        }
+        let independent=basis.len()-before
+        if independent==0 { report.redundant.push(i) }
+        else if independent<sys.rows.len() { report.partial.push(i) }
+    }
+    report.rank=basis.len()
+    report.degrees=vertices+points.len()-anchors-report.rank
+    report.rigid=std.num.min(report.degrees,dimensions-motions.len())
+    report.internal=report.degrees-report.rigid
+    true
+}
+
+// Returns the UTF-8 JSON size, or a negative solver code on failure. A
+// short buffer receives no partial report and can retry at the required size.
+@export("cad_analyze_sketch")
+pub fn analyze_sketch(data:[u8],mut out:[u8]) -> i32 {
+    let raw=data.to_str() ?? { return -13 }
+    let doc=std.json.decode<SketchSystem>(raw) ?? { return -13 }
+    if doc.path.len()>96 { return -35 }
+    let solved=doc.path.clone()
+    let code=solve_path(mut solved,doc.constraints)
+    if code!=0 { return -code.to_i32() }
+    let report=SketchReport {}
+    if !sketch_rank(solved,doc.path,doc.constraints,mut report) { return -36 }
+    let text=std.json.encode(report)
+    if out.len()<text.len() { return text.len().to_i32() }
+    std.slice.copy_from(mut out,std.bytes.of_str(text)).to_i32()
+}

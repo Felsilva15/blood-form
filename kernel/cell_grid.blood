@@ -1,0 +1,241 @@
+namespace bloodform
+
+// Width is the diameter of the inscribed circle. The lattice is drawn
+// with an inradius larger by half a web on either side of every edge.
+// Those cells tile the plane. Insetting each edge leaves constant webs.
+// open_face 0, 1 and 2 request complete honeycomb, square and triangle
+// arrays. Values 3, 4 and 5 omit blocked footprints of the same types.
+priv fn cell_grid_issue(f:Feature,index:u64) -> u32 {
+    if f.reference==0 || f.reference>index || f.face==0 || f.face>=64000 || f.open_face>5 ||
+        f.sketch || f.datum!=0 || f.transform!=0 || f.profile!=0 || f.shape!=0 || f.pattern_guide!=0 ||
+        f.polar || f.equal || f.intersect || !f.cut || f.reverse || f.symmetric || f.second!=0.0 ||
+        f.bevel!=0.0 || f.draft!=0.0 || f.x!=0.0 || f.y!=0.0 || f.z!=0.0 || f.edge!=0 ||
+        f.support!=0 || f.support_b!=0 || f.reference_b!=0 || f.reference_c!=0 ||
+        !f.path.is_empty() || !f.constraints.is_empty() || !f.rail.is_empty() || !f.extra_edges.is_empty() ||
+        f.pitch!=0.0 || f.turns!=0.0 || f.axis_x!=0.0 || f.turn_degrees!=360.0 || f.end_scale!=1.0 { return 68 }
+    if f.nx<1 || f.nx>64 || f.ny<1 || f.ny>64 || f.nx*f.ny>64 { return 9 }
+    for v in [f.width,f.thickness,f.radius,f.angle,f.depth,f.offset_x,f.offset_y] {
+        if !v.is_finite() || v.abs()>10000.0 { return 2 }
+    }
+    if f.width<0.01 || f.thickness<0.01 || f.radius<0.0 || f.depth<0.01 { return 68 }
+    0
+}
+
+priv fn cell_stations(f:Feature) -> Vec<Pose> {
+    let family=f.open_face%3
+    let pitch=f.width+f.thickness
+    let altitude=3.0f64.sqrt()*0.5*pitch
+    let points:Vec<Pose>=[]
+    let angle=f.angle*PI/180.0
+    let (s,c)=angle.sin_cos()
+    for j in 0..f.ny {
+        for i in 0..f.nx {
+            let x=i.to_f64()-0.5*(f.nx-1).to_f64()
+            let y=j.to_f64()-0.5*(f.ny-1).to_f64()
+            let phase=PI/6.0
+            if family==0 {
+                let stagger=if f.ny==1 { 0.0 } else if j%2==0 { -0.25 } else { 0.25 }
+                x=(x+stagger)*pitch
+                y*=altitude
+            } else if family==1 {
+                phase=PI/4.0
+                x*=pitch
+                y*=pitch
+            } else {
+                // Alternate up and down across each row and at the
+                // next row boundary. Centers are one third of the way
+                // from the base to the apex, not at the mid-height.
+                let up=(i+j)%2==0
+                phase=if up { PI/2.0 } else { -PI/2.0 }
+                x*=altitude
+                y*=1.5*pitch
+                if f.nx*f.ny>1 { y+=if up { -0.25*pitch } else { 0.25*pitch } }
+            }
+            points.push(Pose {x:f.offset_x+c*x-s*y,y:f.offset_y+s*x+c*y,angle:angle+phase})
+        }
+    }
+    points
+}
+
+priv struct CellSkin {
+    loops:Vec<SectionContour>=[]
+    rounds:Vec<FlatCut>=[]
+}
+
+// Recover the boundary of the selected support without the internal
+// edges left by earlier Booleans. Through cuts also need a flat exit
+// on the far skin. Express both sets of loops in the entry coordinates.
+priv fn cell_skin(mut stock:Output,r:Frame,key:u32,depth:f64,mut skin:CellSkin) -> bool {
+    let back=depth>0.0
+    let frame=r.clone()
+    if back {
+        frame.origin=sub(r.origin,times(r.n,depth))
+        frame.v=times(r.v,-1.0)
+        frame.n=times(r.n,-1.0)
+    }
+    for i in 0..stock.owners.len() {
+        let selected=stock.supports[i]==key
+        if back {
+            selected=for j in 0..3u64 {
+                let p=at3(stock.mesh.vertices,stock.mesh.indices[3*i+j])
+                if dot(sub(p,frame.origin),frame.n).abs()>TOL { break false }
+            } else { true }
+        }
+        stock.owners[i]=if selected { SPLIT_CAP } else { 0u32 }
+    }
+    let curves=SectionCurves {origin:frame.origin,u:frame.u,v:frame.v,normal:frame.n}
+    if !section_cap_loops(stock,frame,mut curves) { return false }
+    for wire in mut curves.loops {
+        if back {
+            for p in mut wire.points { p.y = -p.y }
+            wire.points.reverse()
+        }
+        let n=wire.points.len()
+        if wire.signed_area>=0.0 || (n!=128 && n!=130) { continue }
+        let points:Vec<Point>=[]
+        for p in wire.points { points.push(vec(p.x,p.y,0.0)) }
+        let center=times(add(points[0],points[n/2]),0.5)
+        if n==128 { let _=stock_round(points,center,mut skin.rounds) }
+        else { let _=stock_slot(points,center,mut skin.rounds) }
+    }
+    skin.loops=move curves.loops
+    true
+}
+
+// The closest pair on two disjoint planar segments includes an endpoint.
+// Check in both directions, including a short hole edge beside a long wall.
+priv fn cell_margin(a:[XY],b:[XY],gap:f64) -> bool {
+    let best=NearestBoundary {}
+    for i in 0..a.len() {
+        let p=a[i]
+        let q=a[(i+1)%a.len()]
+        let u=vec(p.x,p.y,0.0)
+        let v=vec(q.x,q.y,0.0)
+        for x in b { test_segment(mut best,vec(x.x,x.y,0.0),u,v) }
+    }
+    best.squared>TOL*TOL && best.squared.sqrt()+TOL>=gap
+}
+
+// A chord can overstate clearance near the middle of an arc. A round
+// hole is a point swept by a disk, and a slot sweeps the same disk
+// along a segment. Check the exact radius as well as the mesh boundary.
+priv fn clears_round_cell(points:[XY],cut:FlatCut,gap:f64) -> bool {
+    let a=add(cut.center,times(cut.u,cut.a))
+    let b=sub(cut.center,times(cut.u,cut.a))
+    let nearest=NearestBoundary {}
+    for i in 0..points.len() {
+        let p=points[i]
+        let q=points[(i+1)%points.len()]
+        let u=vec(p.x,p.y,0.0)
+        let v=vec(q.x,q.y,0.0)
+        test_segment(mut nearest,a,u,v)
+        if cut.a>0.0 {
+            test_segment(mut nearest,b,u,v)
+            test_segment(mut nearest,u,a,b)
+        }
+    }
+    let distance=nearest.squared.sqrt()-cut.r
+    distance>TOL && distance+TOL>=gap
+}
+
+priv fn cell_fits(points:[XY],skin:CellSkin,gap:f64) -> bool {
+    let inside=false
+    for wire in skin.loops {
+        if wires_cross(points,wire.points) || trim_location(points,wire.points[0])>=0 { return false }
+        if trim_location(wire.points,points[0])>0 { inside=!inside }
+        if !cell_margin(points,wire.points,gap) || !cell_margin(wire.points,points,gap) { return false }
+    }
+    for cut in skin.rounds {
+        if !clears_round_cell(points,cut,gap) { return false }
+    }
+    inside
+}
+
+// Face keys are indexed by row and column. A change in the column
+// count must never retarget a sketch to the adjacent cell. Floor 1
+// persists across families. Wall slots 2–7, 8–11 and 12–14 are distinct.
+priv fn cell_face(f:Feature,i:u64) -> u32 {
+    ((i/f.nx)*1000+(i%f.nx)*15).to_u32()
+}
+
+priv fn apply_cell_grid(mut h:History,f:Feature,id:u32,fs:[Feature]) -> u32 {
+    let edits=treatments(fs,id)
+    if !edits.is_empty() { return (edits[0].feature.to_u32()+1)*100+21 }
+    if f.hidden || support_suppressed(h,fs,f.reference) {
+        if !f.hidden { h.inactive.push(id) }
+        h.planes.push(h.high)
+        h.frames.push(Frame {error:25})
+        return 0
+    }
+    let count=f.nx*f.ny
+    let r=sketch_support(h.model.faces,f)
+    if r.error!=0 { return 68 }
+    let stock=tessellate(h.model.faces)
+    let far=0.0
+    for i in 0..(stock.mesh.vertices.len()/3) {
+        let p=at3(stock.mesh.vertices,i.to_u32())
+        far=std.num.max(far,dot(sub(r.origin,p),r.n))
+    }
+    if far<TOL || (!f.through && f.depth>=far-TOL) { return 68 }
+    let depth=if f.through { far } else { f.depth }
+    let key=support_key((f.reference-1).to_u32(),f.face)
+    let front=CellSkin {}
+    let back=CellSkin {}
+    if !cell_skin(mut stock,r,key,0.0,mut front) || (f.through && !cell_skin(mut stock,r,key,depth,mut back)) { return 68 }
+    let segments=0u64
+    for w in front.loops { segments+=w.points.len() }
+    for w in back.loops { segments+=w.points.len() }
+    if segments*count>250000 { return 12 }
+    let sides=match f.open_face%3 {0=>6u64,1=>4,_=>3}
+    let half=PI/sides.to_f64()
+    let shape=Feature {shape:3,cut:true,sides,width:f.width/half.cos()}
+    let area=0.25*sides.to_f64()*f.width*f.width*half.sin()/half.cos()
+    let cutters:Vec<Polygon>=[]
+    let cells:Vec<Partition>=[]
+    let kept:Vec<u64>=[]
+    let positions=cell_stations(f)
+    for i in 0..count {
+        let p=positions[i]
+        let tool=prism(shape,p,Span {low: -depth,high:0.0},id)
+        if tool.len()!=sides+2 { return 68 }
+        let path:Vec<XY>=[]
+        for vertex in tool[0].pts { path.push(XY {x:vertex.x,y:vertex.y}) }
+        if !cell_fits(path,front,f.radius) || (f.through && !cell_fits(path,back,f.radius)) {
+            if f.open_face<3 { return 68 }
+            continue
+        }
+        kept.push(i)
+        let base=cell_face(f,i)
+        if !f.through { tool[1].support=support_key(id,base+1) }
+        let wall=match f.open_face%3 {0=>2u32,1=>8,_=>12}
+        for k in 0..sides { tool[k+2].support=support_key(id,base+wall+k.to_u32()) }
+        orient_tool(mut tool,r)
+        let partition=build_partition(tool)
+        if partition.nodes.is_empty() { return 12 }
+        cells.push(move partition)
+        cutters.append_move(move tool)
+    }
+    if kept.is_empty() { return 68 }
+    if h.count+kept.len()>512 { return 12 }
+    // Disjoint cells form one subtraction in the replay log. A void
+    // crossing any cell or a short blind floor invalidates the entire feature.
+    let before=volume_of(h.model.faces)
+    let status=merge_boundary(mut h.model,move cutters,Operand {cells:move cells,op:1})
+    if status!=0 { return status }
+    let loss=before-volume_of(h.model.faces)
+    let expected=area*depth*kept.len().to_f64()
+    if !loss.is_finite() || loss<=0.0 || (loss-expected).abs()>TOL*std.num.max(1.0,expected) { return 68 }
+    if !f.through {
+        for i in kept {
+            let floor=support_area(h.model.faces,support_key(id,cell_face(f,i)+1))
+            if (floor-area).abs()>TOL*std.num.max(1.0,area) { return 68 }
+        }
+    }
+    if properties(tessellate(h.model.faces),false).is_empty() { return 68 }
+    h.count+=kept.len()
+    h.turned=Meridian {available:false}
+    h.rounded.r=0.0
+    h.planes.push(r.origin.z)
+    h.frames.push(r)
+    0
+}

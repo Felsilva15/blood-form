@@ -24,7 +24,9 @@ priv fn prism_projection(s:Spline,v:Point) -> bool {
 // into the oriented wire integral of (integral from u0 to u of f) dv.
 // The lower and upper faces share the same area. The solid's mean point
 // on each generator is the base point translated by half the vector.
-priv fn prism_column(s:Spline,v:Point,origin:Point,point:XY,weight:f64,nodes:[QuadStation],
+// With no translation integrate the oriented flux of one bounded face
+// instead of the pair of skins and side walls of an extrusion.
+priv fn prism_column(s:Spline,v:Option<Point>,origin:Point,point:XY,weight:f64,nodes:[QuadStation],
     mut sum:SheetIntegral,mut budget:u64) -> bool {
     let row=spline_basis(s.v,point.y)
     for k in s.u.degree..axis_count(s.u) {
@@ -36,33 +38,40 @@ priv fn prism_column(s:Spline,v:Point,origin:Point,point:XY,weight:f64,nodes:[Qu
         budget-=nodes.len()
         for u in nodes {
             let p=spline_sample(s,spline_basis(s.u,low+span*u.x),row)
-            let normal=cross(p.du,p.dv)
             let w=weight*u.w*span
-            let volume=w*dot(normal,v).abs()
-            sum.area+=2.0*w*norm(normal)
-            sum.volume+=volume
-            sum.moment=add(sum.moment,times(sub(p.point,origin),volume))
+            if v is .Some(delta) {
+                let normal=cross(p.du,p.dv)
+                let volume=w*dot(normal,delta).abs()
+                sum.area+=2.0*w*norm(normal)
+                sum.volume+=volume
+                sum.moment=add(sum.moment,times(sub(p.point,origin),volume))
+            } else {
+                if !regular_normal(p) { return false }
+                sheet_flux(p,origin,w,mut sum)
+            }
         }
     }
     true
 }
 
-priv fn prism_strip(s:Spline,v:Point,origin:Point,a:XY,b:XY,nodes:[QuadStation],
+priv fn prism_strip(s:Spline,v:Option<Point>,origin:Point,a:XY,b:XY,nodes:[QuadStation],
     mut sum:SheetIntegral,mut budget:u64) -> bool {
     let delta=XY {x:b.x-a.x,y:b.y-a.y}
     if budget<nodes.len() { return false }
     budget-=nodes.len()
     for t in nodes {
         let p=trim_lerp(a,b,t.x)
-        let sample=spline_sample(s,spline_basis(s.u,p.x),spline_basis(s.v,p.y))
-        let derivative=add(times(sample.du,delta.x),times(sample.dv,delta.y))
-        sum.area+=t.w*norm(cross(derivative,v))
+        if v is .Some(translation) {
+            let sample=spline_sample(s,spline_basis(s.u,p.x),spline_basis(s.v,p.y))
+            let derivative=add(times(sample.du,delta.x),times(sample.dv,delta.y))
+            sum.area+=t.w*norm(cross(derivative,translation))
+        }
         if delta.y!=0.0 && !prism_column(s,v,origin,p,t.w*delta.y,nodes,mut sum,mut budget) { return false }
     }
     true
 }
 
-priv fn prism_sum(s:Spline,r:TrimRegion,v:Point,origin:Point,nodes:[QuadStation],
+priv fn prism_sum(s:Spline,r:TrimRegion,v:Option<Point>,origin:Point,nodes:[QuadStation],
     mut sum:SheetIntegral,mut budget:u64) -> bool {
     for wire in r.wires {
         for j in 0..wire.len() {
@@ -93,7 +102,7 @@ priv fn prism_integral(s:Spline,r:TrimRegion,v:Point,box:Bounds,mut stats:Vec<f6
     for n in [6u64,12,24,48,96] {
         let nodes=gauss_stations(n)
         let sum=SheetIntegral {}
-        if !prism_sum(s,r,v,origin,nodes,mut sum,mut budget) { return false }
+        if !prism_sum(s,r,.Some(v),origin,nodes,mut sum,mut budget) { return false }
         let tol=1e-11*sum.volume
         if n>=12 && sum.volume>1e-12*sum.area*span && sum.area>0.0 &&
             (sum.volume-prev.volume).abs()<=tol && (sum.area-prev.area).abs()<=sum.area*1e-11 &&

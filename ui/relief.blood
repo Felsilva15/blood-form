@@ -1,0 +1,54 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct ReliefDraft {
+    name:str,shell_kind:u32=10,profiles:Vec<u32>=[],depth:f64=1.0,cut:bool
+}
+
+priv fn relief_draft(s:State,name:str,cut:bool) -> str {
+    let error=r#"{"error":"Select one or more sketches on the same planar face first."}"#
+    if s.picks.is_empty() || s.picks.len()>64 { return error }
+    let draft=ReliefDraft { name:name.clone(),cut }
+    let owner=0u32
+    let face=0u32
+    for pick in s.picks {
+        if pick<0 || pick.to_u64()>=s.rows.len() { return error }
+        let row:view Row=s.rows[pick.to_u64()]
+        if !row.sketch || row.hidden || (row.face==0 && row.sketch_op==0) { return error }
+        if row.face!=0 {
+            if face!=0 && (owner!=row.reference || face!=row.face) { return error }
+            owner=row.reference
+            face=row.face
+        }
+        draft.profiles.push(pick.to_u32()+1)
+    }
+    std.json.encode(draft)
+}
+
+priv fn relief_editor(s:State,f:Row) -> str {
+    let out="<div class=\"section\">"
+    for link in f.profiles {
+        if link==0 || link.to_u64()>s.rows.len() { continue }
+        let name=escape(s.rows[link-1].name)
+        out.push("<div class=\"reference\">${glyph("sketch")}$name</div>")
+    }
+    let label=if f.cut { "Depth" } else { "Height" }
+    let hint=if f.cut { "Leave material beneath every recessed profile." }
+        else { "Keep every raised profile fully on the selected face." }
+    out.push("<div class=\"fields\">${mm(s,"depth",label)}</div><p>$hint</p></div>")
+    out
+}
+
+test "relief commands preserve selected face sketches and distinguish recesses" {
+    let a=Row {name:"Mark",sketch:true,reference:1,face:1,shape:0,cut:false,intersect:false,
+        through:false,hidden:false,polar:false,nx:1,ny:1}
+    let s=State {region_name:"body-draft",tool_id:14,has_part:true,rows:[a.clone(),a.clone(),a],picks:[2,1]}
+    let raised=std.json.decode<ReliefDraft>(panel(s))?
+    assert raised.name=="Emboss 1" && !raised.cut && raised.profiles[0]==3 && raised.profiles[1]==2
+    s.tool_id=15
+    let recessed=std.json.decode<ReliefDraft>(panel(s))?
+    assert recessed.name=="Deboss 1" && recessed.cut
+    s.rows[1].face=12
+    assert panel(s).contains("same planar face")
+    assert body_commands(true,true).contains("Deboss") && !body_commands(false,true).contains("Emboss")
+}

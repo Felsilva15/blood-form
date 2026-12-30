@@ -1,0 +1,36 @@
+namespace workbench
+
+test "curve tangency follows only the previously curved adjacent edge" {
+    let seed=Row {sketch:true,shape:4,name:"Shape",reference:0,cut:false,hidden:false,through:false,intersect:false,
+        polar:false,nx:1,ny:1,path:[Corner{x:0.0,y:0.0},Corner{x:4.0,y:0.0},Corner{x:4.0,y:5.0},Corner{x:0.0,y:5.0}]}
+    let arc=seed.clone()
+    arc.path=[]
+    arc.reference=1
+    arc.guide_edge=1
+    arc.sketch_op=5
+    let side=arc.clone()
+    side.sketch_op=6
+    side.guide_edge=2
+    side.reference=2
+    let s=State {region_name:"search",rows:[seed,arc,side],selected:2,preview:true,mode:"Edit"}
+    assert search(s).contains("Curve tangent at start") && search(s).contains("Tangent at end")
+    assert !search(s).contains("Curve tangent at end")
+    s.region_name="curve-tangent"
+    s.tool_id=1
+    assert arc_switch(s)==r#"{"curve_tangent":1}"#
+    s.rows[2].curve_tangent=1
+    assert search(s).contains("Remove curve tangent at start")
+    assert inspector(s).contains("Tangent to curve") && !inspector(s).contains("Start handle")
+    assert arc_switch(s)==r#"{"curve_tangent":0}"#
+    s.rows[2].curve_tangent=0
+    s.rows[2].guide_edge=4
+    assert search(s).contains("Curve tangent at end") && !search(s).contains("Curve tangent at start")
+    s.rows[2].sketch_op=5
+    s.rows[2].curve_tangent=2
+    assert inspector(s).contains("Curve tangency") && search(s).contains("Remove curve tangent at end")
+    s.rows[1].guide_edge=2
+    assert search(s).contains("Remove curve tangent at end")
+    s.rows[2].curve_tangent=0
+    assert !search(s).contains("Curve tangent at end")
+    assert search(s).contains("Tangent at end")
+}

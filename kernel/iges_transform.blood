@@ -1,0 +1,88 @@
+namespace bloodform
+
+// IGES 5.3 section 4.21 describes a right-handed form 0 and a reflected
+// form 1. Also accept a common positive scale on the three axes. Test
+// relative lengths and orthogonality so a tiny shear cannot pass just
+// because the file uses small model units. Keep the original coefficients.
+priv fn iges_similarity(r:Frame,reflected:bool) -> bool {
+    if !query_point(r.origin) || !query_point(r.u) || !query_point(r.v) || !query_point(r.n) { return false }
+    let square=dot(r.u,r.u)
+    let tolerance=1e-10*square
+    if square<=0.0 || (dot(r.v,r.v)-square).abs()>tolerance || (dot(r.n,r.n)-square).abs()>tolerance ||
+        dot(r.u,r.v).abs()>tolerance || dot(r.u,r.n).abs()>tolerance || dot(r.v,r.n).abs()>tolerance { return false }
+    let det=dot(cross(r.u,r.v),r.n)
+    det!=0.0 && (det<0.0)==reflected
+}
+
+priv fn iges_transform_frame(row:IgesRow,mm:f64) -> Option<Frame> {
+    if row.kind!=124 || row.form>1 || row.fields.len()<13 || row.fields.len()>15 ||
+        (iges_int(row.fields[0]) ?? 0)!=124 { return .None }
+    // Optional trailing associativity and property counts must be empty.
+    for k in 13..row.fields.len() {
+        if !row.fields[k].is_empty() && (iges_int(row.fields[k]) ?? -1)!=0 { return .None }
+    }
+    let a:Vec<f64>=[]
+    for k in 1..13u64 {
+        let coefficient=iges_real(row.fields[k]) ?? { return .None }
+        a.push(coefficient)
+    }
+    // The file stores [R | T] in row order. Mesh coordinates are already
+    // millimeters, so the global length conversion applies only to T.
+    let pose=Frame {u:vec(a[0],a[4],a[8]),v:vec(a[1],a[5],a[9]),n:vec(a[2],a[6],a[10]),
+        origin:times(vec(a[3],a[7],a[11]),mm)}
+    if !iges_similarity(pose,row.form==1) { return .None }
+    .Some(pose)
+}
+
+priv fn iges_placement(file:IgesFile,start:u64,mut chain:Set<u64>,mut pose:Frame) -> bool {
+    let key=start
+    let reflected=false
+    while key!=0 {
+        if key%2!=1 || key/2>=file.rows.len() || chain.len()>=32 || !chain.insert(key) { return false }
+        let row:view IgesRow=file.rows[key/2]
+        let next=iges_transform_frame(row,file.mm) ?? { return false }
+        // Field 7 points to the next operation: apply it on the left.
+        pose=in_parent(next,pose)
+        reflected=reflected!=(row.form==1)
+        if !iges_similarity(pose,reflected) { return false }
+        key=row.matrix
+    }
+    true
+}
+
+priv fn iges_transform(file:IgesFile,id:u64,mut used:Set<u64>,mut body:Output) -> bool {
+    if id%2!=1 || id/2>=file.rows.len() || !file.mm.is_finite() || file.mm<=0.0 { return false }
+    let root:view IgesRow=file.rows[id/2]
+    if root.kind!=186 || root.form!=0 || root.matrix==0 { return false }
+    let chain:Set<u64>=Set.new()
+    let pose=Frame {}
+    if !iges_placement(file,root.matrix,mut chain,mut pose) { return false }
+    let reflected=dot(cross(pose.u,pose.v),pose.n)<0.0
+
+    // Validate the placed boundary before publishing new vertices or
+    // consuming references. Two solids may share an entire matrix chain.
+    if body.mesh.vertices.len()<12 || body.mesh.vertices.len()%3!=0 { return false }
+    let out=Output {box:empty_box()}
+    for k in 0..(body.mesh.vertices.len()/3) {
+        let p=world(pose,at3(body.mesh.vertices,k.to_u32()))
+        if !query_point(p) { return false }
+        append_vertex(mut out,p)
+    }
+    out.mesh.indices=body.mesh.indices.clone()
+    if reflected {
+        for k in 0..(out.mesh.indices.len()/3) { flip_sewn(mut out.mesh,k) }
+    }
+    let index=Incidence {}
+    if !index_shells(out.mesh.vertices,out.mesh.indices,mut index) { return false }
+    for k in 0..(out.mesh.indices.len()/3) {
+        let a=at3(out.mesh.vertices,out.mesh.indices[3*k])
+        let b=at3(out.mesh.vertices,out.mesh.indices[3*k+1])
+        let c=at3(out.mesh.vertices,out.mesh.indices[3*k+2])
+        out.area+=0.5*norm(cross(sub(b,a),sub(c,a)))
+    }
+    body.mesh=move out.mesh
+    body.area=out.area
+    body.box=out.box
+    for pointer in chain.items_view() { used.insert(pointer) }
+    true
+}

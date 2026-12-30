@@ -1,0 +1,437 @@
+namespace bloodform
+
+@derive(Copy)
+priv struct Gap {
+    squared:f64=1e50
+    a:Point=Point {x:0.0,y:0.0,z:0.0}
+    b:Point=Point {x:0.0,y:0.0,z:0.0}
+    analytic:bool=false
+}
+
+priv fn offer_gap(mut best:Gap,a:Point,b:Point) {
+    let delta=sub(b,a)
+    let squared=dot(delta,delta)
+    if squared>=best.squared { return }
+    best.a=a
+    best.b=b
+    best.squared=squared
+    if squared<TOL*TOL {
+        best.a=times(add(a,b),0.5)
+        best.b=best.a
+        best.squared=0.0
+    }
+}
+
+// Advance each witness by its own offset. If the offsets overlap, pick
+// a common point by dividing the core segment in the ratio of the radii.
+priv fn close_gap(mut best:Gap,first:f64,second:f64) {
+    if best.squared==0.0 { return }
+    let delta=sub(best.b,best.a)
+    let distance=best.squared.sqrt()
+    if first+second>=distance {
+        let point=add(best.a,times(delta,first/(first+second)))
+        offer_gap(mut best,point,point)
+    } else {
+        offer_gap(mut best,add(best.a,times(delta,first/distance)),sub(best.b,times(delta,second/distance)))
+    }
+}
+
+// Nearest points of two solid annuli in a common radial plane. In the
+// overlapping case choose admissible radii meeting on one common chord.
+// Coordinates are relative to the first center, X toward the second.
+priv fn annular_gap(a:Band,b:Band,d:f64) -> Gap {
+    let x=a.outer
+    let y=0.0f64
+    let u=d-b.outer
+    if d+a.outer<b.inner { x= -a.outer; u=d-b.inner }
+    else if d+b.outer<a.inner { x=a.inner; u=d+b.outer }
+    else if d<=a.outer+b.outer {
+        let r=std.num.min(a.outer,b.outer+d)
+        let s=std.num.min(b.outer,r+d)
+        x=if d==0.0 { r } else { 0.5*(d+(r-s)*(r+s)/d) }
+        y=std.num.max(0.0,(r-x)*(r+x)).sqrt()
+        u=x
+    }
+    Gap {a:vec(x,y,0.0),b:vec(u,y,0.0)}
+}
+
+priv fn clearance_bands(m:Meridian) -> Vec<Band> {
+    if m.bands.is_empty() || !m.reliefs.is_empty() { return [] }
+    for row in m.bands { if row.outer!=row.end { return [] } }
+    if !m.cavity { return m.bands.clone() }
+    let a=m.bands[0]
+    let hole=m.bands[1]
+    let rows:Vec<Band>=[]
+    if hole.low>a.low { rows.push(interval(a.low,hole.low,a.inner,a.outer)) }
+    if hole.inner>a.inner { rows.push(interval(hole.low,hole.high,a.inner,hole.inner)) }
+    if hole.outer<a.outer { rows.push(interval(hole.low,hole.high,hole.outer,a.outer)) }
+    if hole.high<a.high { rows.push(interval(hole.high,a.high,a.inner,a.outer)) }
+    rows
+}
+
+priv fn round_gap(source:Meridian,target:Meridian,a:Instance,b:Instance,mut gap:Gap) -> bool {
+    if !source.available || !target.available { return false }
+    let first=placed_meridian(source,a)
+    let second=placed_meridian(target,b)
+    let axis=first.axis.n
+    let delta=sub(second.axis.origin,first.axis.origin)
+    if source.ball>0.0 && target.ball>0.0 {
+        let ring=interval(0.0,0.0,source.inner_ball,source.ball)
+        let d=norm(delta)
+        let pair=annular_gap(ring,interval(0.0,0.0,target.inner_ball,target.ball),d)
+        let frame=Frame {origin:first.axis.origin}
+        if d>TOL {
+            frame.u=unit(delta)
+            let seed=if frame.u.z.abs()<0.8 { frame.n } else { frame.v }
+            frame.v=unit(cross(frame.u,seed))
+        }
+        offer_gap(mut gap,world(frame,pair.a),world(frame,pair.b))
+        return true
+    }
+    if norm(cross(axis,second.axis.n))>1e-12 { return false }
+    let z=dot(delta,axis)
+    let sign=dot(axis,second.axis.n)
+    let radial=sub(delta,times(axis,z))
+    let d=norm(radial)
+    let u=if d<TOL { first.axis.u } else { unit(radial) }
+    let frame=Frame {origin:first.axis.origin,u,v:cross(axis,u),n:axis}
+    if source.torus_major>0.0 && target.torus_major>0.0 {
+        let circle=interval(0.0,0.0,source.torus_major,source.torus_major)
+        let pair=annular_gap(circle,interval(0.0,0.0,target.torus_major,target.torus_major),d)
+        pair.b.z=z
+        offer_gap(mut gap,world(frame,pair.a),world(frame,pair.b))
+        close_gap(mut gap,source.torus_minor,target.torus_minor)
+        return true
+    }
+    let rows=clearance_bands(source)
+    let others=clearance_bands(target)
+    if rows.is_empty() || others.is_empty() { return false }
+    for left in rows {
+        for right in others {
+            let bottom=z+right.low*sign
+            let top=z+right.high*sign
+            let low=std.num.min(bottom,top)
+            let high=std.num.max(bottom,top)
+            let pair=annular_gap(left,right,d)
+            pair.a.z=std.num.clamp(low,left.low,left.high)
+            pair.b.z=std.num.clamp(pair.a.z,low,high)
+            offer_gap(mut gap,world(frame,pair.a),world(frame,pair.b))
+            if gap.squared==0.0 { return true }
+        }
+    }
+    true
+}
+
+priv struct GapFacet { a:Point,b:Point,c:Point,n:Point,bounds:Bounds,source:u64=0 }
+
+priv fn gap_facet(body:Output,i:u64,normal:Point,pose:Frame) -> GapFacet {
+    let v=body.mesh.vertices[..]
+    let ids=body.mesh.indices[..]
+    let a=world(pose,at3(v,ids[3*i]))
+    let b=world(pose,at3(v,ids[3*i+1]))
+    let c=world(pose,at3(v,ids[3*i+2]))
+    let bounds=empty_box()
+    grow(mut bounds,a)
+    grow(mut bounds,b)
+    grow(mut bounds,c)
+    GapFacet {a,b,c,n:direction(pose,normal),bounds,source:i}
+}
+
+priv fn facet_edge(mut best:Gap,a:Point,b:Point,f:GapFacet,flip:bool) {
+    let hit=NearestBoundary {squared:best.squared}
+    test_triangle(mut hit,a,f.a,f.b,f.c,f.n)
+    if hit.squared<best.squared {
+        if flip { offer_gap(mut best,hit.closest,a) } else { offer_gap(mut best,a,hit.closest) }
+    }
+    let start=dot(sub(a,f.a),f.n)
+    let end=dot(sub(b,f.a),f.n)
+    if start*end>=0.0 { return }
+    let crossing=add(a,times(sub(b,a),start/(start-end)))
+    let probe=NearestBoundary {}
+    test_triangle(mut probe,crossing,f.a,f.b,f.c,f.n)
+    if probe.squared<TOL*TOL { offer_gap(mut best,crossing,crossing) }
+}
+
+// Endpoint cases and parallel edges are covered by vertex-to-face tests.
+// The remaining closest pair is interior to both nonparallel segments.
+priv fn gap_edges(mut best:Gap,a:Point,b:Point,c:Point,d:Point) {
+    let u=sub(b,a)
+    let v=sub(d,c)
+    let n=cross(u,v)
+    let den=dot(n,n)
+    if den==0.0 { return }
+    let offset=sub(c,a)
+    let s=dot(cross(offset,v),n)
+    let t=dot(cross(offset,u),n)
+    if s<=0.0 || t<=0.0 || s>=den || t>=den { return }
+    offer_gap(mut best,add(a,times(u,s/den)),add(c,times(v,t/den)))
+}
+
+priv fn facet_gap(mut best:Gap,left:GapFacet,right:GapFacet) {
+    let a=[left.a,left.b,left.c]
+    let b=[right.a,right.b,right.c]
+    for i in 0..3u64 {
+        let next=(i+1)%3
+        facet_edge(mut best,a[i],a[next],right,false)
+        facet_edge(mut best,b[i],b[next],left,true)
+        if best.squared==0.0 { return }
+        for j in 0..3u64 { gap_edges(mut best,a[i],a[next],b[j],b[(j+1)%3]) }
+    }
+}
+
+priv fn bounds_distance(a:Bounds,b:Bounds) -> f64 {
+    let p=sub(a.lo,b.hi)
+    let q=sub(b.lo,a.hi)
+    let d=vec(std.num.max(0.0,std.num.max(p.x,q.x)),std.num.max(0.0,std.num.max(p.y,q.y)),
+        std.num.max(0.0,std.num.max(p.z,q.z)))
+    dot(d,d)
+}
+
+priv struct GapNode { bounds:Bounds,first:u64,limit:u64,left:u64=0 }
+
+priv fn gap_node(faces:[GapFacet],first:u64,limit:u64) -> GapNode {
+    let bounds=empty_box()
+    for i in first..limit {
+        grow(mut bounds,faces[i].bounds.lo)
+        grow(mut bounds,faces[i].bounds.hi)
+    }
+    GapNode {bounds,first,limit}
+}
+
+// A flat bounding-box tree over the second occurrence. Guard against
+// unbalanced splits on coplanar and strongly clustered triangles.
+priv fn gap_tree(mut faces:Vec<GapFacet>) -> Vec<GapNode> {
+    let nodes:Vec<GapNode>=[gap_node(faces,0,faces.len())]
+    let i=0u64
+    while i<nodes.len() {
+        let node=nodes[i].clone()
+        i+=1
+        let count=node.limit-node.first
+        if count<=8 { continue }
+        let span=sub(node.bounds.hi,node.bounds.lo)
+        let axis=if span.x>=span.y && span.x>=span.z { vec(1.0,0.0,0.0) }
+            else if span.y>=span.z { vec(0.0,1.0,0.0) } else { vec(0.0,0.0,1.0) }
+        let center=dot(add(node.bounds.hi,node.bounds.lo),axis)
+        let split=node.first
+        for k in node.first..node.limit {
+            let box=faces[k].bounds
+            if dot(add(box.hi,box.lo),axis)>=center { continue }
+            faces.swap(k,split)
+            split+=1
+        }
+        if split-node.first<count/8 || node.limit-split<count/8 { split=node.first+count/2 }
+        nodes[i-1].left=nodes.len()
+        nodes.push(gap_node(faces,node.first,split))
+        nodes.push(gap_node(faces,split,node.limit))
+    }
+    nodes
+}
+
+priv struct GapBoundary {
+    body:Output=Output {box:empty_box()}
+    index:Incidence=Incidence {}
+    shells:Vec<Shell>=[]
+}
+
+priv fn prepare_gap(faces:[Polygon],mut skin:GapBoundary) -> bool {
+    skin.body=tessellate(faces)
+    boundary_shells(skin.body.mesh.vertices,skin.body.mesh.indices,[],mut skin.index,mut skin.shells)
+}
+
+// Disjoint skins can still enclose a whole disconnected component.
+// One representative per connected shell suffices after crossing tests.
+priv fn contained_gap(source:GapBoundary,target:GapBoundary,base:Frame,other:Frame,mut best:Gap) -> bool {
+    for shell in source.shells {
+        let id=source.body.mesh.indices[shell.patches[0][0]*3]
+        let position=world(base,at3(source.body.mesh.vertices,id))
+        let local=unrotate(other,sub(position,other.origin))
+        let hit=facet_query(local,target.body.mesh.vertices,target.body.mesh.indices,target.index,target.shells)
+        if hit.inside {
+            offer_gap(mut best,position,position)
+            return true
+        }
+    }
+    false
+}
+
+priv fn boundary_gap(first:GapBoundary,second:GapBoundary,base:Frame,other:Frame,mut best:Gap) -> u32 {
+    let frame=relative_frame(base,other)
+    let count=first.index.normals.len()
+    let targets=second.index.normals.len()
+    if count>300000 || targets>300000 || count*second.shells.len()>20000000 ||
+        targets*first.shells.len()>20000000 { return 12 }
+    let faces:Vec<GapFacet>=[]
+    for i in 0..targets { faces.push(gap_facet(second.body,i,second.index.normals[i],frame)) }
+    let tree=gap_tree(mut faces)
+    let jobs:Vec<u64>=[]
+    let identity=Frame {}
+    let work=0u64
+    for i in 0..count {
+        if best.squared==0.0 { break }
+        let f=gap_facet(first.body,i,first.index.normals[i],identity)
+        jobs.push(0)
+        while jobs.try_pop() is .Some(j) {
+            let node:view GapNode=tree[j]
+            if bounds_distance(f.bounds,node.bounds)>=best.squared { continue }
+            if node.left!=0 {
+                let left=bounds_distance(f.bounds,tree[node.left].bounds)
+                let right=bounds_distance(f.bounds,tree[node.left+1].bounds)
+                if left<right { jobs.push(node.left+1); jobs.push(node.left) }
+                else { jobs.push(node.left); jobs.push(node.left+1) }
+            } else {
+                for k in node.first..node.limit {
+                    if bounds_distance(f.bounds,faces[k].bounds)>=best.squared { continue }
+                    work+=1
+                    if work>20000000 { return 12 }
+                    facet_gap(mut best,f,faces[k])
+                }
+            }
+        }
+    }
+    best.a=world(base,best.a)
+    best.b=world(base,best.b)
+    if best.squared==0.0 || disjoint(first.body.box,tree[0].bounds) { return 0 }
+    if !contained_gap(first,second,base,other,mut best) {
+        let _=contained_gap(second,first,other,base,mut best)
+    }
+    0
+}
+
+// A rounded block is the closed radius-r offset of its rectangular core.
+priv fn core_gap(box:BallBox,mut skin:GapBoundary) -> bool {
+    let core=box.core
+    let blank=Feature {width:2.0*core.x,length:2.0*core.y,depth:2.0*core.z,z: -core.z}
+    let faces=make_tool(blank,0)
+    orient_tool(mut faces,box.frame)
+    prepare_gap(faces,mut skin)
+}
+
+// A solid ball is the radius offset of its center. The opposite support
+// can be a different analytic solid or an arbitrary validated boundary.
+priv fn sphere_gap(ball:Meridian,base:Frame,target:History,skin:GapBoundary,other:Frame,flip:bool,mut best:Gap) {
+    let center=world(base,ball.axis.origin)
+    let p=unrotate(other,sub(center,other.origin))
+    best.analytic=true
+    let hit=if !target.corners.edges.is_empty() { prism_query(target.corners,p) }
+        else if !target.blend.edges.is_empty() { blend_query(target.blend,p) }
+        else if target.pair.d>0.0 { pair_query(p,target.pair) }
+        else if target.rounded.r>0.0 { box_query(p,target.rounded) }
+        else if machined(target.drill) { drilled_query(p,target.drill) }
+        else if target.turned.available { meridian_query(p,target.turned) }
+        else {
+            best.analytic=false
+            facet_query(p,skin.body.mesh.vertices,skin.body.mesh.indices,skin.index,skin.shells)
+        }
+    let closest=if hit.inside { center } else { world(other,hit.closest) }
+    if flip {
+        offer_gap(mut best,closest,center)
+        close_gap(mut best,0.0,ball.ball)
+    } else {
+        offer_gap(mut best,center,closest)
+        close_gap(mut best,ball.ball,0.0)
+    }
+}
+
+priv fn source_gap(first:History,second:History,same:bool,a:Instance,b:Instance,mut best:Gap) -> u32 {
+    if first.model.faces.is_empty() || second.model.faces.is_empty() { return 15 }
+    let base=occurrence_frame(a)
+    let other=occurrence_frame(b)
+    let left=GapBoundary {}
+    let right=GapBoundary {}
+    if !prepare_gap(first.model.faces,mut left) { return 33 }
+    if !same && !prepare_gap(second.model.faces,mut right) { return 33 }
+    if first.rounded.r>0.0 && second.rounded.r>0.0 {
+        left=GapBoundary {}
+        right=GapBoundary {}
+        if !core_gap(first.rounded,mut left) || !core_gap(second.rounded,mut right) { return 33 }
+        let code=boundary_gap(left,right,base,other,mut best)
+        if code!=0 { return code }
+        close_gap(mut best,first.rounded.r,second.rounded.r)
+        best.analytic=true
+    } else if round_gap(first.turned,second.turned,a,b,mut best) { best.analytic=true }
+    else if same { return boundary_gap(left,left,base,other,mut best) }
+    else if first.turned.available && first.turned.ball>0.0 && first.turned.inner_ball==0.0 {
+        sphere_gap(first.turned,base,second,right,other,false,mut best)
+    } else if second.turned.available && second.turned.ball>0.0 && second.turned.inner_ball==0.0 {
+        sphere_gap(second.turned,other,first,left,base,true,mut best)
+    } else { return boundary_gap(left,right,base,other,mut best) }
+    0
+}
+
+@export("cad_clearance")
+pub fn clearance(data:[u8],first:u32,second:u32,mut out:[f64]) -> u32 {
+    clearance_query(data,first,second,mut out)
+}
+
+priv fn clearance_query(data:[u8],first:u32,second:u32,mut out:[f64]) -> u32 {
+    if data.len()>2097152 || out.len()!=8 { return 12 }
+    let raw=data.to_str() ?? { return 13 }
+    let doc=std.json.decode<Assembly>(raw) ?? { return 13 }
+    let poses:Vec<Instance>=[]
+    let status=mate_positions(doc.instances,mut poses)
+    if status!=0 { return status }
+    if first==second || first.to_u64()>=poses.len() || second.to_u64()>=poses.len() ||
+        poses[first].suppressed || poses[second].suppressed { return 75 }
+    if !component_links(doc) { return 13 }
+    let best=Gap {}
+    let code=if has_nested(doc.components) { nested_gap(doc,poses,first,second,mut best) }
+        else { flat_gap(doc,poses,first,second,mut best) }
+    if code!=0 { return code }
+    if !best.squared.is_finite() || best.squared>=1e50 { return 75 }
+    let result=[best.squared.sqrt(),best.a.x,best.a.y,best.a.z,best.b.x,best.b.y,best.b.z,
+        if best.analytic { 1.0f64 } else { 0.0f64 }]
+    std.slice.copy_from(mut out,result)
+    0
+}
+
+priv fn nested_gap(doc:Assembly,roots:[Instance],first:u32,second:u32,mut best:Gap) -> u32 {
+    let plan=NestedPlan {}
+    let code=nested_plan(doc,mut plan)
+    if code!=0 { return code }
+    let poses=nested_poses(plan,roots)
+    let parts:Vec<InspectedPart>=[]
+    code=inspected_parts(doc.features,plan.flat.components,plan.flat.instances,mut parts)
+    if code!=0 { return code }
+    for i in 0..poses.len() {
+        if plan.owners[i]!=first || poses[i].suppressed { continue }
+        let a=plan.flat.instances[i].component
+        for j in 0..poses.len() {
+            if plan.owners[j]!=second || poses[j].suppressed { continue }
+            let b=plan.flat.instances[j].component
+            let gap=Gap {}
+            code=source_gap(parts[a].history,parts[b].history,a==b,poses[i],poses[j],mut gap)
+            if code!=0 { return code }
+            if gap.squared<best.squared { best=move gap }
+            if best.squared==0.0 { return 0 }
+        }
+    }
+    0
+}
+
+priv fn flat_gap(doc:Assembly,poses:[Instance],first:u32,second:u32,mut best:Gap) -> u32 {
+    let h=History {}
+    let src=doc.instances[first].component
+    let dst=doc.instances[second].component
+    let code=inspect_source(doc.features,doc.components,src,mut h)
+    if code!=0 { return code }
+    if src==dst { code=source_gap(h,h,true,poses[first],poses[second],mut best) }
+    else {
+        let other=History {}
+        code=inspect_source(doc.features,doc.components,dst,mut other)
+        if code!=0 { return code }
+        code=source_gap(h,other,false,poses[first],poses[second],mut best)
+    }
+    code
+}
+
+test "clearance reports shaft walls in world space and rejects bad pairs" {
+    let c=gallery_clearance()
+    assert gallery_clearance_check(c)==""
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && run.row.shells==2
+    let out=Vec.filled<f64>(8,7.0)
+    assert clearance(std.bytes.of_str(c.input),0,0,mut out)==75
+    assert clearance(std.bytes.of_str(c.input),0,2,mut out)==75
+    assert clearance(b"broken",0,1,mut out)==13
+    assert out[0]==7.0 && out[6]==7.0
+}

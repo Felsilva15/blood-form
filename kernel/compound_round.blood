@@ -71,7 +71,7 @@ priv fn combined_round(first:Meridian,second:Meridian,op:u32) -> CombinedRound {
 
 priv fn combined_stats(shape:CombinedRound,mut stats:Vec<f64>) {
     if shape.pair.d>0.0 { pair_stats(shape.pair,[],false,mut stats) }
-    else if !shape.drilled.holes.is_empty() { drilled_stats(shape.drilled,[],false,mut stats) }
+    else if machined(shape.drilled) { drilled_stats(shape.drilled,[],false,mut stats) }
     else if shape.turned.ball>0.0 || !shape.turned.bands.is_empty() { analytic_stats(shape.turned,mut stats) }
 }
 
@@ -107,12 +107,12 @@ priv fn encode_combine_step(data:[u8],timestamp:[u8],mut out:[u8]) -> u32 {
         id
     } else if shape.turned.cavity { cavity_step(mut file,shape.turned,1) } else {
         let faces=if shape.pair.d>0.0 { pair_faces(mut file,shape.pair,identity) }
-            else if !shape.drilled.holes.is_empty() { drilled_faces(mut file,shape.drilled,identity) }
+            else if machined(shape.drilled) { drilled_faces(mut file,shape.drilled,identity) }
             else if shape.turned.ball>0.0 || !shape.turned.bands.is_empty() { turned_faces(mut file,shape.turned) }
             else { return 0 }
         if faces.is_empty() { return 0 }
-        let shell=step_entity(mut file,"CLOSED_SHELL('',($faces))")
-        step_entity(mut file,"MANIFOLD_SOLID_BREP('Solid 1',#$shell)")
+        let shell=step_closed_shell(mut file,faces)
+        step_brep(mut file,shell,1,"")
     }
     file.text.push("#16=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#$solid),#13);\nENDSEC;\nEND-ISO-10303-21;\n")
     if file.text.len()>out.len() { return file.text.len().to_u32() }

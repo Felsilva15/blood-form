@@ -1,0 +1,73 @@
+namespace bloodform
+
+// K locates the neutral fiber as a fraction of stock thickness measured
+// from the inside. It changes development only, never folded geometry.
+priv fn bend_allowance(f:Feature,degrees:f64) -> f64 {
+    (f.radius+f.edge_fraction*f.thickness)*degrees.abs()*PI/180.0
+}
+
+priv fn bend_center(mut out:str,x:f64,span:f64,degrees:f64) {
+    bend_line(mut out,x,"0",span,degrees)
+}
+
+priv fn bend_line(mut out:str,x:f64,start:str,end:f64,degrees:f64) {
+    let layer=if degrees>0.0 { "BEND_UP" } else { "BEND_DOWN" }
+    out.push("0\nLINE\n100\nAcDbEntity\n8\n$layer\n100\nAcDbLine\n10\n$x\n20\n$start\n30\n0\n11\n$x\n21\n$end\n31\n0\n")
+}
+
+priv fn sheet_blank(f:Feature,mut out:[u8]) -> u32 {
+    if f.hidden || issue(f,0)!=0 { return 0 }
+    let path:Vec<FoldSection>=[]
+    if folded_path(f,mut path)==0 { return 0 }
+    let text=blank_outline(f)
+    finish_blank(mut text,mut out)
+}
+
+@derive(Copy)
+priv struct BlankLayout {
+    left:f64,right:f64,left_hem:f64,right_hem:f64
+    left_start:f64,right_start:f64,right_hem_start:f64,width:f64
+}
+
+priv fn blank_layout(f:Feature) -> BlankLayout {
+    if f.shell_kind==41 {
+        let run=0.0
+        for leg in f.rail { run+=leg.x+bend_allowance(f,leg.y) }
+        let start=if f.open_face==0 { 0.0 } else { run }
+        let end=if f.open_face==1 { 0.0 } else { run }
+        return BlankLayout {left:0.0,right:0.0,left_hem:0.0,right_hem:0.0,left_start:start,
+            right_start:start+f.width,right_hem_start:0.0,width:start+f.width+end}
+    }
+    let left=bend_allowance(f,f.draft)
+    let right=bend_allowance(f,f.angle)
+    let left_hem=if f.left_hem>0.0 { bend_allowance(f,f.left_hem_angle) } else { 0.0 }
+    let right_hem=if f.right_hem>0.0 { bend_allowance(f,f.right_hem_angle) } else { 0.0 }
+    let left_start=f.left_hem+left_hem+f.second
+    let right_start=left_start+left+f.width
+    let right_hem_start=right_start+right+f.depth
+    BlankLayout {left,right,left_hem,right_hem,left_start,right_start,right_hem_start,
+        width:right_hem_start+right_hem+f.right_hem}
+}
+
+priv fn blank_outline(f:Feature) -> str {
+    let layout=blank_layout(f)
+    let width=layout.width
+    let text=dxf_header()
+    text.push("0\nLWPOLYLINE\n100\nAcDbEntity\n8\nCUT\n100\nAcDbPolyline\n90\n4\n70\n1\n")
+    text.push("10\n0\n20\n0\n10\n$width\n20\n0\n10\n$width\n20\n${f.length}\n10\n0\n20\n${f.length}\n")
+    if f.shell_kind==41 {
+        for b in measure_channel(f).bends { bend_center(mut text,b.flat_center,f.length,b.angle) }
+        return text
+    }
+    if f.left_hem>0.0 { bend_center(mut text,f.left_hem+layout.left_hem*0.5,f.length,f.left_hem_angle) }
+    if f.second!=0.0 { bend_center(mut text,layout.left_start+layout.left*0.5,f.length,f.draft) }
+    if f.depth>0.0 { bend_center(mut text,layout.right_start+layout.right*0.5,f.length,f.angle) }
+    if f.right_hem>0.0 { bend_center(mut text,layout.right_hem_start+layout.right_hem*0.5,f.length,f.right_hem_angle) }
+    text
+}
+
+priv fn finish_blank(mut text:str,mut out:[u8]) -> u32 {
+    text.push("0\nENDSEC\n0\nEOF\n")
+    if text.len()>out.len() { return 0 }
+    std.slice.copy_from(mut out,std.bytes.of_str(text)).to_u32()
+}

@@ -145,41 +145,33 @@ pub fn analytic_step(data:[u8],timestamp:[u8],mut out:[u8]) -> u32 {
 
 priv fn encode_analytic_step(data:[u8],timestamp:[u8],mut out:[u8]) -> u32 {
     let raw=data.to_str() ?? { return 0 }
-    let poses:Vec<Instance>=[]
-    let fs=if raw.trim().starts_with("[") {
-        poses.push(Instance { x:0.0,y:0.0,z:0.0,angle:0.0 })
-        std.json.decode<Vec<Feature>>(raw) ?? { return 0 }
-    } else {
-        let doc=std.json.decode<Assembly>(raw) ?? { return 0 }
-        if mate_positions(doc.instances,mut poses)!=0 { return 0 }
-        move doc.features
-    }
     let stamp=timestamp.to_str() ?? { return 0 }
     if stamp.len()!=24 || stamp.contains("'") { return 0 }
-    let history=History {}
-    if replay(fs,mut history)!=0 || (!history.turned.available && history.drill.holes.is_empty() && history.rounded.r==0.0 && history.pair.d==0.0) || history.model.faces.is_empty() { return 0 }
+    let doc=if raw.trim().starts_with("[") {
+        let fs=std.json.decode<Vec<Feature>>(raw) ?? { return 0 }
+        Assembly { features:move fs,instances:[MateInput { x:0.0,y:0.0,z:0.0,angle:0.0 }] }
+    } else { std.json.decode<Assembly>(raw) ?? { return 0 } }
+    let poses:Vec<Instance>=[]
+    if !component_links(doc) || mate_positions(doc.instances,mut poses)!=0 { return 0 }
+    if has_nested(doc.components) {
+        let plan=NestedPlan {}
+        if nested_plan(doc,mut plan)!=0 { return 0 }
+        poses=nested_poses(plan,poses)
+        doc=move plan.flat
+    }
     let file=StepFile {}
     step_header(mut file,stamp)
-    let solids=""
+    let sources:Vec<StepSource>=[]
+    for _ in 0..(doc.components.len()+1) { sources.push(StepSource {}) }
     for i in 0..poses.len() {
-        if poses[i].suppressed { continue }
-        // Emit distinct topology even when two world-space frames coincide.
-        let part=placed_meridian(history.turned,poses[i])
-        if part.available && part.cavity {
-            step_ref(mut solids,cavity_step(mut file,part,i+1))
-            continue
+        if poses[i].suppressed { file.number+=1; continue }
+        let id=doc.instances[i].component
+        if !sources[id].ready {
+            let ok=if id==0 { step_source(doc.features,!doc.components.is_empty(),mut sources[id]) }
+                else { step_source(doc.components[id-1].features,true,mut sources[id]) }
+            if !ok { return 0 }
         }
-        let faces=if history.rounded.r>0.0 { ball_box_faces(mut file,history.rounded,poses[i]) }
-            else if history.pair.d>0.0 { pair_faces(mut file,history.pair,poses[i]) }
-            else if history.drill.holes.is_empty() { turned_faces(mut file,part) }
-            else { drilled_faces(mut file,history.drill,poses[i]) }
-        if faces.is_empty() { return 0 }
-        let shell=step_entity(mut file,"CLOSED_SHELL('',($faces))")
-        let number=i+1
-        step_ref(mut solids,step_entity(mut file,"MANIFOLD_SOLID_BREP('Solid $number',#$shell)"))
+        if !step_occurrence(mut file,sources[id],poses[i]) { return 0 }
     }
-    if solids.is_empty() { return 0 }
-    file.text.push("#16=ADVANCED_BREP_SHAPE_REPRESENTATION('',($solids),#13);\nENDSEC;\nEND-ISO-10303-21;\n")
-    if file.text.len()>out.len() { return file.text.len().to_u32() }
-    std.slice.copy_from(mut out,std.bytes.of_str(file.text)).to_u32()
+    finish_step_solids(mut file,mut out)
 }

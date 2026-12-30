@@ -1,0 +1,57 @@
+namespace bloodform
+
+priv fn linked_mount(q:DrawingRequest,mut rows:Vec<SheetDimension>,mut text:str) -> u32 {
+    let body=Output {box:empty_box()}
+    let work=0u64
+    let cut=DrawingCut {}
+    let holes=HoleSchedule {}
+    let issue=drawing_body(q,mut body,mut work,mut cut,mut rows,mut holes)
+    if issue!=0 { return issue }
+    drawing_sheet(q,mut text)
+}
+
+test "linked patterned callout follows the chosen grid column and row after pitch and count edits" {
+    let c=gallery_hole_table()
+    let q=DrawingRequest {features:std.json.decode<Vec<Feature>>(c.input)?}
+    assert drawing_spec(mut q,c.drawings[2])
+    let rows:Vec<SheetDimension>=[]
+    let text=""
+    assert linked_mount(q,mut rows,mut text)==0
+    let .Some(a)=rows[0].circular else { assert false; return }
+    assert norm(sub(a.center,vec(96.0,86.0,0.0)))<1e-8
+    assert text.contains("%%c6.5 +0.03/-0.01")
+    q.features[1].width=7.0
+    q.features[1].dx=86.0
+    q.features[1].dy=36.0
+    assert linked_mount(q,mut rows,mut text)==0
+    let .Some(b)=rows[1].circular else { assert false; return }
+    assert norm(sub(b.center,vec(99.0,84.0,0.0)))<1e-8
+    assert text.contains("%%c7 +0.03/-0.01")
+    q.features[1].nx=3
+    q.features[1].dx=41.0
+    assert linked_mount(q,mut rows,mut text)==0
+    let .Some(d)=rows[2].circular else { assert false; return }
+    assert norm(sub(d.center,vec(56.0,84.0,0.0)))<1e-8
+}
+
+test "linked patterned callout follows a polar station and rejects stale or ambiguous cells" {
+    let raw=r#"{"features":[{"width":60,"length":60,"depth":8},
+        {"shape":1,"cut":true,"through":true,"nx":4,"dx":14,"polar":true,"width":6}],
+        "dimensions":true,"annotation":{"axis":4,"from":2,"to":0,"upper":0.05,"lower":0.05,"rim":1,
+        "pattern":{"column":2,"row":1,"polar":true}}}"#
+    let rows:Vec<SheetDimension>=[]
+    let text=""
+    assert linked_mount(std.json.decode<DrawingRequest>(raw)?,mut rows,mut text)==0
+    let .Some(a)=rows[0].circular else { assert false; return }
+    assert norm(sub(a.center,vec(30.0,72.0,0.0)))<1e-8
+    assert text.contains("R3 %%p0.05")
+    for bad in [raw.replace(r#""column":2"#,r#""column":0"#),raw.replace(r#""column":2"#,r#""column":5"#),
+        raw.replace(r#""row":1"#,r#""row":2"#),raw.replace(r#""row":1,"polar":true"#,r#""row":1,"polar":false"#),
+        raw.replace(r#""rim":1"#,r#""rim":2"#)] {
+        let out:Vec<u8>=[114]
+        assert drawing_dxf(std.bytes.of_str(bad),mut out)== -90005 && out[0]==114
+    }
+    let linear=raw.replace(r#""axis":4"#,r#""axis":0"#).replace(r#""rim":1,"#,"")
+    let out:Vec<u8>=[114]
+    assert drawing_dxf(std.bytes.of_str(linear),mut out)== -90002 && out[0]==114
+}

@@ -1,0 +1,129 @@
+namespace workbench
+
+priv fn insert_ribbon(s:State) -> str {
+    let out=command_group("Primitives",primitives(true))
+    out.push(command_group("Forms",form_commands(true)))
+    let paths=ribbon_action("modify30","Section loft",Caption {icon:"cad-loft",help:"Loft through sketches · Connect parallel closed sections"},!s.preview)
+    let sketch=selected(s) && s.rows[s.selected.to_u64()].sketch && !s.rows[s.selected.to_u64()].hidden
+    paths.push(ribbon_action("form7","Reducer",Caption {icon:"cad-sweep",help:"Reducer sweep · Select the inlet sketch"},!s.preview && sketch))
+    out.push(command_group("Sections",paths))
+    out
+}
+
+priv fn construct_ribbon(s:State) -> str {
+    let idle=!s.preview
+    let refs=ribbon_action("construct3","Point",Caption {icon:"aim",help:"Construction point · Set local coordinates on a support"},idle)
+    refs.push(ribbon_action("construct4","Axis",Caption {icon:"axis",help:"Construction axis · Define an origin and direction"},idle))
+    refs.push(ribbon_action("construct5","Frame",Caption {icon:"move",help:"Coordinate system · Set the origin, direction and roll"},idle))
+    refs.push(tool("datum","Plane",Caption {icon:"cad-plane",help:"Create an offset or angled plane"},s.mode=="Plane"))
+    refs.push(ribbon_action("construct6","3 points",Caption {icon:"cad-regions",help:"Three-point plane · Select three noncollinear points"},idle))
+    refs.push(ribbon_action("construct7","Midplane",Caption {icon:"cad-bodies",help:"Midplane · Choose two parallel planes"},idle))
+    let guides=ribbon_action("construct139","Line",Caption {icon:"cad-sketch",help:"Open line · Enter two points"},idle)
+    guides.push(ribbon_action("construct39","Polyline",Caption {icon:"cad-polyline",help:"Open polyline · Make a connected path of straight segments"},idle))
+    guides.push(ribbon_action("construct40","Arc",Caption {icon:"cad-fillet",help:"Open arc · Use three points on the guide"},idle))
+    guides.push(ribbon_action("construct41","Spline",Caption {icon:"cad-sweep",help:"Open spline · Define a smooth planar guide"},idle))
+    guides.push(ribbon_action("construct23","3D spline",Caption {icon:"orbit",help:"3D spline · Create a spatial guide"},idle))
+    guides.push(ribbon_action("construct22","Helix",Caption {icon:"cad-tube",help:"Helix · Set radius, pitch and turns"},idle))
+    guides.push(ribbon_action("construct62","Equation",Caption {icon:"cad-parameters",help:"Equation curve · Define X(t), Y(t) and optional Z(t)"},idle))
+    let path=idle && selected(s) && guide_for_datum(s.rows[s.selected.to_u64()])
+    let follow=ribbon_action("construct35","Path point",Caption {icon:"aim",help:"Point along path · Select a guide and set a distance fraction"},path)
+    follow.push(ribbon_action("construct36","Path plane",Caption {icon:"cad-plane",help:"Plane along path · Select a guide to place a normal plane"},path))
+    follow.push(ribbon_action("path-pattern","Path pattern",Caption {icon:"cad-pattern",help:"Pattern on path · Select a feature with an earlier sketch"},can_pattern_path(s)))
+    let out=command_group("References",refs)
+    out.push(command_group("Guides",guides))
+    out.push(command_group("Follow a path",follow))
+    out
+}
+
+priv fn named_body(s:State) -> bool {
+    if !s.has_part || s.preview { return false }
+    for row in s.rows { if row.body_id!=0 && !row.hidden { return true } }
+    false
+}
+
+priv fn modify_ribbon(s:State) -> str {
+    let solid=s.has_part && !s.preview
+    let named=named_body(s)
+    let bodies=ribbon_action("body-targets","Bodies",Caption {icon:"cad-bodies",help:"Body targets · Start with a sketch or solid"},body_source(s)>=0)
+    bodies.push(ribbon_action("body-mirror","Mirror copy",Caption {icon:"cad-mirror",help:"Mirror body copies · Create a named body first"},named))
+    bodies.push(ribbon_action("body-linear","Linear pattern",Caption {icon:"cad-pattern",help:"Linear body pattern · Create a named body first"},named))
+    bodies.push(ribbon_action("modify24","Combine",Caption {icon:"cad-join",help:"Combine parts · Use a solid from another tab"},solid))
+    bodies.push(ribbon_action("modify50","Fill",Caption {icon:"cad-solid",help:"Boundary fill · Choose enclosed cells"},solid))
+    let faces=ribbon_action("modify47","Press pull",Caption {icon:"cad-extrude",help:"Press Pull · Offset a face or round edges"},solid)
+    faces.push(ribbon_action("modify16","Move face",Caption {icon:"cad-transform",help:"Move a planar face"},solid))
+    faces.push(ribbon_action("modify48","Transform",Caption {icon:"cad-revolve",help:"Transform face · Shift or rotate a face rim"},solid))
+    faces.push(ribbon_action("modify52","Split face",Caption {icon:"cad-trim",help:"Split a face with a plane, sketch or guide"},solid))
+    faces.push(ribbon_action("modify54","Draft",Caption {icon:"cad-loft",help:"Draft faces · Taper walls about a neutral plane"},solid))
+    faces.push(ribbon_action("modify25","Open shell",Caption {icon:"cad-shell",help:"Multi-face shell · Remove two or more faces"},solid))
+    let finish=ribbon_action("corner-radii","Corners",Caption {icon:"cad-fillet",help:"Corner radii · Select an extrusion with three or more corners"},!s.preview && corner_count(s)>=3)
+    finish.push(ribbon_action("modify28","Counterbore",Caption {icon:"cad-pocket",help:"Drill a counterbore on a planar face"},solid))
+    finish.push(ribbon_action("modify29","Countersink",Caption {icon:"cad-hole",help:"Drill a countersink on a planar face"},solid))
+    finish.push(ribbon_action("modify40","Thread",Caption {icon:"cad-tube",help:"Thread a shaft or bore"},solid))
+    let out=command_group("Bodies",bodies)
+    out.push(command_group("Faces",faces))
+    out.push(command_group("Finishes",finish))
+    out
+}
+
+priv fn surface_ribbon(s:State) -> str {
+    let idle=!s.preview
+    let make=ribbon_action("construct21","Planar",Caption {icon:"cad-plane",help:"Planar surface · Select a closed sketch"},idle)
+    make.push(ribbon_action("surface27","Extrude",Caption {icon:"cad-extrude",help:"Surface extrude · Pick an open guide"},idle))
+    make.push(ribbon_action("surface30","Revolve",Caption {icon:"cad-revolve",help:"Surface revolve · Pick an open guide"},idle))
+    make.push(ribbon_action("surface29","Sweep",Caption {icon:"cad-sweep",help:"Surface sweep · Select a profile and path"},idle))
+    make.push(ribbon_action("surface32","Loft",Caption {icon:"cad-loft",help:"Surface loft · Connect successive guides"},idle))
+    make.push(ribbon_action("surface28","Ruled",Caption {icon:"cad-surface",help:"Ruled surface · Connect two guides"},idle))
+    make.push(ribbon_action("surface31","Fill",Caption {icon:"cad-regions",help:"Fill surface · Close a boundary of guide curves"},idle))
+    let edit=ribbon_action("construct31","Offset",Caption {icon:"cad-bodies",help:"Offset a planar or linked surface"},idle)
+    let planar=selected(s) && s.rows[s.selected.to_u64()].datum==21
+    let extend=if planar { "construct32" } else { "surface45" }
+    edit.push(ribbon_action(extend,"Extend",Caption {icon:"cad-transform",help:"Extend a planar boundary or spline edge"},idle))
+    edit.push(ribbon_action("surface55","Edit pole",Caption {icon:"cad-parameters",help:"Edit surface pole · Change a position or weight"},idle))
+    edit.push(ribbon_action("surface34","Trim",Caption {icon:"cad-section",help:"Trim sheet · Cut with a plane"},idle))
+    edit.push(ribbon_action("wire-trim","Trim UV",Caption {icon:"cad-trim",help:"Trim UV boundary · Edit an outline and its openings"},idle))
+    let join=ribbon_action("surface42","Blend",Caption {icon:"cad-fillet",help:"Blend two sheet edges"},idle)
+    join.push(ribbon_action("surface43","Match",Caption {icon:"cad-link",help:"Match a sheet edge to its neighbor"},idle))
+    join.push(ribbon_action("surface64","Join trims",Caption {icon:"cad-join",help:"Join trimmed surfaces on a shared spline"},idle))
+    join.push(ribbon_action("modify21","Sew",Caption {icon:"cad-sew",help:"Sew sheets into a closed solid"},idle))
+    join.push(ribbon_action("modify20","Thicken",Caption {icon:"cad-sheetmetal",help:"Thicken a planar or curved sheet into a solid"},idle))
+    let out=command_group("Create surfaces",make)
+    out.push(command_group("Edit surfaces",edit))
+    out.push(command_group("Connect surfaces",join))
+    out
+}
+
+priv fn weld_ribbon(s:State) -> str {
+    let idle=!s.preview
+    let member=selected_member(s)
+    let frame=ribbon_action("modify44","Member",Caption {icon:"cad-beam",help:"Structural member · Set the profile, stations and end copes"},idle)
+    frame.push(ribbon_action("modify45","Closed frame",Caption {icon:"cad-regions",help:"Closed structural member · Miter a polygonal frame"},idle))
+    frame.push(ribbon_action("modify53","Pipe",Caption {icon:"cad-tube",help:"Pipe · Select one spatial guide"},pipe_selection(s)))
+    let plane=can_trim_members(s)
+    let cut=ribbon_action("modify23","Trim body",Caption {icon:"cad-cope",help:"Trim a body to the selected construction plane"},plane)
+    cut.push(ribbon_action("split-parts","Split parts",Caption {icon:"cad-section",help:"Split a body at a construction plane into separate tabs"},plane))
+    let report=ribbon_action("weld-cut-list","Cut list",Caption {icon:"cad-drawing",help:"Weldment cut list · Select a structural member to review stock and export pieces"},member)
+    report.push(ribbon_action("weld-csv","Cut list CSV",Caption {icon:"download",help:"Export cut list CSV · Select a structural member"},member))
+    let out=command_group("Frame",frame)
+    out.push(command_group("Cuts",cut))
+    out.push(command_group("Stock",report))
+    out
+}
+
+priv fn mold_ribbon(s:State) -> str {
+    let ready=s.has_part && !s.preview
+    let rule=ribbon_action("modify37","Plastic rule",Caption {icon:"cad-parameters",help:"Set shared wall thickness, draft and clearance"},!s.preview)
+    rule.push(ribbon_action("modify62","Housing",Caption {icon:"cad-housing",help:"Molded housing · Select a rectangular face for the walls, posts, ribs and latch"},ready))
+    let features=ribbon_action("modify32","Boss",Caption {icon:"cad-boss",help:"Molded boss · Raise a hollow screw post"},ready)
+    features.push(ribbon_action("modify13","Rib",Caption {icon:"cad-rib",help:"Rib · Reinforce the selected face"},ready))
+    features.push(ribbon_action("modify55","Web",Caption {icon:"cad-beam",help:"Web · Grow walls along open sketch lines"},ready))
+    features.push(ribbon_action("modify35","Snap fit",Caption {icon:"cad-latch",help:"Add a cantilever with a retaining hook"},ready))
+    features.push(ribbon_action("modify33","Lip",Caption {icon:"cad-fold",help:"Locating lip · Raise a rectangular rim"},ready))
+    features.push(ribbon_action("modify34","Groove",Caption {icon:"cad-relief",help:"Lip groove · Cut a mating recess"},ready))
+    features.push(ribbon_action("modify36","Rest pad",Caption {icon:"cad-extrude",help:"Raise a support pad"},ready))
+    let finish=ribbon_action("modify54","Draft",Caption {icon:"cad-loft",help:"Draft faces · Taper walls about a neutral plane"},ready)
+    finish.push(ribbon_action("draft-analysis","Draft analysis",Caption {icon:"cad-inspect",help:"Inspect surface areas along the pull direction"},ready && s.final_view))
+    let out=command_group("Plastic",rule)
+    out.push(command_group("Features",features))
+    out.push(command_group("Draft",finish))
+    out
+}

@@ -1,0 +1,37 @@
+namespace bloodform
+
+priv fn gallery_press_pull() -> GalleryCase {
+    GalleryCase {
+        title:"Twin-window latch keeper",group:"History",
+        check:"Pull the perforated top up 4 mm. The two windows stay open. Press the center pocket floor down 2 mm without altering the rest of the face.",
+        input:r#"[{"name":"Blank","width":72,"length":40,"depth":10},
+            {"name":"Windows","width":12,"length":20,"nx":2,"dx":36,"cut":true,"through":true},
+            {"name":"Raise rim","shell_kind":39,"reference":1,"face":1,"thickness":4,"parameters":"let rise = 4\nthickness = rise"},
+            {"name":"Seat","width":14,"length":30,"depth":4,"reference":3,"cut":true},
+            {"name":"Press seat","shell_kind":39,"reference":4,"face":1,"thickness":-2}]"#,
+        volume:.Some(2400.0*14.0-14.0*30.0*6.0),euler:.Some(-2)
+    }
+}
+
+priv fn gallery_transform_face() -> GalleryCase {
+    // Integrate the parallel end polygons and the dodecagonal midpoint.
+    // Translating the upper polygon changes the centroid but no slice area.
+    GalleryCase {
+        title:"Clocked hexagonal transition",group:"History",
+        check:"Clock the top by half a facet, then move its center to (8, −3, 32) mm. The six original walls split along their supporting diagonals.",
+        input:r#"[{"name":"Hexagonal post","shape":3,"sides":6,"width":36,"depth":28},
+            {"name":"Clock cap","reference":1,"face":1,"shell_kind":40,"angle":30,
+              "x":8,"y":-3,"z":4,"parameters":"let clock = 30\nangle = clock"}]"#,
+        volume:.Some(32.0*18.0*18.0*(3.0f64.sqrt()+1.0)),euler:.Some(2)
+    }
+}
+
+test "face operation gallery holds volume, topology and feature links" {
+    for c in [gallery_transform_face(),gallery_press_pull()] {
+        let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+        if run.row.status!="pass" { assert run.row.note=="" }
+        assert run.row.status=="pass" && run.row.editable
+        let text=gallery_project(c)
+        assert text.contains("parameters")
+    }
+}

@@ -1,0 +1,45 @@
+namespace workbench
+
+// Reject mixed selections so a report never omits one of the selected rows.
+priv fn classify_picks(s:State) -> str {
+    if !s.has_part || s.picks.is_empty() { return "[]" }
+    let points=sketch_points(s)
+    let picked:Vec<u32>=[]
+    for id in s.picks {
+        if id<0 || !points.contains(id.to_u32()+1) || picked.contains(id.to_u32()) { return "[]" }
+        picked.push(id.to_u32())
+    }
+    std.json.encode(picked)
+}
+
+priv fn classify_report(s:State) -> str {
+    let out=heading("Classify points")
+    if !s.has_part {
+        out.push("<p>Create a solid before classifying construction points.</p>")
+    } else if s.picks.is_empty() || s.classified.len()!=6*s.picks.len() {
+        out.push("<p>Select one or more active construction points in the feature tree. Hold Shift to select several points.</p>")
+    } else {
+        // Each kernel record carries signed distance, class, closest XYZ
+        // in world coordinates and the method used for this batch.
+        let method=if s.classified[5]==1.0 { "Analytic" } else { "Faceted" }
+        out.push("<div class=\"stat\">Geometry<b>$method</b></div>")
+        out.push("<p>Signed distance and closest boundary point in world coordinates (mm). Negative distances are inside the solid.</p>")
+        for i in 0..s.picks.len() {
+            let id=s.picks[i]
+            if id<0 || id.to_u64()>=s.rows.len() { continue }
+            let name=escape(s.rows[id.to_u64()].name)
+            let k=6*i
+            let state=if s.classified[k+1]<0.0 { "Inside" } else if s.classified[k+1]>0.0 { "Outside" } else { "Boundary" }
+            let d=s.classified[k]
+            let amount=if d!=0.0 && d.abs()<0.0001 {
+                if d<0.0 { "&gt;−0.0001" } else { "&lt;0.0001" }
+            } else { coordinate_number(d) }
+            out.push("<div class=\"stat\"><b>$name</b>$state</div>")
+            out.push("<div class=\"stat\">Signed distance<b>$amount mm</b></div>")
+            out.push("<div class=\"stat\">X ${coordinate_number(s.classified[k+2])} · Y ${coordinate_number(s.classified[k+3])} · Z ${coordinate_number(s.classified[k+4])}</div>")
+        }
+        if method=="Faceted" { out.push("<p>Curved surfaces may be approximate.</p>") }
+    }
+    out.push("<div class=\"group\">${push_button("class=\"primary\"","Done")}</div>")
+    out
+}

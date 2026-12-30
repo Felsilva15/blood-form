@@ -1,0 +1,91 @@
+namespace bloodform
+
+priv fn gallery_finish_sheet(k:u32) -> GalleryCase {
+    let c=GalleryCase {group:"Surfaces",kind:.LinkedSheet,sheet_operation:k}
+    let rim=r#"[{"name":"Outside arc","datum":40,"rail":[{"x":20,"y":0,"z":0},{"x":0,"y":20,"z":0},{"x":-20,"y":0,"z":0}]},
+        {"name":"Inside arc","datum":40,"rail":[{"x":8,"y":0,"z":0},{"x":0,"y":8,"z":0},{"x":-8,"y":0,"z":0}]},
+        {"name":"Wall","datum":27,"profiles":[1],"depth":15},
+        {"name":"Seat","datum":28,"profiles":[1,2]},"#
+    let round=r#"{"name":"Rim fillet","datum":46,"profiles":[3,4],"radius":4,"sheet_edge":4}"#
+    if k==46 {
+        c.title="Rolled inlet rim"
+        c.check="Roll a 4 mm ball along the joint of a half cylinder and a flat seat. Its center stays 16 mm from the axis."
+        c.input="$rim$round]"
+        let d=8.0f64.sqrt()
+        c.midpoint=vec(0.0,16.0+d,4.0-d)
+    } else if k==47 {
+        c.title="Conical seat bevel"
+        c.check="Connect a 6 mm setback on the half cylinder to a 2 mm setback on the seat. Midway, the radius is 19 mm at a height of 3 mm."
+        c.input="$rim"
+        c.input.push(r#"{"name":"Surface chamfer","datum":47,"profiles":[3,4],"width":6,"length":2,"sheet_edge":4}]"#)
+        c.midpoint=vec(0.0,19.0,3.0)
+    } else if k==48 {
+        c.title="Inlet contact trim"
+        c.check="Cut back the wall and the seat to the two tangent circles. The seat keeps the inner 8 mm of its original 12 mm width."
+        c.input="$rim$round,"
+        c.input.push(r#"{"name":"Trim wall","datum":48,"profiles":[3,5]},
+            {"name":"Trim seat","datum":48,"profiles":[4,5]}]"#)
+        c.midpoint=vec(0.0,14.0,0.0)
+    } else if k==49 {
+        c.title="Restored arch"
+        c.check="Trim at X = 10 mm and recover the entire original 30 mm surface as a new linked feature."
+        let base=gallery_linked_sheet(34)
+        c.input=base.input[0..(base.input.len()-1)].clone()
+        c.input.push(r#",{"name":"Untrim surface","datum":49,"profiles":[4]}]"#)
+        c.midpoint=vec(15.0,9.0,11.25)
+    } else if k==50 {
+        c.title="Smoothed arch panel"
+        c.check="Fair a 6 mm arch with strength 2. The ends keep the full crown and the midspan height falls to about 4.945 mm."
+        c.input=r#"[{"name":"Arch","datum":23,"rail":[{"x":10,"y":0,"z":8},{"x":20,"y":0,"z":8},{"x":30,"y":0,"z":0}]},
+            {"name":"Apron","datum":27,"profiles":[1],"dir_y":1,"dir_z":0,"depth":12},
+            {"name":"Fair surface","datum":50,"profiles":[2],"continuity":0,"tension":2}]"#
+        // Exact 3 by 3 interior system on the once-refined cubic net.
+        c.midpoint=vec(15.0,6.0,9904.0/2003.0)
+    } else {
+        c.title="Raised diaphragm"
+        c.check="Move the center up 5 mm. The four sides retain their original position, tangent plane and curvature."
+        c.input=r#"[{"name":"Rim","datum":39,"rail":[{"x":0,"y":0,"z":0},{"x":40,"y":0,"z":0}]},
+            {"name":"Membrane","datum":27,"profiles":[1],"dir_y":1,"dir_z":0,"depth":30},
+            {"name":"Morph surface","datum":51,"profiles":[2],"offset_x":0.5,"offset_y":0.5,"z":5,"continuity":2}]"#
+        c.midpoint=vec(20.0,15.0,5.0)
+    }
+    c
+}
+
+priv fn check_finished_sheet(k:u32,sheets:[LinkedSurface],s:Spline) -> bool {
+    if k==49 {
+        if sheets.len()!=2 || sheets[1].domain is .None { return false }
+        return norm(trim_point(s,XY {x:0.0,y:0.0}).point)<TOL
+    }
+    if k>=50 {
+        if sheets.len()!=1 { return false }
+        for i in 0..4u32 {
+            for j in 0..9u32 {
+                let uv=corner_uv(XY {x:j.to_f64()/8.0,y:0.0},i,false)
+                if norm(sub(trim_point(s,uv).point,trim_point(sheets[0].patch,uv).point))>TOL { return false }
+            }
+        }
+        return true
+    }
+    if sheets.len()!=2 || s.weights.is_empty() { return false }
+    for i in 0..13u32 {
+        for j in 0..13u32 {
+            let t=j.to_f64()/12.0
+            let p=trim_point(s,XY {x:i.to_f64()/12.0,y:t}).point
+            let r=(p.x*p.x+p.y*p.y).sqrt()
+            if k==46 {
+                if ((r-16.0)*(r-16.0)+(p.z-4.0)*(p.z-4.0)-16.0).abs()>TOL { return false }
+            } else if (r-20.0+2.0*t).abs()>TOL || (p.z-6.0*(1.0-t)).abs()>TOL { return false }
+        }
+    }
+    true
+}
+
+test "corner strip and freeform gallery results export as editable STEP sheets" {
+    for k in 46..52u32 {
+        let c=gallery_finish_sheet(k)
+        let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+        let id=if run.row.status=="pass" && run.row.sheet && run.row.editable && !gallery_project(c).is_empty() { 0u32 } else { k }
+        assert id==0
+    }
+}

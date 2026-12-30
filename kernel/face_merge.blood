@@ -1,0 +1,68 @@
+namespace bloodform
+
+// A suppressed sketch can disable a generating feature without setting
+// that feature's own hidden flag. Keep its dependent operations inactive.
+priv fn support_suppressed(history:History,fs:[Feature],link:u64) -> bool {
+    let owner:view Feature=fs[link-1]
+    if history.frames[link-1].error!=0 {
+        for id in history.inactive { if id.to_u64()+1==link { return true } }
+    }
+    owner.hidden || (owner.profile!=0 && fs[owner.profile-1].hidden) ||
+        ((owner.shell_kind>=9 && owner.shell_kind<=12) && history.frames[link-1].error!=0)
+}
+
+priv fn support_area(patches:[Polygon],key:u32) -> f64 {
+    let area=0.0
+    for patch in patches {
+        if patch.support!=key { continue }
+        let p=patch.pts[0]
+        for i in 2..patch.pts.len() {
+            area+=dot(patch.plane.n,cross(sub(patch.pts[i-1],p),sub(patch.pts[i],p)))*0.5
+        }
+    }
+    area
+}
+
+// A face key can survive a Boolean in several fragments. Clip the
+// chosen patches to the entire tool, so a hole between sample points
+// still blocks the feature. The outward limit covers a raised mark
+// or rib. The inward limit covers a recess.
+priv fn merge_on_face(mut model:Model,move tool:Vec<Polygon>,key:u32,area:f64,cut:bool,error:u32) -> u32 {
+    seat_on_face(mut model,move tool,key,area,cut,true,error)
+}
+
+priv fn seat_on_face(mut model:Model,move tool:Vec<Polygon>,key:u32,area:f64,cut:bool,full:bool,error:u32) -> u32 {
+    let expected=volume_of(tool)
+    if !expected.is_finite() || expected<=0.0 { return error }
+    let tol=TOL*std.num.max(1.0,area.sqrt())
+    let cell=build_partition(tool)
+    if cell.nodes.is_empty() { return 12 }
+    let op:u32=if cut { 1 } else { 0 }
+    let body=Operand { cells:[move cell],op }
+    let patches:Vec<Polygon>=[]
+    for face in model.faces {
+        if face.support==key { patches.push(face.clone()) }
+    }
+    let clipped=classify(move patches,body,if cut { -1 } else { 1 })
+    if (support_area(clipped.back,key)-area).abs()>tol { return error }
+    let before=volume_of(model.faces)
+    let code=merge_boundary(mut model,move tool,move body)
+    if code!=0 { return code }
+    // Material above the support or voids underneath may shorten the
+    // tool. Verify the whole prescribed volume was added or removed.
+    let delta=volume_of(model.faces)-before
+    let actual=if cut { -delta } else { delta }
+    if !actual.is_finite() || actual<=0.0 || (full && (actual-expected).abs()>TOL*std.num.max(expected,1.0)) { return error }
+    0
+}
+
+priv fn finish_on_face(mut history:History,id:u32) {
+    history.turned.available=false
+    history.rounded.r=0.0
+    let b=shell_box(history.model.faces)
+    history.low=b.lo.z
+    history.high=b.hi.z
+    let top=sketch_support(history.model.faces,Feature {reference:id.to_u64()+1,face:1})
+    history.planes.push(top.origin.z)
+    history.frames.push(top)
+}

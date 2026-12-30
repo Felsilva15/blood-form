@@ -1,0 +1,54 @@
+namespace workbench
+
+priv fn curve_tool_draft(s:State,k:u32) -> str {
+    let count=1u32
+    let a=0u32
+    let b=0u32
+    for j in 0..s.rows.len() {
+        let row:view Row=s.rows[j]
+        if row.datum==k { count+=1 }
+        if row.hidden { continue }
+        if k==25 && row.datum==21 { a=b; b=j.to_u32()+1 }
+        if k==26 && !row.sketch && row.datum==0 && row.dress==0 { b=j.to_u32()+1 }
+    }
+    if k==25 && a==0 { return r#"{"error":"Create two intersecting planar surfaces first."}"# }
+    if k==26 {
+        if selected(s) {
+            let profile:view Row=s.rows[s.selected.to_u64()]
+            if profile.sketch && !profile.hidden && !patterned(profile) && profile.sketch_op!=4 { a=s.selected.to_u32()+1 }
+        }
+        if a==0 || b==0 { return r#"{"error":"Select a single sketch to wrap on the current cylindrical solid."}"# }
+    }
+    std.json.encode(CurveDraft {name:"${reference_name(k)} $count",datum:k,reference:a,reference_b:b})
+}
+
+priv fn curve_tool_editor(s:State,f:Row) -> str {
+    let wrap=f.datum==26
+    let out=editor_title(f.name,true)
+    let a=""
+    let b=""
+    for i in 0..s.selected.to_u64() {
+        let row:view Row=s.rows[i]
+        if wrap && row.sketch && !patterned(row) && row.sketch_op!=4 {
+            a.push(option("${i+1}",row.name,f.reference.to_u64()==i+1))
+        }
+        if !wrap && row.datum==21 {
+            a.push(option("${i+1}",row.name,f.reference.to_u64()==i+1))
+            b.push(option("${i+1}",row.name,f.reference_b.to_u64()==i+1))
+        }
+    }
+    out.push("<div class=\"section\"><div class=\"fields\">")
+    if wrap {
+        out.push(select_field("base",SelectLabel {text:"Profile",name:"Wrap sketch"},a))
+        out.push(field("angle","Seam angle",Quantity {value:value(s,"angle"),unit:"°"}))
+        out.push(mm(s,"offset_y","Axial offset"))
+    } else {
+        out.push(select_field("base",SelectLabel {text:"First",name:"First sheet"},a))
+        out.push(select_field("reference_b",SelectLabel {text:"Second",name:"Second sheet"},b))
+    }
+    out.push("<div class=\"segments\">${segment("flip-plane","Reverse",f.reverse)}</div></div>")
+    let note=if wrap { "Sketch X wraps around the outer wall. Sketch Y runs along the axis from mid-height." }
+        else { "Choose two planar sheets that cross in one continuous line." }
+    out.push("<p>$note</p></div>")
+    out
+}

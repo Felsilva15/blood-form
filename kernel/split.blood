@@ -3,11 +3,13 @@ namespace bloodform
 @derive(std.Json)
 priv struct SplitRequest { features:Vec<Feature>, origin:Point, normal:Point, relative:bool=false, percent:f64=50.0 }
 
+// Outside the range of model feature IDs. Section curves use this
+// marker to distinguish a new cap from an existing coplanar face.
+priv const SPLIT_CAP:u32=999
+
 // Cover the whole part with a patch in the splitting plane. Anchor the
 // patch near the part even when the specified point is far along the plane.
-priv fn split_patch(faces:[Polygon],plane:Plane) -> Vec<Polygon> {
-    let b=empty_box()
-    for f in faces { for q in f.pts { grow(mut b,q) } }
+priv fn split_patch(b:Bounds,plane:Plane) -> Vec<Polygon> {
     let center=times(add(b.lo,b.hi),0.5)
     let p=add(center,times(plane.n,plane.h-dot(center,plane.n)))
     let extent=norm(sub(b.hi,b.lo))*0.5+1.0
@@ -15,19 +17,66 @@ priv fn split_patch(faces:[Polygon],plane:Plane) -> Vec<Polygon> {
     let x=times(unit(cross(axis,plane.n)),extent)
     let y=cross(plane.n,x)
     let rect:Vec<Point>=[sub(sub(p,x),y),sub(add(p,x),y),add(add(p,x),y),add(sub(p,x),y)]
-    [Polygon { pts:move rect,plane,owner:999 }]
+    [Polygon { pts:move rect,plane,owner:SPLIT_CAP }]
+}
+
+// A cutting plane and two incident side planes determine a seam vertex.
+// A grazing cut can amplify a tiny plane residual in the corner position.
+priv struct CutCorner {
+    point:Point,first:Point,second:Point
+    unique:bool=true,independent:bool=false
+}
+
+// The clipping patch and the cut edges reach the same corner by different
+// arithmetic. Use one source coordinate before a later scale can magnify
+// roundoff. The larger search bucket only finds candidates. Require a
+// unique point and agreement with all three planes to roundoff accuracy.
+priv fn align_split_cap(faces:[Polygon],plane:Plane,box:Bounds,mut caps:Vec<Polygon>) {
+    let extent=std.num.max(norm(box.lo),norm(box.hi))
+    let precision=std.num.max(TOL,extent*1e-15)
+    let scale=TOL/std.num.max(TOL,extent*1e-12)
+    let index=Indexed {}
+    let corners:Vec<CutCorner>=[]
+    for face in faces {
+        for p in face.pts {
+            if (dot(p,plane.n)-plane.h).abs()>precision { continue }
+            let id=vertex(mut index,times(p,scale))
+            let n=face.plane.n
+            if id.to_u64()==corners.len() {
+                corners.push(CutCorner {point:p,first:n,second:n})
+            } else if norm(sub(corners[id].point,p))>TOL {
+                corners[id].unique=false
+            } else if dot(cross(corners[id].first,n),plane.n).abs()>1e-12 {
+                corners[id].second=n
+                corners[id].independent=true
+            }
+        }
+    }
+    for face in mut caps {
+        for p in mut face.pts {
+            let id=vertex(mut index,times(p,scale))
+            if id.to_u64()>=corners.len() || !corners[id].unique { continue }
+            let corner:view CutCorner=corners[id]
+            let delta=sub(p,corner.point)
+            if norm(delta)<=TOL || (corner.independent &&
+                dot(plane.n,delta).abs()<=precision && dot(corner.first,delta).abs()<=precision &&
+                dot(corner.second,delta).abs()<=precision) { p=corner.point }
+        }
+    }
 }
 
 // Split each face once, sharing the intersection points. The material
 // present on both sides of the plane is exactly the area that needs a
 // cap. Existing coplanar faces stay with their own side and are not doubled.
 priv fn split_model(mut model:Model,plane:Plane) -> Sides {
-    let patch=split_patch(model.faces,plane)
+    let box=shell_box(model.faces)
+    let patch=split_patch(box,plane)
     let inside=filter_log(move patch,model.log,true,1)
     let caps=filter_log(move inside,model.log,true,-1)
     if caps.is_empty() { return Sides {} }
     let halves=partition(std.mem.take(mut model.faces),plane,-1)
     if halves.front.is_empty() || halves.back.is_empty() { return Sides {} }
+    align_split_cap(halves.back,plane,box,mut caps)
     for cap in move caps {
         let reverse=cap.clone()
         reverse.pts.reverse()
@@ -60,35 +109,58 @@ priv fn evaluate_split(data:[u8],mut negative:EvaluatedPart,mut positive:Evaluat
     let status=replay(q.features,mut history)
     if status!=0 { return status }
     if history.model.faces.is_empty() { return 40 }
-    let source=properties(tessellate(history.model.faces),false)
-    if source.is_empty() { return 33 }
     let n=unit(q.normal)
     let h=dot(n,q.origin)
     if q.relative {
         if !q.percent.is_finite() || q.percent<=0.0 || q.percent>=100.0 { return 20 }
-        let low=1e30
-        let high= -1e30
-        for face in history.model.faces {
-            for pt in face.pts {
-                let height=dot(n,pt)
-                low=std.num.min(low,height)
-                high=std.num.max(high,height)
-            }
-        }
-        h=low+(high-low)*q.percent/100.0
+        h=split_station(history.model.faces,n,q.percent)
     }
-    let halves=split_model(mut history.model,Plane { n,h })
+    split_outputs(mut history,Plane { n,h },mut negative,mut positive)
+}
+
+priv fn split_station(faces:[Polygon],n:Point,percent:f64) -> f64 {
+    let low=1e30
+    let high= -1e30
+    for face in faces {
+        for pt in face.pts {
+            let height=dot(n,pt)
+            low=std.num.min(low,height)
+            high=std.num.max(high,height)
+        }
+    }
+    low+(high-low)*percent/100.0
+}
+
+// Both public split and history trim validate the same closed source and
+// complementary solids. A discarded half must not mask a pinched source.
+priv fn checked_split(mut model:Model,plane:Plane,mut halves:Sides,mut negative:EvaluatedPart,mut positive:EvaluatedPart) -> u32 {
+    let source=properties(tessellate(model.faces),false)
+    if source.is_empty() { return 33 }
+    let original=volume_of(model.faces)
+    if !original.is_finite() || original<=0.0 { return 33 }
+    halves=split_model(mut model,plane)
     if halves.front.is_empty() || halves.back.is_empty() { return 40 }
     if halves.front.len()>100000 || halves.back.len()>100000 { return 12 }
+    let removed=volume_of(halves.front)
+    let kept=volume_of(halves.back)
+    if !removed.is_finite() || !kept.is_finite() || removed<=0.0 || kept<=0.0 ||
+        (removed+kept-original).abs()>std.num.max(original*1e-8,TOL*TOL) { return 33 }
     let back=tessellate(halves.back)
     let front=tessellate(halves.front)
     let a=properties(back,false)
     let b=properties(front,false)
     if a.is_empty() || b.is_empty() { return 33 }
     if (a[0]+b[0]-source[0]).abs()>std.num.max(source[0]*1e-8,TOL*TOL) { return 33 }
-    let frames=pack_frames(history.frames)
     negative=standalone_part(move back,move a)
     positive=standalone_part(move front,move b)
+    0
+}
+
+priv fn split_outputs(mut history:History,plane:Plane,mut negative:EvaluatedPart,mut positive:EvaluatedPart) -> u32 {
+    let halves=Sides {}
+    let status=checked_split(mut history.model,plane,mut halves,mut negative,mut positive)
+    if status!=0 { return status }
+    let frames=pack_frames(history.frames)
     negative.frames=frames.clone()
     positive.frames=move frames
     0

@@ -1,0 +1,151 @@
+namespace bloodform
+
+// The continuation frame uses the source sketch normal and an outward
+// tangent. Its coordinates describe signed offsets from that endpoint.
+priv struct TangentStart {
+    point:Point
+    tangent:Point
+    normal:Point
+}
+
+priv fn tangent_spec(f:Feature) -> bool {
+    if f.reference==0 || f.reference==f.reference_b || !f.profiles.is_empty() ||
+        f.pitch!=0.0 || f.turns!=0.0 || f.support!=0 { return false }
+    if f.reference_b!=0 { return f.rail.is_empty() }
+    if f.rail.len()!=1 { return false }
+    let p=f.rail[0]
+    p.x.is_finite() && p.x.abs()<=10000.0 && p.y.is_finite() && p.y.abs()<=10000.0 &&
+        p.z==0.0 && p.angle==0.0 && p.scale==1.0
+}
+
+priv fn tangent_target(h:History,f:Feature,start:TangentStart) -> Option<Point> {
+    if f.reference_b!=0 {
+        let q=h.frames[f.reference_b-1].origin
+        let dz=dot(sub(q,start.point),start.normal)
+        if dz.abs()>TOL { return .None }
+        return .Some(sub(q,times(start.normal,dz)))
+    }
+    let p=f.rail[0]
+    let offset=add(times(start.tangent,p.x),times(cross(start.normal,start.tangent),p.y))
+    .Some(add(start.point,offset))
+}
+
+priv fn continuation_start(source:SpatialCurve,frame:Frame,first:bool) -> TangentStart {
+    let end=source.points.len()-1
+    let n=frame.u
+    if first { return TangentStart {point:source.points[0],tangent:times(frame.n,-1.0),normal:n} }
+    // A preview chord is not the tangent of an arc or a cubic.
+    let tangent=if source.arc is .Some(arc) { unit(cross(arc.axis,arc_direction(arc,arc.sweep))) }
+        else if !source.controls.is_empty() { unit(guide_derivative(source.controls,1.0)) }
+        else { unit(sub(source.points[end],source.points[end-1])) }
+    TangentStart {point:source.points[end],tangent,normal:n}
+}
+
+// For chord q and left unit normal m, equal endpoint radii require
+// 2*r*(m·q)=q·q. The chord direction gives half the oriented sweep,
+// including the major arc when the target lies behind the tangent.
+priv fn continuation_arc(start:TangentStart,target:Point) -> Option<OpenArc> {
+    let q=sub(target,start.point)
+    let m=cross(start.normal,start.tangent)
+    let side=dot(q,m)
+    if norm(q)<0.01 || side.abs()<TOL { return .None }
+    let radius=dot(q,q)/(2.0*side)
+    if !radius.is_finite() || radius.abs()<0.01 || radius.abs()>10000.0 { return .None }
+    let sweep=2.0*side.abs().atan2(dot(q,start.tangent))
+    if sweep<1e-6 || sweep>=2.0*PI-1e-6 { return .None }
+    let arm=times(m,-radius)
+    let axis=if radius<0.0 { times(start.normal,-1.0) } else { start.normal }
+    let arc=OpenArc {center:sub(start.point,arm),arm,axis,sweep}
+    if norm(sub(add(arc.center,arc_direction(arc,sweep)),target))>TOL { return .None }
+    .Some(move arc)
+}
+
+// An offset of an arc retains a circular span. Walk its dependency chain
+// even when suppressed so a line cannot silently replace that span.
+priv fn tangent_circle_source(fs:[Feature],source:u64) -> bool {
+    let row:view Feature=fs[source]
+    if row.sketch { return row.shape==1 && row.nx==1 && row.ny==1 && !row.polar }
+    let i=source
+    while fs[i].datum==52 {
+        let id=fs[i].reference
+        if id==0 || id>i { return false }
+        i=id-1
+    }
+    fs[i].datum==40 || fs[i].datum==58
+}
+
+priv fn guide_circle(h:History,f:Feature,index:u64,frame:Frame) -> Option<OpenArc> {
+    if f.sketch {
+        let center=world(frame,vec(f.x,f.y,0.0))
+        return .Some(OpenArc {center,arm:times(frame.u,f.width*0.5),axis:frame.n,sweep:2.0*PI})
+    }
+    for path in h.curves {
+        if path.index==index { return path.arc.clone() }
+    }
+    .None
+}
+
+// The radius to the contact has projection r²/|q| along the exterior
+// point's ray. Choose the signed perpendicular component and test the
+// finite trimmed span instead of accepting a point on its extension.
+priv fn tangent_contact(arc:OpenArc,target:Point,other:bool) -> Option<Point> {
+    let q=sub(target,arc.center)
+    let r=norm(arc.arm)
+    let d=norm(q)
+    if d<=r { return .None }
+    let length=((d-r)*(d+r)).sqrt()
+    if length<0.01 { return .None }
+    let sign=if other { 1.0 } else { -1.0 }
+    let contact=times(add(times(q,r),times(cross(arc.axis,q),sign*length)),r/(d*d))
+    if !on_contact_span(arc,contact) { return .None }
+    .Some(add(arc.center,contact))
+}
+
+priv fn on_contact_span(arc:OpenArc,contact:Point) -> bool {
+    if dot(arc.axis,contact).abs()>TOL { return false }
+    let angle=dot(arc.axis,cross(arc.arm,contact)).atan2(dot(arc.arm,contact))
+    if angle< -EPS { angle+=2.0*PI }
+    angle<=arc.sweep+EPS
+}
+
+priv fn tangent_guide(mut h:History,f:Feature,id:u32,fs:[Feature],frame:Frame) -> Frame {
+    let bad=Frame {error:98}
+    let index=f.reference-1
+    let source:view Feature=fs[index]
+    if (f.datum==58 && !open_sketch(source.datum)) ||
+        (f.datum==59 && !tangent_circle_source(fs,index)) ||
+        (f.reference_b!=0 && !point_datum(fs[f.reference_b-1].datum)) { return bad }
+    if f.hidden || frame.error!=0 || (f.reference_b!=0 && h.frames[f.reference_b-1].error!=0) {
+        return Frame {error:25}
+    }
+    let curve=SpatialCurve {index:id.to_u64()}
+    let result=Frame {}
+    if f.datum==58 {
+        let path=for p in h.curves { if p.index==index { break p.clone() } } else { return bad }
+        let start=continuation_start(path,frame,f.reverse)
+        let target=tangent_target(h,f,start) ?? { return bad }
+        let arc=continuation_arc(start,target) ?? { return bad }
+        sample_open_arc(arc,mut curve.points)
+        curve.arc=.Some(move arc)
+        result.origin=start.point
+        result.u=start.normal
+        result.n=start.tangent
+    } else {
+        let arc=guide_circle(h,source,index,frame) ?? { return bad }
+        let normal=if source.sketch { frame.n } else { frame.u }
+        let start=TangentStart {point:add(arc.center,arc.arm),tangent:unit(cross(arc.axis,arc.arm)),normal}
+        let target=tangent_target(h,f,start) ?? { return bad }
+        let contact=tangent_contact(arc,target,f.reverse) ?? { return bad }
+        curve.points=[contact,target]
+        curve.line=true
+        result.origin=contact
+        result.u=normal
+        result.n=unit(sub(target,contact))
+    }
+    for i in 0..curve.points.len() {
+        if !query_point(curve.points[i]) || (i>0 && norm(sub(curve.points[i],curve.points[i-1]))<0.01) { return bad }
+    }
+    result.v=cross(result.n,result.u)
+    h.curves.push(move curve)
+    result
+}

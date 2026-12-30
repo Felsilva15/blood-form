@@ -1,0 +1,49 @@
+namespace bloodform
+
+// A geometric seam is not enough. Every STEP edge in the shell must
+// also have exactly two opposite uses, on different faces.
+priv fn step_patch_solid(file:StepInput,shell:StepRecord,mut rows:Vec<Feature>) -> bool {
+    if !step_list(shell,"CLOSED_SHELL") { return false }
+    let first:Map<u64,bool>=Map.new()
+    let paired:Set<u64>=Set.new()
+    let links:Vec<u64>=[]
+    let poles=0u64
+    for id in shell.ids {
+        let face:view StepRecord=file.rows[step_get(file,id)]
+        if !read_sheet_face(face) { return false }
+        let count=face.ids.len()-1
+        let source:view StepRecord=file.rows[step_get(file,face.ids[count])]
+        poles+=source.ids.len()
+        if poles>4096 { return false }
+        let model=step_spline(file,source,true,false) ?? { return false }
+        let patch=model.clone()
+        unit_sheet_axis(mut patch.u)
+        unit_sheet_axis(mut patch.v)
+        if !patch_exportable(patch) { return false }
+        let wires:Vec<Vec<TrimUV>>=[]
+        if count!=1 || !step_sheet_perimeter(file,model,face) {
+            if !step_trim_wires(file,face,model,patch,mut wires) { return false }
+        }
+        let seen:Set<u64>=Set.new()
+        for i in 0..count {
+            let bound:view StepRecord=file.rows[step_get(file,face.ids[i])]
+            let ring:view StepRecord=file.rows[step_get(file,bound.ids[0])]
+            for key in ring.ids {
+                let use:view StepRecord=file.rows[step_get(file,key)]
+                let edge=use.ids[0]
+                if !seen.insert(edge) { return false }
+                let forward=use.form.ends_with(".T.)")==bound.form.ends_with(".T.)")
+                if first.lookup(edge) is .Some(other) {
+                    if other==forward || !paired.insert(edge) { return false }
+                } else { first.insert(edge,forward) }
+            }
+        }
+        if face.form.ends_with(".F.)") { patch=reverse_rows(patch) }
+        rows.push(Feature {datum:54,control_net:.Some(move patch),trim_wires:move wires})
+        links.push(rows.len())
+    }
+    if first.len()!=paired.len() { return false }
+    rows.push(Feature {shell_kind:16,profiles:move links})
+    let part=EvaluatedPart {}
+    rebuild(rows,false,[],3,0.0,mut part)==0 && part.stats.len()==26 && part.inactive.is_empty()
+}

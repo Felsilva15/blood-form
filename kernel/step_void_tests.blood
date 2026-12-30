@@ -1,0 +1,34 @@
+namespace bloodform
+
+test "STEP sealed stock recovers a uniform normal offset, two end caps and any through bore" {
+    for id in [76u32,78,82] {
+        let run=gallery_execute(gallery_case(id),"2026-01-01T00:00:00.000Z")
+        assert run.row.status=="pass" && run.part.stats.len()==26
+        let rows:Vec<Feature>=[]
+        assert step_recover(run.step,mut rows)
+        assert rows[0].shape==(if id==76 { 1 } else if id==78 { 8 } else { 6 })
+        assert rows[1].shell_kind==4 && (rows[1].thickness-2.0).abs()<1e-8
+        let part=EvaluatedPart {}
+        assert rebuild(rows,false,[],3,0.0,mut part)==0 && part.stats.len()==26
+        for i in 21..26u64 { assert (run.part.stats[i]-part.stats[i]).abs()<1e-7 }
+    }
+}
+
+test "STEP sealed stock never recovers a naked outer shell from an incomplete or wrong-sense void" {
+    let run=gallery_execute(gallery_case(76),"2026-01-01T00:00:00.000Z")
+    let text=run.step.to_str()?
+    let out:Vec<u8>=[93]
+    for broken in [
+        text.replace("*,#160,.F.","*,#160,.T."),
+        text.replace("*,#160,.F.","*,#159,.F."),
+        text.replace("*,#160,.F.","*,#999,.F."),
+        text.replace("#159,(#161)","#159,(#160)"),
+        text.replace("#159,(#161)","#159,(#161,#161)"),
+        text.replace("#159,(#161)","#159,()"),
+        text.replace("#108,#147,#148,#158","#108,#147,#77,#158"),
+        text.replace("#123,18.0","#123,17.5")
+    ] {
+        assert text!=broken
+        assert import_step(std.bytes.of_str(broken),mut out)==0 && out[0]==93
+    }
+}

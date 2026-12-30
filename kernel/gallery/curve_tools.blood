@@ -1,0 +1,47 @@
+namespace bloodform
+
+priv fn gallery_intersection_bar() -> GalleryCase {
+    GalleryCase {
+        title:"Sheet intersection strut",group:"Sweeps",
+        check:"The sheets cover X = −15 to 15 and −6 to 18. A 2 × 2 mm strut follows their 21 mm overlap.",
+        input:r#"[{"name":"Horizontal","sketch":true,"width":30,"length":10},
+            {"name":"Vertical","sketch":true,"width":24,"length":20,"support":1,"x":6},
+            {"name":"Web","datum":21,"reference":1},
+            {"name":"Flange","datum":21,"reference":2},
+            {"name":"Intersection curve","datum":25,"reference":3,"reference_b":4},
+            {"name":"Strip","sketch":true,"width":2,"length":2,"reference":5},
+            {"name":"Strut","form":4,"profile":6,"reference_c":5}]"#,
+        volume:.Some(84.0),euler:.Some(2)
+    }
+}
+
+priv fn gallery_wrap() -> GalleryCase {
+    GalleryCase {
+        title:"Wrapped inspection band",group:"History",show_wrap:true,
+        check:"A developed 30 × 10 mm rectangle spans 1.5 radians around the outside of the sleeve. The curve leaves the volume unchanged.",
+        input:r#"[{"name":"Sleeve","shape":8,"width":40,"length":30,"depth":60},
+            {"name":"Band","sketch":true,"width":30,"length":10},
+            {"name":"Wrap curve","datum":26,"reference":2,"reference_b":1,"angle":-60}]"#,
+        analytic:true,volume:.Some(10500.0*PI),euler:.Some(0)
+    }
+}
+
+priv fn gallery_show_wrap(c:GalleryCase,mut row:GalleryRow) -> bool {
+    let fs=std.json.decode<Vec<Feature>>(c.input) ?? { return false }
+    let h=History {}
+    if replay(fs,mut h)!=0 || h.curves.len()!=1 { return false }
+    let path:view SpatialCurve=h.curves[0]
+    if !path.closed || path.points.len()<5 || norm(sub(path.points[0],path.points[path.points.len()-1]))>TOL { return false }
+    let chord=40.0*0.75f64.sin()
+    let tangent=vec(0.5*3.0f64.sqrt(),0.5,0.0)
+    let low=1e30
+    let high= -1e30
+    for p in path.points {
+        low=std.num.min(low,dot(tangent,p))
+        high=std.num.max(high,dot(tangent,p))
+        if (p.x*p.x+p.y*p.y-400.0).abs()>TOL || p.z<25.0-TOL || p.z>35.0+TOL { return false }
+    }
+    if (high-low-chord).abs()>TOL { return false }
+    row.lines.push(path.points.clone())
+    true
+}

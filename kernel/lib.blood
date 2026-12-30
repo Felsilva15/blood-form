@@ -12,7 +12,20 @@ pub struct EdgeRef {
 // The feature starts at the referenced end plane plus z, even if suppressed.
 @derive(std.Json)
 pub struct Feature {
+    // Identity is local to this history and independent of row order.
+    // Zero keeps the original accumulated model.
+    body_id:u32=0,target_body:u32=0
+    @std.Json(omit_empty) name:str=""
+    parameters: str = ""
+    equation_x:str="",equation_y:str="",equation_z:str=""
+    t_start:f64=0.0,t_end:f64=1.0
+    lettering:str=""
+    // 1 offset, 2 line angle, 3 point, 4 axis, 5 coordinate system, 6 three-point plane.
     datum: u32 = 0
+    reference_b: u64 = 0
+    reference_c: u64 = 0
+    support_b: u32 = 0
+    support_c: u32 = 0
     support: u32 = 0
     face: u32 = 0
     symmetric: bool = false
@@ -22,18 +35,59 @@ pub struct Feature {
     end_radius:f64=0.0
     second_bevel:f64=0.0
     edge: u64 = 0
+    edge_fraction:f64 = 0.5
     extra_edges: Vec<EdgeRef> = []
+    corner_radii:Vec<f64>=[]
     sketch: bool = false
+    sketch_op: u32 = 0
+    sketch_offset: f64 = 0.0
+    arc_height: f64 = 0.0
+    arc_tangent:u32=0
+    curve_tangent:u32=0
+    curve_curvature:u32=0
+    spline_tangent:u32=0
+    slope_start:Option<f64>=.None
+    slope_end:Option<f64>=.None
+    spline_start: f64 = 0.0
+    spline_end: f64 = 0.0
+    trim_in: f64 = 0.0
+    trim_out: f64 = 0.0
+    guide_edge: u64 = 0
+    sketch_link:u32=0
+    link_edge:u64=0
     equal: bool = false
     profile: u64 = 0
+    profiles: Vec<u64> = []
     // 0 extrude, 1 revolve, 2 straight sweep, 3 scaled two-section loft.
     form: u32 = 0
+    reducer:bool=false
     rail:Vec<RailSection> = []
     pitch:f64=0.0
     turns:f64=0.0
     shell_kind:u32=0
+    operand:Option<ToolSource> = .None
+    operand_b:Option<ToolSource> = .None
+    trim_wires:Vec<Vec<TrimUV>>=[]
+    control_net:Option<Spline>=.None
+    facets:Option<StockBoundary>=.None
+    pole_u:u64=1
+    pole_v:u64=1
+    sheet_edge:u32=1
+    target_edge:u32=0
+    continuity:u32=1
+    target_continuity:u32=1
+    tension:f64=1.0
+    target_tension:f64=1.0
+    seam_kind:u32=0
+    seam_size:f64=0.0
+    seam_opposite:f64= -1.0
     thickness:f64=0.0
+    right_hem:f64=0.0
+    left_hem:f64=0.0
+    right_hem_angle:f64=180.0
+    left_hem_angle:f64=180.0
     open_face:u32=0
+    opening_faces:Vec<OpeningFace>=[]
     transform:u32=0
     keep:bool=false
     dir_x:f64=0.0
@@ -70,6 +124,10 @@ pub struct Feature {
     dx: f64 = 20.0
     dy: f64 = 20.0
     polar: bool = false
+    pattern_guide:u64=0
+    pattern_follow:bool=false
+    pattern_start:f64=0.0
+    pattern_span:f64=100.0
     path: Vec<XY> = []
     constraints: Vec<SketchConstraint> = []
 }
@@ -81,14 +139,79 @@ priv struct Pose { x: f64, y: f64, angle: f64 }
 priv struct Span { low: f64, high: f64 }
 
 priv fn issue(f: Feature, index: u64) -> u32 {
+    if f.datum!=62 && (!f.equation_x.is_empty() || !f.equation_y.is_empty() ||
+        !f.equation_z.is_empty() || f.t_start!=0.0 || f.t_end!=1.0) { return 98 }
+    if f.datum!=55 && (f.pole_u!=1 || f.pole_v!=1) { return 55 }
+    if !f.trim_wires.is_empty() && f.datum!=54 &&
+        (f.datum!=34 || f.reference!=0 || f.support!=0 || f.reverse) { return 55 }
+    if f.control_net.is_some()!=(f.datum==54) { return 55 }
+    if f.facets.is_some()!=(f.shell_kind==50) { return 49 }
+    if !sheet_edit(f.datum) && (f.sheet_edge!=1 || f.target_edge!=0 || f.continuity!=1 ||
+        f.target_continuity!=1 || f.tension!=1.0 || f.target_tension!=1.0) { return 55 }
+    if f.datum!=63 && !f.opening_faces.is_empty() && f.shell_kind!=2 && f.shell_kind!=44 && f.shell_kind!=46 { return 62 }
+    if !f.lettering.is_empty() && f.shell_kind!=13 { return 88 }
+    if f.curve_tangent!=0 || f.curve_curvature!=0 { return 35 }
+    if spline_driven(f) || f.spline_start!=0.0 || f.spline_end!=0.0 { return 89 }
+    if f.trim_in!=0.0 || f.trim_out!=0.0 { return 91 }
+    if f.arc_height!=0.0 || f.arc_tangent!=0 { return 84 }
+    if f.sketch_link!=0 || f.link_edge!=0 { return 35 }
+    if f.sketch_op!=0 || f.sketch_offset!=0.0 || f.guide_edge!=0 { return 73 }
+    if !path_pattern_valid(f,index) { return 79 }
+    // Guide and patch replay exit before the solid validators. Reject mixed
+    // operation fields first, allowing a direction for surface extrusion.
+    if f.shell_kind==0 && (f.thickness!=0.0 || f.open_face!=0) { return 43 }
+    if f.shell_kind==44 || f.shell_kind==46 { return selected_planes_issue(f,index) }
+    if f.shell_kind==39 || f.shell_kind==40 || f.shell_kind==43 { return face_edit_issue(f,index) }
+    let directed=f.datum==27 || ((f.datum==4 || f.datum==5) && f.reference_b==0)
+    if f.transform==0 && ((f.keep && f.shell_kind!=42) || (!directed && (f.dir_x!=0.0 || f.dir_y!=0.0 || f.dir_z!=1.0)) ||
+        f.pivot_x!=0.0 || f.pivot_y!=0.0 || f.pivot_z!=0.0 || f.factor!=1.0) { return 46 }
+    if f.support_b>2 || f.support_c>2 || (f.support_c!=0 && f.datum!=9) ||
+        (f.support_b!=0 && f.transform!=4 && f.datum!=7 && f.datum!=8 && f.datum!=9 && f.datum!=13) { return 13 }
+    if f.shell_kind==27 || f.shell_kind==28 { return molding_issue(f,index) }
+    if f.shell_kind==22 { return sheet_metal_issue(f) }
+    if !default_hems(f) { return 43 }
+    if f.shell_kind>=33 && f.shell_kind<=35 { return conversion_issue(f,index) }
+    if !f.edge_fraction.is_finite() || f.edge_fraction<0.0 || f.edge_fraction>1.0 ||
+        (f.edge_fraction!=0.5 && f.datum!=16 && f.datum!=44 && f.datum!=61 && !path_reference(f.datum)) { return 13 }
+    if f.shell_kind==41 { return path_flange_issue(f,index) }
+    if f.shell_kind==42 { return fill_issue(f,index) }
+    if f.shell_kind==47 { return web_issue(f,index) }
+    if f.shell_kind==45 { return pipe_issue(f,index) }
+    if weld_member(f.shell_kind) { return weld_issue(f,index) }
+    if f.shell_kind==29 { return thread_issue(f) }
+    if f.shell_kind==38 { return cell_grid_issue(f,index) }
+    if f.shell_kind==50 { return stock_issue(f) }
+    if f.shell_kind==49 { return tab_issue(f,index) }
+    if f.shell_kind==48 { return bead_issue(f,index) }
+    if f.shell_kind==30 { return perforation_issue(f,index) }
+    if path_reference(f.datum) { return path_reference_issue(f,index) }
+    if curve_datum(f.datum) || surface_datum(f.datum) {
+        if f.shape!=0 || (f.datum!=46 && f.radius!=0.0) || f.axis_x!=0.0 || f.end_scale!=1.0 ||
+            (f.datum!=51 && (f.offset_x!=0.0 || (f.offset_y!=0.0 && f.datum!=26))) ||
+            (f.turn_degrees!=360.0 && f.datum!=30) || (f.reference!=0 && f.support!=0) { return 13 }
+        if surface_datum(f.datum) { return surface_issue(f,index) }
+        return curve_issue(f,index)
+    }
     if f.cut && f.intersect { return 38 }
     if (f.form!=4 && f.form!=5 && !f.rail.is_empty()) || (f.form!=6 && (f.pitch!=0.0 || f.turns!=0.0)) { return 30 }
-    if f.shell_kind==0 && (f.thickness!=0.0 || f.open_face!=0) { return 43 }
-    if f.transform==0 && (f.keep || f.dir_x!=0.0 || f.dir_y!=0.0 || f.dir_z!=1.0 ||
-        f.pivot_x!=0.0 || f.pivot_y!=0.0 || f.pivot_z!=0.0 || f.factor!=1.0) { return 46 }
-    if f.face!=0 && (!f.sketch || f.reference==0 || f.support!=0 || f.face>=64000) { return 25 }
+    let face_tool=f.shell_kind==25 || f.shell_kind==9 || (f.shell_kind>=11 && f.shell_kind<=14)
+    if f.face!=0 && ((!f.sketch && !face_tool && (f.datum<3 || f.datum>5)) || f.reference==0 || f.support!=0 || f.face>=64000) { return 25 }
     if f.equal && (!f.sketch || f.shape!=0) { return 29 }
-    if f.datum>2 || f.support>2 || (f.datum!=0 && (f.sketch || f.profile!=0 || f.cut || f.intersect || f.through)) { return 13 }
+    if f.reference_b>index || f.reference_c>index { return 8 }
+    if (f.reference_b!=0 && f.transform!=4 && f.profile==0 && f.shell_kind!=12 && (f.datum<4 || (f.datum>=15 && f.datum<=19))) ||
+        (f.reference_c!=0 && f.form!=4 && f.datum!=6 && f.datum!=9 && f.datum!=10) { return 13 }
+    if f.datum>=7 && ((f.datum!=19 && f.angle!=0.0) || f.x!=0.0 || f.y!=0.0 || (f.datum!=21 && f.z!=0.0)) { return 13 }
+    if f.datum>=3 && f.datum<=21 {
+        if (f.edge!=0 && f.datum!=15 && f.datum!=16) || f.form!=0 || f.shell_kind!=0 || f.transform!=0 || f.polar || f.nx!=1 || f.ny!=1 { return 13 }
+        if f.datum==6 && (f.reference==0 || f.reference_b==0 || f.reference_c==0 ||
+            f.x!=0.0 || f.y!=0.0 || f.z!=0.0) { return 69 }
+        if (f.datum==3 || f.datum==6) && f.angle!=0.0 { return 13 }
+        if f.datum==3 && f.reverse { return 13 }
+        for d in [f.dir_x,f.dir_y,f.dir_z] {
+            if !d.is_finite() || d.abs()>10000.0 { return 2 }
+        }
+    }
+    if f.datum>21 || f.support>2 || (f.datum!=0 && (f.sketch || f.profile!=0 || f.cut || f.intersect || f.through)) { return 13 }
     if !f.second.is_finite() || f.second<0.0 || f.second>10000.0 || (f.second>0.0 && f.second<0.01) { return 26 }
     if (f.second>0.0 || f.symmetric) && (f.profile==0 || f.through || (f.second>0.0 && f.symmetric)) { return 26 }
     if f.shape > 8 || (f.sketch && f.shape>5) || f.sides < 3 || f.sides > 64 { return 1 }

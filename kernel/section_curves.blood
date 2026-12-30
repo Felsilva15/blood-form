@@ -1,0 +1,185 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct SectionCurveRequest {
+    features:Vec<Feature>
+    reference:u64=0
+    axis:u32=4
+    percent:f64=50.0
+    normal:Point=Point{x:0.0,y:0.0,z:0.0}
+}
+
+@derive(std.Json)
+priv struct SectionContour {
+    points:Vec<XY>=[]
+    signed_area:f64=0.0
+    perimeter:f64=0.0
+}
+
+@derive(std.Json)
+priv struct SectionCurves {
+    origin:Point,u:Point,v:Point,normal:Point
+    loops:Vec<SectionContour>=[]
+    area:f64=0.0,perimeter:f64=0.0
+    centroid:XY=XY {x:0.0,y:0.0}
+    world_centroid:Point=Point {x:0.0,y:0.0,z:0.0}
+    moments:SectionMoments=SectionMoments {}
+}
+
+priv fn section_curve_frame(q:SectionCurveRequest,h:History) -> Frame {
+    let invalid=Frame {error:94}
+    if q.reference!=0 {
+        if q.axis!=4 || q.reference>q.features.len() { return invalid }
+        let j=q.reference-1
+        if !plane_datum(q.features[j].datum) || h.frames[j].error!=0 { return invalid }
+        return h.frames[j].clone()
+    }
+    if q.axis>3 { return invalid }
+    if !q.percent.is_finite() || q.percent<=0.0 || q.percent>=100.0 { return Frame {error:20} }
+    let r=Frame {}
+    if q.axis==3 {
+        if !query_point(q.normal) || norm(q.normal)<1e-12 { return Frame {error:39} }
+        r=new_support(Plane {n:unit(q.normal),h:0.0}).frame
+    } else {
+        // Section X, Y and Z use the Right, Front and Top sketch frames.
+        r=principal(2-q.axis)
+    }
+    // The Front sketch looks along -Y but the slider increases along +Y.
+    let fraction=if q.axis==1 { 100.0-q.percent } else { q.percent }
+    shifted(r,split_station(h.model.faces,r.n,fraction))
+}
+
+// Cap triangulation adds vertices along straight edges. Eliminate only
+// intermediate collinear points, preserving each original turn and winding.
+priv fn section_contour(v:[f64],ids:[u32],r:Frame,mut seen:Set<u32>,mut row:SectionContour) -> bool {
+    let raw:Vec<XY>=[]
+    for id in ids {
+        if !seen.insert(id) { return false }
+        let p=unrotate(r,sub(at3(v,id),r.origin))
+        if p.z.abs()>TOL { return false }
+        raw.push(XY{x:p.x,y:p.y})
+    }
+    let n=raw.len()
+    for i in 0..n {
+        let a=raw[(i+n-1)%n]
+        let b=raw[i]
+        let c=raw[(i+1)%n]
+        if line_length(a,b)<=TOL { return false }
+        if turn(a,b,c).abs()<=TOL*line_length(a,c) &&
+            (b.x-a.x)*(c.x-b.x)+(b.y-a.y)*(c.y-b.y)>0.0 { continue }
+        row.points.push(b)
+    }
+    if row.points.len()<3 { return false }
+    for i in 0..row.points.len() {
+        let a=row.points[i]
+        let b=row.points[(i+1)%row.points.len()]
+        row.signed_area+=0.5*turn(row.points[0],a,b)
+        row.perimeter+=line_length(a,b)
+    }
+    row.signed_area.is_finite() && row.signed_area.abs()>TOL*TOL && row.perimeter.is_finite()
+}
+
+// The negative half exposes positively oriented cut faces. Mask every
+// original triangle before flooding so a coplanar ledge cannot enlarge
+// the section. The same half-edge walk as planar STEP recovers the holes.
+priv fn section_cap_loops(body:Output,r:Frame,mut curves:SectionCurves) -> bool {
+    let v=body.mesh.vertices[..]
+    let ids=body.mesh.indices[..]
+    let mesh=Incidence {}
+    if !index_shells(v,ids,mut mesh) || body.owners.len()!=mesh.groups.len() { return false }
+    let expected=0.0f64
+    for i in 0..body.owners.len() {
+        if body.owners[i]!=SPLIT_CAP {
+            mesh.groups[i]=body.owners.len()+1
+            continue
+        }
+        let a=at3(v,ids[3*i])
+        let b=at3(v,ids[3*i+1])
+        let c=at3(v,ids[3*i+2])
+        expected+=0.5*dot(r.n,cross(sub(b,a),sub(c,a)))
+    }
+    let seen:Set<u32>=Set.new()
+    for seed in 0..mesh.groups.len() {
+        if mesh.groups[seed]!=0 { continue }
+        let jobs:Vec<u64>=[]
+        let patch=flood_plane(v,ids,mut mesh,seed,mut jobs)
+        if !jobs.is_empty() { return false }
+        let face=PlanarFace {normal:r.n}
+        if !trace_plane(v,ids,mesh,patch,mut face) { return false }
+        for ring in face.loops {
+            let row=SectionContour {}
+            if !section_contour(v,ring,r,mut seen,mut row) { return false }
+            curves.area+=row.signed_area
+            curves.perimeter+=row.perimeter
+            curves.loops.push(move row)
+        }
+    }
+    curves.area>0.0 && (curves.area-expected).abs()<=TOL*std.num.max(1.0,curves.perimeter)
+}
+
+priv fn solid_section_curves(q:SectionCurveRequest,mut out:Vec<SectionCurves>) -> u32 {
+    let history=History {}
+    let status=replay(q.features,mut history)
+    if status!=0 { return status }
+    if history.model.faces.is_empty() { return 40 }
+    let r=section_curve_frame(q,history)
+    if r.error!=0 { return r.error }
+    let negative=EvaluatedPart {}
+    let positive=EvaluatedPart {}
+    let code=split_outputs(mut history,Plane {n:r.n,h:dot(r.origin,r.n)},mut negative,mut positive)
+    if code!=0 { return code }
+    let curves=SectionCurves {origin:r.origin,u:r.u,v:r.v,normal:r.n}
+    if !section_cap_loops(negative.body,r,mut curves) { return 94 }
+    if !section_properties(r,mut curves) { return 94 }
+    out.push(move curves)
+    0
+}
+
+priv fn section_curve_dxf(curves:SectionCurves) -> str {
+    let out=dxf_header()
+    for ring in curves.loops {
+        let layer=if ring.signed_area>0.0 { "OUTER" } else { "HOLE" }
+        out.push("0\nLWPOLYLINE\n100\nAcDbEntity\n8\n$layer\n100\nAcDbPolyline\n90\n${ring.points.len()}\n70\n1\n")
+        for p in ring.points { out.push("10\n${p.x}\n20\n${p.y}\n") }
+    }
+    out.push("0\nENDSEC\n0\nEOF\n")
+    out
+}
+
+@export("cad_section_curves")
+pub fn section_curves(data:[u8],kind:u32,mut out:[u8]) -> i32 {
+    if data.len()>1048576 { return -12 }
+    if kind>1 { return -94 }
+    let raw=data.to_str() ?? { return -13 }
+    let q=std.json.decode<SectionCurveRequest>(raw) ?? { return -13 }
+    let results:Vec<SectionCurves>=[]
+    let status=solid_section_curves(q,mut results)
+    if status!=0 { return -status.to_i32() }
+    let value=if kind==1 { section_curve_dxf(results[0]) } else { std.json.encode(results[0]) }
+    if value.len()>out.len() { return value.len().to_i32() }
+    std.slice.copy_from(mut out,std.bytes.of_str(value)).to_i32()
+}
+
+test "a middle section exports nested closed curves without partial buffer writes" {
+    let c=gallery_section_curves()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && !run.stl.is_empty() && !run.step.is_empty()
+    let raw="{\"features\":${c.input},\"reference\":2}"
+    let data=std.bytes.of_str(raw)
+    let small:Vec<u8>=[17,33]
+    let bytes=section_curves(data,1,mut small)
+    assert bytes>100 && small[0]==17 && small[1]==33
+    let drawing=Vec.filled<u8>(bytes.to_u64(),0)
+    assert section_curves(data,1,mut drawing)==bytes
+    let dxf=drawing.to_str()?
+    assert dxf.contains("8\nOUTER\n") && dxf.ends_with("0\nEOF\n")
+    assert section_curves(data,2,mut small)== -94 && small[0]==17 && small[1]==33
+    assert section_curves(b"{}",0,mut small)<0 && small[0]==17 && small[1]==33
+}
+
+test "the tangent face of a plate is not an interior section" {
+    let data=b"{\"features\":[{\"depth\":8},{\"datum\":1,\"z\":8}],\"reference\":2}"
+    let small:Vec<u8>=[17,33]
+    assert section_curves(data,0,mut small)== -40
+    assert section_curves(data,1,mut small)== -40 && small[0]==17 && small[1]==33
+}

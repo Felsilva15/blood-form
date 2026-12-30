@@ -1,6 +1,6 @@
 # Path sweeps, multi-section lofts and screw sweeps
 
-All three operations use one closed, linked sketch. Its center anchors the first section. Input coordinates are in millimeters relative to this center in the local sketch frame. Set `z` on the operation to offset the starting plane. A station gives an absolute displacement from the first section. Omit the starting station at `(0,0,0)`.
+For two or more independently drawn sections, use [Loft through sketches](section-loft.md). The three operations below use one closed, linked sketch. Its center anchors the first section. Input coordinates are in millimeters relative to this center in the local sketch frame. Set `z` on the operation to offset the starting plane. A station gives an absolute displacement from the first section. Omit the starting station at `(0,0,0)`.
 
 Use `cut: true` to subtract the tool, `intersect: true` to retain the common volume, or leave both off to join. These flags do not change the direction of travel. The endpoint defines a new reference frame for a following sketch. The length comes from the rail or pitch and turns. These features do not use extrusion depth.
 
@@ -22,6 +22,12 @@ The following feature pair sweeps a 4 × 2 mm section along three segments total
 The kernel aligns the sketch normal with the first leg and transports the section along a 3D polyline without adding roll. A leg directly toward local −Z uses a half-turn around X. At each bend, the two legs meet on their bisecting plane. Set `reverse` to reflect the path across the starting sketch plane.
 
 Supply 1–64 stations. Each leg must be at least 0.01 mm long. The cross section is constant. Reversals, folded miters, closed loops and intersecting legs are unsupported. The clearance check for nonadjacent legs is conservative and may also reject a tight arrangement whose separation cannot be established by its projection tests.
+
+### Reducer sweep
+
+Select one sketch and search for **Reducer sweep**. As with Path sweep, enter each station relative to the sketch. Set its scale relative to the original section. The first and last quarters of a changing leg remain straight at the two endpoint sizes. The middle half tapers between them. This leaves equal sections on both sides of the miter. A scale of 1 retains the original size. A bend that cuts into its transition is refused.
+
+Try **Reducing miter elbow**. A 40 mm leg takes an 8 × 6 mm inlet down to half size. After a right-angle turn, a 50 mm leg widens it to 1.5×. The two legs contain 1,160 and 2,800 mm³ before mitering. The complementary cuts preserve their total of 3,960 mm³. Keep sufficient room for the straight portions. The same 64-station and 16,384-wall budgets apply, including the two added transitions per changing leg.
 
 ## Multi-section loft · form 5
 

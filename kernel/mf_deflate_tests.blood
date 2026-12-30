@@ -1,0 +1,72 @@
+namespace bloodform
+
+test "3MF raw deflate decodes stored, fixed and dynamic blocks within the advertised extent" {
+    let stored:Vec<u8>=[1,3,0,252,255,67,65,68]
+    let fixed:Vec<u8>=[115,118,116,137,136,140,34,30,1,0]
+    // An independent compressor encoded this 76-byte statement 32 times.
+    let dynamic:Vec<u8>=[237,204,193,9,128,48,16,68,209,86,166,2,123,90,205,24,131,107,132,236,
+        34,216,189,130,5,216,192,220,62,255,240,114,35,220,70,101,36,10,87,183,36,34,7,237,
+        64,11,120,219,233,55,242,196,76,28,214,223,28,205,122,117,6,172,151,111,93,28,217,22,
+        198,148,178,100,201,146,37,75,150,44,89,178,126,173,7]
+    let out:Vec<u8>=[]
+    assert mf_inflate(stored,3,mut out) && out==[67,65,68]
+    out.clear()
+    assert mf_inflate(fixed,48,mut out) && mf_crc(out)==352612145
+    out.clear()
+    assert mf_inflate(dynamic,2432,mut out)
+    let expected=""
+    for _ in 0..32u64 { expected.push("the largest deflate stream is likely to be many triangles and many vertices.") }
+    assert out==std.bytes.of_str(expected)
+    for limit in [0u64,1,2431,2433,MF_EXPANDED+1] {
+        out.clear()
+        assert !mf_inflate(dynamic,limit,mut out)
+    }
+    for end in 0..dynamic.len() {
+        out.clear()
+        assert !mf_inflate(dynamic[..end],2432,mut out)
+    }
+    dynamic.push(0)
+    out.clear()
+    assert !mf_inflate(dynamic,2432,mut out)
+    out.clear()
+    assert !mf_inflate([1,3,0,0,0,67,65,68],3,mut out)
+    assert !mf_inflate([7],3,mut out)
+}
+
+// Change just the manifest to a single uncompressed DEFLATE block. This
+// exercises method 8, directory offsets and the CRC of the expanded bytes
+// through the package reader without requiring a compressor in the kernel.
+test "3MF mixed ZIP methods validate expanded sizes and checksums" {
+    let m=mf_test_box()
+    let original=mf_zip(mf_package(m.vertices,m.indices))
+    let start=30+mf_short(original,26)
+    let n=mf_long(original,22)
+    let data=original.slice(0,start)
+    data.push(1)
+    data.push_u16_le(n.to_u16())
+    data.push_u16_le((65535-n).to_u16())
+    for b in original[start..] { data.push(b) }
+    let dir=mf_long(original,original.len()-6)+5
+    let end=data.len()-6
+    word(mut data,end,dir.to_u32())
+    data[8]=8
+    data[dir+10]=8
+    word(mut data,18,(n+5).to_u32())
+    word(mut data,dir+20,(n+5).to_u32())
+    let p=dir
+    for _ in 0..2u64 {
+        p+=46+mf_short(data,p+28)
+        let old=mf_long(data,p+42)
+        word(mut data,p+42,(old+5).to_u32())
+    }
+    assert mf_document(data)==mf_document(original) && !mf_document(data).is_empty()
+    for size in [1u32,n.to_u32()-1,n.to_u32()+1,MF_EXPANDED.to_u32(),0xffffffff] {
+        let bad=data.clone()
+        word(mut bad,22,size)
+        word(mut bad,dir+24,size)
+        assert mf_document(bad).is_empty()
+    }
+    data[14]=data[14]^1
+    data[dir+16]=data[dir+16]^1
+    assert mf_document(data).is_empty()
+}

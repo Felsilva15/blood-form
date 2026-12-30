@@ -1,0 +1,31 @@
+namespace bloodform
+
+priv fn gallery_section_curves() -> GalleryCase {
+    GalleryCase {
+        title:"Twin port section",group:"Inspection",kind:.Build,check_section_curves:true,
+        check:"Select Mid height and search for Export section DXF. Two through ports leave three closed loops and 912 mm² of material.",
+        input:r#"[{"name":"Valve plate","width":40,"length":24,"depth":8},
+            {"name":"Mid height","datum":1,"z":4},
+            {"name":"Through ports","width":6,"length":4,"cut":true,"through":true,"nx":2,"dx":16}]"#,
+        volume:.Some(7296.0),euler:.Some(-2)
+    }
+}
+
+priv fn gallery_section_curve_check(c:GalleryCase) -> bool {
+    let fs=std.json.decode<Vec<Feature>>(c.input) ?? { return false }
+    let rows:Vec<SectionCurves>=[]
+    if solid_section_curves(SectionCurveRequest {features:move fs,reference:2},mut rows)!=0 { return false }
+    let cut:view SectionCurves=rows[0]
+    if cut.loops.len()!=3 || (cut.area-912.0).abs()>TOL || (cut.perimeter-168.0).abs()>TOL { return false }
+    if cut.centroid.x.abs()>TOL || cut.centroid.y.abs()>TOL ||
+        norm(sub(cut.world_centroid,vec(0.0,0.0,4.0)))>TOL { return false }
+    // Each 6 x 4 port lies 8 mm from the v-axis.
+    if (cut.moments.uu-46016.0).abs()>TOL || (cut.moments.vv-124784.0).abs()>TOL ||
+        cut.moments.uv.abs()>TOL || (cut.moments.polar-170800.0).abs()>TOL { return false }
+    for i in 0..3u64 {
+        let area=if i==0 { 960.0 } else { -24.0 }
+        if cut.loops[i].points.len()!=4 || (cut.loops[i].signed_area-area).abs()>TOL { return false }
+    }
+    let text=section_curve_dxf(cut)
+    text.split("LWPOLYLINE\n").len()==4 && text.split("8\nHOLE\n").len()==3
+}

@@ -1,0 +1,14 @@
+namespace bloodform
+
+priv fn gallery_multi_arc() -> GalleryCase {
+    GalleryCase {
+        title:"Double-ended drive lug",group:"Sketches",
+        check:"Two independent 6 mm semicircles round the ends of a 24 × 12 mm strip. Export the final sketch to recover both circular ends in DXF.",
+        input:r#"[{"name":"Arc chords","sketch":true,"shape":4,"x":25,"y":2,"width":24,"length":12,
+            "path":[{"x":13,"y":-4},{"x":37,"y":-4},{"x":37,"y":8},{"x":13,"y":8}]},
+            {"name":"Right end","sketch":true,"shape":4,"sketch_op":5,"reference":1,"guide_edge":2,"arc_height":-6},
+            {"name":"Left end","sketch":true,"shape":4,"sketch_op":5,"reference":2,"guide_edge":4,"arc_height":-6},
+            {"name":"Extrude lug","profile":3,"depth":5}]"#,
+        volume:.Some(5.0*(24.0*12.0+46.0*36.0*(PI/46.0).sin())),euler:.Some(2)
+    }
+}

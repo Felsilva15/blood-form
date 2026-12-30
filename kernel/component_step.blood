@@ -1,0 +1,100 @@
+namespace bloodform
+
+// Replay once per active component and retain only the data needed by
+// its STEP writer. A planar boundary is traced in the part's own frame.
+priv struct StepSource {
+    ready:bool=false
+    sewn:PatchSolid=PatchSolid {}
+    turned:Meridian=Meridian {}
+    rounded:BallBox=BallBox {}
+    corners:CornerPrism=CornerPrism {}
+    blend:BallBlend=BallBlend {}
+    pair:RoundPair=RoundPair {}
+    drill:Drilled=Drilled {}
+    vertices:Vec<f64>=[]
+    boundary:PlanarBody=PlanarBody {}
+}
+
+priv fn step_source(fs:[Feature],allow_planar:bool,mut source:StepSource) -> bool {
+    let history=History {}
+    if replay(fs,mut history)!=0 || history.model.faces.is_empty() { return false }
+    if analytic_source(mut history,mut source) { return true }
+    if !allow_planar { return false }
+    let body=tessellate(history.model.faces)
+    if !planar_body(body.mesh.vertices,body.mesh.indices,[],mut source.boundary) { return false }
+    source.vertices=move body.mesh.vertices
+    source.ready=true
+    true
+}
+
+priv fn analytic_source(mut history:History,mut source:StepSource) -> bool {
+    if !history.sewn.stats.is_empty() {
+        std.mem.swap(mut source.sewn,mut history.sewn)
+    } else if !history.corners.edges.is_empty() {
+        std.mem.swap(mut source.corners,mut history.corners)
+    } else if history.blend.pair.d>0.0 {
+        std.mem.swap(mut source.blend,mut history.blend)
+    } else if !history.turned.available && !machined(history.drill) && history.rounded.r==0.0 && history.pair.d==0.0 {
+        return false
+    } else {
+        std.mem.swap(mut source.turned,mut history.turned)
+        std.mem.swap(mut source.rounded,mut history.rounded)
+        std.mem.swap(mut source.pair,mut history.pair)
+        std.mem.swap(mut source.drill,mut history.drill)
+    }
+    source.ready=true
+    true
+}
+
+priv fn step_occurrence(mut file:StepFile,source:StepSource,pose:Instance) -> bool {
+    if !source.vertices.is_empty() {
+        let frame=occurrence_frame(pose)
+        let vertices:Vec<f64>=[]
+        for i in 0..(source.vertices.len()/3) {
+            let p=world(frame,at3(source.vertices,i.to_u32()))
+            vertices.push(p.x)
+            vertices.push(p.y)
+            vertices.push(p.z)
+        }
+        return step_solids(mut file,vertices,source.boundary.shells,frame)
+    }
+    file.number+=1
+    let number=file.number
+    if !source.sewn.stats.is_empty() {
+        let solid=placed_patch_solid(mut file,source.sewn,occurrence_frame(pose))
+        if solid==0 { return false }
+        step_ref(mut file.solids,solid)
+        return true
+    }
+    if !source.corners.edges.is_empty() {
+        let prism:view CornerPrism=source.corners
+        let frame=in_parent(occurrence_frame(pose),prism.frame)
+        let solid=prism_wire_step(mut file,prism.edges,prism.height,frame)
+        if solid==0 { return false }
+        step_ref(mut file.solids,solid)
+        return true
+    }
+    if source.blend.pair.d>0.0 {
+        let pair=source.blend.pair.clone()
+        pair.frame=in_parent(occurrence_frame(pose),pair.frame)
+        let solid=ball_join_solid(mut file,pair,source.blend.join)
+        if solid==0 { return false }
+        step_ref(mut file.solids,solid)
+        return true
+    }
+    let part=placed_meridian(source.turned,pose)
+    if part.available && part.cavity {
+        let solid=cavity_step(mut file,part,number)
+        step_ref(mut file.solids,solid)
+        return true
+    }
+    let faces=if source.rounded.r>0.0 { ball_box_faces(mut file,source.rounded,pose) }
+        else if source.pair.d>0.0 { pair_faces(mut file,source.pair,pose) }
+        else if !machined(source.drill) { turned_faces(mut file,part) }
+        else { drilled_faces(mut file,source.drill,pose) }
+    if faces.is_empty() { return false }
+    let shell=step_closed_shell(mut file,faces)
+    let solid=step_brep(mut file,shell,number,"")
+    step_ref(mut file.solids,solid)
+    true
+}

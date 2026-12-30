@@ -1,0 +1,41 @@
+namespace bloodform
+
+priv fn gallery_configurations() -> GalleryCase {
+    GalleryCase {
+        title:"Configurable heat sink",group:"History",variants:gallery_configurations_field(),
+        check:"Five fins rise from a 6 mm plate with four bolt slots. Apply Low profile in Part configurations for seven shorter fins and a solid base.",
+        input:r#"[{"name":"Spreader","width":84,"length":48,"parameters":"let plate = 6\ndepth = plate"},
+            {"name":"Fins","length":40,"nx":5,"dx":12,"reference":1,"parameters":"width = plate / 2\ndepth = plate * 4 - 8"},
+            {"name":"Bolt slots","cut":true,"through":true,"width":4,"length":6,"nx":2,"ny":2,"dx":72,"dy":32}]"#,
+        volume:.Some((84.0*48.0-4.0*4.0*6.0)*6.0+5.0*3.0*40.0*16.0),euler:.Some(-6)
+    }
+}
+
+// Restore the parameter expressions as well as the resolved dimensions. The
+// pattern and slot features stay in the same order in both configurations.
+priv fn gallery_configurations_field() -> Option<std.json.Value> {
+    let rows=std.json.Value.parse(r#"[
+        {"name":"Standard","overrides":[
+          {"feature":1,"hidden":false,"parameters":"let plate = 6\ndepth = plate","dimensions":{"depth":6}},
+          {"feature":2,"hidden":false,"parameters":"width = plate / 2\ndepth = plate * 4 - 8","dimensions":{"width":3,"depth":16,"nx":5,"dx":12}},
+          {"feature":3,"hidden":false,"parameters":"","dimensions":{}}]},
+        {"name":"Low profile","overrides":[
+          {"feature":1,"hidden":false,"parameters":"let plate = 4\ndepth = plate","dimensions":{"depth":4}},
+          {"feature":2,"hidden":false,"parameters":"width = plate / 2\ndepth = plate * 4 - 8","dimensions":{"width":2,"depth":8,"nx":7,"dx":8}},
+          {"feature":3,"hidden":true,"parameters":"","dimensions":{}}]}
+    ]"#) ?? { return .None }
+    .Some(move rows)
+}
+
+test "configuration gallery exports an editable heat sink with the standard inputs active" {
+    let c=gallery_configurations()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable
+    assert !run.step.is_empty() && !run.stl.is_empty()
+    let text=gallery_project(c)
+    assert text.contains(r#""configurations":"#) && text.contains("Low profile") && text.contains("Standard")
+    let part=std.json.decode<PartDocument>(text)?
+    assert part.features.len()==3
+    let rows=std.json.decode<Vec<Feature>>(std.json.encode(part.features))?
+    assert rows[0].depth==6.0 && rows[1].depth==16.0 && rows[1].nx==5 && !rows[2].hidden
+}

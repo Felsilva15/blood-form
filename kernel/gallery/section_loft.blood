@@ -1,0 +1,43 @@
+namespace bloodform
+
+// Integral of width times height in the rectangular interval. The
+// square-to-round interval has mixed area 2*a*r because the polygon
+// touches all four sides of its 2*r bounding square.
+priv fn duct_volume(w:f64,h:f64,a:f64,r:f64) -> f64 {
+    let area=64.0*r*r*(PI/64.0).sin()
+    2.0*(2.0*w*h+(w+h)*a+2.0*a*a)+6.0*(a*a+2.0*a*r+area)+6.0*area
+}
+
+priv fn gallery_section_loft() -> GalleryCase {
+    GalleryCase {
+        title:"Offset intake duct",group:"Sweeps",
+        check:"Two four-section lofts make a duct with rectangular and circular ports. Edit the named value inset to resize the internal profiles.",
+        input:r#"[{"name":"Flare","sketch":true,"width":48,"length":28,"parameters":"let inset = 2"},
+            {"name":"Shoulder","sketch":true,"width":32,"length":32,"x":6,"z":12},
+            {"name":"Round transition","sketch":true,"shape":1,"width":30,"x":8,"z":30},
+            {"name":"Outlet","sketch":true,"shape":1,"width":30,"x":8,"z":36},
+            {"name":"Outer loft","shell_kind":26,"profiles":[1,2,3,4]},
+            {"name":"Flare opening","sketch":true,"width":44,"length":24,"parameters":"width = 48 - 2 * inset\nlength = 28 - 2 * inset"},
+            {"name":"Inner shoulder","sketch":true,"width":28,"length":28,"x":6,"z":12,"parameters":"width = 32 - 2 * inset\nlength = 32 - 2 * inset"},
+            {"name":"Bore entry","sketch":true,"shape":1,"width":26,"x":8,"z":30,"parameters":"width = 30 - 2 * inset"},
+            {"name":"Bore exit","sketch":true,"shape":1,"width":26,"x":8,"z":36,"parameters":"width = 30 - 2 * inset"},
+            {"name":"Passage","shell_kind":26,"profiles":[6,7,8,9],"cut":true}]"#,
+        volume:.Some(duct_volume(48.0,28.0,32.0,15.0)-duct_volume(44.0,24.0,28.0,13.0)),euler:.Some(0)
+    }
+}
+
+test "independent loft profiles preserve the passage through four sections" {
+    let c=gallery_section_loft()
+    let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+    assert run.row.status=="pass" && run.row.editable && run.row.solid
+    let rows=std.json.decode<Vec<Feature>>(c.input)?
+    rows[0].parameters="let inset = 3"
+    let h=History {}
+    assert replay(rows,mut h)==0
+    let expected=duct_volume(48.0,28.0,32.0,15.0)-duct_volume(42.0,22.0,26.0,12.0)
+    assert (volume_of(h.model.faces)-expected).abs()<1e-6
+    rows[8].hidden=true
+    let inactive=History {}
+    assert replay(rows,mut inactive)==0 && inactive.inactive.len()==1 && inactive.inactive[0]==9
+    assert (volume_of(inactive.model.faces)-duct_volume(48.0,28.0,32.0,15.0)).abs()<1e-6
+}

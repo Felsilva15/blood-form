@@ -1,0 +1,35 @@
+namespace bloodform
+
+priv fn matched_sections() -> str {
+    r#"[
+        {"name":"Foot","sketch":true,"shape":4,"width":20,"length":16,
+         "path":[{"x":0,"y":0},{"x":20,"y":0},{"x":20,"y":6},{"x":8,"y":6},{"x":8,"y":16},{"x":0,"y":16}]},
+        {"name":"Tip","sketch":true,"shape":4,"width":14,"length":12,"z":12,"x":3,
+         "path":[{"x":14,"y":4},{"x":6,"y":4},{"x":6,"y":12},{"x":0,"y":12},{"x":0,"y":0},{"x":14,"y":0}]},
+        {"name":"Stepped loft","shell_kind":26,"profiles":[1,2]}
+    ]"#
+}
+
+priv fn gallery_matched_loft() -> GalleryCase {
+    GalleryCase {title:"Stepped corner adapter",group:"Sweeps",shells:1,euler:.Some(2),volume:.Some(1792.0),
+        check:"Two L-shaped outlines taper into one another. Edit the height of Tip from 12 to 18 mm. Volume increases to 2688 mm³ and the inside corner stays open.",
+        input:matched_sections()}
+}
+
+priv fn gallery_reducer() -> GalleryCase {
+    GalleryCase {title:"Reducing miter elbow",group:"Sweeps",shells:1,euler:.Some(2),volume:.Some(3960.0),
+        check:"Change the final scale of Reducer sweep. The middle of each leg tapers while the stock on both sides of the miter stays at half size.",
+        input:r#"[
+            {"name":"Inlet","sketch":true,"width":8,"length":6},
+            {"name":"Reducer sweep","profile":1,"form":4,"reducer":true,"rail":[
+                {"x":0,"y":0,"z":40,"scale":0.5},{"x":50,"y":0,"z":40,"scale":1.5}]}
+        ]"#}
+}
+
+test "matched loft and reducer sweep rebuild from editable gallery inputs" {
+    for c in [gallery_matched_loft(),gallery_reducer()] {
+        let run=gallery_execute(c,"2026-12-30T00:00:00.000Z")
+        assert run.row.editable && run.row.status=="pass"
+        assert !gallery_project(c).is_empty()
+    }
+}

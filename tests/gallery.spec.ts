@@ -7,13 +7,13 @@ import { readProject } from '../src/project.ts'
 test('standalone gallery filters real results, orbits a part and downloads its analytic STEP offline', async ({
   page,
 }, info) => {
-  // The first test runs the entire 217-case gallery twice.
+  // The first test runs the entire 466-case gallery twice.
   if (process.env.CI) test.setTimeout(90_000)
   await page.context().setOffline(true)
   const errors: string[] = []
   page.on('pageerror', (err) => errors.push(err.message))
   await page.goto(pathToFileURL(resolve('dist/KernelGallery.html')).href)
-  await expect(page.locator('.tile')).toHaveCount(217, { timeout: 20000 })
+  await expect(page.locator('.tile')).toHaveCount(466, { timeout: 20000 })
   await expect(page.locator('.summary .fail')).toHaveText('0 failed')
   await page.screenshot({ path: info.outputPath('gallery.png') })
   await page.getByRole('button', { name: 'Booleans', exact: true }).click()
@@ -40,7 +40,7 @@ test('standalone gallery filters real results, orbits a part and downloads its a
   await page.getByLabel('Find cases').clear()
   await page.getByRole('button', { name: 'All cases' }).click()
   await page.getByLabel('Outcome').selectOption('refused')
-  await expect(page.locator('.tile')).toHaveCount(34)
+  await expect(page.locator('.tile')).toHaveCount(36)
   await page.setViewportSize({ width: 390, height: 844 })
   await page.emulateMedia({ colorScheme: 'dark' })
   await page.screenshot({ path: info.outputPath('mobile.png') })
@@ -68,6 +68,15 @@ test('gallery distinguishes solid exports, open STEP faces and inspection-only s
   await find.fill('Reversed panels')
   await output.selectOption('editable')
   await expect(page.locator('.tile')).toHaveCount(0)
+  await find.fill('Crossed canopy ribs')
+  await page.locator('.tile').click()
+  const sheet = page.getByRole('dialog')
+  await expect(sheet.getByText('Save STL')).toHaveCount(0)
+  const project = page.waitForEvent('download')
+  await sheet.getByText('Save project').click()
+  const loaded = readProject(await readFile(await (await project).path(), 'utf8'))
+  expect(loaded.features.at(-1)?.profiles).toEqual([1, 3, 5, 6, 8, 10])
+  await page.keyboard.press('Escape')
   await find.fill('Quarter cylinder')
   await output.selectOption('surface')
   await page.locator('.tile').filter({ hasText: 'Quarter cylinder' }).click()

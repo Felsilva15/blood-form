@@ -1,0 +1,36 @@
+namespace workbench
+
+// A saved constraint stays removable even if its target changed after
+// an edit. Never silently replace a line constraint with a curve join.
+priv fn tangent_command(s:State,f:Row,neighbor:u32,start:bool) -> str {
+    let bit=if start { 1u32 } else { 2u32 }
+    let position=if start { "start" } else { "end" }
+    let line_mask=if f.sketch_op==6 { f.spline_tangent } else { f.arc_tangent }
+    let line=(line_mask/bit)%2==1
+    let joined=(f.curve_tangent/bit)%2==1
+    if joined || (!line && curve_used(s,f.reference,neighbor)) {
+        let label=if joined { "Remove curve tangent at $position" } else { "Curve tangent at $position" }
+        let out=button("curve-tangent$bit",label,Caption {
+            icon:"tangent",help:"Match the drawing direction of the curve on edge $neighbor" })
+        let smooth=(f.curve_curvature/bit)%2==1
+        let action=if smooth { "Remove curvature match at $position" } else { "Match curvature at $position" }
+        let help=if smooth { "Keep the tangent direction" } else { "Match tangent direction and signed curvature at edge $neighbor" }
+        out.push(button("curve-curvature$bit",action,Caption {icon:"tangent",help}))
+        return out
+    }
+    let label=if line { "Remove tangent at $position" } else { "Tangent at $position" }
+    let prefix=if f.sketch_op==6 { "spline-tangent" } else { "arc-tangent" }
+    button("$prefix$bit",label,Caption { icon:"tangent",help:"Match the direction of line $neighbor at the curve $position" })
+}
+
+priv fn tangent_ends(mask:u32) -> str {
+    match mask { 1=>"Start",2=>"End",3=>"Both ends",_=>"None" }
+}
+
+// G2 includes G1. Releasing curvature leaves its tangent available
+// for subsequent edits, while releasing tangency clears both.
+priv fn curvature_toggle(f:Row,bit:u32) -> str {
+    if (f.curve_curvature/bit)%2==1 { return "{\"curve_curvature\":${f.curve_curvature-bit}}" }
+    let tangent=if (f.curve_tangent/bit)%2==1 { f.curve_tangent } else { f.curve_tangent+bit }
+    "{\"curve_tangent\":$tangent,\"curve_curvature\":${f.curve_curvature+bit}}"
+}

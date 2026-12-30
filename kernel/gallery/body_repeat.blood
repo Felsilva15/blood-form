@@ -1,0 +1,20 @@
+namespace bloodform
+
+priv fn gallery_body_repeat() -> GalleryCase {
+    GalleryCase {title:"Mirrored locator set",group:"Body",shells:3,euler:.Some(-2),volume:.Some(1560.0),
+        check:"A mirrored locator and its linear copy have different body numbers. Widen Extra slot and use Body targets to compare the three volumes. Only body 28 loses material.",
+        input:r#"[
+        {"name":"Blank","body_id":15,"x":-20,"width":12,"length":8,"depth":6},
+        {"name":"Slot","target_body":15,"x":-18,"width":4,"length":2,"cut":true,"through":true},
+        {"name":"Opposite","body_id":28,"target_body":15,"transform":2,"keep":true,"dir_x":1,"dir_z":0},
+        {"name":"Back","body_id":52,"target_body":28,"transform":1,"keep":true,"y":16},
+        {"name":"Extra slot","target_body":28,"x":23,"width":2,"length":2,"cut":true,"through":true}
+    ]"#}
+}
+
+test "independent copies have three editable solids and four through openings" {
+    let c=gallery_body_repeat()
+    let run=gallery_execute(c,"2026-12-30T00:00:00.000Z")
+    assert run.row.editable && run.row.status=="pass"
+    assert !gallery_project(c).is_empty()
+}

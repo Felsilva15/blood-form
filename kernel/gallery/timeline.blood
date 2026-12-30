@@ -1,0 +1,62 @@
+namespace bloodform
+
+// Run the same history transaction as the workbench, including the remap
+// of each extrusion to its own profile. Preserve sparse input in the gallery.
+priv fn history_example(raw:str,ids:Vec<u64>,after:u64,offset:f64) -> str {
+    let steps=std.json.decode<Vec<Feature>>(raw) ?? { return "" }
+    let fields=std.json.decode<Vec<std.json.Value>>(raw) ?? { return "" }
+    let paste=offset!=0.0
+    let n=steps.len()
+    let plan=timeline_plan(TimelineInput {features:move steps,ids:ids.clone(),count:n,shared:n,paste,after,x:offset})
+    if plan.error!="" { return "" }
+    let rows:Vec<std.json.Value>=[]
+    if paste { rows=fields.clone() }
+    for i in 0..plan.order.len() {
+        let step=plan.order[i]
+        let .Object {keys,values}=fields[step-1] else { return "" }
+        let row=std.json.object()
+        let patch=std.json.Value.parse(std.json.encode(plan.patches[i])) ?? { return "" }
+        for j in 0..keys.len() {
+            let key=keys.get(j).clone()
+            if patch.get_view(key) is .Some(v) { row.push(key,v) }
+            else { row.push(key,values.get(j)) }
+        }
+        if paste { row.push("folder",.Str {value:"Second saddle"}) }
+        rows.push(std.json.ObjectBuilder.finish(move row))
+    }
+    std.json.encode(rows)
+}
+
+priv fn gallery_timeline_paste() -> GalleryCase {
+    let raw=r#"[{"name":"Sole","width":88,"length":50,"depth":5,"radius":4},
+        {"name":"Center slot","shape":2,"width":32,"length":8,"angle":90,"cut":true,"through":true},
+        {"name":"Saddle profile","sketch":true,"width":18,"length":38,"radius":3,"x":-26,"y":0,"z":5},
+        {"name":"Saddle","profile":3,"depth":14},
+        {"name":"Bearing seat","width":12,"length":28,"radius":2,"x":-26,"y":0,"z":19,"depth":7,"cut":true}]"#
+    GalleryCase {title:"Twin bearing saddles",group:"History",input:history_example(raw,[5,3,4],0,52.0),
+        check:"Copy the first saddle with its profile and seat. The second set is 52 mm along X. Adjust one seat to compare the pocket depths.",euler:.Some(0)}
+}
+
+priv fn gallery_timeline_move() -> GalleryCase {
+    let raw=r#"[{"name":"Bed","width":86,"length":48,"depth":6},
+        {"name":"Cross rail","sketch":true,"width":14,"length":48,"z":6},
+        {"name":"Rail","profile":2,"depth":6},
+        {"name":"Keyway","sketch":true,"width":4,"length":48,"z":12},
+        {"name":"Guide cut","profile":4,"depth":4,"cut":true},
+        {"name":"Windows","width":12,"length":10,"nx":2,"ny":2,"dx":50,"dy":24,"cut":true,"through":true}]"#
+    GalleryCase {title:"Keyed register bed",group:"History",input:history_example(raw,[6],1,0.0),
+        check:"Move the four-window cut just after the bed. Both extrusions retain their own sketch. The guide leaves 2 mm above the bed.",
+        volume:.Some((86.0*48.0-4.0*12.0*10.0)*6.0+14.0*48.0*6.0-4.0*48.0*4.0),euler:.Some(-6)}
+}
+
+test "history block gallery exercises translated copies and stable movement" {
+    for c in [gallery_timeline_move(),gallery_timeline_paste()] {
+        let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+        if run.row.status!="pass" { assert run.row.note=="" }
+        assert run.row.editable && run.row.solid && run.row.status=="pass"
+        let rows=std.json.decode<Vec<Feature>>(c.input)?
+        assert rows[3].profile==3
+        if rows.len()==8 { assert rows[6].profile==6 && rows[7].x==26.0 }
+        else { assert rows[5].profile==5 }
+    }
+}

@@ -2646,9 +2646,209 @@ priv fn gallery_group_10(id:u32) -> GalleryCase {
     }
 }
 
-priv const GALLERY_COUNT:u32=217
+priv const GALLERY_COUNT:u32=466
 
 priv fn gallery_case(id:u32) -> GalleryCase {
+    if id==465 { return gauge_stands() }
+    if id==464 { return gallery_iges_hood() }
+    if id==463 { return gallery_tangent_stop() }
+    if id==462 { return gallery_dimensioned_ramp() }
+    if id==461 { return gallery_molded_housing() }
+    if id==460 { return gallery_body_repeat() }
+    if id==459 { return sight_port_canopy() }
+    if id==458 { return parabolic_wedge() }
+    if id==457 { return gallery_folded_stock() }
+    if id==456 { return gallery_tapered_pocket() }
+    if id==455 { return gallery_elbow_slope() }
+    if id==454 { return gallery_elbow_draft() }
+    if id==453 { return gallery_pierced_shell() }
+    if id==452 { return gallery_mitered_window() }
+    if id==451 { return gallery_coped_tie() }
+    if id==450 { return gallery_bend_relief() }
+    if id==449 { return gallery_reducer() }
+    if id==448 { return gallery_matched_loft() }
+    if id==447 { return gallery_short_contact() }
+    if id==446 { return gallery_six_bar() }
+    if id==445 { return gallery_region_pair() }
+    if id==444 { return gallery_openings() }
+    if id==443 { return gallery_body_target() }
+    if id==442 { return gallery_iges_bridge() }
+    if id==441 { return gallery_binary_gltf() }
+    if id==440 { return gallery_print_ladder() }
+    if id==439 { return gallery_obj_gauge() }
+    if id==438 { return gallery_imported_stock() }
+    if id==437 { return gallery_stl_import() }
+    if id==436 { return gallery_copy_bushings() }
+    if id==435 { return gallery_copy_fixtures() }
+    if id==434 { return gallery_access_cavity() }
+    if id==433 { return gallery_access_bridge() }
+    if id==432 { return gallery_foil_vane() }
+    if id==431 { return gallery_foil_rib() }
+    if id==430 { return gallery_tab_refold() }
+    if id==429 { return gallery_sheet_tab() }
+    if id==428 { return gallery_dynamic_pendulum() }
+    if id==427 { return gallery_dynamic_slide() }
+    if id==426 { return gallery_midweb() }
+    if id==425 { return gallery_midplate() }
+    if id==424 { return gallery_timeline_move() }
+    if id==423 { return gallery_timeline_paste() }
+    if id==422 { return gallery_web_lattice() }
+    if id==421 { return gallery_web() }
+    if id==420 { return gallery_bead_refold() }
+    if id==419 { return gallery_sheet_bead() }
+    if id==418 { return gallery_equation_spatial() }
+    if id==417 { return gallery_equation_curve() }
+    if id==416 { return gallery_scaled_insert() }
+    if id==415 { return gallery_axis_scale() }
+    if id==414 { return gallery_midplane_draft() }
+    if id==413 { return gallery_neutral_draft() }
+    if id==412 { return gallery_coil_pipe() }
+    if id==411 { return gallery_pipe() }
+    if id==410 { return gallery_imprint() }
+    if id==409 { return gallery_face_split() }
+    if id==408 { return gallery_spherical_dome() }
+    if id==407 { return gallery_dome() }
+    if id==406 { return gallery_cast_insert() }
+    if id==405 { return gallery_boundary_fill() }
+    if id==404 { return gallery_pull_handle() }
+    if id==403 { return gallery_path_flange() }
+    if id==402 { return gallery_three_tangent_circle() }
+    if id==401 { return gallery_two_tangent_circle() }
+    if id==400 { return gallery_point_tangent() }
+    if id==399 { return gallery_common_tangent() }
+    if id==398 { return gallery_as_built() }
+    if id==397 { return gallery_transform_face() }
+    if id==396 { return gallery_press_pull() }
+    if id==395 { return gallery_tangent_line() }
+    if id==394 { return gallery_tangent_arc() }
+    if id==393 { return gallery_rigid_group() }
+    if id==392 { return gallery_router_joint() }
+    if id==391 { return gallery_tab_slot() }
+    if id==390 { return gallery_finger_joint() }
+    if id==389 { return gallery_auto_constrain() }
+    if id==388 { return gallery_cell_grid() }
+    if id==387 { return gallery_reach_point() }
+    if id==386 { return gallery_exchange_plane() }
+    if id==385 { return gallery_weighted_skin() }
+    if id==384 { return gallery_exchange_port() }
+    if id==383 { return gallery_exchange_barrel() }
+    if id==382 { return gallery_offset_curve() }
+    if id==381 { return gallery_hole_table() }
+    if id==380 { return gallery_closed_weldment() }
+    if id==373 { return gallery_svg_import() }
+    if id==372 { return gallery_weldment() }
+    if id==371 { return gallery_view_layout() }
+    if id>=374 && id<=379 { return gallery_finish_sheet(id-328) }
+    if id==366 { return gallery_sketch_links() }
+    if id==365 { return gallery_joint_limits() }
+    if id==364 { return gallery_sheet_conversion() }
+    if id>=367 && id<=370 { return gallery_sheet_join(id-325) }
+    if id==361 { return gallery_refold_cuts() }
+    if id==363 { return gallery_threaded_bush() }
+    if id==362 { return gallery_threaded_spindle() }
+    if id==360 { return gallery_curvature_join() }
+    if id==359 { return gallery_motion_link() }
+    if id==358 { return gallery_unfold_sheet() }
+    if id==357 { return gallery_rest_pads() }
+    if id==356 { return gallery_retaining_clips() }
+    if id==355 { return gallery_locating_rims() }
+    if id==354 { return gallery_boss_plate() }
+    if id==353 { return gallery_sheet_perforation() }
+    if id==352 { return gallery_cam_follower() }
+    if id==351 { return gallery_curve_tangency() }
+    if id==350 { return gallery_opposed_bores() }
+    if id==349 { return gallery_step_seat() }
+    if id==348 { return gallery_spline_relations() }
+    if id==347 { return gallery_slider_crank() }
+    if id==346 { return gallery_drawing_detail() }
+    if id==345 { return gallery_step_rounded() }
+    if id==344 { return gallery_step_drilled() }
+    if id==343 { return gallery_step_tree() }
+    if id==342 { return gallery_arc_relations() }
+    if id==341 { return gallery_four_bar() }
+    if id==340 { return gallery_drawing_circles() }
+    if id==339 { return gallery_inertia() }
+    if id==338 { return gallery_compare_parts() }
+    if id==337 { return gallery_curvature_analysis() }
+    if id==336 { return gallery_draft_analysis() }
+    if id==335 { return gallery_open_pattern() }
+    if id==334 { return gallery_section_loft() }
+    if id==333 { return gallery_step_occurrences() }
+    if id==332 { return gallery_assembly_section() }
+    if id==331 { return gallery_dxf_guide() }
+    if id==329 || id==330 { return gallery_face_drill(id==330) }
+    if id==328 { return gallery_live_reference() }
+    if id==327 { return gallery_open_sketch() }
+    if id==326 { return gallery_drawing_annotations() }
+    if id==325 { return gallery_curve_wall() }
+    if id==323 || id==324 { return gallery_saved_seam(id==324) }
+    if id==322 { return gallery_offset_sheet() }
+    if id==321 { return gallery_hem() }
+    if id==320 { return gallery_nested_assembly() }
+    if id==319 { return gallery_jaw_pair() }
+    if id==318 { return gallery_dogbone() }
+    if id==317 { return gallery_alignment() }
+    if id==316 { return gallery_drawing_sheets() }
+    if id==315 { return gallery_section_drawing() }
+    if id==314 { return gallery_joint_sweep() }
+    if id==313 { return gallery_mixed_curves() }
+    if id==312 { return gallery_driven_loft() }
+    if id==311 { return gallery_lens_tool() }
+    if id==310 { return gallery_corner_radii() }
+    if id==309 { return gallery_sizing_jig() }
+    if id==308 { return gallery_step_assembly() }
+    if id==307 { return gallery_editable_shell() }
+    if id==306 { return gallery_assembly_configs() }
+    if id==305 { return gallery_svg() }
+    if id==304 { return gallery_multi_arc() }
+    if id>=301 && id<=303 { return gallery_combine_part(id) }
+    if id==300 { return gallery_dxf_import() }
+    if id==299 { return gallery_path_datum() }
+    if id==298 { return gallery_trim_body() }
+    if id==297 { return gallery_dimensioned_drawing() }
+    if id==296 { return gallery_developed() }
+    if id==295 { return gallery_configurations() }
+    if id==294 { return gallery_sheet_metal() }
+    if id==293 { return gallery_drawing() }
+    if id==291 || id==292 { return gallery_components(id==292) }
+    if id==290 { return gallery_classify_points() }
+    if id==288 || id==289 { return gallery_point_sketch(id-286) }
+    if id==287 { return gallery_sewn_panels() }
+    if id==286 { return gallery_linked_sheet(34) }
+    if id==284 || id==285 { return gallery_point_sketch(id-284) }
+    if id>=277 && id<=283 { return gallery_linked_sheet(id-250) }
+    if id==276 { return gallery_exploded() }
+    if id==275 { return gallery_thicken_sheet() }
+    if id==274 { return gallery_section_curves() }
+    if id==273 { return gallery_wrap() }
+    if id==272 { return gallery_intersection_bar() }
+    if id>=269 && id<=271 { return gallery_guide(id-247) }
+    if id==268 { return gallery_planar_sheet() }
+    if id==267 { return gallery_orientation() }
+    if id==266 { return gallery_sketch_fillet() }
+    if id==264 || id==265 { return gallery_extent(id==265) }
+    if id==263 { return gallery_sketch_corners() }
+    if id==262 { return gallery_delete_face() }
+    if id==261 { return gallery_turned_import() }
+    if id==260 { return gallery_sketch_spline() }
+    if id==258 || id==259 { return gallery_letters(id==259) }
+    if id==257 { return gallery_replace_face() }
+    if id==256 { return gallery_move_face() }
+    if id==255 { return gallery_instance_mirror() }
+    if id==254 { return gallery_sketch_arc() }
+    if id==249 { return gallery_emboss() }
+    if id==250 { return gallery_deboss() }
+    if id==251 { return gallery_step_pockets() }
+    if id==252 || id==253 { return gallery_instance_array(id==253) }
+    if id==248 { return gallery_step_prism() }
+    if id==247 { return gallery_rib() }
+    if id==245 || id==246 { return sketch_pattern_cases(id-245) }
+    if id==244 { return gallery_parameters() }
+    if id==243 { return gallery_sketch_projection() }
+    if id==240 { return gallery_clearance() }
+    if id>=238 && id<240 { return motion_cases(id-238) }
+    if id>=236 && id<238 { return sketch_tool_cases(id-236) }
+    if id>=217 { return gallery_references(id) }
     match id/20 {
         0=>gallery_group_0(id)
         1=>gallery_group_1(id)

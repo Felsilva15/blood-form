@@ -1,0 +1,80 @@
+namespace bloodform
+
+test "DXF opens lines in inches and maps translated Front to an editable work plane" {
+    let text=dxf_fixture("0\nLINE\n10\n1\n20\n-2\n30\n3\n11\n5\n21\n-2\n31\n7")
+    let rows=imported_rows(text.replace("$$INSUNITS\n70\n4","$$INSUNITS\n70\n1"))
+    assert rows.len()==2 && rows[0].datum==1 && rows[0].support==1 && rows[1].datum==39
+    assert rows[1].reference==1 && rows[1].rail.len()==2
+    let h=History {}
+    assert replay(rows,mut h)==0 && h.curves.len()==1
+    assert norm(sub(h.curves[0].points[1],vec(127.0,-50.8,177.8)))<TOL
+}
+
+test "DXF recovers an inclined three-quarter arc with arbitrary-axis center and orientation" {
+    let text=dxf_fixture("0\nARC\n10\n7\n20\n3\n30\n10\n40\n20\n210\n0\n220\n0.6\n230\n0.8\n50\n300\n51\n210")
+    let rows=imported_rows(text)
+    assert rows.len()==2 && rows[0].datum==5 && rows[1].datum==40
+    let h=History {}
+    assert replay(rows,mut h)==0 && h.curves.len()==1
+    let .Some(arc)=h.curves[0].arc else { assert false; return }
+    assert norm(sub(arc.center,vec(-7.0,3.6,9.8)))<TOL
+    assert norm(sub(arc.axis,vec(0.0,0.6,0.8)))<TOL && (arc.sweep-1.5*PI).abs()<TOL
+    assert norm(sub(arc.arm,vec(-10.0,8.0*3.0f64.sqrt(),-6.0*3.0f64.sqrt())))<TOL
+    let again=imported_rows(spatial_output(h.curves[0]))
+    assert again.len()==2 && again[1].rail.len()==3
+}
+
+test "DXF roundtrips spatial cubic controls and planar chain samples without fitting" {
+    for k in [39u32,41u32] {
+        let fs=[Feature {datum:5,x:4.0,y:5.0,z:6.0,dir_x:1.0,dir_y:2.0,dir_z:3.0},
+            Feature {datum:k,reference:1,reverse:true,rail:[RailSection {x:1.0,y:1.0,z:0.0},
+                RailSection {x:2.0,y:9.0,z:0.0},RailSection {x:15.0,y:8.0,z:0.0},RailSection {x:20.0,y:5.0,z:0.0}]}]
+        let before=History {}
+        assert replay(fs,mut before)==0
+        let rows=imported_rows(spatial_output(before.curves[0]))
+        assert rows.len()==2 && rows[1].datum==k
+        let after=History {}
+        assert replay(rows,mut after)==0 && after.curves.len()==1
+        assert before.curves[0].points.len()==after.curves[0].points.len()
+        for i in 0..after.curves[0].points.len() {
+            assert norm(sub(after.curves[0].points[i],before.curves[0].points[i]))<TOL
+        }
+    }
+}
+
+test "DXF imports straight open LWPOLYLINE without closing the last side" {
+    let outline="0\nLWPOLYLINE\n90\n4\n70\n0\n10\n0\n20\n0\n10\n10\n20\n0\n10\n10\n20\n8\n10\n0\n20\n8"
+    let rows=imported_rows(dxf_fixture(outline))
+    assert rows.len()==1 && rows[0].datum==39 && rows[0].rail.len()==4
+    let h=History {}
+    assert replay(rows,mut h)==0 && !h.curves[0].closed
+    let roundtrip=imported_rows(spatial_output(h.curves[0]))
+    assert roundtrip.len()==1 && roundtrip[0].rail.len()==4 && roundtrip[0].rail[3].y==8.0
+    for bad in [outline.replace("70\n0","70\n2"),outline.replace("70\n0","70\n32"),"$outline\n42\n0.1",
+        "$outline\n0\nCIRCLE\n10\n0\n20\n0\n40\n1",outline.replace("10\n0\n20\n8","10\n0\n20\n0")] {
+        assert imported_rows(dxf_fixture(bad)).is_empty()
+    }
+}
+
+test "DXF rejects incomplete hidden or mixed guides before emitting a document" {
+    let arc="0\nARC\n10\n1\n20\n0\n40\n3\n50\n0\n51\n90"
+    let line="0\nLINE\n10\n0\n20\n1\n11\n3\n21\n2"
+    let sink:Vec<u8>=[3,4]
+    for bad in ["$arc\n210\n1","$arc\n210\n0\n220\n0\n230\n0","$arc\n39\n1","$line\n60\n1","$line\n90\n0",
+        "$line\n$line","$line\n$arc","$arc\n0\nINSERT","$arc\n67\n1",arc.replace("51\n90","51\n360"),
+        arc.replace("40\n3","40\n-2"),"$arc\n50\n0",line.replace("11\n3","11\n1e99"),"$line\n30\n0\n30\n2"] {
+        assert import_dxf(std.bytes.of_str(dxf_fixture(bad)),mut sink)==0 && sink[0]==3 && sink[1]==4
+    }
+}
+
+test "DXF arc exchange keeps chord counts at exact sweep boundaries" {
+    let rows=[Feature {datum:5,x:4.0,y: -3.0,z:7.0,dir_x:1.0,dir_y:2.0,dir_z:3.0},
+        Feature {datum:40,reference:1,reverse:true,rail:[RailSection {x:20.0,y:0.0,z:0.0},
+            RailSection {x:0.0,y:20.0,z:0.0},RailSection {x: -20.0,y:0.0,z:0.0}]}]
+    let h=History {}
+    assert replay(rows,mut h)==0
+    let again=imported_rows(spatial_output(h.curves[0]))
+    let copy=History {}
+    assert replay(again,mut copy)==0 && copy.curves.len()==1
+    assert h.curves[0].points.len()==33 && copy.curves[0].points.len()==33
+}

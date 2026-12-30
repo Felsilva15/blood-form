@@ -1,0 +1,129 @@
+namespace bloodform
+
+test "reach point solves a two link arm and telescoping wrist from a straight start" {
+    let items:Vec<MateInput>=[
+        MateInput {x:0.0,y:0.0,z:5.0,angle:0.0,fixed:true},
+        MateInput {x:0.0,y:0.0,z:0.0,angle:0.0,parent:1,mate:1,spin_min:0.0,spin_max:90.0},
+        MateInput {x:30.0,y:0.0,z:0.0,angle:0.0,parent:2,mate:1,spin_min:0.0,spin_max:120.0},
+        MateInput {x:20.0,y:0.0,z:0.0,angle:0.0,parent:3,mate:2,travel_min:0.0,travel_max:7.0}
+    ]
+    let q=ReachRequest {items:move items,index:3,local:vec(0.0,0.0,2.0),target:vec(-20.0,30.0,14.0)}
+    let report=ReachReport {}
+    assert reach_solve(mut q,mut report)==0
+    assert report.changes.len()==3
+    assert (q.items[1].spin-90.0).abs()<1e-5
+    assert (q.items[2].spin-90.0).abs()<1e-5
+    assert (q.items[3].travel-7.0).abs()<1e-6
+    assert norm(sub(report.position,q.target))<1e-6
+}
+
+test "reach point gallery solves a probe within the limits and exports editable parts" {
+    let example=gallery_reach_point()
+    let run=gallery_execute(example,"2026-01-01T00:00:00.000Z")
+    if run.row.status!="pass" { assert run.row.note=="" }
+    assert run.row.status=="pass" && run.row.editable && !run.stl.is_empty() && !run.step.is_empty()
+    let doc=std.json.decode<Assembly>(gallery_project(example))?
+    let q=ReachRequest {items:doc.instances.clone(),index:5,local:vec(0.0,0.0,0.0),target:vec(40.0,30.0,22.0)}
+    let report=ReachReport {}
+    assert reach_solve(mut q,mut report)==0 && report.changes.len()==3
+    assert q.items[1].spin.abs()<1e-5 && (q.items[2].spin-90.0).abs()<1e-5
+    assert (q.items[5].travel-2.0).abs()<1e-6
+    let again=ReachReport {}
+    assert reach_solve(mut q,mut again)==0 && again.changes.is_empty()
+}
+
+test "reach point rejects unavailable and unreachable poses without partial output or edits" {
+    let items:Vec<MateInput>=[
+        MateInput {x:0.0,y:0.0,z:0.0,angle:0.0,fixed:true},
+        MateInput {x:0.0,y:0.0,z:0.0,angle:0.0,parent:1,mate:2,travel:3.0,travel_max:4.0}
+    ]
+    let q=ReachRequest {items:move items,index:1,local:vec(0.0,0.0,0.0),target:vec(0.0,0.0,4.001)}
+    let report=ReachReport {}
+    assert reach_solve(mut q,mut report)==106 && report.changes.is_empty()
+    assert q.items[1].travel==3.0
+    let data=std.json.encode(q)
+    let out=Vec.filled<u8>(256,23)
+    assert reach_point(std.bytes.of_str(data),mut out)== -106 && out[0]==23 && out[255]==23
+    q.items[1].suppressed=true
+    assert reach_solve(mut q,mut report)==104
+    q.index=0
+    assert reach_solve(mut q,mut report)==105
+    q.index=1
+    q.items[1].suppressed=false
+    q.items[1].parent=2
+    assert reach_solve(mut q,mut report)==28
+    q.items[1].parent=1
+    q.items[1].travel_max=3.0
+    q.items[1].travel_min=3.0
+    assert reach_solve(mut q,mut report)==67
+    assert reach_point(b"{}",mut out)== -13
+}
+
+test "reach point escapes a singular start and solves the exact opposite side" {
+    let items:Vec<MateInput>=[
+        MateInput {x:4.0,y:3.0,z:0.0,angle:0.0,angle_x:90.0},
+        MateInput {x:0.0,y:0.0,z:0.0,angle:0.0,parent:1,mate:1}
+    ]
+    let q=ReachRequest {items:move items,index:1,local:vec(10.0,0.0,0.0),target:vec(-6.0,3.0,0.0)}
+    let report=ReachReport {}
+    assert reach_solve(mut q,mut report)==0 && report.distance<1e-7
+    assert (q.items[1].spin.abs()-180.0).abs()<1e-5
+}
+
+test "reach point changes just the source of a linked drive, preserving its other coordinates" {
+    let items:Vec<MateInput>=[
+        MateInput {x:0.0,y:0.0,z:0.0,angle:0.0},
+        MateInput {x:20.0,y:0.0,z:0.0,angle:0.0,parent:1,mate:5,spin:50.0,travel:14.0},
+        MateInput {x:0.0,y:0.0,z:0.0,angle:0.0,parent:1,mate:2,link_source:3,link_target:2,driver:2,ratio: -2.5,travel:3.0},
+        MateInput {x:0.0,y:0.0,z:1.0,angle:0.0,parent:3}
+    ]
+    let q=ReachRequest {items:move items,index:3,local:vec(0.0,0.0,0.0),target:vec(0.0,0.0,14.0)}
+    let report=ReachReport {}
+    assert reach_solve(mut q,mut report)==0 && report.changes.len()==1
+    assert report.changes[0].key=="cross_travel" && report.changes[0].index==1
+    assert (q.items[1].cross_travel+4.0).abs()<1e-7
+    assert q.items[2].travel==3.0 && q.items[1].spin==50.0 && q.items[1].travel==14.0
+}
+
+test "reach point resolves the turn count of an offset point on a screw" {
+    let items:Vec<MateInput>=[
+        MateInput {x:0.0,y:0.0,z:0.0,angle:0.0},
+        MateInput {x:0.0,y:0.0,z:0.0,angle:0.0,parent:1,mate:4,lead:6.0,spin_min: -1200.0,spin_max:1200.0}
+    ]
+    let q=ReachRequest {items:move items,index:1,local:vec(10.0,0.0,0.0),target:vec(10.0,0.0,6.0)}
+    let report=ReachReport {}
+    assert reach_solve(mut q,mut report)==0
+    assert (q.items[1].spin-360.0).abs()<1e-6
+}
+
+test "reach point lets another slide take over when an external linked stop intervenes" {
+    let items:Vec<MateInput>=[
+        MateInput {x:0.0,y:0.0,z:0.0,angle:0.0},
+        MateInput {x:0.0,y:0.0,z:0.0,angle:0.0,parent:1,mate:2},
+        MateInput {x:0.0,y:0.0,z:0.0,angle:0.0,parent:2,mate:2},
+        MateInput {x:0.0,y:0.0,z:0.0,angle:0.0,parent:1,mate:2,driver:2,link_source:2,link_target:2,ratio:1.0,travel_max:2.0}
+    ]
+    let q=ReachRequest {items:move items,index:2,local:vec(0.0,0.0,0.0),target:vec(0.0,0.0,20.0)}
+    let report=ReachReport {}
+    assert reach_solve(mut q,mut report)==0
+    assert (q.items[1].travel-2.0).abs()<1e-6
+    assert (q.items[2].travel-18.0).abs()<1e-6
+}
+
+test "reach point stores clean exact drives when all constraints still pass" {
+    let doc=std.json.decode<Assembly>(gallery_reach_point().input)?
+    let q=ReachRequest {items:doc.instances.clone(),index:5,local:vec(0.0,0.0,0.0),target:vec(40.0,30.0,22.0)}
+    let report=ReachReport {}
+    assert reach_solve(mut q,mut report)==0
+    assert q.items[1].spin==0.0 && q.items[2].spin==90.0 && q.items[5].travel==2.0
+    // Rounding a drive inward or outward can be unsafe on a high ratio.
+    let rows:Vec<MateInput>=[
+        MateInput {x:0.0,y:0.0,z:0.0,angle:0.0},
+        MateInput {x:0.0,y:0.0,z:0.0,angle:0.0,parent:1,mate:2},
+        MateInput {x:0.0,y:0.0,z:0.0,angle:0.0,parent:1,mate:2,link_source:2,link_target:2,driver:2,ratio:10000.0}
+    ]
+    q=ReachRequest {items:move rows,index:2,local:vec(0.0,0.0,0.0),target:vec(0.0,0.0,9.999995)}
+    report=ReachReport {}
+    assert reach_solve(mut q,mut report)==0
+    assert (q.items[1].travel*10000.0-9.999995).abs()<1e-7
+}

@@ -1,0 +1,207 @@
+namespace bloodform
+
+// Width and length describe the foot of the outer tool. Radius and
+// second hold the straight side and end runs. Thickness on this row is
+// keep-out clearance. The wall gauge always comes from the channel.
+priv fn bead_issue(f:Feature,index:u64) -> u32 {
+    if index==0 || f.reference!=1 || f.reference_b!=0 || f.reference_c!=0 ||
+        f.support!=0 || f.face!=0 || f.edge!=0 || f.open_face!=0 || f.datum!=0 ||
+        f.sketch || f.shape!=0 || f.dress!=0 || f.form!=0 || f.transform!=0 ||
+        f.profile!=0 || !f.profiles.is_empty() || f.pattern_guide!=0 || f.polar ||
+        f.reverse || f.equal || f.cut || f.intersect || f.through || f.symmetric ||
+        f.nx!=1 || f.ny!=1 || f.x!=0.0 || f.y!=0.0 || f.z!=0.0 ||
+        f.bevel!=0.0 || f.pitch!=0.0 || f.turns!=0.0 || f.draft!=0.0 ||
+        f.axis_x!=0.0 || f.turn_degrees!=360.0 || f.end_scale!=1.0 ||
+        !f.path.is_empty() || !f.constraints.is_empty() || !f.rail.is_empty() ||
+        !f.extra_edges.is_empty() { return 43 }
+    for n in [f.width,f.length,f.radius,f.second,f.depth,f.offset_x,f.offset_y,f.thickness,f.angle] {
+        if !n.is_finite() || n.abs()>10000.0 { return 43 }
+    }
+    if f.width<=2.0*f.radius || f.length<=2.0*f.second || f.radius<0.01 ||
+        f.second<0.01 || f.depth.abs()<0.01 || f.angle.abs()>360.0 || f.thickness<0.0 { return 43 }
+    0
+}
+
+// Intersect each parallel ramp plane at an inward normal distance t with
+// the opposite skin. Rationalizing sqrt(run² + d²) - run preserves the
+// offset on shallow slopes. Both feet and crowns retract by this amount.
+priv fn bead_inset(run:f64,d:f64,t:f64) -> f64 {
+    t*d/((run*run+d*d).sqrt()+run)
+}
+
+priv fn bead_foot(stock:Feature,f:Feature) -> FlatCut {
+    let (s,c)=(f.angle*PI/180.0).sin_cos()
+    let center=vec(flat_wall(stock,0).flat_x+f.offset_x,stock.length*0.5+f.offset_y,0.0)
+    FlatCut {center,u:vec(c,s,0.0),v:vec(-s,c,0.0),a:0.5*f.width,b:0.5*f.length,r:f.thickness}
+}
+
+priv fn bead_clears(stock:Feature,f:Feature,cuts:[FlatCut]) -> bool {
+    let foot=bead_foot(stock,f)
+    for cut in cuts { if !separate_flat_cuts(foot,cut) { return false } }
+    true
+}
+
+priv fn bead_room(stock:Feature,f:Feature) -> bool {
+    let foot=bead_foot(stock,f)
+    let x=vec(1.0,0.0,0.0)
+    let half=cut_extent(foot,x)
+    if f.offset_x.abs()+half+TOL>=stock.width*0.5 ||
+        f.offset_y.abs()+cut_extent(foot,vec(0.0,1.0,0.0))+TOL>=stock.length*0.5 { return false }
+    // Exclude the full projection of both bend arcs and any overhanging
+    // returns. Merely checking the web rectangle misses a long hem.
+    for k in 1..5u32 {
+        if (k==2 && stock.second==0.0) || (k==3 && stock.right_hem==0.0) || (k==4 && stock.left_hem==0.0) { continue }
+        let bend=if k>2 { hem_fold(stock,k==4) } else { sheet_fold(stock,k==2) }
+        if !clear_bend(stock,bend,x,stock.x+f.offset_x,half) ||
+            !clear_other_wall(stock,flat_wall(stock,k),x,stock.x+f.offset_x,half) { return false }
+    }
+    true
+}
+
+priv fn bead_shape(f:Feature,frame:Frame,w:f64,l:f64,id:u32,inner:bool) -> Vec<Polygon> {
+    let high=f.depth.abs()
+    let root:Vec<Point>=[]
+    let top:Vec<Point>=[]
+    for k in 0..4u64 {
+        let x=if k==1 || k==2 { 1.0f64 } else { -1.0 }
+        let y=if k>=2 { 1.0f64 } else { -1.0 }
+        root.push(world(frame,vec(x*w,y*l,0.0)))
+        top.push(world(frame,vec(x*(w-f.radius),y*(l-f.second),high)))
+    }
+    let tool:Vec<Polygon>=[]
+    for k in 0..4u64 {
+        let j=(k+1)%4
+        poly(mut tool,[root[k],root[j],top[j],top[k]],id)
+    }
+    root.reverse()
+    poly(mut tool,move root,id)
+    poly(mut tool,move top,id)
+    if tool.len()!=6 { return [] }
+    tool[5].support=support_key(id,if inner { 2 } else { 1 })
+    move tool
+}
+
+priv fn stamp_bead(mut m:Model,stock:Feature,f:Feature,id:u32) -> u32 {
+    if !bead_room(stock,f) { return 43 }
+    let t=stock.thickness
+    let d=f.depth.abs()
+    let sign=if f.depth>0.0 { 1.0f64 } else { -1.0 }
+    let (s,c)=(f.angle*PI/180.0).sin_cos()
+    let origin=vec(stock.x+f.offset_x,stock.y+f.offset_y,stock.z+0.5*t)
+    let axis=Frame {origin,u:vec(c,s,0.0),v:vec(-s*sign,c*sign,0.0),n:vec(0.0,0.0,sign)}
+    let w=0.5*f.width
+    let l=0.5*f.length
+    let a=w-bead_inset(f.radius,d,t)
+    let b=l-bead_inset(f.second,d,t)
+    if a-f.radius<0.005 || b-f.second<0.005 { return 43 }
+    let outer=bead_shape(f,shifted(axis,t*0.5),w,l,id,false)
+    let inner=bead_shape(f,shifted(axis,-t*0.5),a,b,id,true)
+    if outer.is_empty() || inner.is_empty() { return 43 }
+    let up=f.depth>0.0
+    let status=merge_on_face(mut m,move outer,support_key(0,if up { 1 } else { 2 }),4.0*w*l,false,43)
+    if status!=0 { return status }
+    merge_on_face(mut m,move inner,support_key(0,if up { 2 } else { 1 }),4.0*a*b,true,43)
+}
+
+priv fn apply_bead(mut h:History,f:Feature,id:u32,fs:[Feature]) -> u32 {
+    let stock:view Feature=fs[0]
+    if stock.shell_kind!=22 || !treatments(fs,id).is_empty() { return 43 }
+    if f.hidden || stock.hidden {
+        if !f.hidden { h.inactive.push(id) }
+        h.frames.push(Frame {error:25})
+        h.planes.push(h.high)
+        return 0
+    }
+    let cuts:Vec<FlatCut>=[]
+    let count=0u32
+    for j in 1..id.to_u64() {
+        let row:view Feature=fs[j]
+        if row.hidden || row.shell_kind==49 { continue }
+        if row.shell_kind==48 {
+            count+=1
+            if count>=8 { return 43 }
+            let prior=bead_foot(stock,row)
+            prior.r=std.num.max(0.0,row.thickness-f.thickness)
+            cuts.push(move prior)
+        } else if row.shell_kind!=30 || !flat_perforations(stock,row,mut cuts) { return 43 }
+    }
+    if !bead_clears(stock,f,cuts) { return 43 }
+    let status=stamp_bead(mut h.model,stock,f,id)
+    if status!=0 { return status }
+    h.count+=1
+    finish_on_face(mut h,id)
+    0
+}
+
+// Keep forming instructions on their own layers. Neither the foot nor
+// the crown is a cut in the developed blank.
+priv fn bead_drawing(stock:Feature,f:Feature,start:f64,mut text:str) {
+    let layer=if f.depth>0.0 { "FORM_UP" } else { "FORM_DOWN" }
+    let foot=bead_foot(stock,f)
+    foot.center.y+=start
+    for k in 0..2u32 {
+        if k==1 { foot.a-=f.radius; foot.b-=f.second }
+        text.push("0\nLWPOLYLINE\n100\nAcDbEntity\n8\n$layer\n100\nAcDbPolyline\n90\n4\n70\n1\n")
+        for p in core_corners(foot) { text.push("10\n${p.x}\n20\n${p.y}\n") }
+    }
+}
+
+// A sharp constant-gauge stamp adds formed surface area without changing
+// the nominal flat blank or the channel's bend allowances. Integrate the
+// difference of the tool sections at mid-height: their quadratic terms
+// cancel because both side runs and both end runs are parallel.
+priv fn bead_measures(mut net:SheetStock,f:Feature) {
+    let d=f.depth.abs()
+    let a=f.radius
+    let b=f.second
+    let x=bead_inset(a,d,net.thickness)
+    let y=bead_inset(b,d,net.thickness)
+    let w=f.width-a
+    let l=f.length-b
+    net.folded_volume+=2.0*d*(w*y+l*x-2.0*x*y)
+    net.folded_area+=4.0*((w-x)*y+(l-y)*x)*d/net.thickness
+}
+
+// A through cutter on a flange can nick the crown without making a
+// second hole. Test its full shadow against the convex outer stamp in
+// the cutter plane. A bounded punch on a single strip never travels
+// beyond the far skin and therefore does not need this test.
+priv fn stamp_gap(points:[Point],cut:FlatCut,axis:Point) -> bool {
+    if norm(axis)<=TOL { return false }
+    let n=unit(axis)
+    let lo=1e30
+    let hi= -1e30
+    for p in points {
+        let d=dot(sub(p,cut.center),n)
+        lo=std.num.min(lo,d)
+        hi=std.num.max(hi,d)
+    }
+    std.num.max(lo,-hi)>cut_extent(cut,n)+TOL
+}
+
+priv fn clear_stamp(stock:Feature,f:Feature,wall:FlatWall,cut:FlatCut) -> bool {
+    let foot=bead_foot(stock,f)
+    foot.center=vec(stock.x+f.offset_x,stock.y+f.offset_y,stock.z+if f.depth>0.0 { stock.thickness } else { 0.0 })
+    let points:Vec<Point>=[]
+    for k in 0..2u32 {
+        if k==1 { foot.center.z+=f.depth; foot.a-=f.radius; foot.b-=f.second }
+        for p in core_corners(foot) {
+            let x=wall.flat_x+dot(sub(p,wall.center),wall.u)
+            points.push(vec(x,p.y-stock.y+0.5*stock.length,0.0))
+        }
+    }
+    // Every edge of the shadow joins two projected vertices. Rounded
+    // cutter ends also require the axes between nearest core vertices.
+    if stamp_gap(points,cut,cut.u) || stamp_gap(points,cut,cut.v) { return true }
+    let core=core_corners(cut)
+    for i in 0..points.len() {
+        for j in 0..i {
+            let edge=sub(points[i],points[j])
+            if stamp_gap(points,cut,vec(-edge.y,edge.x,0.0)) { return true }
+        }
+        if cut.r>0.0 {
+            for p in core { if stamp_gap(points,cut,sub(points[i],p)) { return true } }
+        }
+    }
+    false
+}

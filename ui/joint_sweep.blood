@@ -1,0 +1,103 @@
+namespace workbench
+
+@derive(Copy,std.Json)
+priv struct JointSample { position:f64,pairs:u32,first:u32,second:u32,volume:f64 }
+
+@derive(std.Json)
+priv struct JointSummary { axis:u32, first_hit:u32, affected:u32, rows:Vec<JointSample>, between:Vec<JointSample>=[] }
+
+priv fn independent_coordinates(s:State) -> str {
+    let choices=""
+    let active=0u32
+    for i in 0..s.rows.len() {
+        let row:view Row=s.rows[i]
+        if row.hidden { continue }
+        active+=1
+        if row.parent==0 || row.mate==0 || row.mate>6 { continue }
+        let label="${row.name} · ${mate_name(row.mate)}"
+        let selected=i.to_i32()==s.selected
+        if row.mate!=2 && row.link_target!=1 {
+            choices.push(option("$i:0","$label spin (°)",selected))
+        }
+        if row.mate!=1 && row.mate!=4 && row.link_target!=2 {
+            choices.push(option("$i:1","$label travel (mm)",selected && (row.mate==2 || row.link_target==1)))
+        }
+        if row.mate==5 && row.link_target!=3 { choices.push(option("$i:2","$label cross travel (mm)",false)) }
+    }
+    if active<2 { "" } else { choices }
+}
+
+priv fn sweep_dialog(s:State) -> str {
+    let out=heading("Joint sweep")
+    let choices=independent_coordinates(s)
+    if choices.is_empty() {
+        out.push("<p>Use at least two unsuppressed instances. Choose a revolute, slider, cylindrical, screw, planar or pin-slot mate to drive the sweep.</p>")
+        out.push(push_button("type=\"button\" id=\"cancel\" class=\"primary\"","Done"))
+        return out
+    }
+    let count=entry("Samples",Entry { attrs:"type=\"number\" min=\"2\" max=\"101\" step=\"1\" required",value:"11" })
+    out.push("<form><div class=\"fields\">")
+    out.push(select_field("joint",SelectLabel {text:"Driver",name:"Driver"},choices))
+    out.push("<label>${label_text("Samples")}<span class=\"field\">$count</span></label></div>")
+    out.push("<p>Check all active pairs from the lower to the upper limit, including both stops. Linked joints follow the driver. The assembly stays in its current pose.</p>")
+    out.push("<div id=\"sweep-report\" aria-live=\"polite\"></div>${form_actions("Done","Run sweep")}</form>")
+    out
+}
+
+priv fn sweep_value(position:f64,axis:u32) -> str {
+    let unit=if axis==0 { "°" } else { " mm" }
+    let display=coordinate_number(position)
+    "$display$unit"
+}
+
+priv fn sweep_summary(s:State) -> str {
+    let .Some(report)=s.sweep else { return "" }
+    let count=report.rows.len()
+    if count==0 || report.first_hit.to_u64()>count { return "" }
+    let low=sweep_value(report.rows[0].position,report.axis)
+    let high=sweep_value(report.rows[count-1].position,report.axis)
+    let out="<div class=\"stat\">Sampled range<b>$low to $high</b></div>"
+    if report.first_hit==0 {
+        if report.between.is_empty() { out.push("<p>No interference detected at any of the $count samples.</p>") }
+        else { out.push("<p>All $count sampled positions were clear.</p>") }
+    } else {
+        let hit=report.rows[report.first_hit.to_u64()-1]
+        let value=sweep_value(hit.position,report.axis)
+        let amount=if hit.volume<0.0001 { "&lt;0.0001" } else { gallery_measure(hit.volume) }
+        out.push("<div class=\"stat\">Samples with interference<b>${report.affected} of $count</b></div>")
+        out.push("<div class=\"stat\">First interference<b>Sample ${report.first_hit} · $value</b></div>")
+        out.push("<div class=\"stat\">Instances ${hit.first} and ${hit.second}<b>$amount mm³</b></div>")
+        if hit.pairs>1 { out.push("<p>Showing the largest of ${hit.pairs} overlaps at that sample. Export CSV for all pairs.</p>") }
+    }
+    if !report.between.is_empty() {
+        let hit=report.between[0]
+        let amount=if hit.volume<0.0001 { "&lt;0.0001" } else { gallery_measure(hit.volume) }
+        out.push("<div class=\"stat\">Interference between samples<b>${sweep_value(hit.position,report.axis)}</b></div>")
+        out.push("<div class=\"stat\">Instances ${hit.first} and ${hit.second}<b>$amount mm³</b></div>")
+        if report.between.len()>1 { out.push("<p>Export CSV for all ${report.between.len()} additional checks with interference.</p>") }
+    }
+    out.push("<p>Contact alone is excluded. Independent slides also check between samples for supported convex and round parts. Other motion or geometry can miss collisions. Curved faces may be faceted.</p>")
+    out.push(push_button("type=\"button\" id=\"sweep-download\"","Export CSV"))
+    out
+}
+
+test "joint sweep is assembly search only and lists only independent active coordinates" {
+    let s=State {region_name:"search"}
+    assert !search(s).contains("Joint sweep")
+    s.assembly=true
+    assert search(s).contains("Joint sweep") && !ribbon(s).contains("Joint sweep")
+    assert !sweep_dialog(s).contains("Run sweep")
+    let row=Row {name:"Base",shape:9,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    s.rows.push(row.clone())
+    row.parent=1; row.mate=5; row.name="Slide <2>"
+    s.rows.push(row.clone())
+    row.mate=7; row.name="Linked"
+    s.rows.push(row.clone())
+    row.mate=1; row.name="Suppressed"; row.hidden=true
+    s.rows.push(row.clone())
+    let form=sweep_dialog(s)
+    assert form.contains("Run sweep") && form.contains("Planar cross travel") && form.contains("Slide &lt;2&gt;")
+    assert !form.contains("Linked ·") && !form.contains("Suppressed ·")
+    s.preview=true
+    assert !search(s).contains("Joint sweep")
+}

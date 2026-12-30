@@ -64,6 +64,8 @@ priv fn ball_arc_measure(e:PrismEdge,mut sum:AxialMeasures) {
     sum.area+=2.0*PI*r*(c*e.angle+r*i1).abs()
 }
 
+priv const BALL_SECTORS:u32=128
+
 priv fn ball_join_mesh(edges:[PrismEdge],frame:Frame,mut out:Output) -> bool {
     let rings:Vec<Point>=[]
     for i in 0..edges.len() {
@@ -76,7 +78,7 @@ priv fn ball_join_mesh(edges:[PrismEdge],frame:Frame,mut out:Output) -> bool {
             rings.push(point)
         }
     }
-    let n=128u32
+    let n=BALL_SECTORS
     for q in rings {
         for k in 0..n {
             let (s,c)=(2.0*PI*k.to_f64()/n.to_f64()).sin_cos()

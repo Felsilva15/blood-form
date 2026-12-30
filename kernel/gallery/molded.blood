@@ -1,0 +1,87 @@
+namespace bloodform
+
+priv fn mold_loss(angle:f64,height:f64) -> f64 {
+    let (s,c)=(angle*PI/180.0).sin_cos()
+    height*s/c
+}
+
+priv fn gallery_boss_plate() -> GalleryCase {
+    let loss=mold_loss(1.5,7.0)
+    GalleryCase {
+        title:"Sensor carrier posts",group:"Body",analytic:true,check_posts:4,check_drills:1,
+        check:"Edit the plastic rule. All four posts change wall thickness. The drawing measures the pilot diameter at the tip of the upper right post.",
+        input:r#"[{"name":"Carrier","width":64,"length":42,"depth":3},
+            {"name":"Cable port","shape":1,"width":8,"cut":true,"through":true},
+            {"name":"Carrier rule","shell_kind":28,"thickness":1.8,"draft":1.5,"second":0.2},
+            {"name":"Post NE","shell_kind":27,"reference":1,"reference_b":3,"face":1,"width":3,"depth":7,"offset_x":20,"offset_y":12},
+            {"name":"Post NW","shell_kind":27,"reference":1,"reference_b":3,"face":1,"width":3,"depth":7,"offset_x":-20,"offset_y":12},
+            {"name":"Post SW","shell_kind":27,"reference":1,"reference_b":3,"face":1,"width":3,"depth":7,"offset_x":-20,"offset_y":-12},
+            {"name":"Post SE","shell_kind":27,"reference":1,"reference_b":3,"face":1,"width":3,"depth":7,"offset_x":20,"offset_y":-12}]"#,
+        drawings:[DrawingSpec {name:"Post pilot",revision:"A",paper:"A4",scale:1.0,
+            annotation:.Some(DrawingAnnotation {axis:3,from:4,to:0,upper:0.05,lower:0.02,rim:.Some(1)})}],
+        volume:.Some((64.0*42.0-16.0*PI)*3.0+4.0*PI*4.8*(1.8-loss)*7.0),euler:.Some(0)
+    }
+}
+
+// Corner chords remove the same fraction of a square at every station.
+// Subtracting the inner section cancels the quadratic part of each taper.
+priv fn locating_section(height:f64,gap:f64) -> f64 {
+    let t=1.6
+    let k=4.0-64.0*(PI/64.0).sin()
+    let a=0.5*mold_loss(2.0,height)-gap
+    let b=t-a
+    let outer=(50.0-2.0*a)*(28.0-2.0*a)-k*(5.5-a)*(5.5-a)
+    let inner=(50.0-2.0*b)*(28.0-2.0*b)-k*(5.5-b)*(5.5-b)
+    (outer-inner)*height
+}
+
+priv fn gallery_locating_rims() -> GalleryCase {
+    GalleryCase {
+        title:"Stacking seal frame",group:"Body",
+        check:"The locating lip and mating groove share a rule. Change side clearance and compare the two profiles in section.",
+        input:r#"[{"name":"Spacer","width":56,"length":34,"depth":6},
+            {"name":"Stacking fit","shell_kind":28,"thickness":1.6,"draft":2,"second":0.2},
+            {"name":"Locating lip","shell_kind":27,"open_face":1,"reference":1,"reference_b":2,"face":1,"width":50,"length":28,"radius":5.5,"depth":2.5},
+            {"name":"Lip groove","shell_kind":27,"open_face":2,"reference":1,"reference_b":2,"face":2,"cut":true,"width":50,"length":28,"radius":5.5,"depth":2.8}]"#,
+        volume:.Some(56.0*34.0*6.0+locating_section(2.5,0.0)-locating_section(2.8,0.2)),euler:.Some(2)
+    }
+}
+
+priv fn gallery_retaining_clips() -> GalleryCase {
+    let loss=mold_loss(1.0,16.0)
+    let clip=8.0*((2.0-loss*0.5)*16.0+1.8*3.0/2.0)
+    GalleryCase {
+        title:"Twin latch cradle",group:"Body",
+        check:"Two opposed snap fits retain a part over two pads. Adjust the ramp height or the undercut and inspect the retaining ledge.",
+        input:r#"[{"name":"Cradle","width":50,"length":26,"depth":3},
+            {"name":"Left snap fit","shell_kind":27,"open_face":3,"reference":1,"face":1,"offset_x":-19,"width":8,"length":1.8,"depth":16,"thickness":2,"second":3,"draft":1},
+            {"name":"Right snap fit","shell_kind":27,"open_face":3,"reference":1,"face":1,"offset_x":19,"angle":180,"width":8,"length":1.8,"depth":16,"thickness":2,"second":3,"draft":1},
+            {"name":"Left seat","shell_kind":27,"open_face":4,"reference":1,"face":1,"offset_x":-11,"width":5,"length":18,"depth":4},
+            {"name":"Right seat","shell_kind":27,"open_face":4,"reference":1,"face":1,"offset_x":11,"width":5,"length":18,"depth":4}]"#,
+        volume:.Some(50.0*26.0*3.0+2.0*clip+720.0),euler:.Some(2)
+    }
+}
+
+priv fn gallery_rest_pads() -> GalleryCase {
+    let d=mold_loss(4.0,5.0)
+    let k=4.0-64.0*(PI/64.0).sin()
+    let pad=5.0*(16.0*9.0-25.0*d+4.0*d*d/3.0-k*(4.0-2.0*d+d*d/3.0))
+    GalleryCase {
+        title:"Three-point support disk",group:"Body",
+        check:"Three rounded rest pads form a seat. The linked draft controls all three pads without shifting the contact plane.",
+        input:r#"[{"name":"Backing disk","shape":1,"width":68,"depth":4},
+            {"name":"Release angle","shell_kind":28,"thickness":2,"draft":4},
+            {"name":"Front pad","shell_kind":27,"open_face":4,"reference":1,"reference_b":2,"face":1,"offset_y":-21,"width":16,"length":9,"radius":2,"depth":5},
+            {"name":"Left pad","shell_kind":27,"open_face":4,"reference":1,"reference_b":2,"face":1,"offset_x":-18.18653348,"offset_y":10.5,"angle":60,"width":16,"length":9,"radius":2,"depth":5},
+            {"name":"Right pad","shell_kind":27,"open_face":4,"reference":1,"reference_b":2,"face":1,"offset_x":18.18653348,"offset_y":10.5,"angle":-60,"width":16,"length":9,"radius":2,"depth":5}]"#,
+        volume:.Some(64.0*(PI/64.0).sin()*34.0*34.0*4.0+3.0*pad),euler:.Some(2)
+    }
+}
+
+test "molded parts regenerate with rules and real face references" {
+    for c in [gallery_boss_plate(),gallery_locating_rims(),gallery_retaining_clips(),gallery_rest_pads()] {
+        let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+        assert !run.step.is_empty() && !run.stl.is_empty()
+        assert run.row.status=="pass" && run.row.editable
+    }
+}

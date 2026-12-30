@@ -1,0 +1,20 @@
+namespace workbench
+
+test "draft inspection stays in Model command search and omits invalid axes" {
+    let axis=Row {name:"Pull <A>",datum:4,shape:0,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let s=State {region_name:"search",has_part:true,selected:0,rows:[axis.clone(),axis.clone()],issues:[0,25]}
+    assert panel(s).contains("Draft analysis") && !ribbon(s).contains("Draft analysis")
+    s.assembly=true
+    assert !panel(s).contains("Draft analysis")
+    s.assembly=false
+    s.preview=true
+    assert !panel(s).contains("Draft analysis")
+    s.preview=false
+    s.has_part=false
+    assert !panel(s).contains("Draft analysis")
+    s.has_part=true
+    s.region_name="draft-analysis"
+    let text=panel(s)
+    assert text.contains("Pull direction") && text.contains("Wall tolerance")
+    assert text.split("Pull &lt;A&gt;").len()==2 && !text.contains("Pull <A>")
+}

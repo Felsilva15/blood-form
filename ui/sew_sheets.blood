@@ -1,0 +1,98 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct SewDraft { name:str,shell_kind:u32=16,profiles:Vec<u32>=[] }
+
+priv fn sew_draft(s:State,name:str) -> str {
+    if s.has_part { return r#"{"error":"Sew sheets creates the first solid. Start with surfaces only."}"# }
+    let draft=SewDraft {name:name.clone()}
+    let patches:Vec<u32>=[]
+    // Trims and joins replace their sources in automatic selection. An
+    // explicit selection can still name either sheet.
+    let consumed:Set<u32>=Set.new()
+    if s.picks.len()<=1 {
+        for i in 0..s.rows.len() {
+            let row:view Row=s.rows[i]
+            if (row.datum==34 || row.datum==64) && !row.hidden && (i>=s.issues.len() || s.issues[i]==0) {
+                for source in row.profiles { consumed.insert(source) }
+            }
+        }
+    }
+    for i in 0..s.rows.len() {
+        let row:view Row=s.rows[i]
+        if row.hidden || (i<s.issues.len() && s.issues[i]!=0) { continue }
+        if s.picks.len()>1 && !s.picks.contains(i.to_i32()) { continue }
+        if row.datum==21 { draft.profiles.push(i.to_u32()+1) }
+        if linked_sheet(row.datum) && !consumed.contains(i.to_u32()+1) { patches.push(i.to_u32()+1) }
+    }
+    if !patches.is_empty() && (draft.profiles.is_empty() || s.picks.len()>1) {
+        if !draft.profiles.is_empty() || patches.len()<4 || patches.len()>32 {
+            return r#"{"error":"Select 4 to 32 spline surfaces from the same closed shell."}"#
+        }
+        draft.profiles=move patches
+        return std.json.encode(draft)
+    }
+    if draft.profiles.len()<4 || draft.profiles.len()>64 {
+        return r#"{"error":"Use 4 to 64 planar sheets with straight edges enclosing a solid."}"#
+    }
+    std.json.encode(draft)
+}
+
+priv fn sew_editor(s:State,f:Row) -> str {
+    let out="<div class=\"section\"><div class=\"fields\">"
+    let first=if f.profiles.is_empty() { 0u64 } else { f.profiles[0].to_u64() }
+    let patches=first>0 && first<=s.rows.len() && linked_sheet(s.rows[first-1].datum)
+    for j in 0..f.profiles.len() {
+        let choices=""
+        for i in 0..s.selected.to_u64() {
+            let row:view Row=s.rows[i]
+            if (patches && linked_sheet(row.datum)) || (!patches && row.datum==21) {
+                choices.push(option("${i+1}",row.name,f.profiles[j].to_u64()==i+1))
+            }
+        }
+        let label="Panel ${j+1}"
+        out.push(select_field("surface.$j",SelectLabel {text:label.clone(),name:label.clone()},choices))
+    }
+    let hint=if patches { "Each surface must share every edge with a neighboring panel." }
+        else { "Use straight-edged planar sheets. Every seam must meet a neighboring panel." }
+    out.push("</div><p>$hint</p></div>")
+    out
+}
+
+test "sew prefers an explicit panel selection and is search only" {
+    let s=State {region_name:"body-draft",tool_id:21}
+    assert body_commands(true,false).contains("Sew sheets") && !body_commands(false,true).contains("Sew sheets")
+    let row=Row {name:"Plate",datum:21,shape:0,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:1}
+    for _ in 0..6u32 { s.rows.push(row.clone()) }
+    let all=std.json.decode<SewDraft>(panel(s))?
+    assert all.profiles.len()==6
+    s.picks=[1,3,4,5]
+    let some=std.json.decode<SewDraft>(panel(s))?
+    assert some.profiles.len()==4 && some.profiles[0]==2 && some.profiles[3]==6
+    s.rows[3].hidden=true
+    assert panel(s).contains("4 to 64")
+}
+
+test "sew lists imported surface links without offering planar replacements" {
+    let s=State {region_name:"body-draft",tool_id:21,selected:5,picks:[1,2,3,4]}
+    let row=Row {name:"Flat",datum:21,shape:0,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:1}
+    s.rows.push(row.clone())
+    row.datum=54
+    row.reference=0
+    for i in 1..5u32 { row.name="Surface $i"; s.rows.push(row.clone()) }
+    let draft=std.json.decode<SewDraft>(panel(s))?
+    assert draft.profiles.len()==4 && draft.profiles[0]==2
+    row.profiles=move draft.profiles
+    let html=sew_editor(s,row)
+    assert html.contains("Surface 4") && !html.contains("Flat") && !html.contains("planar")
+}
+
+test "sew selects linked trimmed panels in place of their original supports" {
+    let row=Row {name:"Sheet",datum:54,shape:0,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let s=State {region_name:"body-draft",tool_id:21}
+    for _ in 0..5u32 { s.rows.push(row.clone()) }
+    s.rows[2].datum=34
+    s.rows[2].profiles=[2]
+    let draft=std.json.decode<SewDraft>(panel(s))?
+    assert draft.profiles==[1u32,3,4,5]
+}

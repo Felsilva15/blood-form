@@ -1,0 +1,240 @@
+namespace bloodform
+
+// A welded run uses the section's bounding-box center as the path origin.
+// The open profiles can be asymmetric, so their miter wedges need not cancel
+// on an individual leg. All six sections have sharp, planar faces.
+priv fn weld_issue(f:Feature,index:u64) -> u32 {
+    if f.shape!=0 || f.datum!=0 || f.sketch || f.cut || f.intersect || f.through ||
+        f.form!=0 || f.dress!=0 || f.transform!=0 || f.profile!=0 || f.support!=0 || f.face!=0 ||
+        f.reference>index || f.reference_b>index || (f.reference_b!=0 && f.shell_kind!=36) || f.reference_c!=0 || f.pattern_guide!=0 ||
+        f.edge!=0 || f.nx!=1 || f.ny!=1 || f.polar || f.equal || f.reverse || f.symmetric ||
+        f.draft!=0.0 || f.radius!=0.0 || f.bevel!=0.0 || f.second!=0.0 || f.pitch!=0.0 ||
+        f.turns!=0.0 || f.axis_x!=0.0 || f.end_scale!=1.0 || f.turn_degrees!=360.0 ||
+        f.offset_x!=0.0 || f.offset_y!=0.0 || f.x!=0.0 || f.y!=0.0 || f.z!=0.0 ||
+        !f.path.is_empty() || !f.constraints.is_empty() || f.open_face>5 { return 44 }
+    for d in [f.width,f.length,f.thickness,f.angle] {
+        if !d.is_finite() || d.abs()>10000.0 { return 44 }
+    }
+    let wall=f.thickness
+    if f.width<0.01 || f.length<0.01 || wall<0.0 || (f.open_face!=5 && wall<0.01) { return 44 }
+    let x=if f.open_face==0 { 2.0 } else { 1.0 }
+    let y=if f.open_face==0 || f.open_face==1 || f.open_face==3 { 2.0 } else { 1.0 }
+    if f.open_face!=5 && (f.width<=x*wall+TOL || f.length<=y*wall+TOL) { return 44 }
+    if f.reference!=0 { return if f.rail.is_empty() && f.profiles.is_empty() { 0 } else { 44 } }
+    let minimum=if f.shell_kind==37 { 3u64 } else { 2u64 }
+    if !f.profiles.is_empty() {
+        if !f.rail.is_empty() || f.profiles.len()<minimum || f.profiles.len()>64 { return 44 }
+        let ids:Set<u64>=Set.new()
+        for p in f.profiles { if p==0 || p>index || !ids.insert(p) { return 44 } }
+    } else {
+        if f.rail.len()<minimum || f.rail.len()>64 { return 44 }
+        for p in f.rail {
+            if p.scale!=1.0 || p.angle!=0.0 || !query_point(vec(p.x,p.y,p.z)) { return 44 }
+        }
+    }
+    0
+}
+
+priv fn weld_contour(f:Feature) -> Vec<XY> {
+    let a=f.width*0.5
+    let b=f.length*0.5
+    let t=f.thickness
+    let web=t*0.5
+    let ring:Vec<XY>=[]
+    if f.open_face==4 {
+        ring.push(XY {x:-web,y:-b})
+        ring.push(XY {x:web,y:-b})
+    } else {
+        ring.push(XY {x:-a,y:-b})
+        ring.push(XY {x:a,y:-b})
+    }
+    if f.open_face==1 || f.open_face==2 {
+        ring.push(XY {x:a,y:-b+t})
+        ring.push(XY {x:-a+t,y:-b+t})
+        if f.open_face==1 {
+            ring.push(XY {x:-a+t,y:b-t})
+            ring.push(XY {x:a,y:b-t})
+        }
+    }
+    if f.open_face==3 {
+        ring.push(XY {x:a,y:-b+t})
+        ring.push(XY {x:web,y:-b+t})
+    }
+    if f.open_face==3 || f.open_face==4 {
+        ring.push(XY {x:web,y:b-t})
+        ring.push(XY {x:a,y:b-t})
+    }
+    ring.push(XY {x:if f.open_face==2 { -a+t } else { a },y:b})
+    ring.push(XY {x:-a,y:b})
+    if f.open_face==3 || f.open_face==4 {
+        ring.push(XY {x:-a,y:b-t})
+        ring.push(XY {x:-web,y:b-t})
+    }
+    if f.open_face==3 {
+        ring.push(XY {x:-web,y:-b+t})
+        ring.push(XY {x:-a,y:-b+t})
+    }
+    if f.open_face==0 {
+        ring.push(XY {x:-a+t,y:-b+t})
+        ring.push(XY {x:a-t,y:-b+t})
+        ring.push(XY {x:a-t,y:b-t})
+        ring.push(XY {x:-a+t,y:b-t})
+    }
+    move ring
+}
+
+priv struct WeldRun {
+    rows:Vec<Frame>=[], points:Vec<Point>=[], caps:Vec<u32>=[]
+    count:u64=0, hollow:bool=false, coped:Vec<Polygon>=[]
+}
+
+priv fn weld_path(h:History,fs:[Feature],f:Feature,mut centers:Vec<Point>) -> u32 {
+    if f.reference!=0 {
+        if f.shell_kind==37 { return weld_sketch(h,fs,f.reference-1,mut centers) }
+        if fs[f.reference-1].datum!=39 { return 44 }
+        if h.frames[f.reference-1].error!=0 { return 25 }
+        for curve in h.curves {
+            if curve.index==f.reference-1 { centers=curve.points.clone(); return 0 }
+        }
+        return 44
+    }
+    let inactive=false
+    for id in f.profiles {
+        if !point_datum(fs[id-1].datum) { return 44 }
+        if h.frames[id-1].error!=0 { inactive=true }
+        centers.push(h.frames[id-1].origin)
+    }
+    for p in f.rail { centers.push(vec(p.x,p.y,p.z)) }
+    if inactive { 25 } else { 0 }
+}
+
+// The transported section axes project along each leg onto the bisecting
+// plane. Neighboring pieces share the same exact ring at the saw cut.
+priv fn weld_blank(h:History,fs:[Feature],f:Feature,mut run:WeldRun) -> u32 {
+    let centers:Vec<Point>=[]
+    let status=weld_path(h,fs,f,mut centers)
+    if status!=0 { return status }
+    if f.hidden { return 25 }
+    if centers.len()<2 || centers.len()>64 { return 44 }
+    if f.shell_kind==37 {
+        weld_planarity(mut centers)
+        if !weld_loop_frames(centers,mut run.rows) { return 44 }
+    } else {
+        let rail=Feature {}
+        for i in 1..centers.len() {
+            if norm(sub(centers[i],centers[i-1]))<0.01 { return 44 }
+            let v=sub(centers[i],centers[0])
+            rail.rail.push(RailSection {x:v.x,y:v.y,z:v.z})
+        }
+        if path_frames(rail,centers[0],mut run.rows)!=0 { return 44 }
+    }
+    let contour=weld_contour(f)
+    run.hollow=f.open_face==0
+    run.count=contour.len()
+    if !run.hollow {
+        let cap=Mesh {}
+        if !triangulate_outline(mut cap,contour,false) { return 44 }
+        run.caps=move cap.indices
+    }
+    let (s,c)=(f.angle*PI/180.0).sin_cos()
+    for frame in mut run.rows {
+        let u=frame.u
+        frame.u=add(times(u,c),times(frame.v,s))
+        frame.v=sub(times(frame.v,c),times(u,s))
+        for p in contour {
+            let v=world(frame,vec(p.x,p.y,0.0))
+            if !query_point(v) { return 44 }
+            run.points.push(v)
+        }
+    }
+    if !path_clear(run.points,run.rows,run.count,f.shell_kind==37) { return 44 }
+    0
+}
+
+// One polygon per longitudinal wall. Reverse the bore walls, then
+// join inner and outer rings only at the free ends of the material.
+priv fn weld_piece(run:WeldRun,i:u64,id:u32) -> Vec<Polygon> {
+    if !run.coped.is_empty() { return run.coped.clone() }
+    let faces:Vec<Polygon>=[]
+    let n=run.count
+    let ring=if run.hollow { n/2 } else { n }
+    for j in 0..n {
+        let a=i*n+j
+        let b=if (j+1)%ring==0 { a+1-ring } else { a+1 }
+        let wall:Vec<Point>=[run.points[a],run.points[b],run.points[b+n],run.points[a+n]]
+        if j>=ring { wall.reverse() }
+        poly(mut faces,move wall,id)
+    }
+    if faces.len()!=n { return [] }
+    for end in 0..2u64 {
+        let k=(i+end)*n
+        let caps=if run.hollow { ring } else { run.caps.len()/3 }
+        for j in 0..caps {
+            let pts:Vec<Point>=[]
+            if run.hollow {
+                let a=k+j
+                let b=k+(j+1)%ring
+                pts=[run.points[a],run.points[b],run.points[b+ring],run.points[a+ring]]
+            } else {
+                for l in 0..3u64 { pts.push(run.points[k+run.caps[3*j+l].to_u64()]) }
+            }
+            if end==0 { pts.reverse() }
+            let start=faces.len()
+            poly(mut faces,move pts,id)
+            if faces.len()==start { return [] }
+            faces[start].support=support_key(id,if end==0 { 2 } else { 1 })
+        }
+    }
+    move faces
+}
+
+priv fn apply_weld(mut h:History,f:Feature,id:u32,fs:[Feature]) -> u32 {
+    let run=WeldRun {}
+    let status=weld_layout(h,fs,f,mut run)
+    if status!=0 && status!=25 { return status }
+    install_run(mut h,f,id,fs,run,status)
+}
+
+priv fn install_run(mut h:History,f:Feature,id:u32,fs:[Feature],run:WeldRun,status:u32) -> u32 {
+    if status==25 {
+        if !f.hidden { h.inactive.push(id) }
+        h.frames.push(Frame {error:25})
+        h.planes.push(h.high)
+        return 0
+    }
+    let edits=treatments(fs,id)
+    if !edits.is_empty() { return (edits[0].feature.to_u32()+1)*100+21 }
+    let cells:Vec<Partition>=[]
+    let skin:Vec<Polygon>=[]
+    for i in 0..(run.rows.len()-1) {
+        let leg=weld_piece(run,i,id)
+        if leg.is_empty() || volume_of(leg)<=1e-9 { return 44 }
+        let cell=build_partition(leg)
+        if cell.nodes.is_empty() { return 12 }
+        cells.push(move cell)
+        let end=if run.rows.len()==2 { leg.len() } else { run.count+(leg.len()-run.count)/2 }
+        for j in 0..leg.len() {
+            // The two caps on each interior miter are classifier-only.
+            let free=f.shell_kind!=37 && (if j<end { i==0 } else { i+2==run.rows.len() })
+            if j<run.count || free {
+                skin.push(leg[j].clone())
+            }
+        }
+    }
+    let before=volume_of(h.model.faces)
+    let op=if f.cut { 1u32 } else if f.intersect { 2u32 } else { 0u32 }
+    let result=merge_boundary(mut h.model,move skin,Operand {cells:move cells,op})
+    if result!=0 { return result }
+    if (volume_of(h.model.faces)-before).abs()<1e-9 { h.inactive.push(id) }
+    h.count+=1
+    if h.count>512 { return 12 }
+    h.turned.available=false
+    h.rounded.r=0.0
+    let box=shell_box(h.model.faces)
+    h.low=box.lo.z
+    h.high=box.hi.z
+    let tip=if f.shell_kind==37 { weld_origin(run) } else { run.rows[run.rows.len()-1].clone() }
+    h.planes.push(tip.origin.z)
+    h.frames.push(move tip)
+    0
+}

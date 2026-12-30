@@ -1,0 +1,122 @@
+namespace bloodform
+
+// Restrict extended budgets to one solid whose actual planar faces can be
+// counted before resolving any edge geometry. A polygon with n raw corners
+// and h holes requires n + 2*h - 2 triangles when no vertices are inserted.
+priv const STEP_STOCK_FACES:u64=8192
+priv const STEP_SHELL_FACES:u64=896
+priv const STEP_PANEL_EDGES:u64=32768
+priv const STEP_PANEL_TRIANGLES:u64=19998
+
+priv fn step_indexed_budget(file:StepInput,shell:StepRecord) -> bool {
+    if file.solids!=1 || file.shells!=1 || file.occurrences || shell.key!=file.shell ||
+        shell.ids.len()>STEP_STOCK_FACES { return false }
+    step_panel_budget(file,shell,true)
+}
+
+priv fn step_panel_budget(file:StepInput,shell:StepRecord,extended:bool) -> bool {
+    if shell.ids.len()<4 || !step_list(shell,"CLOSED_SHELL") { return false }
+    let faces:Set<u64>=Set.new()
+    let triangles=0u64
+    let edges=0u64
+    let long_ring=false
+    for key in shell.ids {
+        if !faces.insert(key) { return false }
+        let face:view StepRecord=file.rows[step_get(file,key)]
+        let count=face.ids.len()
+        if !face.form.starts_with("FACE(") {
+            if count<2 || (!face.form.starts_with("ADVANCED_FACE(") && !face.form.starts_with("FACE_SURFACE(")) ||
+                file.rows[step_get(file,face.ids[count-1])].form!="PLANE('',#)" { return false }
+            count-=1
+        }
+        if count<1 || count>17 { return false }
+        let corners=0u64
+        for i in 0..count {
+            let bound:view StepRecord=file.rows[step_get(file,face.ids[i])]
+            if bound.ids.len()!=1 { return false }
+            let n=file.rows[step_get(file,bound.ids[0])].ids.len()
+            if n<3 || n>1024 { return false }
+            if n>256 { long_ring=true }
+            corners+=n
+        }
+        if corners>2048 { return false }
+        edges+=corners
+        triangles+=corners+2*count-4
+        if edges>STEP_PANEL_EDGES || triangles>STEP_PANEL_TRIANGLES { return false }
+    }
+    // A cap with extra subdivisions may exceed the ordinary per-loop
+    // threshold before reaching the aggregate edge threshold. Count only
+    // loops reached through real face bounds on the declared shell.
+    !extended || shell.ids.len()>192 || edges>2048 || long_ring
+}
+
+// Preserve the original subdivisions on both uses of each edge. Compare
+// the simplified loops only after stock replay has verified the raw mesh
+// for edge twins, vertex fans, crossings and orientation.
+priv fn step_indexed_stock(file:StepInput,shell:StepRecord,mut rows:Vec<Feature>) -> bool {
+    let index=Indexed {}
+    let out=Output {box:empty_box()}
+    let patches:Vec<StepPatch>=[]
+    step_panel_skin(file,shell,false,mut index,mut out,mut patches) &&
+        stock_feature(out,mut rows) && stock_matches(patches,rows)
+}
+
+// A negative shell reference reverses the cavity exactly once. Check
+// the two face sets separately so a pocket cannot trade places with
+// the outer boundary, even if the file lists its faces first.
+priv fn step_panel_void(file:StepInput,outer:StepRecord,mut rows:Vec<Feature>) -> bool {
+    let inner:view StepRecord=file.rows[step_get(file,step_cavity(file,outer.key))]
+    if outer.ids.len()+inner.ids.len()>STEP_SHELL_FACES ||
+        !step_panel_budget(file,outer,false) || !step_panel_budget(file,inner,false) { return false }
+    let index=Indexed {}
+    let out=Output {box:empty_box()}
+    let base:Vec<StepPatch>=[]
+    let voids:Vec<StepPatch>=[]
+    if !step_panel_skin(file,outer,false,mut index,mut out,mut base) ||
+        !step_panel_skin(file,inner,true,mut index,mut out,mut voids) || !stock_feature(out,mut rows) { return false }
+    let p=EvaluatedPart {}
+    if rebuild(rows,false,[],3,0.0,mut p)!=0 || p.stats.is_empty() || !p.inactive.is_empty() { return false }
+    let m:view Mesh=p.body.mesh
+    let result=PlanarBody {}
+    if !planar_body(m.vertices,m.indices,[],mut result) || result.shells.len()!=2 { return false }
+    for shell in result.shells {
+        if shell.parent==0 {
+            if !step_shell_match(base,shell,m) { return false }
+        } else if !step_shell_match(voids,shell,m) { return false }
+    }
+    true
+}
+
+priv fn step_panel_skin(file:StepInput,shell:StepRecord,reverse:bool,mut index:Indexed,mut out:Output,
+    mut patches:Vec<StepPatch>) -> bool {
+    let edges=0u64
+    let work=0u64
+    for key in shell.ids {
+        let patch=StepPatch {}
+        if !step_read_surface(file,key,false,STEP_PANEL_EDGES,true,mut edges,mut patch) { return false }
+        if !indexed_panel(mut patch,reverse,patches.len().to_u32(),mut index,mut work,mut out) { return false }
+        for i in 0..patch.rings.len() { patch.rings[i]=step_corners(patch.rings[i]) }
+        patches.push(move patch)
+    }
+    true
+}
+
+// Keep coincident corners tied to the same input vertex. Neither reader
+// may silently move a nearby coordinate onto a different edge.
+priv fn indexed_panel(mut patch:StepPatch,reverse:bool,owner:u32,mut index:Indexed,mut work:u64,mut out:Output) -> bool {
+    let ids:Vec<u32>=[]
+    for ring in mut patch.rings {
+        if reverse { ring.reverse() }
+        for p in ring {
+            let k=vertex(mut index,p)
+            let q=index.points[k]
+            if index.points.len()>STEP_PANEL_TRIANGLES || q.x!=p.x || q.y!=p.y || q.z!=p.z { return false }
+            if k.to_u64()==out.mesh.vertices.len()/3 { append_vertex(mut out,p) }
+            ids.push(k)
+        }
+    }
+    if patch.rings.len()==1 && ids.len()<=96 {
+        if !sew_face(index.points,ids,owner,mut out) { return false }
+    } else if !step_panel(patch,ids,owner,mut work,mut out) { return false }
+    true
+}

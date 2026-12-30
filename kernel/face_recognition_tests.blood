@@ -1,0 +1,33 @@
+namespace bloodform
+
+test "press pull through a blind drill removes the floor and invalidates its analytic record" {
+    for distance in [-6.0f64,-7.0] {
+        let fs=[Feature {width:40.0,length:20.0,depth:10.0},
+            Feature {shape:1,width:8.0,cut:true,depth:4.0,z:10.0},
+            Feature {shell_kind:39,reference:2,face:1,thickness:distance}]
+        let h=History {}
+        assert replay(fs,mut h)==0
+        assert h.frames[2].error==25 && h.inactive.is_empty()
+        assert !machined(h.drill)
+        assert !machined(schedule_stock(h,fs))
+        assert properties(tessellate(h.model.faces),false)[19]==0.0
+    }
+}
+
+test "a suppressed face dependency preserves the original drilled analytic body" {
+    for k in [39u32,40] {
+        let fs=[Feature {width:40.0,length:20.0,depth:10.0},
+            Feature {shape:1,width:8.0,cut:true,depth:4.0,z:10.0},
+            Feature {shell_kind:39,reference:2,face:1,thickness: -6.0,hidden:true},
+            Feature {shell_kind:k,reference:3,face:1},
+            Feature {shell_kind:k,reference:4,face:1}]
+        for i in 3..5 {
+            if k==39 { fs[i].thickness=1.0 } else { fs[i].x=1.0 }
+        }
+        let h=History {}
+        assert replay(fs,mut h)==0
+        assert machined(h.drill) && machined(schedule_stock(h,fs))
+        assert h.frames[3].error==25 && h.frames[4].error==25
+        assert h.inactive.len()==2 && h.inactive[0]==3 && h.inactive[1]==4
+    }
+}

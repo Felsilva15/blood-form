@@ -1,0 +1,200 @@
+namespace bloodform
+
+priv const BAD_DRAWING_CIRCLE:u32=90005
+
+// axis 3 measures across a complete circle. Axis 4 measures from the center
+// to the rim, including an individual arc of a linked extrusion. The samples
+// serve only as visibility witnesses. The measurement uses the source radius.
+priv struct RimTrace {
+    center:XY=XY {x:0.0,y:0.0},radius:f64=0.0
+    points:Vec<XY>=[]
+    whole:bool=false
+}
+
+priv struct CircularDimension {
+    owner:u32,view:u32,diameter:bool,center:Point
+    elbow:Point,landing:Point,label:Point
+    trace:Vec<Point>
+}
+
+priv fn primitive_rim(f:Feature,rim:u32) -> Option<RimTrace> {
+    let trace=RimTrace {}
+    let start=0u64
+    let spans=4*QUARTER
+    if circular_profile(f) {
+        if rim!=1 { return .None }
+        trace.whole=true
+        trace.radius=f.width*0.5
+    } else if f.shape==2 || (f.shape==0 && f.radius>0.0) {
+        let r=if f.shape==2 { f.length/2.0 } else { f.radius }
+        let a=f.width/2.0-r
+        let b=f.length/2.0-r
+        if rim<1 || rim>4 { return .None }
+        if a==0.0 || b==0.0 {
+            if rim>2 { return .None }
+            spans=2*QUARTER
+            if a==0.0 {
+                start=if rim==1 { 0 } else { 2*QUARTER }
+                trace.center.y=if rim==1 { b } else { -b }
+            } else {
+                start=if rim==1 { 3*QUARTER } else { QUARTER }
+                trace.center.x=if rim==1 { a } else { -a }
+            }
+        } else {
+            spans=QUARTER
+            start=(rim.to_u64()-1)*QUARTER
+            trace.center.x=if rim==1 || rim==4 { a } else { -a }
+            trace.center.y=if rim<=2 { b } else { -b }
+        }
+        trace.radius=r
+    } else { return .None }
+    for k in 0..(spans+1) {
+        let theta=((k+start)%(4*QUARTER)).to_f64()*PI/(2*QUARTER).to_f64()
+        trace.points.push(XY {x:trace.center.x+trace.radius*theta.cos(),y:trace.center.y+trace.radius*theta.sin()})
+    }
+    .Some(move trace)
+}
+
+priv fn sketch_rim(fs:[Feature],solved:[Feature],i:u64,rim:u32) -> Option<RimTrace> {
+    let f:view Feature=solved[i]
+    let arcs=arc_annotations(fs,solved,i)
+    if rim==0 || rim.to_u64()>arcs.len() { return .None }
+    let seed:Vec<XY>=[]
+    let bulges:Vec<f64>=[]
+    if !verified_arcs(f,arcs,mut seed,mut bulges) { return .None }
+    let mark=arcs[rim-1]
+    let pts=unit_path(f.path)
+    for p in mut pts { p.x*=f.width; p.y*=f.length }
+    let a=mark.arc_edge-1
+    let b=a+mark.arc_spans
+    let chord=sketch_chord(pts[a],pts[b%pts.len()],mark.arc_rise) ?? { return .None }
+    let center=chord_sample(chord,chord.span*0.5,-chord.drop)
+    let trace=RimTrace {center,radius:chord.height+chord.drop}
+    for j in a..(b+1) { trace.points.push(pts[j%pts.len()]) }
+    .Some(move trace)
+}
+
+priv fn rim_projection(q:XY,pose:Pose,basis:Frame,viewer:Frame) -> Point {
+    let (s,c)=pose.angle.sin_cos()
+    let p=world(basis,vec(pose.x+q.x*c-q.y*s,pose.y+q.x*s+q.y*c,0.0))
+    let projected=unrotate(viewer,p)
+    vec(projected.x,projected.y,0.0)
+}
+
+priv fn circular_annotation(request:DrawingRequest,h:History,box:Bounds,fs:[Feature],solved:[Feature],
+    spec:DrawingAnnotation,mut annotations:Vec<SheetDimension>) -> u32 {
+    if !request.dimensions || request.instances.is_some() || spec.axis>4 || spec.from==0 ||
+        spec.from>solved.len() || spec.to!=0 { return BAD_DRAWING_CIRCLE }
+    let i=spec.from-1
+    let row:view Feature=solved[i]
+    let basis:view Frame=h.frames[i]
+    if row.hidden || row.sketch || row.datum!=0 || row.transform!=0 || row.dress!=0 || row.form!=0 ||
+        (row.draft!=0.0 && row.shell_kind!=27) || row.bevel!=0.0 || row.pattern_guide!=0 ||
+        !row.corner_radii.is_empty() || basis.error!=0 { return BAD_DRAWING_CIRCLE }
+    for id in h.inactive { if id.to_u64()==i { return BAD_DRAWING_CIRCLE } }
+    for j in (i+1)..solved.len() {
+        if solved[j].transform!=0 && !solved[j].hidden { return BAD_DRAWING_CIRCLE }
+    }
+    let rim=spec.rim ?? 1u32
+    let pose=Pose {x:0.0,y:0.0,angle:0.0}
+    let trace=RimTrace {}
+    if row.polar || row.nx!=1 || row.ny!=1 || spec.pattern.is_some() {
+        // Link both grid coordinates. A change to the column count must
+        // never silently move an existing witness onto a different row.
+        let station=spec.pattern ?? { return BAD_DRAWING_CIRCLE }
+        let x=station.column.to_u64()
+        let y=station.row.to_u64()
+        if rim!=1 || row.shell_kind!=0 || !row.cut || row.intersect || row.profile!=0 || row.shape!=1 ||
+            station.polar!=row.polar || x==0 || y==0 || x>row.nx || y>row.ny ||
+            (!row.polar && row.nx==1 && row.ny==1) { return BAD_DRAWING_CIRCLE }
+        pose=placement(row,(y-1)*row.nx+(x-1))
+        trace=primitive_rim(row,1) ?? { return BAD_DRAWING_CIRCLE }
+    } else if row.shell_kind==27 && row.open_face==0 {
+        if rim!=1 && rim!=2 { return BAD_DRAWING_CIRCLE }
+        let post=post_spec(row,solved)
+        let width=2.0*(if rim==1 { post.inner+post.inset } else { post.outer-post.inset })
+        trace=primitive_rim(Feature {shape:1,width},1) ?? { return BAD_DRAWING_CIRCLE }
+    } else if row.shell_kind==25 {
+        if rim!=1 && !(rim==2 && row.open_face!=0) { return BAD_DRAWING_CIRCLE }
+        let width=if rim==1 { row.width } else { row.length }
+        trace=primitive_rim(Feature {shape:1,width},1) ?? { return BAD_DRAWING_CIRCLE }
+    } else {
+        if row.shell_kind!=0 { return BAD_DRAWING_CIRCLE }
+        let k=if row.profile==0 { i } else { row.profile-1 }
+        let f=solved[k].clone()
+        if f.hidden { return BAD_DRAWING_CIRCLE }
+        if f.equal { f.length=f.width }
+        pose=placement(f,0)
+        if f.shape==4 {
+            trace=sketch_rim(fs,solved,k,rim) ?? { return BAD_DRAWING_CIRCLE }
+        } else { trace=primitive_rim(f,rim) ?? { return BAD_DRAWING_CIRCLE } }
+    }
+    let diameter=spec.axis==3
+    if diameter && !trace.whole { return BAD_DRAWING_CIRCLE }
+    let view=for axis in 0..3u32 {
+        if norm(cross(principal(axis).n,basis.n))<1e-10 { break axis }
+    } else { return BAD_DRAWING_CIRCLE }
+    let scale=view_scale(request,view)
+    let r=trace.radius*scale
+    if !r.is_finite() || r<=TOL { return BAD_DRAWING_CIRCLE }
+    let viewer=principal(view)
+    let size=times(sub(box.hi,box.lo),scale)
+    let offset=if view==0 { vec(0.0,size.z+20.0,0.0) } else if view==2 { vec(size.x+20.0,0.0,0.0) } else { vec(0.0,0.0,0.0) }
+    let origin=unrotate(viewer,box.lo)
+    origin.z=0.0
+    let projected=rim_projection(trace.center,pose,basis,viewer)
+    let center=add(offset,times(sub(projected,origin),scale))
+    let width=if view==2 { size.y } else { size.x }
+    let height=if view==0 { size.y } else { size.z }
+    // Avoid leaders that pass through a neighboring view to reach a remote
+    // center, e.g. a shallow arc whose radius exceeds the entire drawing.
+    if center.x<offset.x-TOL || center.x>offset.x+width+TOL ||
+        center.y<offset.y-TOL || center.y>offset.y+height+TOL { return BAD_DRAWING_CIRCLE }
+    let path:Vec<Point>=[]
+    for p in trace.points { path.push(rim_projection(p,pose,basis,viewer)) }
+    let y=if view==0 { 1.0 } else { -1.0 }
+    let x=if center.x-offset.x>=width*0.5 { 1.0 } else { -1.0 }
+    let n=if trace.whole { unit(vec(x,y,0.0)) } else { unit(sub(path[path.len()/2],projected)) }
+    let first=if diameter { sub(center,times(n,r)) } else { center }
+    let last=add(center,times(n,r))
+    let value=if diameter { trace.radius*2.0 } else { trace.radius }
+    let d=SheetDimension {index:1,first,last,outward:n,value,upper:spec.upper,lower:spec.lower}
+    let code=dimension_tolerance(spec,value)
+    if code!=0 { return code }
+    // Text and the landing stay outside all three views. A radial leader
+    // may leave via the center when the selected arc faces the inner gutter.
+    let exit=if n.y*y< -0.1 { times(n,-1.0) } else { n }
+    let start=if dot(n,exit)>0.0 { last } else { center }
+    let elbow=add(start,times(exit,4.0))
+    let side=if exit.x<0.0 { -1.0 } else { 1.0 }
+    let landing=vec(elbow.x+side*4.0,if view==0 { offset.y+height+12.0 } else { -12.0 },0.0)
+    let half=(dimension_caption(d).len()+3).to_f64()*1.6+2.0
+    let label=add(landing,vec(side*half,0.0,0.0))
+    d.circular=.Some(CircularDimension {owner:i.to_u32(),view,diameter,center,elbow,landing,label,trace:move path})
+    annotations.push(move d)
+    0
+}
+
+// Check each expected chord against the final visible strokes. This also
+// rejects removed, occluded and partially cut-away geometry, independent
+// of whether the sheet shows dashed hidden lines.
+priv fn visible_rim(c:CircularDimension,body:Output,index:Incidence,pose:Frame,mut work:u64) -> u32 {
+    let strokes:Vec<DrawingStroke>=[]
+    let code=drawing_edges(body,index,pose,false,.Some(c.owner),mut work,mut strokes)
+    if code==12 { return code }
+    if code!=0 { return BAD_DRAWING_CIRCLE }
+    for i in 1..c.trace.len() {
+        let a=c.trace[i-1]
+        let b=c.trace[i]
+        let found=for s in strokes {
+            work+=1
+            if work>20000000 { return 12 }
+            let length=norm(sub(s.b,s.a))
+            if norm(sub(a,s.a))+norm(sub(a,s.b))>length+TOL || norm(sub(b,s.a))+norm(sub(b,s.b))>length+TOL { continue }
+            let axis=unit(sub(s.b,s.a))
+            if norm(cross(axis,sub(a,s.a)))<=TOL && norm(cross(axis,sub(b,s.a)))<=TOL { break true }
+        } else { false }
+        if !found { return BAD_DRAWING_CIRCLE }
+    }
+    0
+}

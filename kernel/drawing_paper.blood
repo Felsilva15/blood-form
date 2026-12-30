@@ -1,0 +1,96 @@
+namespace bloodform
+
+// Separate from errors tagged by one-based history row.
+priv const SHEET_TOO_SMALL:u32=90001
+
+@derive(std.Json)
+priv struct DrawingFrame { name:str,paper:str,revision:str="" }
+
+// DXF R2000 TEXT is single-line. Reserve percent and backslash for DXF
+// control sequences and limit the advance of the title inside its cell.
+priv fn drawing_label_ok(label:str,limit:u64) -> bool {
+    if label.len()>limit || label!=label.trim() { return false }
+    for i in 0..label.len() {
+        let c=label.byte(i)
+        if c<32 || c>126 || c==37 || c==92 { return false }
+    }
+    true
+}
+
+// Keep the original view and dimension coordinates. Center the occupied
+// ink rectangle in the free area above the 16 mm title strip.
+priv fn frame_layout(f:DrawingFrame,mut box:Bounds) -> u32 {
+    if f.name.is_empty() || !drawing_label_ok(f.name,40) || !drawing_label_ok(f.revision,8) { return 13 }
+    let size=paper_span(f.paper) ?? { return 13 }
+    let span=sub(box.hi,box.lo)
+    if span.x>size.x-30.0 || span.y>size.y-46.0 { return SHEET_TOO_SMALL }
+    let center=times(add(box.hi,box.lo),0.5)
+    box.lo=sub(sub(center,times(size,0.5)),vec(0.0,8.0,0.0))
+    box.hi=add(box.lo,size)
+    0
+}
+
+priv fn frame_line(mut file:str,mut ink:PlotPage,id:u32,a:Point,b:Point) {
+    if ink.width>0.0 { plot_segment(mut ink,"FRAME",a,b,false); return }
+    file.push("0\nLINE\n5\n$id\n330\n41\n100\nAcDbEntity\n8\nFRAME\n100\nAcDbLine\n10\n${a.x}\n20\n${a.y}\n30\n0\n11\n${b.x}\n21\n${b.y}\n31\n0\n")
+}
+priv fn frame_text(mut file:str,mut ink:PlotPage,id:u32,x:f64,y:f64,value:str,width:f64) {
+    // Reserve 4 mm per glyph at a 2.5 mm cap height, including wide
+    // characters in replacement fonts. Only compress long labels.
+    let factor=std.num.min(1.0,width/(4.0*value.len().to_f64()))
+    if ink.width>0.0 {
+        ink.marks.push(PlotMark {kind:3,layer:"FRAME",a:vec(x,y,0.0),text:value.clone(),factor})
+        return
+    }
+    file.push("0\nTEXT\n5\n$id\n330\n41\n100\nAcDbEntity\n8\nFRAME\n100\nAcDbText\n10\n$x\n20\n$y\n30\n0\n40\n2.5\n41\n$factor\n1\n$value\n7\nSTANDARD\n100\nAcDbText\n")
+}
+
+priv fn frame_geometry(mut file:str,mut ink:PlotPage,box:Bounds,f:DrawingFrame,scale:f64,custom:bool) {
+    let l=box.lo.x+10.0
+    let r=box.hi.x-10.0
+    let b=box.lo.y+10.0
+    let t=box.hi.y-10.0
+    frame_line(mut file,mut ink,910000,vec(l,b,0.0),vec(r,b,0.0))
+    frame_line(mut file,mut ink,910001,vec(r,b,0.0),vec(r,t,0.0))
+    frame_line(mut file,mut ink,910002,vec(r,t,0.0),vec(l,t,0.0))
+    frame_line(mut file,mut ink,910003,vec(l,t,0.0),vec(l,b,0.0))
+    frame_line(mut file,mut ink,910004,vec(l,b+16.0,0.0),vec(r,b+16.0,0.0))
+    let scale_x=r-124.0
+    let size_x=r-73.0
+    let rev_x=r-43.0
+    let id=910005u32
+    for x in [scale_x,size_x,rev_x] {
+        frame_line(mut file,mut ink,id,vec(x,b,0.0),vec(x,b+16.0,0.0))
+        id+=1
+    }
+    frame_text(mut file,mut ink,910008,l+3.0,b+7.0,f.name,scale_x-l-6.0)
+    let ratio=if custom { "SEE VIEWS" } else { "SCALE ${dimension_label(scale)}" }
+    frame_text(mut file,mut ink,910009,scale_x+3.0,b+7.0,ratio,45.0)
+    frame_text(mut file,mut ink,910010,size_x+3.0,b+10.0,f.paper,24.0)
+    frame_text(mut file,mut ink,910011,size_x+3.0,b+4.0,"mm",24.0)
+    let rev=if f.revision.is_empty() { "-" } else { f.revision.clone() }
+    frame_text(mut file,mut ink,910012,rev_x+3.0,b+7.0,"REV $rev",37.0)
+}
+
+test "landscape drawing allows only valid labels and refuses clipping before serialization" {
+    let box=Bounds {lo:vec(-17.0,-17.0,0.0),hi:vec(250.0,147.0,0.0)}
+    let f=DrawingFrame {name:"Stop",paper:"A4"}
+    assert frame_layout(f,mut box)==0
+    assert box.lo.x== -32.0 && box.lo.y== -48.0 && box.hi.x==265.0 && box.hi.y==162.0
+    assert frame_layout(f,mut box)==SHEET_TOO_SMALL
+    let out:Vec<u8>=[23]
+    let data=std.bytes.of_str(r#"{"features":[{"width":300}],"frame":{"name":"ABC","paper":"A4"}}"#)
+    assert drawing_dxf(data,mut out)== -90001 && out[0]==23
+    assert !drawing_label_ok("a\nb",40) && !drawing_label_ok("%%",40)
+}
+
+
+priv fn paper_span(paper:str) -> Option<Point> {
+    let size=match paper {
+        "A4"=>vec(297.0,210.0,0.0)
+        "A3"=>vec(420.0,297.0,0.0)
+        "Letter"=>vec(279.4,215.9,0.0)
+        _=>{return .None}
+    }
+    .Some(size)
+}

@@ -26,11 +26,25 @@ priv fn flip_sewn(mut mesh:Mesh,i:u64) {
     mesh.indices[3*i+1]=a
 }
 
+// STL can encode separate parts touching on a supporting plane. Only
+// exempt pairs with provably disjoint interiors. No tolerance here, even
+// a sub-tolerance overlap must go through the intersection tests.
+priv struct SewGroups { boxes:Vec<Bounds>=[], group:Vec<u64>=[], apart:Set<u64>=Set.new() }
+priv fn seams_apart(a:Bounds,b:Bounds) -> bool {
+    a.hi.x<=b.lo.x || b.hi.x<=a.lo.x || a.hi.y<=b.lo.y || b.hi.y<=a.lo.y ||
+    a.hi.z<=b.lo.z || b.hi.z<=a.lo.z
+}
 priv fn orient_seams(mut mesh:Mesh) -> bool {
+    let groups=SewGroups {}
+    orient_groups(mut mesh,mut groups,false)
+}
+
+priv fn orient_groups(mut mesh:Mesh,mut groups:SewGroups,components:bool) -> bool {
     let mates:Vec<u64>=[]
     if !pair_seams(mesh.indices,mut mates) { return false }
     let labels:Vec<u32>=[]
     for i in 0..(mesh.indices.len()/3) { labels.push(0) }
+    if components { groups.group=Vec.filled<u64>(labels.len(),0) }
     let shells:Vec<Shell>=[]
     for i in 0..labels.len() {
         if labels[i]!=0 { continue }
@@ -59,9 +73,19 @@ priv fn orient_seams(mut mesh:Mesh) -> bool {
             shell.volume+=dot(a,cross(b,c))/6.0
         }
         if shell.volume.abs()<=TOL*TOL*TOL { return false }
+        if components {
+            if shells.len()>=128 { return false }
+            let box=empty_box()
+            for j in patch {
+                groups.group[j]=shells.len()
+                for k in (3*j)..(3*j+3) { grow(mut box,at3(mesh.vertices,mesh.indices[k])) }
+            }
+            groups.boxes.push(box)
+        }
         shell.patches.push(move patch)
         shells.push(move shell)
     }
+    if components { stl_contacts(mesh,shells,mut groups) }
     // Every containing surface toggles material and void. Solid angles are
     // insensitive to a simultaneous reversal of all triangles in a shell.
     for i in 0..shells.len() {
@@ -69,6 +93,7 @@ priv fn orient_seams(mut mesh:Mesh) -> bool {
         let p=at3(mesh.vertices,mesh.indices[3*root])
         let cavity=false
         for j in 0..shells.len() {
+            if components && groups.apart.contains(edge_id(i.to_u32(),j.to_u32())) { continue }
             if i!=j && encloses(mesh.vertices,mesh.indices,shells[j],p) { cavity=!cavity }
         }
         if cavity!=(shells[i].volume<0.0) {

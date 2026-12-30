@@ -1,0 +1,23 @@
+namespace bloodform
+
+priv fn gallery_instance_array(circular:bool) -> GalleryCase {
+    let job=InstancePattern { instances:[MateInput {x:20.0,y:0.0,z:0.0,angle:0.0,fixed:true}],
+        source:0,count:4,center_x: -20.0,circular,step_x:18.0 }
+    if !circular { job.rows=2; job.row_y=16.0; job.row_z=6.0 }
+    let copies:Vec<PatternCopy>=[]
+    if generate_instances(job,mut copies)!=0 { return GalleryCase {} }
+    let input=r#"{"features":[{"name":"Index block","width":12,"length":8,"depth":5},
+        {"name":"Notch","cut":true,"through":true,"width":4,"length":4,"x":4}],
+        "instances":[{"x":20,"y":0,"z":0,"angle":0,"fixed":true}"#
+    for copy in copies { input.push(",${std.json.encode(copy)}") }
+    input.push("]}")
+    let count=1+copies.len()
+    GalleryCase {
+        title:if circular { "Four indexing jaws" } else { "Staggered socket rows" },
+        check:if circular { "Four placements rotate a quarter turn at a time around the world origin. No duplicate at 360°." }
+            else { "Two rows of four blocks at an 18 mm pitch. The back row is 16 mm behind and 6 mm higher." },
+        input,kind:.Assembly,group:"Motion",shells:count,euler:.Some(2*count.to_i64()),
+        volume:.Some(400.0*count.to_f64()),
+        last_pose:if circular { [0.0,-20.0,0.0,270.0] } else { [74.0,16.0,6.0,0.0] }
+    }
+}

@@ -107,18 +107,18 @@ priv fn cavity_step(mut file:StepFile,body:Meridian,number:u64) -> u64 {
         let b=body.bands[1]
         if a.high==b.high || a.low==b.low {
             let faces=open_channel_faces(mut file,body.axis,a,b)
-            let shell=step_entity(mut file,"CLOSED_SHELL('',($faces))")
-            return step_entity(mut file,"MANIFOLD_SOLID_BREP('Solid $number',#$shell)")
+            let shell=step_closed_shell(mut file,faces)
+            return step_brep(mut file,shell,number,"")
         }
         stock.bands.push(a)
         void.bands.push(b)
     }
     let outside=turned_faces(mut file,stock)
     let inside=turned_faces(mut file,void)
-    let outer=step_entity(mut file,"CLOSED_SHELL('',($outside))")
-    let inner=step_entity(mut file,"CLOSED_SHELL('',($inside))")
+    let outer=step_closed_shell(mut file,outside)
+    let inner=step_closed_shell(mut file,inside)
     let hole=step_entity(mut file,"ORIENTED_CLOSED_SHELL('',*,#$inner,.F.)")
-    step_entity(mut file,"BREP_WITH_VOIDS('Solid $number',#$outer,(#$hole))")
+    step_brep(mut file,outer,number,"#$hole")
 }
 
 // The parallel generators share one slope. The difference of their squared

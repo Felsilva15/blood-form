@@ -1,0 +1,22 @@
+namespace bloodform
+
+priv fn gallery_dimensioned_drawing() -> GalleryCase {
+    GalleryCase {
+        title:"Dimensioned fixture stop",group:"Inspection",check_dimensions:true,
+        check:"At half scale the stop measures 27 mm on the sheet. Its overall dimensions still read 54, 22 and 13.5 mm.",
+        input:r#"[{"name":"Base","x":85,"y":-31,"z":4,"width":54,"length":22,"depth":6},
+            {"name":"Stop","x":89,"y":-28,"z":10,"width":14,"length":8,"depth":7.5},
+            {"name":"Opening","x":63,"y":-31,"width":6,"length":8,"through":true,"cut":true}]"#,
+        volume:.Some((54.0*22.0-6.0*8.0)*6.0+14.0*8.0*7.5),euler:.Some(0)
+    }
+}
+
+priv fn gallery_dimensioned_drawing_check(c:GalleryCase) -> bool {
+    let fs=std.json.decode<Vec<Feature>>(c.input) ?? { return false }
+    let sheet=""
+    if drawing_sheet(DrawingRequest {features:move fs,scale:0.5,dimensions:true},mut sheet)!=0 { return false }
+    if sheet.split("0\nDIMENSION\n").len()!=4 || !sheet.contains("144\n2.0\n") { return false }
+    if !sheet.contains("13\n0.0\n23\n37.75\n33\n0\n14\n27.0\n24\n37.75\n") { return false }
+    for label in ["54","22","13.5"] { if !sheet.contains("1\n$label\n") { return false } }
+    true
+}

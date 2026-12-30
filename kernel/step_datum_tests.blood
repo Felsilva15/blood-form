@@ -1,0 +1,26 @@
+namespace bloodform
+
+test "flat STEP uses a rotated displaced source datum and keeps product titles" {
+    let c=gallery_step_occurrences()
+    let run=gallery_execute(c,"2026-12-30T00:00:00.000Z")
+    let raw=run.step.to_str()?
+    let named=raw.replace("PRODUCT('BloodForm','BloodForm'","PRODUCT('P12','Inspection saddle'")
+    let shifted=named.replace("#90012=CARTESIAN_POINT('',(0.,0.,0.))","#90012=CARTESIAN_POINT('',(1.,2.,3.))")
+    let text=shifted.replace("#90012,#90009,#90007","#90012,#90009,#90008")
+    let input=std.bytes.of_str(text)
+    let out:Vec<u8>=[]
+    let n=import_step(input,mut out)
+    assert n>0
+    out=Vec.filled<u8>(n.to_u64(),0)
+    assert import_step(input,mut out)==n
+    let doc=std.json.decode<Assembly>(out.to_str()?)?
+    assert doc.components.len()==1 && doc.instances.len()==2
+    // The source centroid (4,2,3) relative to (1,2,3) points along
+    // world X, hence local -Y after the source datum's 90° turn.
+    let a=doc.instances[0]
+    let b=doc.instances[1]
+    assert norm(sub(vec(a.x,a.y,a.z),vec(23.0,5.0,0.0)))<TOL && a.angle.abs()<TOL
+    assert norm(sub(vec(b.x,b.y,b.z),vec(0.0,35.0,-3.0)))<TOL
+    assert doc.components[0].name=="Inspection saddle"
+    assert out.to_str()?.contains("Installed fixture")
+}

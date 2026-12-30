@@ -1,0 +1,56 @@
+namespace bloodform
+
+priv fn fill_rows() -> Vec<Feature> {
+    std.json.decode<Vec<Feature>>(r#"[
+      {"width":20,"length":10,"depth":6},
+      {"shell_kind":42,"rail":[{"x":-6,"y":3,"z":3}],
+       "operand":{"name":"Strip","material":"Brass","features":[{"width":4,"length":16,"depth":10,"z":-2}]}}
+    ]"#) ?? []
+}
+
+priv fn fill_volume(rows:[Feature]) -> f64 {
+    let h=History {}
+    if replay(rows,mut h)!=0 { return -1.0 }
+    volume_of(h.model.faces)
+}
+
+test "boundary fill selects one connected component of a membership and follows the tool" {
+    let rows=fill_rows()
+    assert rows.len()==2
+    assert (fill_volume(rows)-480.0).abs()<TOL
+    rows[1].x=1.0
+    assert (fill_volume(rows)-540.0).abs()<TOL
+    rows[1].rail.push(RailSection {x:6.0,y:0.0,z:3.0})
+    assert (fill_volume(rows)-960.0).abs()<TOL
+    rows[1].rail[1].x=0.0
+    assert (fill_volume(rows)-780.0).abs()<TOL
+    rows[1].hidden=true
+    assert (fill_volume(rows)-1200.0).abs()<TOL
+}
+
+test "boundary fill distinguishes common and exterior cells and uses the active body for operations" {
+    let rows=fill_rows()
+    rows[1].rail[0].x=0.0
+    assert (fill_volume(rows)-240.0).abs()<TOL
+    rows[1].cut=true
+    assert (fill_volume(rows)-960.0).abs()<TOL
+    rows[1].cut=false
+    rows[1].intersect=true
+    assert (fill_volume(rows)-240.0).abs()<TOL
+    rows[1].intersect=false
+    rows[1].rail[0].y=7.0
+    assert (fill_volume(rows)-400.0).abs()<TOL
+    rows[1].keep=true
+    assert (fill_volume(rows)-1600.0).abs()<TOL
+}
+
+test "boundary fill rejects points on either wall and duplicate cells" {
+    let rows=fill_rows()
+    for x in [-10.0f64,-2.0,2.0,12.0] {
+        rows[1].rail[0].x=x
+        assert fill_volume(rows)<0.0
+    }
+    rows[1].rail[0].x=0.0
+    rows[1].rail.push(RailSection {x:1.0,y:2.0,z:3.0})
+    assert fill_volume(rows)<0.0
+}

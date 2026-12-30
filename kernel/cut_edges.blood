@@ -44,16 +44,19 @@ priv fn cut_depth(stock:[Polygon],basis:Frame,p:Pose,h:Span) -> CutDepth {
     result
 }
 
-priv fn lip_offset(f:Finish,depth:f64) -> f64 {
+@derive(Copy)
+priv struct LipFinish { owner:u32,distance:f64,rounded:bool,side:f64=0.0 }
+
+priv fn lip_offset(f:LipFinish,depth:f64) -> f64 {
     let r=f.distance
     if depth>=r { return 0.0 }
-    if !f.rounded { return r-depth }
+    if !f.rounded { return if f.side>0.0 { f.side*(1.0-depth/r) } else { r-depth } }
     r-std.num.max(0.0,depth*(2.0*r-depth)).sqrt()
 }
 
 // Offset each selected wall independently. Intersect consecutive offset
 // supports to produce a common miter even for differently sized rounds.
-priv fn lip_loop(corners:[Point],walls:[Plane],ops:[Finish],z:f64,depth:f64) -> Vec<Point> {
+priv fn lip_loop(corners:[Point],walls:[Plane],ops:[LipFinish],z:f64,depth:f64) -> Vec<Point> {
     let result:Vec<Point>=[]
     for i in 0..walls.len() {
         let j=(i+walls.len()-1)%walls.len()
@@ -70,7 +73,36 @@ priv fn lip_loop(corners:[Point],walls:[Plane],ops:[Finish],z:f64,depth:f64) -> 
     result
 }
 
-priv fn lip_band(mut faces:Vec<Polygon>,corners:[Point],walls:[Plane],ops:[Finish],z:f64,top:bool,owner:u32) {
+// The second setback can run past a nearby stock edge even with a shallow
+// axial distance. Clip the neighboring stock faces against the expanded
+// envelope, in the cutter frame. A touch counts as losing the original rim.
+priv fn lip_room(stock:[Polygon],edges:EdgeSet,ops:[LipFinish],z:f64,rise:f64) -> bool {
+    if !(for op in ops { if op.side>0.0 { break true } } else { false }) { return true }
+    let planes:Vec<Plane>=[Plane {n:vec(0.0,0.0,1.0),h:std.num.max(z,z+rise)},
+        Plane {n:vec(0.0,0.0,-1.0),h: -std.num.min(z,z+rise)}]
+    for i in 0..ops.len() {
+        let wall=edges.walls[i]
+        planes.push(Plane {n:wall.n,h:wall.h+lip_offset(ops[i],0.0)})
+    }
+    for face in stock {
+        let patch=face.clone()
+        let cap=true
+        for p in mut patch.pts {
+            p=unrotate(edges.basis,sub(p,edges.basis.origin))
+            if (p.z-z).abs()>TOL { cap=false }
+        }
+        if cap { continue }
+        for plane in planes {
+            let unused:Vec<Point>=[]
+            patch.pts=clip_face(patch,plane,mut unused)
+            if patch.pts.is_empty() { break }
+        }
+        if !patch.pts.is_empty() { return false }
+    }
+    true
+}
+
+priv fn lip_band(mut faces:Vec<Polygon>,corners:[Point],walls:[Plane],ops:[LipFinish],z:f64,top:bool,owner:u32) {
     let levels:Vec<f64>=[0.0]
     for op in ops {
         if op.distance<=0.0 { continue }
@@ -114,19 +146,25 @@ priv fn dress_cut(mut faces:Vec<Polygon>,fs:[Feature],edits:[EdgeEdit],f:Feature
     }
     let count=edges.walls.len()
     if count==0 { return failure+21 }
-    let top=Vec.filled<Finish>(count,Finish { owner:id,distance:0.0,rounded:false })
+    let top=Vec.filled<LipFinish>(count,LipFinish { owner:id,distance:0.0,rounded:false })
     let bottom=top.clone()
     let internal:Vec<EdgeEdit>=[]
     let upper=0.0
     let lower=0.0
     let upright=false
+    let varying=false
     for edit in edits {
         let key=edit.code
         let prefix=(edit.feature.to_u32()+1)*100
         let slot=key%100
         if key<401 && (slot==0 || slot>count || key>=300) { return prefix+21 }
         let face:view Feature=fs[edit.feature]
-        let op=Finish { owner:edit.feature.to_u32(),distance:edge_size(face),rounded:face.dress==1 }
+        let op=LipFinish { owner:edit.feature.to_u32(),distance:edge_size(face),rounded:face.dress==1,side:face.second_bevel }
+        if face.end_radius!=0.0 {
+            if (key<100 && depth.high_open) || (key>=100 && key<200 && depth.low_open) { return prefix+21 }
+            if f.through && (!depth.low_open || !depth.high_open) { return prefix+21 }
+            varying=true
+        }
         if key<100 && depth.high_open {
             top[slot-1]=op
             upper=std.num.max(upper,op.distance)
@@ -139,8 +177,16 @@ priv fn dress_cut(mut faces:Vec<Polygon>,fs:[Feature],edits:[EdgeEdit],f:Feature
         }
         if upper+lower>=span.high-span.low-TOL { return prefix+22 }
     }
-    if upper+lower==0.0 { return dress_prism(mut faces,fs,internal,mut edges,id) }
+    if upper+lower==0.0 {
+        // Interpolate on the actual cut wall, never on the through tool's
+        // overtravel beyond the top and bottom of the stock.
+        if varying { faces=prism(f,p,span,id) }
+        return dress_prism(mut faces,fs,internal,mut edges,id)
+    }
     if upright { return failure+21 }
+    if !lip_room(stock,edges,top,span.high,-upper) || !lip_room(stock,edges,bottom,span.low,lower) {
+        return failure+22
+    }
     let core=Span { low:span.low+lower,high:span.high-upper }
     faces=prism(f,p,core,id)
     let corners=faces[0].pts.clone()

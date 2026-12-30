@@ -1,0 +1,39 @@
+namespace bloodform
+
+priv fn gallery_face_drill(sink:bool) -> GalleryCase {
+    if sink {
+        return GalleryCase {
+            title:"Reversible latch keeper",group:"Body",analytic:true,
+            check:"Drill from opposite faces. Each 90° countersink opens from 4 to 8 mm in the first 2 mm of its 9 mm total depth.",
+            input:r#"[{"name":"Keeper","width":40,"length":30,"depth":16},
+                {"name":"Top countersink","shell_kind":25,"open_face":2,"reference":1,"face":1,"cut":true,"width":4,"length":8,"depth":9,"angle":90,"offset_x":-8},
+                {"name":"Bottom countersink","shell_kind":25,"open_face":2,"reference":1,"face":2,"cut":true,"width":4,"length":8,"depth":9,"angle":90,"offset_x":-8}]"#,
+            volume:.Some(19200.0-2.0*PI*(4.0*7.0+2.0*(4.0+8.0+16.0)/3.0)),euler:.Some(2)
+        }
+    }
+    GalleryCase {
+        title:"Cross-drilled slide",group:"Body",analytic:true,
+        check:"Two 4 mm bores cross the 40 mm width from the right wall. The counterbore diameter is twice the pilot diameter.",
+        input:r#"[{"name":"Slide","width":40,"length":30,"depth":16},
+            {"name":"Right counterbore","shell_kind":25,"open_face":1,"reference":1,"face":14,"cut":true,"through":true,
+             "parameters":"let pilot = 4\nwidth = pilot\nlength = 2 * pilot","width":4,"length":8,"thickness":2,"offset_x":6},
+            {"name":"Guide pin","shell_kind":25,"reference":1,"face":14,"cut":true,"through":true,
+             "parameters":"width = pilot","width":4,"offset_x":-6}]"#,
+        volume:.Some(19200.0-PI*(2.0*4.0*40.0+12.0*2.0)),euler:.Some(-2)
+    }
+}
+
+test "face drillings retain the signed support and exact wall type in STEP" {
+    for sink in [false,true] {
+        let c=gallery_face_drill(sink)
+        let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+        assert run.row.status=="pass" && run.row.editable && run.row.analytic
+        let step=run.step.to_str() ?? ""
+        assert step.contains("CYLINDRICAL_SURFACE") && step.contains("CONICAL_SURFACE")==sink
+        let doc=std.json.decode<PartDocument>(gallery_project(c))?
+        let rows=std.json.decode<Vec<Feature>>(std.json.encode(doc.features))?
+        let h=History {}
+        assert replay(rows,mut h)==0 && h.drill.holes.len()==2
+        if sink { assert h.frames[2].n.z<0.0 } else { assert h.frames[2].n.x>0.0 }
+    }
+}

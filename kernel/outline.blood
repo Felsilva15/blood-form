@@ -6,7 +6,7 @@ pub struct XY { x: f64, y: f64 }
 // Work in the unit bounding box. The user can change feature width and
 // length independently without losing the original sketch coordinates.
 priv fn unit_path(path: [XY]) -> Vec<XY> {
-    if path.len() < 3 || path.len() > 96 { return [] }
+    if path.len() < 3 || path.len() > 768 { return [] }
     let lo = path[0]
     let hi = path[0]
     for p in path {
@@ -88,10 +88,26 @@ priv fn ear(points: [XY], ids: [u64], a: u64, b: u64, c: u64) -> bool {
     true
 }
 
+// Many planar exchange files approximate a circle with short edges.
+// Keep a convex cap whole during Boolean operations to avoid splitting
+// the opposing wall on hundreds of internal tessellation diagonals.
+priv fn dense_convex_outline(path:[XY]) -> bool {
+    if path.len()<=96 { return false }
+    let p=normalized(path)
+    for i in 0..p.len() {
+        if turn(p[i],p[(i+1)%p.len()],p[(i+2)%p.len()])<=EPS { return false }
+    }
+    true
+}
+
 priv fn cap_outline(mut m: Mesh, points: [XY]) -> bool {
+    triangulate_outline(mut m,points,true)
+}
+
+priv fn triangulate_outline(mut m: Mesh, points: [XY], paired:bool) -> bool {
     let ids: Vec<u64> = []
     for i in 0..points.len() { ids.push(i) }
-    let offset = points.len().to_u32()
+    let offset = if paired { points.len().to_u32() } else { 0u32 }
     while ids.len() >= 3 {
         let n = ids.len()
         for j in 0..n {
@@ -99,7 +115,7 @@ priv fn cap_outline(mut m: Mesh, points: [XY]) -> bool {
             let b = ids[j]
             let c = ids[(j+1) % n]
             if !ear(points,ids,a,b,c) { continue }
-            triangle(mut m, a.to_u32(), c.to_u32(), b.to_u32())
+            if paired { triangle(mut m, a.to_u32(), c.to_u32(), b.to_u32()) }
             triangle(mut m, offset + a.to_u32(), offset + b.to_u32(), offset + c.to_u32())
             let _ = ids.remove(j) ?? { return false }
             break

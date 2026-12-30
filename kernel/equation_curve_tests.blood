@@ -1,0 +1,95 @@
+namespace bloodform
+
+test "equation guide follows a local helix with units and one turn" {
+    let f=std.json.decode<Feature>(r#"{"datum":62,"equation_x":"10*mm*cos(t)","equation_y":"cm*sin(t)","equation_z":"inch*t/360","t_start":0,"t_end":360}"#)?
+    let h=History {}
+    assert replay([f],mut h)==0
+    assert h.curves.len()==1
+    let points=h.curves[0].points[..]
+    assert points.len()>16 && points.len()<=65
+    assert norm(sub(points[0],vec(10.0,0.0,0.0)))<TOL
+    assert norm(sub(points[points.len()-1],vec(10.0,0.0,25.4)))<TOL
+    for p in points {
+        let angle=p.z*2.0*PI/25.4
+        assert norm(sub(p,vec(10.0*angle.cos(),10.0*angle.sin(),p.z)))<TOL
+    }
+}
+
+test "equation guide rejects malformed programs, stationary spans, crossing and underresolved geometry" {
+    for raw in [
+        r#"{"datum":62,"equation_x":"t","equation_y":"sqrt(-1)"}"#,
+        r#"{"datum":62,"equation_x":"t","equation_y":"1/(t-0.5)"}"#,
+        r#"{"datum":62,"equation_x":"t","equation_y":"foo(t)"}"#,
+        r#"{"datum":62,"equation_x":"t;let a=1","equation_y":"0"}"#,
+        r#"{"datum":62,"equation_x":"t","equation_y":"0","t_end":0}"#,
+        r#"{"datum":62,"equation_x":"t","equation_y":"0","t_start":2}"#,
+        r#"{"datum":62,"equation_x":"10001*t","equation_y":"0"}"#,
+        r#"{"datum":62,"equation_x":"0","equation_y":"0"}"#,
+        r#"{"datum":62,"equation_x":"abs(t-0.5)","equation_y":"0"}"#,
+        r#"{"datum":62,"equation_x":"t","equation_y":"5*sin(46080*t)"}"#,
+        r#"{"datum":62,"equation_x":"sin(t)","equation_y":"sin(2*t)","t_start":-40,"t_end":220}"#
+    ] {
+        let f=std.json.decode<Feature>(raw)?
+        let h=History {}
+        assert replay([f],mut h)!=0
+    }
+}
+
+test "equation guide compiles prior named parameters and drives an oriented path point and a sweep" {
+    let fs=std.json.decode<Vec<Feature>>(r#"[
+        {"datum":1,"z":12,"parameters":"let span = 2*15"},
+        {"datum":62,"equation_x":"span*t","equation_y":"0","reference":1,"reverse":true,
+         "parameters":"t_end = 2"},
+        {"datum":35,"reference":2,"edge_fraction":0.25},
+        {"sketch":true,"reference":2,"width":2,"length":3},
+        {"profile":4,"form":4,"reference_c":2}
+    ]"#)?
+    let h=History {}
+    assert replay(fs,mut h)==0
+    assert norm(sub(h.frames[2].origin,vec(45.0,0.0,12.0)))<TOL
+    assert norm(sub(h.frames[2].n,vec(-1.0,0.0,0.0)))<TOL
+    assert (volume_of(h.model.faces)-360.0).abs()<TOL
+    fs[0].hidden=true
+    let skipped=History {}
+    assert replay(fs,mut skipped)==0 && skipped.curves.is_empty() && skipped.model.faces.is_empty()
+}
+
+test "equation guide curvature uses the derivatives of the original expression" {
+    let f=std.json.decode<Feature>(r#"{"datum":62,"equation_x":"12*cos(t)","equation_y":"12*sin(t)","t_start":10,"t_end":130}"#)?
+    let result=CurvatureProbe {}
+    for reverse in [true,false] {
+        f.reverse=reverse
+        assert probe_curvature([f.clone()],0,0.333,0.0,mut result)==1
+        let sign=if reverse { -1.0 } else { 1.0 }
+        assert result.signed && (result.k1-sign/12.0).abs()<1e-10
+    }
+    f.equation_z="3*t/rad"
+    f.reverse=false
+    assert probe_curvature([f.clone()],0,0.619,0.0,mut result)==1
+    assert !result.signed && (result.k1-12.0/153.0).abs()<1e-10
+    f.equation_x="t"
+    f.equation_y="0.05*abs(t-70)"
+    assert probe_curvature([f],0,0.5,0.0,mut result)== -3
+}
+
+test "equation guide keeps a simple closed outline once in DXF and refuses a second winding" {
+    let shape=std.json.decode<Feature>(r#"{"datum":62,"equation_x":"12*cos(t)","equation_y":"8*sin(t)","t_end":360}"#)?
+    let h=History {}
+    assert replay([shape.clone()],mut h)==0
+    assert h.curves[0].closed
+    let bytes=spatial_output(h.curves[0])
+    assert bytes.contains("AcDb3dPolyline") && bytes.contains("\n70\n9\n")
+    let bad=History {}
+    shape.t_end=720.0
+    assert replay([shape],mut bad)!=0
+}
+
+test "equation guide can feed an open surface extrusion on the same adaptive stations" {
+    let fs=std.json.decode<Vec<Feature>>(r#"[
+      {"datum":62,"equation_x":"40*t","equation_y":"8*t*t"},
+      {"datum":27,"profiles":[1],"depth":5}
+    ]"#)?
+    let h=History {}
+    assert replay(fs,mut h)==0
+    assert h.patches.len()==1
+}

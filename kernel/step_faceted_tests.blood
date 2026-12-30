@@ -1,0 +1,16 @@
+namespace bloodform
+
+test "STEP faceted declarations cannot conceal curved trims or analytic supports" {
+    for id in [13u32,57] {
+        let run=gallery_execute(gallery_case(id),"2026-01-01T00:00:00.000Z")
+        let text=run.step.to_str()?
+        let out:Vec<u8>=[42,18]
+        assert import_step(run.step,mut out)>0
+        let facets=text.replace("MANIFOLD_SOLID_BREP(","FACETED_BREP(")
+        let rep=text.replace("ADVANCED_BREP_SHAPE_REPRESENTATION(","FACETED_BREP_SHAPE_REPRESENTATION(")
+        for bad in [facets,rep,rep.replace("MANIFOLD_SOLID_BREP(","FACETED_BREP(")] {
+            assert bad!=text
+            assert import_step(std.bytes.of_str(bad),mut out)==0 && out[0]==42 && out[1]==18
+        }
+    }
+}

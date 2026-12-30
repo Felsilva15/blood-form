@@ -1,0 +1,123 @@
+namespace bloodform
+
+@derive(Copy)
+priv struct GlbSpan { first:u64,step:u64,count:u64 }
+
+// Bound both the view and its accessor. A view may be interleaved,
+// indexed elements must be tightly packed. Never add unchecked offsets.
+priv fn glb_span(doc:GlbRoot,a:GlbAccessor,vertex:bool) -> Option<GlbSpan> {
+    if a.bufferView>=doc.bufferViews.len() || a.count==0 || a.count>3*GLB_TRIANGLES { return .None }
+    let v:view GlbBufferView=doc.bufferViews[a.bufferView]
+    let channels=match a.r#type { "VEC2"=>2u64,"VEC3"=>3,"VEC4"=>4,"SCALAR"=>1,_=>return .None }
+    let size=match a.componentType { 5121=>1u64,5123=>2,5125|5126=>4,_=>return .None }
+    if (channels!=1)!=vertex || (vertex && a.componentType==5125) || (a.normalized && size==4) ||
+        (!vertex && (a.normalized || a.componentType==5126 || v.byteStride.is_some())) { return .None }
+    for bound in [a.min[..],a.max[..]] { if !bound.is_empty() && bound.len()!=channels { return .None } }
+    if v.target is .Some(target) { if (target==34962)!=vertex { return .None } }
+    let width=size*channels
+    let stride=v.byteStride ?? width
+    let align=if vertex { 4u64 } else { size }
+    if a.byteOffset>=v.byteLength || a.byteOffset%align!=0 || v.byteOffset%size!=0 ||
+        stride%align!=0 || stride<width || (a.count-1)*stride+width>v.byteLength-a.byteOffset { return .None }
+    .Some(GlbSpan {first:v.byteOffset+a.byteOffset,step:stride,count:a.count})
+}
+
+// Materials and shading channels do not define the solid. Still verify
+// that every primitive references existing streams with compatible sizes.
+priv fn glb_position(doc:GlbRoot,prim:GlbPrimitive) -> Option<u64> {
+    if prim.material is .Some(index) { if index>=doc.materials.len() { return .None } }
+    let .Object {keys,values}=prim.attributes else { return .None }
+    let count=0u64
+    let position=doc.accessors.len()
+    let views:Set<u64>=Set.new()
+    let attrs:Set<str>=Set.new()
+    for i in 0..keys.len() {
+        let key=keys.get(i).clone()
+        if !attrs.insert(key.clone()) { return .None }
+        let id=std.json.decode<u64>(std.json.encode(values.get(i))) ?? { return .None }
+        if id>=doc.accessors.len() { return .None }
+        let a:view GlbAccessor=doc.accessors[id]
+        if count!=0 && a.count!=count { return .None }
+        count=a.count
+        if !views.insert(a.bufferView) && doc.bufferViews[a.bufferView].byteStride.is_none() { return .None }
+        let float=a.componentType==5126
+        if key=="POSITION" {
+            if !float || a.r#type!="VEC3" || a.min.len()!=3 || a.max.len()!=3 { return .None }
+            position=id
+        } else if key=="NORMAL" || key=="TANGENT" {
+            if !float || a.r#type!=(if key=="NORMAL" { "VEC3" } else { "VEC4" }) { return .None }
+        } else if key.starts_with("TEXCOORD_") || key.starts_with("COLOR_") {
+            let uv=key.starts_with("TEXCOORD_")
+            let prefix=if uv { 9u64 } else { 6u64 }
+            if key.len()==prefix || (!float && !a.normalized) { return .None }
+            for j in prefix..key.len() { if !digit(key.byte(j)) { return .None } }
+            if (uv && a.r#type!="VEC2") || (!uv && a.r#type!="VEC3" && a.r#type!="VEC4") { return .None }
+        } else { return .None }
+    }
+    if position==doc.accessors.len() { return .None }
+    .Some(position)
+}
+
+priv fn glb_bound(values:[f64],p:Point) -> bool {
+    values[0].to_f32().to_f64()==p.x && values[1].to_f32().to_f64()==p.y && values[2].to_f32().to_f64()==p.z
+}
+
+priv fn glb_indices(doc:GlbRoot,data:[u8],a:GlbAccessor,n:u64,mut ids:Vec<u32>) -> bool {
+    let stream=glb_span(doc,a,false) ?? { return false }
+    if stream.count%3!=0 { return false }
+    let lo=n
+    let hi=0u64
+    for k in 0..stream.count {
+        let i=stream.first+k*stream.step
+        let id=if stream.step==1 { data[i].to_u64() }
+            else if stream.step==2 { data[i].to_u64()+data[i+1].to_u64()*256 }
+            else { std.bytes.load_u32_le(data,i).to_u64() }
+        // The maximum value of the component type is reserved for restart.
+        if id>=n || (stream.step==1 && id==255) || (stream.step==2 && id==65535) { return false }
+        if id<lo { lo=id }
+        if id>hi { hi=id }
+        ids.push(id.to_u32())
+    }
+    (a.min.is_empty() || a.min[0]==lo.to_f64()) && (a.max.is_empty() || a.max[0]==hi.to_f64())
+}
+
+priv fn glb_triangles(doc:GlbRoot,data:[u8],prim:GlbPrimitive,r:Frame,reverse:bool,
+    mut work:u64,mut req:SewInput) -> bool {
+    if prim.mode!=4 { return false }
+    let id=glb_position(doc,prim) ?? { return false }
+    let a:view GlbAccessor=doc.accessors[id]
+    let stream=glb_span(doc,a,true) ?? { return false }
+    // A shared position stream may be instanced or split across materials.
+    // Bound repeated scans independently from the final triangle budget.
+    work+=stream.count
+    if work>12*GLB_TRIANGLES { return false }
+    let ids:Vec<u32>=[]
+    if prim.indices is .Some(index) {
+        if index>=doc.accessors.len() || !glb_indices(doc,data,doc.accessors[index],stream.count,mut ids) { return false }
+    } else {
+        if stream.count%3!=0 { return false }
+        for i in 0..stream.count { ids.push(i.to_u32()) }
+    }
+    if req.faces.len()+ids.len()/3>GLB_TRIANGLES { return false }
+    let points:Vec<Point>=[]
+    let bounds=empty_box()
+    for i in 0..stream.count {
+        let p=stl_vector(data,stream.first+i*stream.step)
+        if !query_point(p) { return false }
+        grow(mut bounds,p)
+        // glTF +Y is up. The proper rotation (x,-z,y) leaves winding
+        // intact. Only a reflected node requires a triangle reversal.
+        let q=world(r,p)
+        let dest=vec(1000.0*q.x,-1000.0*q.z,1000.0*q.y)
+        if !query_point(dest) { return false }
+        points.push(dest)
+    }
+    if !glb_bound(a.min,bounds.lo) || !glb_bound(a.max,bounds.hi) { return false }
+    for i in 0..(ids.len()/3) {
+        let p=points[ids[3*i]]
+        let q=points[ids[3*i+1]]
+        let s=points[ids[3*i+2]]
+        if !stl_triangle(vec(0.0,0.0,0.0),p,if reverse { s } else { q },if reverse { q } else { s },mut req) { return false }
+    }
+    true
+}

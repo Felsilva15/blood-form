@@ -1,0 +1,66 @@
+namespace bloodform
+
+// Local Y identifies the original positive or negative intersection.
+// A surviving sharp corner has no bridge. A fillet supplies its radius,
+// while a chamfer's setback is the chord to the pre-cut junction.
+priv fn step_junction_size(edge:PrismEdge,missing:bool,sign:f64,p:RoundPair) -> f64 {
+    if missing { return 0.0 }
+    if edge.radius>0.0 { return edge.radius }
+    let corner=world(p.frame,vec(p.chord,sign*p.half,p.height))
+    norm(sub(edge.a,corner))
+}
+
+priv fn step_drum_join(top:[StepTrim],i:u64,j:u64,r:Frame,h:f64,mut rows:Vec<Feature>) -> bool {
+    let p=RoundPair {}
+    if !step_drum_axes(top[i].edge,top[j].edge,r,h,mut p) { return false }
+    let n=top.len()
+    let next=(i+1)%n
+    let prev=(i+n-1)%n
+    let high=if p.op==2 { next } else { prev }
+    let low=if p.op==2 { prev } else { next }
+    let size=step_junction_size(top[high].edge,high==j,1.0,p)
+    let other=step_junction_size(top[low].edge,low==j,-1.0,p)
+    let fillet=top[if high==j { low } else { high }].edge.radius>0.0
+    let finish=SeamFinish {kind:if fillet { "fillet" } else { "chamfer" },distance:size,opposite:.Some(other)}
+    let wire:Vec<PrismEdge>=[]
+    let basis=Frame {}
+    let depth=0.0f64
+    if seam_profile(p,finish,mut basis,mut depth,mut wire)!=0 || wire.len()!=n { return false }
+    // Reconstruct the contact points and both setbacks independently.
+    // Reject a mixed finish, an arbitrary extra arc or a skew bridge
+    // even when the cylinder radii and cap area happen to agree.
+    let upper=shifted(basis,depth)
+    for k in 0..n {
+        let actual:view PrismEdge=top[(i+k)%n].edge
+        let expected:view PrismEdge=wire[k]
+        if norm(sub(actual.a,world(upper,expected.a)))>TOL || norm(sub(actual.b,world(upper,expected.b)))>TOL ||
+            (actual.angle-expected.angle).abs()>TOL || (actual.radius-expected.radius).abs()>TOL ||
+            (actual.radius>0.0 && norm(sub(actual.center,world(upper,expected.center)))>TOL) { return false }
+    }
+    let opposite=if (size-other).abs()<=TOL { -1.0 } else { other }
+    if !step_finished_pair(p,if fillet { 1 } else { 2 },size,opposite,mut rows) { return false }
+    let stats:Vec<f64>=[]
+    let result=EvaluatedPart {}
+    if !prism_wire_stats(wire,depth,basis,mut stats) || rebuild(rows,false,[],3,0.0,mut result)!=0 ||
+        !result.inactive.is_empty() || result.stats.len()!=26 || result.stats[17]!=1.0 || result.stats[19]!=2.0 { return false }
+    for k in 0..5u64 {
+        if (stats[k]-result.stats[21+k]).abs()>TOL*std.num.max(1.0,stats[k].abs()) { return false }
+    }
+    true
+}
+
+// The cap can start on any edge, including a trim. Try each possible
+// stock arc, leaving at most one bridge between the two original walls.
+priv fn step_finished_cylinders(top:[StepTrim],r:Frame,h:f64,mut rows:Vec<Feature>) -> bool {
+    let n=top.len()
+    for i in 0..n {
+        for offset in (n-2)..3u64 {
+            let candidate:Vec<Feature>=[]
+            if step_drum_join(top,i,(i+offset)%n,r,h,mut candidate) {
+                rows=move candidate
+                return true
+            }
+        }
+    }
+    false
+}

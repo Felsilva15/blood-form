@@ -59,7 +59,20 @@ test('project actions, ribbon tabs and commands occupy separate rows above the c
   await expect(page.locator('footer #status:last-child')).toHaveText('Ready')
   await expect(header.locator('.project-bar [data-menu=file]')).toBeVisible()
   await expect(header.locator('.project-bar [data-act=home-screen]')).toBeVisible()
-  await expect(tools.getByRole('tab')).toHaveText(['Model', 'Insert', 'Inspect', 'Manage', 'View'])
+  await expect(tools.getByRole('tab')).toHaveText([
+    'Model',
+    'Insert',
+    'Modify',
+    'Construct',
+    'Surface',
+    'Sheet Metal',
+    'Weldments',
+    'Mold',
+    'Drawings',
+    'Inspect',
+    'Manage',
+    'View',
+  ])
   await expect(tab(page, 'Model')).toHaveAttribute('aria-selected', 'true')
   expect(
     await tools
@@ -100,10 +113,30 @@ test('project actions, ribbon tabs and commands occupy separate rows above the c
   await expect(tab(page, 'Model')).toHaveAttribute('aria-selected', 'true')
 })
 
+test('all part and assembly categories fit a single command row at desktop widths', async ({ page }) => {
+  const tools = page.locator('#tools')
+  for (const mode of ['Model', 'Assemble'] as const) {
+    if (mode === 'Assemble') await switchWorkspace(page, mode)
+    for (const name of await tools.getByRole('tab').allTextContents()) {
+      await tab(page, name).click()
+      const group = tools.getByRole('tabpanel', { name, exact: true })
+      await expect(group.getByRole('button').first()).toBeVisible()
+      for (const width of [1024, 1280, 1366, 2312]) {
+        await page.setViewportSize({ width, height: 850 })
+        expect(
+          await group.evaluate((node) => node.scrollWidth - node.clientWidth),
+          `${mode} / ${name} at ${width}px`,
+        ).toBe(0)
+      }
+    }
+  }
+})
+
 test('ribbon tabs replace the command row and preserve the active tab through edits', async ({ page }) => {
   const commands = page.locator('#tools .ribbon-groups button')
   const model = await commands.allTextContents()
-  expect(model).toHaveLength(15)
+  expect(model).toHaveLength(18)
+  expect(model).toEqual(expect.arrayContaining(['Regions', 'Link sketch', 'Bodies']))
   const select = async (name: string) => {
     await tab(page, name).click()
     await expect(page.locator('#tools').getByRole('tab', { selected: true })).toHaveText(name)
@@ -172,7 +205,15 @@ test('arrow keys, Home and End move tab focus and selection together on narrow s
 test('Assemble returns to instance commands without switching workspaces', async ({ page }) => {
   const tools = page.locator('#tools')
   await switchWorkspace(page, 'Assemble')
-  await expect(tools.getByRole('tab')).toHaveText(['Assemble', 'Inspect', 'Manage', 'View'])
+  await expect(tools.getByRole('tab')).toHaveText([
+    'Assemble',
+    'Components',
+    'Motion',
+    'Drawings',
+    'Inspect',
+    'Manage',
+    'View',
+  ])
   await expectStackedCommands(page)
   await expect(command(page, 'Insert')).toBeVisible()
   await tab(page, 'Inspect').click()

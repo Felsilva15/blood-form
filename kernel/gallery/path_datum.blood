@@ -1,0 +1,28 @@
+namespace bloodform
+
+priv fn gallery_path_datum() -> GalleryCase {
+    GalleryCase {
+        title:"Helical inspection shoe",group:"Construction",
+        check:"A point and a plane track the same station one quarter of the way along a helix. The 8 × 6 mm shoe extends 4 mm along the tangent.",
+        input:r#"[{"name":"Guide","datum":22,"width":24,"pitch":20,"turns":1.5},
+            {"name":"Station","datum":35,"reference":1,"edge_fraction":0.25,"parameters":"let station = 1 / 4\nedge_fraction = station"},
+            {"name":"Tangent normal","datum":36,"reference":1,"edge_fraction":0.25,"parameters":"edge_fraction = station"},
+            {"name":"Pad","sketch":true,"width":8,"length":6,"reference":3},
+            {"name":"Shoe","profile":4,"depth":4}]"#,
+        volume:.Some(192.0),euler:.Some(2)
+    }
+}
+
+test "station plane and point share a measured position and use the true helix tangent" {
+    let c=gallery_path_datum()
+    let fs=std.json.decode<Vec<Feature>>(c.input)?
+    let h=History {}
+    assert replay(fs,mut h)==0
+    let q=6.0*2.0f64.sqrt()
+    let p=vec(-q,q,7.5)
+    let n=unit(vec(-2.0*PI*q,-2.0*PI*q,20.0))
+    assert norm(sub(h.frames[1].origin,p))<TOL && norm(sub(h.frames[2].origin,p))<TOL
+    assert norm(sub(h.frames[2].n,n))<TOL
+    assert norm(sub(cross(h.frames[2].u,h.frames[2].v),n))<TOL
+    assert (volume_of(h.model.faces)-192.0).abs()<TOL
+}

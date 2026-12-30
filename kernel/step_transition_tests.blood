@@ -1,0 +1,80 @@
+namespace bloodform
+
+test "STEP transition recovers a translated sweep, a scaled loft and a multi-section reducer" {
+    for id in [3u32,5,142,104] {
+        let run=gallery_execute(gallery_case(id),"2026-01-01T00:00:00.000Z")
+        assert run.row.status=="pass"
+        let rows:Vec<Feature>=[]
+        assert step_recover(run.step,mut rows)
+        assert rows.len()==2 && rows[0].sketch && rows[1].profile==1
+        if id==3 {
+            assert rows[1].form==3 && (rows[1].end_scale-0.45).abs()<1e-8
+            assert (rows[1].offset_x-8.0).abs()<1e-8
+        } else if id==104 {
+            assert rows[1].form==5 && rows[1].rail.len()==2
+            assert (rows[1].rail[0].scale-2.0).abs()<1e-8
+        } else { assert rows[1].form==2 && rows[1].end_scale==1.0 }
+        let p=EvaluatedPart {}
+        assert rebuild(rows,false,[],3,0.0,mut p)==0
+        for i in 0..11u64 { assert (p.stats[i]-run.part.stats[i]).abs()<1e-6 }
+    }
+}
+
+test "STEP transition keeps an editable wall draft and the independent end-face cuts" {
+    for id in [32u32,336,413] {
+        let run=gallery_execute(gallery_case(id),"2026-01-01T00:00:00.000Z")
+        assert run.row.status=="pass"
+        let rows:Vec<Feature>=[]
+        assert step_recover(run.step,mut rows)
+        assert rows.len()==if id==32 { 2 } else if id==336 { 4 } else { 6 }
+        assert rows[0].sketch && rows[0].shape==0 && rows[1].draft>0.0
+        if id==32 { assert (rows[1].draft-45.0).abs()<1e-7 }
+        else { assert rows[3].through && rows[3].cut }
+        let recovered=EvaluatedPart {}
+        assert rebuild(rows,false,[],3,0.0,mut recovered)==0
+        for i in 0..11u64 { assert (recovered.stats[i]-run.part.stats[i]).abs()<1e-6 }
+    }
+}
+
+test "STEP transition restores signed draft after a rigid placement" {
+    for draft in [-12.0f64,8.0] {
+        let fs:Vec<Feature>=[
+            Feature {sketch:true,width:42.0,length:22.0,x:2.0,angle:17.0},
+            Feature {profile:1,depth:9.0,draft},
+            Feature {transform:1,angle:34.0,dir_x:1.0,dir_y:3.0,dir_z:1.0,x:5.0,y:8.0,z:10.0}]
+        let original=EvaluatedPart {}
+        assert rebuild(fs,false,[],3,0.0,mut original)==0
+        let rows:Vec<Feature>=[]
+        assert recover_dense_plate(original,mut rows)
+        assert rows.len()==3 && rows[0].datum==5 && (rows[2].draft-draft).abs()<1e-7
+    }
+}
+
+test "STEP transition supports vertical end planes with no world Z normal component" {
+    for support in [1u32,2] {
+        let fs:Vec<Feature>=[
+            Feature {sketch:true,shape:3,width:20.0,support},
+            Feature {profile:1,form:3,depth:15.0,offset_x:5.0,offset_y:3.0,end_scale:0.4}]
+        let original=EvaluatedPart {}
+        assert rebuild(fs,false,[],3,0.0,mut original)==0
+        let rows:Vec<Feature>=[]
+        assert recover_dense_plate(original,mut rows)
+        assert rows.len()==3 && rows[2].form==3 && (rows[2].end_scale-0.4).abs()<1e-7
+    }
+}
+
+test "STEP transition keeps a straight opening in an offset multi-section loft" {
+    let fs:Vec<Feature>=[
+        Feature {sketch:true,width:50.0,length:30.0,x:12.0,y:8.0,z:4.0},
+        Feature {profile:1,form:5,rail:[RailSection {x:2.0,y:1.0,z:10.0,scale:1.5},
+            RailSection {x:5.0,y:2.0,z:18.0,scale:0.7}]},
+        Feature {width:5.0,length:4.0,x:9.0,y:6.0,through:true,cut:true}]
+    let original=EvaluatedPart {}
+    assert rebuild(fs,false,[],3,0.0,mut original)==0
+    let rows:Vec<Feature>=[]
+    assert recover_dense_plate(original,mut rows)
+    assert rows.len()==4 && rows[1].form==5 && rows[3].cut && rows[3].through
+    let p=EvaluatedPart {}
+    assert rebuild(rows,false,[],3,0.0,mut p)==0
+    for i in 0..11u64 { assert (p.stats[i]-original.stats[i]).abs()<1e-6 }
+}

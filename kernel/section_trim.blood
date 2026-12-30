@@ -119,18 +119,16 @@ priv fn section_uv_ring(s:Spline,ring:[XY]) -> Vec<TrimUV> {
 // Nested cycles alternate between retained material and holes. A deeper
 // island belongs to its own region. Validate and orient every region by
 // the same routine used for explicit UV trims before returning any wire.
-priv fn section_regions(s:Spline,rings:[Vec<XY>],mut out:[f64]) -> u32 {
+priv fn retained_domains(s:Spline,rings:[Vec<XY>],mut domains:Vec<TrimRegion>) -> bool {
     let depth=Vec.filled<u64>(rings.len(),0)
     for i in 0..rings.len() {
         for j in 0..rings.len() {
             if i==j { continue }
             let inside=trim_location(rings[j],rings[i][0])
-            if inside==0 { return 0 }
+            if inside==0 { return false }
             if inside==1 { depth[i]+=1 }
         }
     }
-    let offset=1u64
-    out[0]=0.0
     for i in 0..rings.len() {
         if depth[i]%2!=0 { continue }
         let data=TrimInput {surface:s.clone(),loops:[section_uv_ring(s,rings[i])]}
@@ -140,7 +138,18 @@ priv fn section_regions(s:Spline,rings:[Vec<XY>],mut out:[f64]) -> u32 {
             }
         }
         let result=make_region(data)
-        let retained=result.pop() ?? { return 0 }
+        let retained=result.pop() ?? { return false }
+        domains.push(move retained)
+    }
+    true
+}
+
+priv fn section_regions(s:Spline,rings:[Vec<XY>],mut out:[f64]) -> u32 {
+    let domains:Vec<TrimRegion>=[]
+    if !retained_domains(s,rings,mut domains) { return 0 }
+    let offset=1u64
+    out[0]=0.0
+    for retained in domains {
         if offset>=out.len() { return 0 }
         out[0]+=1.0
         out[offset]=retained.wires.len().to_f64()
@@ -159,6 +168,14 @@ priv fn section_regions(s:Spline,rings:[Vec<XY>],mut out:[f64]) -> u32 {
     offset.to_u32()
 }
 
+priv fn plane_rings(q:PlaneSlice,positive:bool,mut rings:Vec<Vec<XY>>) -> bool {
+    let graph=SliceGraph {nodes:[],width:slice_extent(q.surface.u),height:slice_extent(q.surface.v)}
+    if !slice_cell(q.surface,q,mut graph,0) || !finish_section_border(q,positive,mut graph) {
+        return false
+    }
+    section_cycles(q.surface,mut graph,mut rings)
+}
+
 @export("cad_surface_plane_trim")
 pub fn surface_plane_trim(data:[u8],mut out:[f64]) -> u32 {
     if data.len()>1048576 || out.is_empty() { return 0 }
@@ -168,12 +185,8 @@ pub fn surface_plane_trim(data:[u8],mut out:[f64]) -> u32 {
         (request.keep!="negative" && request.keep!="positive") || request.plane.kind!="plane" ||
         !valid_support(request.plane) || !patch_exportable(request.surface) { return 0 }
     let q=PlaneSlice {surface:move request.surface,plane:move request.plane,steps:request.steps}
-    let graph=SliceGraph {nodes:[],width:slice_extent(q.surface.u),height:slice_extent(q.surface.v)}
-    if !slice_cell(q.surface,q,mut graph,0) || !finish_section_border(q,request.keep=="positive",mut graph) {
-        return 0
-    }
     let rings:Vec<Vec<XY>>=[]
-    if !section_cycles(q.surface,mut graph,mut rings) { return 0 }
+    if !plane_rings(q,request.keep=="positive",mut rings) { return 0 }
     section_regions(q.surface,rings,mut out)
 }
 

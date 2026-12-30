@@ -1,0 +1,134 @@
+namespace bloodform
+
+// Read stored ZIP members independently of the writer.
+priv fn urdf_test_entry(data:[u8],name:str) -> Vec<u8> {
+    let i=0u64
+    while i+30<=data.len() && mf_long(data,i)==0x04034b50 {
+        let start=i+30+mf_short(data,i+26)
+        let end=start+mf_long(data,i+18)
+        if end>data.len() || mf_short(data,i+8)!=0 || mf_short(data,i+28)!=0 { return [] }
+        let path=data[(i+30)..start].to_str() ?? { return [] }
+        if path==name {
+            if mf_crc(data[start..end]).to_u64()!=mf_long(data,i+14) { return [] }
+            return std.slice.to_vec(data[start..end])
+        }
+        i=end
+    }
+    []
+}
+
+priv fn urdf_fixture() -> str {
+    r#"{"name":"Rig<&","features":[{"width":100,"length":20,"depth":10}],
+        "components":[{"features":[{"width":8,"length":6,"depth":4}],"material":"Steel"}],
+        "instances":[{"x":10,"y":20,"z":0,"angle":90,"fixed":true},
+        {"x":30,"y":0,"z":0,"angle":0,"mate":1,"parent":1,"joint_x":10,"spin":90,
+        "dynamics":[{"axis":0,"effort":25,"velocity":1.5,"friction":0.2}]},
+        {"x":20,"y":0,"z":0,"angle":0,"mate":2,"parent":2,"component":1,
+        "joint_ry":90,"travel":20,"travel_min":10,"travel_max":45}]}"#
+}
+
+priv fn urdf_test_value(s:str,tag:str) -> f64 {
+    let prefix="$tag=\""
+    let i=(s.find(prefix) ?? { return 1e20 })+prefix.len()
+    let j=s.find_from("\"",i) ?? { return 1e20 }
+    std.num.parse_f64(s[i..j]) ?? 1e20
+}
+
+test "URDF exports SI meshes, link inertia and solved connector offsets in a stored package" {
+    let input=std.bytes.of_str(urdf_fixture())
+    let out:Vec<u8>=[99]
+    let n=export_urdf(input,mut out)
+    assert n>1000 && out[0]==99
+    out=Vec.filled<u8>(n.to_u64(),0)
+    assert export_urdf(input,mut out)==n
+    assert mf_short(out,out.len()-12)==3
+    let xml=urdf_test_entry(out,"robot.urdf").to_str()?
+    assert xml.contains("version=\"1.2\"") && !xml.contains("Rig<&")
+    assert xml.contains("<link name=\"world\"") && xml.contains("<parent link=\"world\"")
+    assert xml.contains("<joint name=\"joint_1\" type=\"fixed\"")
+    assert xml.contains("<joint name=\"joint_2\" type=\"revolute\"")
+    assert xml.contains("<joint name=\"joint_3\" type=\"prismatic\"")
+    let joints=xml.split("<joint name=\"")
+    assert joints.len()==4
+    assert (urdf_test_value(xml,"value")-0.054).abs()<1e-12
+    assert (urdf_test_value(xml,"ixx")-2.25e-6).abs()<1e-14
+    assert (urdf_test_value(joints[2],"lower")+1.5*PI).abs()<1e-10
+    assert (urdf_test_value(joints[2],"upper")-0.5*PI).abs()<1e-10
+    assert urdf_test_value(joints[2],"effort")==25.0 && urdf_test_value(joints[2],"velocity")==1.5
+    assert urdf_test_value(joints[2],"friction")==0.2
+    assert joints[3].contains("<parent link=\"link_2\"") && joints[3].contains("<axis xyz=\"0 0 1\"")
+    assert (urdf_test_value(joints[3],"lower")+0.01).abs()<1e-12
+    assert (urdf_test_value(joints[3],"upper")-0.025).abs()<1e-12
+    let stl=urdf_test_entry(out,"meshes/part_0.stl")
+    // The native tessellator uses a four-triangle center fan on each face.
+    assert mf_long(stl,80)==24 && stl.len()==1284
+    let box=empty_box()
+    for i in 0..24u64 {
+        for j in 0..3u64 { grow(mut box,stl_vector(stl,96+i*50+j*12)) }
+    }
+    assert norm(sub(sub(box.hi,box.lo),vec(0.1,0.02,0.01)))<1e-8
+    assert urdf_test_entry(out,"meshes/part_1.stl").len()==1284
+}
+
+test "URDF rejects invalid mates, missing sources and empty active sets without touching output" {
+    let out:Vec<u8>=[11,23]
+    let input=urdf_fixture()
+    assert export_urdf(std.bytes.of_str(input.replace("\"parent\":1","\"parent\":2")),mut out)== -28
+    assert export_urdf(std.bytes.of_str(input.replace("\"component\":1","\"component\":2")),mut out)== -13
+    assert export_urdf(std.bytes.of_str(input.replace("\"travel\":20","\"travel\":46")),mut out)== -67
+    assert export_urdf(std.bytes.of_str(input.replace("\"x\":","\"suppressed\":true,\"x\":")),mut out)== -15
+    assert export_urdf(b"{}",mut out)== -13
+    assert out[0]==11 && out[1]==23
+}
+
+test "URDF gallery fixtures preserve units, nested leaves, gears and suppressed datums" {
+    for c in [gallery_case(35),gallery_dynamic_slide(),gallery_nested_assembly(),motion_cases(0),motion_cases(1),gallery_motion_link()] {
+        let data=std.bytes.of_str(gallery_project(c))
+        let out=Vec.filled<u8>(1000000,0)
+        let n=export_urdf(data,mut out)
+        assert n>0 && n<=1000000
+        let xml=urdf_test_entry(out[..n.to_u64()],"robot.urdf").to_str()?
+        assert xml.split("<visual>").len()==c.shells+1
+        assert xml.split("<collision>").len()==c.shells+1
+        if c.title=="Damped guide carriage" {
+            assert xml.contains("version=\"1.0\"") && xml.contains("type=\"prismatic\"")
+            assert (urdf_test_value(xml,"velocity")-0.065).abs()<1e-10
+            assert (urdf_test_value(xml,"damping")-5.0).abs()<1e-10
+        }
+        if c.title=="Twin roller carriage" {
+            assert xml.split("<inertial>").len()==4
+            assert xml.split("meshes/part_2.stl").len()==9
+        }
+        if c.title=="Counter-rotating indicators" || c.title=="Rack travel indicators" {
+            assert xml.contains("<mimic joint=\"joint_2\"")
+            let ratio=if c.title=="Counter-rotating indicators" { -2.0 } else { 0.06/(2.0*PI) }
+            assert (urdf_test_value(xml,"multiplier")-ratio).abs()<1e-10
+            assert xml.split("<inertial>").len()==3
+        }
+        if c.title=="Synchronized clamp" {
+            assert xml.contains("<mimic joint=\"joint_4\"")
+            assert (urdf_test_value(xml,"multiplier")-0.1*0.001*180.0/PI).abs()<1e-10
+        }
+    }
+}
+
+test "URDF serial axes follow the unspun connector and screw lead with no invented bounds" {
+    let raw=r#"{"features":[{}],"instances":[{"x":0,"y":0,"z":0,"angle":0},
+        {"x":5,"y":4,"z":0,"angle":0,"parent":1,"mate":5,"spin":90,"travel":5,"cross_travel":3},
+        {"x":0,"y":1,"z":0,"angle":0,"parent":2,"mate":4,"spin":90,"lead":-8}]}"#
+    let out=Vec.filled<u8>(20000,0)
+    let n=export_urdf(std.bytes.of_str(raw),mut out)
+    assert n>0 && n<=20000
+    let xml=urdf_test_entry(out,"robot.urdf").to_str()?
+    assert xml.split("<joint name=").len()==7
+    assert xml.contains("xyz=\"1 0 0\"") && xml.contains("xyz=\"0 1 0\"") && xml.contains("xyz=\"0 0 1\"")
+    assert xml.contains("<mimic joint=\"joint_3\"") && !xml.contains("effort=")
+    assert (urdf_test_value(xml,"multiplier")+0.008/(2.0*PI)).abs()<1e-12
+}
+
+test "URDF refuses a live mirror, preserves previous bytes and bounds the input" {
+    let out:Vec<u8>=[1,2]
+    assert export_urdf(std.bytes.of_str(gallery_instance_mirror().input),mut out)== -91001
+    assert export_urdf(Vec.filled<u8>(1048577,0),mut out)== -12
+    assert out[0]==1 && out[1]==2
+}

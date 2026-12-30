@@ -1,0 +1,41 @@
+namespace workbench
+
+priv fn uses_sketch_pattern(s:State,f:Row) -> bool {
+    f.profile>0 && f.profile.to_u64()<=s.rows.len() && s.rows[f.profile.to_u64()-1].sketch_op==4
+}
+
+@derive(std.Json)
+priv struct SketchPatternDraft {
+    name:str,sketch:bool=true,shape:u32,reference:u32,sketch_op:u32=4
+    nx:u32=2,ny:u32=1,dx:f64=40.0,dy:f64=30.0
+}
+
+priv fn sketch_pattern_draft(s:State,count:u32) -> str {
+    let source:view Row=s.rows[s.selected.to_u64()]
+    std.json.encode(SketchPatternDraft { name:"Sketch pattern $count",reference:s.selected.to_u32()+1,shape:source.shape })
+}
+
+priv fn sketch_pattern_editor(s:State,f:Row) -> str {
+    let out=repeat_fields(s,f)
+    if f.polar { out.push("<p>The source center is the axis. The first copy starts on positive X.</p>") }
+    else { out.push("<p>The grid is centered on the source sketch. Set 2–64 copies in total.</p>") }
+    out
+}
+
+test "search offers patterns on a single circle and excludes nested profile and path patterns" {
+    let seed=Row { sketch:true,name:"Circle",shape:1,cut:false,intersect:false,through:false,hidden:false,
+        polar:false,nx:1,ny:1,reference:0 }
+    let s=State { region_name:"search",rows:[seed],selected:0,tool_id:4 }
+    assert sketch_tool_commands(s).contains("Pattern sketch") && !sketch_tool_commands(s).contains("Offset sketch")
+    let draft=std.json.decode<SketchPatternDraft>(sketch_tool_draft(s))?
+    assert draft.reference==1 && draft.shape==1 && draft.nx==2 && draft.sketch_op==4
+    s.rows.push(Row { sketch:true,name:"Pattern",shape:1,sketch_op:4,cut:false,intersect:false,
+        through:false,hidden:false,polar:false,nx:2,ny:1,reference:1 })
+    s.selected=1
+    assert sketch_tool_commands(s)==""
+    assert inspector(s).contains("X spacing") && !inspector(s).contains("None")
+    s.rows.push(Row { sketch:false,name:"Extrusion",shape:1,profile:2,cut:false,intersect:false,
+        through:false,hidden:false,polar:false,nx:1,ny:1,reference:0 })
+    s.selected=2
+    assert path_command(s)=="" && inspector(s).contains("2 regions")
+}

@@ -1,0 +1,84 @@
+namespace bloodform
+
+// The two passive occurrences are one constraint. The coupler owns the
+// dimensions and branch. Both Z values are offsets from the crank's plane.
+priv fn has_pin_dimensions(p:MateInput) -> bool {
+    p.crank_radius!=0.0 || p.coupler_length!=0.0 || p.rocker_length!=0.0 ||
+        p.pivot_x!=0.0 || p.pivot_y!=0.0 || p.branch!=0
+}
+
+priv fn has_loop_fields(p:MateInput) -> bool {
+    has_pin_dimensions(p) || p.slide_angle!=0.0 || p.slide_offset!=0.0
+}
+
+priv fn passive_link(p:MateInput) -> bool {
+    !p.fixed && p.x==0.0 && p.y==0.0 && p.angle==0.0 && p.angle_x==0.0 && p.angle_y==0.0 &&
+    p.z.is_finite() && p.z.abs()<=10000.0 && p.mirror_axis==0 && p.mirror_offset==0.0 &&
+    p.mirror_heading==0 && p.driver==0 && p.drive_zero==0.0 && p.spin==0.0 &&
+    p.travel==0.0 && p.cross_travel==0.0 && p.lead==1.0 && p.ratio== -1.0 &&
+    p.spin_min== -180.0 && p.spin_max==180.0 && (p.mate==13 || p.mate==14 || (p.travel_min== -100.0 && p.travel_max==100.0)) &&
+    p.cross_min== -100.0 && p.cross_max==100.0
+}
+
+priv fn passive_pose(base:Frame,p:MateInput,start:Point,finish:Point) -> Instance {
+    let delta=sub(finish,start)
+    let angle=principal_degrees(delta.y.atan2(delta.x))
+    let origin=world(base,vec(start.x,start.y,p.z))
+    let pose=Instance {x:origin.x,y:origin.y,z:origin.z,angle:0.0,spin:angle,suppressed:p.suppressed}
+    read_orientation(mut pose,spun_connector(base,angle))
+    pose
+}
+
+// Both loops have the same input and adjacent passive members. Undo only
+// the input spin to keep offsets, the ground pose and all mounting rotations.
+priv fn linkage_pair(items:[MateInput],i:u64,mut poses:Vec<Instance>) -> u32 {
+    if i+1>=items.len() { return 67 }
+    let link:view MateInput=items[i]
+    let follower:view MateInput=items[i+1]
+    if link.parent==0 || link.parent>i || follower.mate!=link.mate+1 || follower.parent!=i+1 ||
+        !passive_link(link) || !passive_link(follower) || has_loop_fields(follower) ||
+        (link.branch!=1 && link.branch!=2) { return 67 }
+    let input:view MateInput=items[link.parent-1]
+    // The output rocker turns about a fixed pivot in the upstream
+    // linkage plane. Its solved heading and origin can therefore drive a
+    // second closed loop without adding an independent spin coordinate.
+    if input.parent==0 { return 67 }
+    if input.mate==11 {
+        if input.parent>=link.parent || items[input.parent-1].mate!=10 { return 67 }
+    } else if (input.mate!=1 && input.mate!=7) || !items[input.parent-1].fixed { return 67 }
+    let r=link.crank_radius
+    let a=link.coupler_length
+    for d in [r,a,link.rocker_length,link.pivot_x,link.pivot_y] {
+        if !d.is_finite() || d.abs()>10000.0 { return 2 }
+    }
+    if r<0.01 || a<0.01 { return 67 }
+    let driver=poses[link.parent-1]
+    let base=spun_connector(joint_frame(input,occurrence_frame(driver)),-driver.spin)
+    let (s,c)=(driver.spin*PI/180.0).sin_cos()
+    let tip=vec(r*c,r*s,0.0)
+    if link.mate==12 { return slider_crank_solution(base,tip,driver.spin,link,follower,mut poses) }
+    four_bar_solution(base,tip,link,follower,mut poses)
+}
+
+// In the neutral crank plane A is the fixed input axis, B the crank tip,
+// D the fixed output axis. C is the left or right intersection of circles
+// about B and D. Use factored expressions near either toggle position.
+priv fn four_bar_solution(base:Frame,tip:Point,link:MateInput,rocker:MateInput,mut poses:Vec<Instance>) -> u32 {
+    let a=link.coupler_length
+    let b=link.rocker_length
+    let pivot=vec(link.pivot_x,link.pivot_y,0.0)
+    if b<0.01 || norm(pivot)<0.01 || link.slide_angle!=0.0 || link.slide_offset!=0.0 { return 67 }
+    let chord=sub(pivot,tip)
+    let d=norm(chord)
+    let sum=a+b
+    let difference=(a-b).abs()
+    let tolerance=1e-9*sum
+    if d<=difference+tolerance || d>=sum-tolerance { return 67 }
+    let x=(d*d+(a-b)*sum)/(2.0*d)
+    let h=((sum-d)*(sum+d)*(d-difference)*(d+difference)).sqrt()/(2.0*d)
+    let normal=vec(-chord.y,chord.x,0.0)
+    let elbow=add(add(tip,times(chord,x/d)),times(normal,if link.branch==1 { h/d } else { -h/d }))
+    poses.push(passive_pose(base,link,tip,elbow))
+    poses.push(passive_pose(base,rocker,pivot,elbow))
+    0
+}

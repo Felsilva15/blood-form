@@ -1,0 +1,23 @@
+namespace bloodform
+
+priv fn gallery_auto_constrain() -> GalleryCase {
+    // Each slightly skew pair is averaged in its constrained direction.
+    // The six solved corners bound a 39.9 x 9.9 foot and a 16 x 15 heel.
+    let f=Feature {sketch:true,shape:4,width:40.0,length:25.0,path:[
+        XY{x:0.0,y:0.0},XY{x:40.0,y:0.1},XY{x:39.9,y:10.0},
+        XY{x:16.0,y:9.9},XY{x:16.1,y:25.0},XY{x:0.1,y:24.9}]}
+    let result=AutoResult {}
+    let input=""
+    if infer_constraints(AutoRequest {index:0,features:[f]},mut result)==0 {
+        input.push(r#"[{"name":"Heel profile","sketch":true,"shape":4,"width":40,"length":25,"path":"#)
+        input.push(std.json.encode(result.path))
+        input.push(",\"constraints\":")
+        input.push(std.json.encode(result.additions))
+        input.push(r#"},{"name":"Angle stop","profile":1,"depth":6}]"#)
+    }
+    GalleryCase {
+        title:"Auto-constrained angle stop",group:"Sketches",kind:.Build,
+        check:"Six inferred horizontal and vertical relations square the rough profile. Edit the sketch, remove a constraint and run Auto constrain again.",
+        input:move input,volume:.Some((39.9*9.9+16.0*15.0)*6.0),euler:.Some(2)
+    }
+}

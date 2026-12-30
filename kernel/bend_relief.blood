@@ -1,0 +1,168 @@
+namespace bloodform
+
+// The blank coordinates are millimeters from the lower left corner.
+// A rectangular punch may run out through either end of the stock.
+// Its two transverse cuts must both land on straight strips.
+@derive(Copy)
+priv struct BendWindow { left:f64,right:f64,start:f64,end:f64 }
+
+priv fn open_end(w:BendWindow,length:f64) -> bool { w.start==0.0 || w.end==length }
+
+priv fn bend_windows(stock:Feature,cuts:[FlatCut]) -> Option<Vec<BendWindow>> {
+    if stock.shell_kind!=22 || stock.left_hem!=0.0 || stock.right_hem!=0.0 || cuts.is_empty() || cuts.len()>8 { return .None }
+    let sheet=measure_channel(stock)
+    let result:Vec<BendWindow>=[]
+    for cut in cuts {
+        if cut.r!=0.0 || (cut.u.x.abs()>1e-12 && cut.u.y.abs()>1e-12) { return .None }
+        let dx=cut_extent(cut,vec(1.0,0.0,0.0))
+        let dy=cut_extent(cut,vec(0.0,1.0,0.0))
+        let w=BendWindow {left:cut.center.x-dx,right:cut.center.x+dx,
+            start:std.num.max(0.0,cut.center.y-dy),end:std.num.min(stock.length,cut.center.y+dy)}
+        if w.left<0.01 || w.right>sheet.blank_width-0.01 || w.end-w.start<0.01 ||
+            (w.start==0.0 && w.end==stock.length) { return .None }
+        let count=0u32
+        for b in sheet.bends {
+            if w.right<=b.flat_start-0.01 || w.left>=b.flat_end+0.01 { continue }
+            if w.left>b.flat_start-0.01 || w.right<b.flat_end+0.01 { return .None }
+            count+=1
+        }
+        if count!=1 { return .None }
+        result.push(w)
+    }
+    .Some(move result)
+}
+
+// Net material at the neutral radius in the blank and at mid-thickness
+// after bending. The tessellated body uses annular trapezoids. A notch
+// also removes an existing end face, unlike an internal window.
+priv fn subtract_windows(mut net:SheetStock,windows:[BendWindow]) -> f64 {
+    let faceted=0.0
+    let t=net.thickness
+    for b in mut net.bends {
+        let run=net.blank_length
+        let arc=0.5*(b.inside_arc+b.outside_arc)
+        let angle=b.angle.abs()*PI/180.0
+        let step=angle/(128.0*angle/PI-1e-10).ceil()
+        for w in windows {
+            if w.left>=b.flat_center || w.right<=b.flat_center { continue }
+            let length=w.end-w.start
+            let width=w.right-w.left
+            let bent=width-b.allowance+arc
+            run-=length
+            net.opening_count+=1
+            net.opening_area+=width*length
+            net.blank_area-=width*length
+            net.blank_volume-=t*width*length
+            net.folded_volume-=t*bent*length
+            let internal=!open_end(w,net.blank_length)
+            net.blank_surface_area+=2.0*(t*length-width*length+if internal { t*width } else { 0.0 })
+            net.folded_area+=2.0*(t*length-bent*length+if internal { t*bent } else { 0.0 })
+        }
+        b.run_length=.Some(run)
+        faceted+=t*run*arc*(1.0-step.sin()/step)
+    }
+    net.folded_volume-faceted
+}
+
+priv fn relief_section(f:Feature,layout:BlankLayout,x:f64) -> FoldSection {
+    if x>=layout.left_start+layout.left && x<=layout.right_start {
+        let bottom=vec(f.x+x-layout.right_start+0.5*f.width,f.y-0.5*f.length,f.z)
+        return FoldSection {bottom,top:add(bottom,vec(0.0,0.0,f.thickness))}
+    }
+    let left=x<layout.right_start
+    let b=sheet_fold(f,left)
+    let distance=if left { layout.left_start+layout.left-x } else { x-layout.right_start }
+    let arc=if left { layout.left } else { layout.right }
+    let extension=std.num.max(0.0,distance-arc)
+    fold_section(f,b,b.sweep*std.num.min(1.0,distance/arc),extension)
+}
+
+priv fn relief_cell(windows:[BendWindow],x:f64,y:f64) -> bool {
+    for w in windows {
+        if x>w.left && x<w.right && y>w.start && y<w.end { return false }
+    }
+    true
+}
+
+// Split the swept stock wherever a wall starts or ends. All neighboring
+// cells share both stations. Emit exposed faces only, keeping each open
+// notch connected to the end wall and each window a single handle.
+priv fn relief_boundary(stock:Feature,id:u32,windows:[BendWindow]) -> Vec<Polygon> {
+    let layout=blank_layout(stock)
+    let xs:Vec<f64>=[0.0f64,layout.width]
+    let ys:Vec<f64>=[0.0f64,stock.length]
+    for left in [true,false] {
+        if left && stock.second==0.0 { continue }
+        let n=bend_steps(sheet_fold(stock,left))
+        let start=if left { layout.left_start } else { layout.right_start }
+        let arc=if left { layout.left } else { layout.right }
+        for j in 0..(n+1) {
+            xs.push(start+arc*(j.to_f64()/n.to_f64()))
+        }
+    }
+    for w in windows { xs.push(w.left); xs.push(w.right); ys.push(w.start); ys.push(w.end) }
+    let x=trim_sorted(mut xs)
+    let y=trim_sorted(mut ys)
+    let path:Vec<FoldSection>=[]
+    for station in x { path.push(relief_section(stock,layout,station)) }
+    let faces:Vec<Polygon>=[]
+    for j in 1..y.len() {
+        if y[j]-y[j-1]<0.0001 { return [] }
+        let v=(y[j]+y[j-1])*0.5
+        let low=vec(0.0,y[j-1],0.0)
+        let high=vec(0.0,y[j],0.0)
+        for i in 1..x.len() {
+            if x[i]-x[i-1]<1e-7 { return [] }
+            let u=(x[i]+x[i-1])*0.5
+            if !relief_cell(windows,u,v) { continue }
+            let a=add(path[i-1].bottom,low)
+            let b=add(path[i].bottom,low)
+            let c=add(path[i-1].top,low)
+            let d=add(path[i].top,low)
+            let aa=add(path[i-1].bottom,high)
+            let bb=add(path[i].bottom,high)
+            let cc=add(path[i-1].top,high)
+            let dd=add(path[i].top,high)
+            let k=faces.len()
+            poly(mut faces,[c,d,dd,cc],0)
+            poly(mut faces,[a,aa,bb,b],0)
+            if faces.len()!=k+2 { return [] }
+            let flat=if u<layout.left_start { 13u32 } else if u>layout.right_start+layout.right { 11u32 }
+                else if u>layout.left_start+layout.left && u<layout.right_start { 1u32 } else { 0u32 }
+            if flat!=0 {
+                faces[k].support=support_key(0,flat)
+                faces[k+1].support=support_key(0,flat+1)
+            }
+            if j==1 || !relief_cell(windows,u,0.5*(y[j-1]+y[j-2])) {
+                poly(mut faces,[a,b,d,c],if j==1 { 0 } else { id })
+            }
+            if j+1==y.len() || !relief_cell(windows,u,0.5*(y[j]+y[j+1])) {
+                poly(mut faces,[aa,cc,dd,bb],if j+1==y.len() { 0 } else { id })
+            }
+            if i==1 || !relief_cell(windows,0.5*(x[i-1]+x[i-2]),v) {
+                poly(mut faces,[a,c,cc,aa],if i==1 { 0 } else { id })
+            }
+            if i+1==x.len() || !relief_cell(windows,0.5*(x[i]+x[i+1]),v) {
+                poly(mut faces,[b,bb,dd,d],if i+1==x.len() { 0 } else { id })
+            }
+        }
+    }
+    faces
+}
+
+priv fn relief_refold(mut h:History,stock:Feature,id:u32,cuts:[FlatCut]) -> u32 {
+    let windows=bend_windows(stock,cuts) ?? { return 43 }
+    let net=measure_channel(stock)
+    let expected=subtract_windows(mut net,windows)
+    if (volume_of(h.model.faces)-net.blank_volume).abs()>TOL*std.num.max(1.0,net.blank_volume) { return 43 }
+    let boundary=relief_boundary(stock,id,windows)
+    if boundary.is_empty() || (volume_of(boundary)-expected).abs()>TOL*std.num.max(1.0,expected) { return 43 }
+    let model=Model {}
+    let status=apply_solid(mut model,move boundary,0,id)
+    if status!=0 { return status }
+    h.model=move model
+    h.drill=Drilled {}
+    for c in cuts { h.flat_cuts.push(c.clone()) }
+    finish_on_face(mut h,0)
+    0
+}

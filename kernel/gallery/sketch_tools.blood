@@ -1,0 +1,26 @@
+namespace bloodform
+
+priv fn sketch_tool_cases(id:u32) -> GalleryCase {
+    if id==0 {
+        return GalleryCase {
+            title:"Elbow gasket",group:"Sketches",kind:.Build,
+            check:"Offset an L-shaped opening outward by 2 mm, then cut the original sketch through the rim.",
+            input:r#"[{"name":"Duct","sketch":true,"shape":4,"width":40,"length":30,
+                "path":[{"x":0,"y":0},{"x":40,"y":0},{"x":40,"y":10},{"x":14,"y":10},{"x":14,"y":30},{"x":0,"y":30}]},
+                {"name":"Rim","sketch":true,"shape":4,"reference":1,"sketch_op":1,"sketch_offset":2},
+                {"name":"Raise flange","profile":2,"depth":8},
+                {"name":"Cut opening","profile":1,"cut":true,"through":true}]"#,
+            volume:.Some((44.0*14.0+18.0*20.0-40.0*10.0-14.0*20.0)*8.0),euler:.Some(0)
+        }
+    }
+    GalleryCase {
+        title:"Reflected step",group:"Sketches",kind:.Build,
+        check:"Reflect a triangular pad about its diagonal edge. The two joined halves have different heights.",
+        input:r#"[{"name":"Pad","sketch":true,"shape":4,"width":30,"length":40,
+            "path":[{"x":0,"y":0},{"x":30,"y":0},{"x":0,"y":40}]},
+            {"name":"Opposite pad","sketch":true,"shape":4,"reference":1,"sketch_op":2,"guide_edge":2},
+            {"name":"Lower step","profile":1,"depth":5},
+            {"name":"Upper step","profile":2,"depth":12}]"#,
+        volume:.Some(0.5*30.0*40.0*(5.0+12.0)),euler:.Some(2)
+    }
+}

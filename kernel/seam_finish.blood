@@ -8,7 +8,8 @@ priv struct SeamFinish {
 }
 
 priv struct Junction {
-    a:Point,b:Point
+    a:Point=Point {x:0.0,y:0.0,z:0.0}
+    b:Point=Point {x:0.0,y:0.0,z:0.0}
     center:Point=Point {x:0.0,y:0.0,z:0.0}
     radius:f64=0.0
 }

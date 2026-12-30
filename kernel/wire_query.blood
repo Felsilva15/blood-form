@@ -1,0 +1,63 @@
+namespace bloodform
+
+// Parity of the straight chord polygon, toggled for each circular segment.
+// Resolve a tie as a positive Y perturbation followed by a smaller positive
+// X perturbation. The same side must win on the chord and the arc segment.
+priv fn chord_side(a:Point,b:Point,p:Point) -> bool {
+    let line=sub(b,a)
+    let side=cross(line,sub(p,a)).z
+    if side!=0.0 { return side>0.0 }
+    line.x>0.0 || (line.x==0.0 && line.y<0.0)
+}
+
+priv fn wire_query(edges:[PrismEdge],p:Point) -> NearestBoundary {
+    let hit=NearestBoundary {}
+    for e in edges {
+        let left=chord_side(e.a,e.b,p)
+        if (e.a.y>p.y)!=(e.b.y>p.y) && left==(e.b.y>e.a.y) { hit.inside=!hit.inside }
+        if e.radius==0.0 {
+            test_segment(mut hit,p,e.a,e.b)
+            continue
+        }
+        let delta=sub(p,e.center)
+        let d=norm(delta)
+        if d<e.radius && left==(e.angle<0.0) { hit.inside=!hit.inside }
+        offer_boundary(mut hit,p,e.a)
+        offer_boundary(mut hit,p,e.b)
+        if d>0.0 {
+            let radial=add(e.center,times(delta,e.radius/d))
+            if chord_side(e.a,e.b,radial)==(e.angle<0.0) { offer_boundary(mut hit,p,radial) }
+        }
+    }
+    hit
+}
+
+priv fn prism_query(prism:CornerPrism,point:Point) -> NearestBoundary {
+    let local=unrotate(prism.frame,sub(point,prism.frame.origin))
+    let p=vec(local.x,local.y,0.0)
+    let wire=wire_query(prism.edges,p)
+    let inside=wire.inside && local.z>0.0 && local.z<prism.height
+    let hit=NearestBoundary {inside}
+    let side=wire.closest
+    side.z=std.num.clamp(local.z,0.0,prism.height)
+    offer_boundary(mut hit,local,side)
+    if wire.inside {
+        offer_boundary(mut hit,local,p)
+        offer_boundary(mut hit,local,vec(p.x,p.y,prism.height))
+    }
+    hit.closest=world(prism.frame,hit.closest)
+    hit
+}
+
+// The missing closing segment of the meridian lies on y=0. It makes
+// no ray crossings, and the axis between the poles is not a surface.
+priv fn blend_query(b:BallBlend,point:Point) -> NearestBoundary {
+    let frame=b.pair.frame
+    let local=unrotate(frame,sub(point,frame.origin))
+    let rho=norm(vec(local.x,local.y,0.0))
+    let hit=wire_query(b.edges,vec(local.z,rho,0.0))
+    let u=if rho==0.0 { vec(1.0,0.0,0.0) } else { vec(local.x/rho,local.y/rho,0.0) }
+    let q=add(times(u,hit.closest.y),vec(0.0,0.0,hit.closest.x))
+    hit.closest=world(frame,q)
+    hit
+}

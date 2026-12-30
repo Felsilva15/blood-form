@@ -1,0 +1,39 @@
+namespace bloodform
+
+test "separate mirror and linear copies inherit earlier cuts and accept isolated downstream tools" {
+    let fs=std.json.decode<Vec<Feature>>(r#"[
+        {"name":"Blank","body_id":15,"x":-20,"width":12,"length":8,"depth":6},
+        {"name":"Slot","target_body":15,"x":-18,"width":4,"length":2,"cut":true,"through":true},
+        {"name":"Opposite","body_id":28,"target_body":15,"transform":2,"keep":true,"dir_x":1,"dir_z":0},
+        {"name":"Back","body_id":52,"target_body":28,"transform":1,"keep":true,"y":16},
+        {"name":"Extra slot","target_body":28,"x":23,"width":2,"length":2,"cut":true,"through":true}
+    ]"#)?
+    let h=History {capture_bodies:true}
+    assert replay(fs,mut h)==0
+    // 12×8 blank with a 4×2 hole. Only the middle copy loses a second 2×2.
+    assert h.measures.len()==3
+    assert h.measures[0].id==15 && (h.measures[0].volume-528.0).abs()<TOL
+    assert h.measures[1].id==28 && (h.measures[1].volume-504.0).abs()<TOL
+    assert h.measures[2].id==52 && (h.measures[2].volume-528.0).abs()<TOL
+    assert (h.measures[2].centroid.x-20.0-16.0/88.0).abs()<TOL
+    assert (h.measures[2].centroid.y-16.0).abs()<TOL
+    fs[0].depth=9.0
+    let edited=History {capture_bodies:true}
+    assert replay(fs,mut edited)==0 && (edited.measures[1].volume-756.0).abs()<TOL
+    fs[2].hidden=true
+    let hidden=History {capture_bodies:true}
+    assert replay(fs,mut hidden)==0 && hidden.measures.len()==1 && hidden.measures[0].id==15
+}
+
+test "separate mirror and linear copies refuse unknown sources, duplicate outputs and touching stock" {
+    let seed=Feature {body_id:1,width:16.0,length:8.0,depth:2.0}
+    let copy=Feature {body_id:2,target_body:1,transform:1,keep:true,x:16.0}
+    let touch=History {}
+    assert replay([seed.clone(),copy.clone()],mut touch)!=0
+    copy.x=17.0; copy.target_body=4
+    let absent=History {}
+    assert replay([seed.clone(),copy.clone()],mut absent)==247
+    copy.target_body=1; copy.body_id=1
+    let duplicate=History {}
+    assert replay([seed,copy],mut duplicate)==247
+}

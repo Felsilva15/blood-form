@@ -1,9 +1,53 @@
 namespace bloodform
 
-@derive(Copy, std.Json)
-priv struct Instance { x:f64, y:f64, z:f64, angle:f64, suppressed:bool = false, parent:u64=0, fixed:bool=false }
+// World poses retain their resolved local drives for gear trains and reattachment.
+priv struct Instance {
+    x:f64, y:f64, z:f64, angle:f64, angle_x:f64=0.0, angle_y:f64=0.0, suppressed:bool=false, spin:f64=0.0, travel:f64=0.0, cross_travel:f64=0.0
+}
+
 @derive(std.Json)
-priv struct Assembly { features:Vec<Feature>, instances:Vec<Instance> }
+priv struct MateInput {
+    @std.Json(omit_empty) appearance:str=""
+    @std.Json(omit_empty) dynamics:Vec<JointDynamics>=[]
+    component:u64=0
+    x:f64, y:f64, z:f64, angle:f64, angle_x:f64=0.0, angle_y:f64=0.0, suppressed:bool=false, parent:u64=0, fixed:bool=false
+    joint_x:f64=0.0,joint_y:f64=0.0,joint_z:f64=0.0
+    joint_rx:f64=0.0,joint_ry:f64=0.0,joint_rz:f64=0.0
+    // 0 fastened, 1 revolute, 2 slider, 3 cylindrical, 4 screw, 5 planar, 6 pin-slot, 7 gear, 8 rack, 9 mirror.
+    mate:u32=0, spin:f64=0.0, travel:f64=0.0, lead:f64=1.0
+    spin_min:f64= -180.0, spin_max:f64=180.0, travel_min:f64= -100.0, travel_max:f64=100.0
+    cross_travel:f64=0.0, cross_min:f64= -100.0, cross_max:f64=100.0
+    driver:u64=0, drive_zero:f64=0.0, ratio:f64= -1.0
+    link_source:u32=0, link_target:u32=0
+    mirror_axis:u32=0, mirror_offset:f64=0.0, mirror_heading:u32=0
+    // 10 four-bar coupler, 11 its rocker. Dimensions live on the coupler.
+    crank_radius:f64=0.0, coupler_length:f64=0.0, rocker_length:f64=0.0
+    pivot_x:f64=0.0, pivot_y:f64=0.0, branch:u32=0
+    // 12 slider-crank rod, 13 guided carriage with optional travel limits.
+    slide_angle:f64=0.0, slide_offset:f64=0.0
+    // 14 radial cam follower. The guide uses slide_angle and slide_offset.
+    cam_base:f64=0.0, cam_nose:f64=0.0, cam_lift:f64=0.0, roller_radius:f64=0.0
+}
+@derive(std.Json)
+priv struct ComponentPart {
+    name:str=""
+    features:Vec<Feature>, material:str="Aluminum"
+    instances:Vec<MateInput>=[], components:Vec<ComponentPart>=[]
+}
+
+@derive(std.Json)
+priv struct Assembly { name:str="", features:Vec<Feature>, instances:Vec<MateInput>, components:Vec<ComponentPart>=[], material:str="Aluminum" }
+
+// Source zero is the project's own part. Other IDs index the local library
+// from one, independently of occurrence ordering and mate references.
+priv fn component_links(doc:Assembly) -> bool {
+    if doc.components.len()>32 || doc.instances.len()>32 || doc.features.len()>128 { return false }
+    for source in doc.components {
+        if (source.features.is_empty() && source.instances.is_empty()) || source.features.len()>128 { return false }
+    }
+    for item in doc.instances { if item.component>doc.components.len() { return false } }
+    true
+}
 
 // Instancing preserves part identity and volume even for overlapping components.
 priv fn arrange(body: Output, placements:[Instance]) -> Output {
@@ -11,42 +55,153 @@ priv fn arrange(body: Output, placements:[Instance]) -> Output {
     for i in 0..placements.len() {
         let item: view Instance = placements[i]
         if item.suppressed { continue }
-        let (s,c) = (item.angle*PI/180.0).sin_cos()
-        let start = (out.mesh.vertices.len()/3).to_u32()
-        for j in 0..(body.mesh.vertices.len()/3) {
-            let p = at3(body.mesh.vertices,j.to_u32())
-            let q = vec(p.x*c-p.y*s+item.x,p.x*s+p.y*c+item.y,p.z+item.z)
-            grow(mut out.box,q)
-            out.mesh.vertices.push(q.x)
-            out.mesh.vertices.push(q.y)
-            out.mesh.vertices.push(q.z)
-        }
-        for idx in body.mesh.indices { out.mesh.indices.push(start+idx) }
-        for _ in body.owners { out.owners.push(i.to_u32()) }
-        out.area += body.area
+        append_occurrence(body,item,i.to_u32(),mut out)
     }
     out
 }
 
-// Origin-based fastened mates use the earlier instance's coordinate frame.
+priv fn append_occurrence(body:Output,item:Instance,owner:u32,mut out:Output) {
+    let pose=occurrence_frame(item)
+    let start = (out.mesh.vertices.len()/3).to_u32()
+    for j in 0..(body.mesh.vertices.len()/3) {
+        let p = at3(body.mesh.vertices,j.to_u32())
+        let q=world(pose,p)
+        grow(mut out.box,q)
+        out.mesh.vertices.push(q.x)
+        out.mesh.vertices.push(q.y)
+        out.mesh.vertices.push(q.z)
+    }
+    for idx in body.mesh.indices { out.mesh.indices.push(start+idx) }
+    for _ in body.owners { out.owners.push(owner) }
+    // Drawing views distinguish shallow planar creases from smooth facets.
+    for support in body.supports { out.supports.push(support) }
+    out.area += body.area
+}
+
+// The neutral connector is offset in the parent frame. Its positive Z axis
+// passes through that offset, so a spin never orbits the parent origin.
+// Screw lead is signed mm per revolution. Keep spin unwrapped for full turns.
+priv fn mate_displacement(p:MateInput,pose:Instance,neutral:Frame) -> Point {
+    if p.mate==5 || p.mate==6 || p.mate==8 {
+        // The plane or slot belongs to the neutral frame. Spinning the pin
+        // must not redirect the slot or move the pin's center.
+        return direction(neutral,vec(pose.travel,pose.cross_travel,0.0))
+    }
+    times(neutral.n,if p.mate==4 { pose.spin*p.lead/360.0 } else { pose.travel })
+}
+
+priv fn within_stops(position:f64,lo:f64,hi:f64) -> bool {
+    lo<hi && position>=lo && position<=hi
+}
+
+// A drive must come from an earlier sibling with a fixed pivot, in the
+// same reference frame. Only the relative spin is transmitted, so rotating
+// the common parent never drives its own gears. Forward links cannot cycle.
+priv fn drives_mate(source:MateInput,parent:u64) -> bool {
+    source.parent==parent && (source.mate==1 || source.mate==7)
+}
+
+priv fn mate_motion(p:MateInput,items:[MateInput],resolved:[Instance],mut pose:Instance) -> u32 {
+    if p.mate>8 || (p.mate!=0 && p.parent==0) { return 67 }
+    for v in [p.spin,p.travel,p.lead,p.spin_min,p.spin_max,p.travel_min,p.travel_max,p.cross_travel,
+              p.cross_min,p.cross_max,p.drive_zero,p.ratio] {
+        if !v.is_finite() || v.abs()>10000.0 { return 2 }
+    }
+    let rotates=p.mate!=0 && p.mate!=2 && p.mate!=8
+    let slides=p.mate==2 || p.mate==3 || p.mate==5 || p.mate==6 || p.mate==8
+    if (!rotates && p.spin!=0.0) || (!slides && p.travel!=0.0) || (p.mate!=5 && p.cross_travel!=0.0) { return 67 }
+    if (p.mate==4 || p.mate==8) && p.lead.abs()<0.01 { return 67 }
+    pose.spin=p.spin
+    pose.travel=p.travel
+    pose.cross_travel=p.cross_travel
+    if p.link_target!=0 {
+        if !transmit_motion(p,items,resolved,mut pose) { return 72 }
+    } else if p.mate==7 || p.mate==8 {
+        if p.driver==0 || p.driver>resolved.len() || !drives_mate(items[p.driver-1],p.parent) { return 72 }
+        if p.spin!=0.0 || p.travel!=0.0 || (p.mate==7 && p.ratio==0.0) { return 72 }
+        let rotation=resolved[p.driver-1].spin-p.drive_zero
+        if p.mate==7 { pose.spin=rotation*p.ratio }
+        else { pose.travel=rotation*p.lead/360.0 }
+    } else if p.driver!=0 || p.drive_zero!=0.0 { return 72 }
+    if rotates && !within_stops(pose.spin,p.spin_min,p.spin_max) { return 67 }
+    if slides && !within_stops(pose.travel,p.travel_min,p.travel_max) { return 67 }
+    if p.mate==5 && !within_stops(pose.cross_travel,p.cross_min,p.cross_max) { return 67 }
+    let neutral=occurrence_frame(pose)
+    if has_joint_frame(p) {
+        if pose.spin!=0.0 || pose.travel!=0.0 || pose.cross_travel!=0.0 {
+            let moved=joint_motion(p,pose,neutral,false)
+            pose.x=moved.origin.x
+            pose.y=moved.origin.y
+            pose.z=moved.origin.z
+            if pose.angle_x==0.0 && pose.angle_y==0.0 && p.joint_rx==0.0 && p.joint_ry==0.0 {
+                pose.angle+=pose.spin
+            } else if pose.spin!=0.0 { read_orientation(mut pose,moved) }
+        }
+    } else {
+        let delta=mate_displacement(p,pose,neutral)
+        pose.x+=delta.x
+        pose.y+=delta.y
+        pose.z+=delta.z
+        if pose.angle_x==0.0 && pose.angle_y==0.0 { pose.angle+=pose.spin }
+        else if pose.spin!=0.0 { read_orientation(mut pose,spun_connector(neutral,pose.spin)) }
+    }
+    if p.mate==4 && (pose.spin*p.lead/360.0).abs()>10000.0 { return 2 }
+    for v in [pose.x,pose.y,pose.z,pose.angle] {
+        if v.abs()>10000.0 { return 2 }
+    }
+    0
+}
+
+// Origin-based mates use the earlier instance's coordinate frame.
 // Suppression removes solids only. A suppressed origin remains a valid datum.
-priv fn mate_positions(items:[Instance],mut world_items:Vec<Instance>) -> u32 {
+priv fn mate_positions(items:[MateInput],mut world_items:Vec<Instance>) -> u32 {
     if items.len()>32 { return 12 }
     for i in 0..items.len() {
-        let p=items[i]
-        if p.parent>i || (p.fixed && p.parent!=0) { return 28 }
-        for v in [p.x,p.y,p.z,p.angle] {
+        let item:view MateInput=items[i]
+        if !valid_joint_frame(item) || !valid_dynamics(item) { return 67 }
+        if item.parent>i || (item.fixed && item.parent!=0) { return 28 }
+        let p=Instance {x:item.x,y:item.y,z:item.z,angle:item.angle,angle_x:item.angle_x,angle_y:item.angle_y,suppressed:item.suppressed}
+        for v in [p.x,p.y,p.z,p.angle,p.angle_x,p.angle_y] {
             if !v.is_finite() || v.abs()>10000.0 { return 2 }
         }
-        if p.parent>0 {
-            let origin=world_items[p.parent-1]
-            let (s,c)=(origin.angle*PI/180.0).sin_cos()
-            let x=p.x
-            p.x=origin.x+c*x-s*p.y
-            p.y=origin.y+s*x+c*p.y
-            p.z+=origin.z
-            p.angle+=origin.angle
+        if (item.link_source!=0 || item.link_target!=0) &&
+            (item.link_source==0 || item.link_target==0 || item.mate==0 || item.mate>6) { return 72 }
+        if item.mate==14 {
+            let error=cam_placement(item,items,world_items,mut p)
+            if error!=0 { return error }
+            world_items.push(p)
+            continue
         }
+        if has_cam_fields(item) { return 67 }
+        if item.mate==10 || item.mate==12 {
+            let code=linkage_pair(items,i,mut world_items)
+            if code!=0 { return code }
+            continue
+        }
+        if item.mate==11 || item.mate==13 {
+            // The preceding coupler validated and placed both links.
+            if i==0 || items[i-1].mate!=item.mate-1 { return 67 }
+            continue
+        }
+        if has_loop_fields(item) { return 67 }
+        if item.mate==9 {
+            let error=mirror_placement(item,items,world_items,mut p)
+            if error!=0 { return error }
+            world_items.push(p)
+            continue
+        }
+        if item.mirror_axis!=0 || item.mirror_offset!=0.0 || item.mirror_heading!=0 { return 85 }
+        // A rigid member stores an as-built transform with no independent
+        // drive. Suppressed members remain valid reference frames.
+        if item.mate==15 {
+            if item.parent==0 || !rigid_settings(item) { return 67 }
+            compose_occurrence(mut p,world_items[item.parent-1])
+            world_items.push(p)
+            continue
+        }
+        let status=mate_motion(item,items,world_items,mut p)
+        if status!=0 { return status }
+        if item.parent>0 { compose_occurrence(mut p,world_items[item.parent-1]) }
         world_items.push(p)
     }
     0
@@ -66,25 +221,75 @@ priv fn evaluate_assembly(data:[u8],mut part:EvaluatedPart) -> u32 {
     let poses:Vec<Instance>=[]
     let status=mate_positions(doc.instances,mut poses)
     if status!=0 { return status }
-    rebuild(doc.features,true,poses,3,0.0,mut part)
+    rebuild_occurrences(doc,poses,mut part)
 }
 
 // Switch a connector while preserving the actual world placement.
 @export("cad_rebase")
-pub fn rebase(data:[u8], index:u32, parent:u32, mut out:[f64]) -> u32 {
+pub fn rebase(data:[u8],index:u32,parent:u32,mut out:[f64],requested:u32,source:u32) -> u32 {
     let raw=data.to_str() ?? { return 13 }
-    let items=std.json.decode<Vec<Instance>>(raw) ?? { return 13 }
-    if index.to_u64()>=items.len() || parent>index || out.len()!=4 { return 28 }
+    let items=std.json.decode<Vec<MateInput>>(raw) ?? { return 13 }
+    if index.to_u64()>=items.len() || parent>index || (out.len()!=4 && out.len()!=8 && out.len()!=10) { return 28 }
     let poses:Vec<Instance>=[]
     let status=mate_positions(items,mut poses)
     if status!=0 { return status }
     let p=poses[index]
+    let input:view MateInput=items[index]
+    let kind=if parent==0 { 0u32 } else if out.len()==4 { input.mate } else { requested }
+    // Choosing a new mirror source re-evaluates the same plane against that
+    // source. Detachment still uses the usual world-pose conversion below.
+    if kind==9 {
+        if input.mate!=9 || source!=0 { return 85 }
+        for i in 0..out.len() { out[i]=0.0 }
+        if out.len()>=8 { out[4]=9.0 }
+        return 0
+    }
+    if kind>8 || (input.mate==15 && parent!=0) { return 67 }
+    let reset=kind!=input.mate
+    let driver=source.to_u64()
+    if kind==7 || kind==8 {
+        if driver==0 && !reset { driver=input.driver }
+        if driver==0 {
+            for i in 0..index.to_u64() {
+                if drives_mate(items[i],parent.to_u64()) { driver=i+1; break }
+            }
+        }
+        if driver==0 || driver>index.to_u64() || !drives_mate(items[driver-1],parent.to_u64()) { return 72 }
+    } else if driver!=0 { return 72 }
+    else if !reset && input.link_target!=0 { driver=input.driver }
     let ref=if parent==0 { Instance {x:0.0,y:0.0,z:0.0,angle:0.0} } else { poses[parent-1] }
-    let (s,c)=(ref.angle*PI/180.0).sin_cos()
-    out[0]=(p.x-ref.x)*c+(p.y-ref.y)*s
-    out[1]=(p.y-ref.y)*c-(p.x-ref.x)*s
-    out[2]=p.z-ref.z
-    out[3]=p.angle-ref.angle
+    let local=relative_frame(occurrence_frame(ref),occurrence_frame(p))
+    // Reparenting keeps the same joint. Detachment, changing kind or
+    // choosing another driver establishes a new neutral pose.
+    let same=!reset && driver==input.driver
+    let keep=parent!=0 && same
+    let custom=keep && has_joint_frame(input)
+    let neutral=if custom { joint_motion(input,p,local,true) }
+        else if keep { spun_connector(local,-p.spin) } else { local.clone() }
+    let offset=if keep && !custom { mate_displacement(input,p,neutral) } else { vec(0.0,0.0,0.0) }
+    let position=sub(neutral.origin,offset)
+    out[0]=position.x
+    out[1]=position.y
+    out[2]=position.z
+    if (!custom || (input.joint_rx==0.0 && input.joint_ry==0.0)) &&
+        p.angle_x==0.0 && p.angle_y==0.0 && ref.angle_x==0.0 && ref.angle_y==0.0 {
+        out[3]=p.angle-ref.angle
+        if keep { out[3]-=p.spin }
+        p.angle_x=0.0
+        p.angle_y=0.0
+    } else {
+        read_orientation(mut p,neutral)
+        out[3]=p.angle
+    }
+    if out.len()==10 { out[8]=p.angle_x; out[9]=p.angle_y }
+    else if p.angle_x!=0.0 || p.angle_y!=0.0 { return 95 }
+    for i in 0..4 { if out[i].abs()>10000.0 { return 2 } }
+    if out.len()>=8 {
+        out[4]=kind.to_f64()
+        out[5]=driver.to_f64()
+        out[6]=if driver==0 { 0.0 } else if same { input.drive_zero } else { poses[driver-1].spin }
+        out[7]=if reset { 1.0 } else { 0.0 }
+    }
     0
 }
 
@@ -130,19 +335,29 @@ pub fn draw(kind:u32,data:[u8],mut out:[f64]) -> u32 {
 
 @export("cad_outline")
 pub fn outline(data:[u8],z:f64,mut out:[f64]) -> u32 {
+    outline_points(data,z,mut out,false)
+}
+
+priv fn outline_points(data:[u8],z:f64,mut out:[f64],all:bool) -> u32 {
     let raw = data.to_str() ?? { return 0 }
     let f = std.json.decode<Feature>(raw) ?? { return 0 }
-    // This ABI returns one contour. A tube has two, and a linked
-    // operation needs its original sketch to define even the first.
+    // A tube has two boundaries per copy. Linked operations need the
+    // original sketch to define even the first contour.
     if f.shape>5 || f.datum!=0 || f.dress!=0 || f.profile!=0 || f.form!=0 || f.shell_kind!=0 || f.transform!=0 || !z.is_finite() { return 0 }
     if solve_profile(mut f)!=0 { return 0 }
     if f.equal { f.length=f.width }
     if issue(f,f.reference)!=0 { return 0 }
     let mesh = Mesh {}
-    let pose=placement(f,0)
-    if f.sketch && f.shape==4 {
-        for pt in unit_path(f.path) { point(mut mesh,pose,pt.x*f.width,pt.y*f.length,z) }
-    } else { ring(mut mesh,f,pose,z,0.0) }
+    let count=if all { f.nx*f.ny } else { 1u64 }
+    if all { mesh.vertices.push(count.to_f64()) }
+    let points=if f.sketch && f.shape==4 { unit_path(f.path) } else { [] }
+    for i in 0..count {
+        let pose=placement(f,i)
+        if points.is_empty() { ring(mut mesh,f,pose,z,0.0) }
+        else {
+            for pt in points { point(mut mesh,pose,pt.x*f.width,pt.y*f.length,z) }
+        }
+    }
     if mesh.vertices.len()>out.len() { return 0 }
     for i in 0..mesh.vertices.len() { out[i] = mesh.vertices[i] }
     mesh.vertices.len().to_u32()

@@ -1,0 +1,118 @@
+namespace bloodform
+
+// For a seam finish each operand has a different contact circle. Verify
+// both rims, including the signed meridian arc between them, before
+// reconstructing the saved Combine operation.
+priv fn step_cap_section(p:RoundPair,cap:PeriodicBody) -> Point {
+    let offset=norm(sub(cap.seam.origin,cap.axis.origin))
+    let radius2=(cap.radius-offset)*(cap.radius+offset)
+    vec(dot(sub(cap.seam.origin,p.frame.origin),p.frame.n),if radius2>0.0 { radius2.sqrt() } else { 0.0 },0.0)
+}
+
+priv fn step_cap_fillet(file:StepInput,p:RoundPair,j:Junction,span:f64,bridge:[u64],a:PeriodicBody,b:PeriodicBody) -> bool {
+    if bridge.len()!=2 { return false }
+    let t=PeriodicBody {axis:shifted(p.frame,j.center.x),major:j.center.y,radius:j.radius}
+    let forward=p.op!=0
+    for id in bridge {
+        let face:view StepRecord=file.rows[step_get(file,id)]
+        if face.form!="ADVANCED_FACE('',(#),#,${step_flag(forward)})" { return false }
+        let surface:view StepRecord=file.rows[step_get(file,face.ids[1])]
+        let frame=Frame {}
+        if surface.form!="TOROIDAL_SURFACE('',#,?,?)" || !step_product_frame(file,surface.ids[0],mut frame) ||
+            norm(sub(frame.origin,t.axis.origin))>TOL || norm(cross(frame.n,t.axis.n))>TOL ||
+            (surface.values[0]*file.scale-t.major).abs()>TOL || (surface.values[1]*file.scale-t.radius).abs()>TOL ||
+            !step_periodic_patch(file,face.ids[0],forward,mut t) { return false }
+    }
+    // The two patches must cover the short arc, not its complement.
+    if (t.coverage.abs()-2.0*PI*span).abs()>TOL { return false }
+    let seen:Set<u64>=Set.new()
+    let keys=a.keys.clone()
+    for key in b.keys { keys.push(key) }
+    for key in t.keys { keys.push(key) }
+    for key in keys {
+        if !seen.insert(key) { return false }
+        let other=0u64
+        if a.backward.contains(key) { other+=1 }
+        if b.backward.contains(key) { other+=1 }
+        if t.backward.contains(key) { other+=1 }
+        if other!=1 { return false }
+    }
+    seen.len()==a.backward.len()+b.backward.len()+t.backward.len()
+}
+
+priv fn step_cap_chamfer(file:StepInput,p:RoundPair,j:Junction,caps:[u64],bridge:[u64]) -> bool {
+    let turn=StepTurn {axis:p.frame.clone()}
+    for id in caps {
+        let face:view StepRecord=file.rows[step_get(file,id)]
+        let rim:Vec<TurnEdge>=[]
+        if !step_turn_loop(file,face.ids[0],false,mut turn,mut rim) || rim.len()!=2 { return false }
+    }
+    let flat=(j.a.x-j.b.x).abs()<=TOL
+    let tube=(j.a.y-j.b.y).abs()<=TOL
+    if bridge.len()!=(if flat { 1 } else { 2 }) { return false }
+    for id in bridge {
+        let face:view StepRecord=file.rows[step_get(file,id)]
+        if !step_turn_vertices(file,face) { return false }
+        let surface:view StepRecord=file.rows[step_get(file,face.ids[face.ids.len()-1])]
+        if flat || tube {
+            let form=if flat { "PLANE('',#)" } else { "CYLINDRICAL_SURFACE('',#,?)" }
+            if surface.form!=form || !step_turn_face(file,id,mut turn) { return false }
+        } else {
+            let r=Frame {}
+            if surface.form!="CONICAL_SURFACE('',#,?,?)" || !step_product_frame(file,surface.ids[0],mut r) ||
+                norm(cross(r.n,p.frame.n))>TOL || norm(cross(sub(r.origin,p.frame.origin),p.frame.n))>TOL ||
+                !step_read_seat(file,face,surface,r,mut turn) { return false }
+        }
+    }
+    if tube {
+        let outer:Vec<HalfWall>=[]
+        let inner:Vec<HalfWall>=[]
+        if !step_half_pairs(turn,mut outer,mut inner) || outer.len()+inner.len()!=1 { return false }
+    } else if !flat && !step_seat_pair(turn.axis,turn.exteriors) && !step_seat_pair(turn.axis,turn.seats) {
+        return false
+    }
+    let area=PI*(j.a.y+j.b.y)*norm(sub(j.a,j.b))
+    paired_uses(turn) && (area-turn.area).abs()<=TOL*area
+}
+
+priv fn step_sphere_join(file:StepInput,shell:StepRecord,mut rows:Vec<Feature>) -> bool {
+    if !step_list(shell,"CLOSED_SHELL") { return false }
+    let caps:Vec<u64>=[]
+    let bridge:Vec<u64>=[]
+    for id in shell.ids {
+        let face:view StepRecord=file.rows[step_get(file,id)]
+        if face.ids.len()<2 || face.ids.len()>3 { return false }
+        if file.rows[step_get(file,face.ids[1])].form=="SPHERICAL_SURFACE('',#,?)" {
+            caps.push(id)
+        } else { bridge.push(id) }
+    }
+    if caps.len()!=2 || bridge.is_empty() { return false }
+    let a=PeriodicBody {}
+    let b=PeriodicBody {}
+    let p=RoundPair {}
+    if !step_cap_pair(file,caps[0],caps[1],mut a,mut b,mut p) { return false }
+    let face:view StepRecord=file.rows[step_get(file,bridge[0])]
+    let surface:view StepRecord=file.rows[step_get(file,face.ids[face.ids.len()-1])]
+    let fillet=surface.form=="TOROIDAL_SURFACE('',#,?,?)"
+    let first=step_cap_section(p,a)
+    let second=step_cap_section(p,b)
+    let size=if fillet { surface.values[1]*file.scale } else { norm(sub(first,vec(p.chord,p.half,0.0))) }
+    let finish=SeamFinish {kind:if fillet { "fillet" } else { "chamfer" },distance:size}
+    let j=Junction {}
+    let edges:Vec<PrismEdge>=[]
+    if !ball_sections(p,finish,mut j,mut edges) || norm(sub(j.a,first))>TOL || norm(sub(j.b,second))>TOL {
+        return false
+    }
+    if fillet {
+        if !step_cap_fillet(file,p,j,edges[1].angle.abs(),bridge,a,b) { return false }
+    } else if !step_cap_chamfer(file,p,j,caps,bridge) { return false }
+    if !step_finished_pair(p,if fillet { 1 } else { 2 },size,-1.0,mut rows) { return false }
+    let part=EvaluatedPart {}
+    if rebuild(rows,false,[],3,0.0,mut part)!=0 || part.stats.len()!=26 || !part.inactive.is_empty() ||
+        part.stats[17]!=1.0 || part.stats[19]!=2.0 { return false }
+    let measure=AxialMeasures {}
+    for edge in edges { ball_arc_measure(edge,mut measure) }
+    let center=shifted(p.frame,measure.moment/measure.volume).origin
+    (part.stats[21]-measure.volume).abs()<=TOL*measure.volume && (part.stats[22]-measure.area).abs()<=TOL*measure.area &&
+        norm(sub(vec(part.stats[23],part.stats[24],part.stats[25]),center))<=TOL
+}

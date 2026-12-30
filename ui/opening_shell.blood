@@ -1,0 +1,85 @@
+namespace workbench
+
+@derive(Copy,std.Json)
+priv struct OpeningFace { reference:u32,face:u32 }
+
+@derive(std.Json)
+priv struct OpeningDraft {
+    name:str,shell_kind:u32=2,thickness:f64=1.0,opening_faces:Vec<OpeningFace>=[]
+}
+
+priv fn opening_draft(s:State) -> str {
+    if !s.has_part || s.assembly || s.preview { return r#"{"error":"Select a solid in Model first."}"# }
+    let count=1u32
+    for row in s.rows { if row.shell_kind==2 && !row.opening_faces.is_empty() { count+=1 } }
+    let draft=OpeningDraft {name:"Multi-face shell $count"}
+    for pick in s.opening_picks {
+        if pick.reference==0 || pick.face==0 { return r#"{"error":"Choose planar faces on the solid."}"# }
+        let duplicate=for target in draft.opening_faces {
+            if target.reference==pick.reference && target.face==pick.face { break true }
+        } else { false }
+        if !duplicate { draft.opening_faces.push(pick) }
+        if draft.opening_faces.len()>64 { return r#"{"error":"Choose at most 64 opening faces."}"# }
+    }
+    if draft.opening_faces.is_empty() {
+        draft.opening_faces=[OpeningFace {reference:0,face:1},OpeningFace {reference:0,face:2}]
+    } else if draft.opening_faces.len()==1 {
+        let other=if draft.opening_faces[0].face==1 { 2u32 } else { 1u32 }
+        draft.opening_faces.push(OpeningFace {reference:0,face:other})
+    }
+    std.json.encode(draft)
+}
+
+priv fn opening_name(s:State,item:OpeningFace) -> str {
+    if item.reference==0 {
+        let names=["Top (+Z)","Bottom (−Z)","Right (+X)","Left (−X)","Back (+Y)","Front (−Y)"]
+        if item.face<1 || item.face>6 { return "Missing face" }
+        return names[item.face-1].clone()
+    }
+    face_name(s,item.reference.to_i32()-1,item.face)
+}
+
+// A single face selector keeps long lists of possible supports bounded.
+// The slot list always describes the entire current selection.
+priv fn opening_fields(s:State,f:Row,split:bool) -> str {
+    let n=f.opening_faces.len()
+    let active=std.num.min(s.opening_slot.to_u64(),n)
+    let slots=""
+    for i in 0..n {
+        let name=opening_name(s,f.opening_faces[i])
+        slots.push(option("$i","${i+1} · $name",active==i))
+    }
+    if n<64 && (f.datum!=63 || n<2) { slots.push(option("$n",if split { "Add face" } else { "Add opening" },active==n)) }
+    let options=""
+    if active==n { options.push(option("choose","Choose a face",true)) }
+    let found=false
+    let all:Vec<OpeningFace>=[]
+    if !split { for i in 1..7u32 { all.push(OpeningFace {reference:0,face:i}) } }
+    for pick in s.opening_options { all.push(pick) }
+    for item in all {
+        let selected=active<n && item.reference==f.opening_faces[active].reference && item.face==f.opening_faces[active].face
+        let id="${item.reference}.${item.face}"
+        options.push(option(id,opening_name(s,item),selected))
+        found=found || selected
+    }
+    if !found && active<n { options.push(option("choose","Missing face",true)) }
+    if active<n && (n>2 || (split && n>1)) {
+        options.push(option("remove",if split { "Remove face" } else { "Remove opening" },false))
+    }
+    if split {
+        let fields=select_field("opening_slot",SelectLabel {text:"Targets ($n)",name:"Targets"},slots)
+        fields.push(select_field("opening_face",SelectLabel {text:"Face",name:"Target face"},options))
+        return fields
+    }
+    let fields=select_field("opening_slot",SelectLabel {text:"Openings ($n)",name:"Openings"},slots)
+    fields.push(select_field("opening_face",SelectLabel {text:"Face",name:"Opening face"},options))
+    fields
+}
+
+priv fn opening_editor(s:State,f:Row) -> str {
+    let out="<div class=\"section\"><div class=\"fields\">"
+    out.push(opening_fields(s,f,false))
+    out.push(mm(s,"thickness","Thickness"))
+    out.push("</div><p>Choose an opening to change its face, or add one. Open at least two distinct faces of a convex solid.</p></div>")
+    out
+}
