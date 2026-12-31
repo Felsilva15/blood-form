@@ -3,6 +3,7 @@ namespace workbench
 // Search IDs 5–8 already belong to transforms and Round block.
 priv fn shell_tool(f:Row) -> u32 {
     let k=f.shell_kind
+    if k==51 { return 63 }
     if k==50 { return 60 }
     if k==49 { return 58 }
     if k>=38 && k<=48 { return k+8 }
@@ -25,6 +26,7 @@ priv fn body_label(k:u32) -> str {
     if k==30 { return "Loft through sketches" }
     if k>=27 && k<=29 { return face_drill_name(k-27) }
     match k {
+        63=>"Offset Edge"
         62=>molding_name(6)
         61=>"Refold with bend reliefs"
         60=>"Imported solid"
@@ -49,6 +51,7 @@ priv fn body_label(k:u32) -> str {
     }
 }
 priv fn body_icon(k:u32) -> str {
+    if k==63 { return "cad-cope" }
     match k { 51=>"radius",52|54=>"plane",47=>"extrude",48=>"move",46=>"array",27|28|29=>"hole",3=>"extrude",5=>"move",6=>"plane",7=>"box",8=>"radius",9=>"box",10|11|12=>"cylinder",13|14|18|20=>"extrude",15=>"pocket",16=>"move",17=>"plane",19=>"trash",_=>"layers" }
 }
 
@@ -90,7 +93,10 @@ priv fn body_commands(searching:bool,ready:bool) -> str {
         out.push(button("modify26","Align body",Caption {icon:"move",help:"Map the part from one plane or coordinate system to another"}))
         out.push(button("modify25","Multi-face shell",Caption { icon:"layers",help:"Hollow a convex solid through two or more faces" }))
     }
-    if !searching { out.push("</div>") }
+    if !searching {
+        out.push(offset_edge_menu())
+        out.push("</div>")
+    } else if ready { out.push(offset_edge_button(true)) }
     out
 }
 
@@ -116,6 +122,7 @@ priv fn selected_opening(s:State) -> u32 {
 priv struct AlignDraft { name:str,transform:u32=4,reference_b:u32,support_b:u32 }
 
 priv fn body_draft(s:State) -> str {
+    if s.tool_id==63 { return offset_edge_draft(s) }
     if s.tool_id==57 {
         if !s.has_part || s.assembly || s.preview { return r#"{"error":"Select a solid in Model first."}"# }
         let count=1u32

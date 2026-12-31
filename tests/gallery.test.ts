@@ -11,7 +11,7 @@ const engine = await startEngine(wasm)
 const decoder = new TextDecoder()
 
 test('compiled Blood runs the gallery and rejects an out-of-range case', () => {
-  assert.equal(kernel.count, 466)
+  assert.equal(kernel.count, 468)
   assert.equal(JSON.parse(decoder.decode(kernel.read(1, 0))).title, reports[1].row.title)
   assert.throws(() => kernel.read(kernel.count, 0))
   assert.throws(() => kernel.read(0, 4))
@@ -81,11 +81,11 @@ for (const [id, { row, view }] of reports.entries()) {
 
 test('compiled gallery exposes the complete catalog and only valid downloads', () => {
   const rows = reports.map((r) => r.row)
-  assert.equal(new Set(rows.map((row) => row.title)).size, 466)
-  assert.equal(rows.filter((row) => row.status === 'pass').length, 430)
+  assert.equal(new Set(rows.map((row) => row.title)).size, 468)
+  assert.equal(rows.filter((row) => row.status === 'pass').length, 432)
   assert.equal(rows.filter((row) => row.status === 'refused').length, 36)
-  assert.equal(rows.filter((row) => row.editable).length, 330)
-  assert.equal(rows.filter((row) => row.solid).length, 358)
+  assert.equal(rows.filter((row) => row.editable).length, 332)
+  assert.equal(rows.filter((row) => row.solid).length, 360)
   assert.equal(rows.filter((row) => row.sheet).length, 62)
   assert.equal(rows.filter((row) => row.surface && !row.sheet).length, 10)
   const sheet = rows.findIndex((row) => row.sheet && !row.editable)
@@ -130,7 +130,7 @@ for (const [kind, ids] of [
   ['assembly', assemblyStep],
 ] as const) {
   test('round-trip every gallery STEP ' + kind + ' through the workbench reader', () => {
-    assert.equal(ids.length, kind === 'assembly' ? 45 : 358)
+    assert.equal(ids.length, kind === 'assembly' ? 45 : 360)
     for (const id of ids) {
       const { row } = reports[id]
       const label = kind + ' ' + row.title
@@ -200,7 +200,7 @@ test('gallery STL files reopen without losing a shell, an internal void or a thr
     assert.equal(part.topology.euler, row.euler, row.title)
     accepted++
   }
-  assert.equal(accepted, 355)
+  assert.equal(accepted, 357)
   assert.equal(skipped, ambiguousMeshes.size)
 })
 

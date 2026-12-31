@@ -1,0 +1,29 @@
+namespace bloodform
+
+test "a radius grip lies on the round at the mid arc and follows its outward normal" {
+    let fs=[Feature {width:60.0,length:60.0,depth:40.0},
+        Feature {dress:1,reference:1,edge:204,radius:17.0,
+            extra_edges:[EdgeRef {reference:1,edge:203}]}]
+    let h=History {}
+    assert replay(fs,mut h)==0
+    let out=tessellate(h.model.faces)
+    let grip:Vec<f64>=[30.0,-30.0,20.0,0.0,0.0,0.0]
+    assert finish_grip(out.mesh.vertices,out.mesh.indices,out.owners,1,mut grip)==6
+    let n=unit(vec(1.0,-1.0,0.0))
+    let center=vec(13.0,-13.0,20.0)
+    assert norm(sub(at3(grip,0),add(center,times(n,17.0))))<TOL
+    assert norm(sub(at3(grip,1),n))<TOL
+}
+
+test "a finish grip uses only its own facets and respects the orientation of concave faces" {
+    let v:Vec<f64>=[0.0,0.0,0.0,2.0,0.0,0.0,0.0,2.0,0.0,0.0,0.0,1.0,2.0,0.0,1.0,0.0,2.0,1.0]
+    let ids=[0u32,1u32,2u32,3u32,4u32,5u32]
+    let owners=[0u32,1u32]
+    let grip:Vec<f64>=[0.5,0.5,0.0,0.0,0.0,0.0]
+    assert finish_grip(v,ids,owners,1,mut grip)==6
+    assert grip[2]==1.0 && grip[5]==1.0
+    assert finish_grip(v,ids,owners,2,mut grip)==0
+    assert finish_grip(v,[0,0,0],[1],1,mut grip)==0
+    assert finish_grip(v,[1,2,6],[1],1,mut grip)==0
+    assert finish_grip(v,ids,[1],1,mut grip)==0
+}

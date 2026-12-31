@@ -176,7 +176,7 @@ priv fn reference_editor(s:State,f:Row) -> str {
         out.push(field("edge_fraction","Fraction",Quantity {value:value(s,"edge_fraction"),unit:"",linked:driven(s,"edge_fraction")}))
     } else if f.datum==15 || f.datum==16 {
         let label=if f.edge==0 || f.reference==0 { "Select a straight edge" }
-            else { "${escape(s.rows[f.reference-1].name)} · ${edge_label(f.edge)}" }
+            else { "${escape(s.rows[f.reference-1].name)} · ${edge_label(s,f.reference,f.edge)}" }
         out.push("<div class=\"reference\">${glyph("axis")}$label</div>")
         if f.datum==16 { out.push(field("edge_fraction","Fraction",Quantity {value:value(s,"edge_fraction"),unit:""})) }
     } else if f.datum>=17 && f.datum<=19 {

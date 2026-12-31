@@ -18,7 +18,11 @@ export function createRenderer(canvas = document.createElement('canvas')) {
 
 // Split normals on machined edges while keeping each curved wall smooth.
 // Keep the original triangle order for picking and the untouched mesh for export.
-export function displayMesh(part: Pick<Part, 'assembly' | 'mesh'>, hidden?: Set<number>) {
+export function displayMesh(
+  part: Pick<Part, 'assembly' | 'mesh'>,
+  hidden?: Set<number>,
+  regions?: Set<number>,
+) {
   const { mesh } = part
   // Hide triangles only in the display buffers. Preserve Blood's original
   // occurrence IDs for picking, and keep mass and export on the full mesh.
@@ -56,14 +60,18 @@ export function displayMesh(part: Pick<Part, 'assembly' | 'mesh'>, hidden?: Set<
       adjacent[a].push(normal)
       const edge = Math.min(a, b) * vertices.length + Math.max(a, b)
       const other = edges.get(edge)
-      if (other == null) edges.set(edge, i)
-      else if (normal.dot(faces[other / 3]) < 0.965) {
+      if (other == null) {
+        edges.set(edge, i)
+        continue
+      }
+      // A face split or edge offset can leave both sides of the seam flat.
+      // Use the same kernel support IDs for the visible line and the hit patches.
+      const key = mesh.faceKeys[i / 3]
+      const neighbor = mesh.faceKeys[other / 3]
+      const sameFace = part.assembly || key === neighbor
+      if (normal.dot(faces[other / 3]) < 0.965 || (!sameFace && regions?.has(key) && regions.has(neighbor))) {
         lines.push(...vertices[a].toArray(), ...vertices[b].toArray())
-      } else if (
-        sources[i] === sources[other] &&
-        (part.assembly || mesh.faceKeys[i / 3] === mesh.faceKeys[other / 3])
-      )
-        patches[patch(i / 3)] = patch(other / 3)
+      } else if (sameFace && sources[i] === sources[other]) patches[patch(i / 3)] = patch(other / 3)
     }
   }
   for (let i = 0; i < patches.length; i++) patches[i] = patch(i)

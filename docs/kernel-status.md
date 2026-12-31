@@ -77,6 +77,17 @@ Run `pnpm build` and open `dist/KernelGallery.html`. Filter by test group or use
 | Exchange | IGES sensor hood, Twin gauge stand | [Rational spline panels with ports](iges.md) and [named 3MF component hierarchies](mesh-exchange.md#named-3mf-assemblies) |
 | Projected constraints | Projected ramp gauge, Gauge ring stop | [Signed offsets and tangency](sketch-links.md), [dimensioned expressions](parameters.md) |
 
+## Verification snapshot for 468 cases
+
+The [compiled gallery](../tests/gallery.test.ts) covers 360 solids, 62 open sheets, 10 inspection surfaces and 36 expected refusals. It offers 332 editable projects, including 45 assemblies.
+
+Two [Offset Edge examples](../kernel/gallery/offset_edge.blood) use [Press Pull](direct-face.md#press-pull) on the new faces. The tests reopen the native projects and import their STEP and IGES exports. Each rebuild must preserve the volume and produce one closed shell with Euler characteristic 2.
+
+| Example | Edit | Volume |
+| --- | --- | --- |
+| Raised seal tray | Offset all four top edges by 4 mm and raise the rim by 3 mm. The 72 × 40 mm seat stays at its original height. | 25,920 mm³ |
+| Overhanging wear rail | Offset one long edge by 4 mm on both faces. Raise the top strip by 2 mm and extend the side strip by 3 mm. | 26,240 mm³ |
+
 ## Verification snapshot for 466 cases
 
 The [workflow checklist](workflows.md) links each operation to its supported inputs, limits and tests. The first 443 cases retained their order, names and outcomes. The one changed check describes the new **Mounting fit** sheet in **Bridge drill schedule**. Removing that sheet for comparison left all 307 original project records unchanged.

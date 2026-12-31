@@ -1,0 +1,115 @@
+namespace workbench
+
+priv fn handle_state(mode:str) -> State {
+    let base=Row {name:"Block",shape:0,cut:false,intersect:false,through:false,hidden:false,polar:false,nx:1,ny:1,reference:0}
+    let edit=base.clone()
+    edit.reference=1
+    State {region_name:"dimension-handle",preview:true,mode:mode.clone(),selected:1,rows:[base,edit]}
+}
+
+test "dimension handles follow the current edge tool and its linked field" {
+    let s=handle_state("Fillet")
+    s.rows[1].dress=1
+    s.rows[1].edge=201
+    s.rows[1].extra_edges=[EdgeRef {reference:1,edge:202}]
+    let fillet=panel(s)
+    assert fillet.contains(r#""key":"radius""#) && fillet.contains(r#""anchor":"fillet""#)
+    assert fillet.contains(r#""signed":false"#)
+    s.mode="Chamfer"
+    s.rows[1].dress=2
+    assert panel(s).contains(r#""key":"bevel""#)
+    s.mode="Offset Edge"
+    s.rows[1].dress=0
+    s.rows[1].shell_kind=51
+    s.rows[1].symmetric=true
+    let offset=panel(s)
+    assert offset.contains(r#""key":"thickness""#) && offset.contains(r#""signed":true"#)
+    assert offset.contains(r#""factor":1"#)
+    s.bindings=[DimensionBinding {index:1,key:"thickness",value:3.0}]
+    assert panel(s)=="{}"
+    s.bindings=[]
+    s.selected= -1
+    assert panel(s)=="{}"
+}
+
+test "dimension handles keep extrude direction and units without exposing through or linked extents" {
+    let s=handle_state("Extrude")
+    s.rows[1].profile=1
+    s.rows[1].inch=true
+    s.rows[1].cut=true
+    s.rows[1].symmetric=true
+    let depth=panel(s)
+    assert depth.contains(r#""key":"depth""#) && depth.contains(r#""anchor":"extrude""#)
+    assert depth.contains(r#""sign":-1"#) && depth.contains(r#""factor":2"#)
+    assert depth.contains(r#""inch":true"#) && depth.contains(r#""reversible":true"#)
+    s.rows[1].reverse=true
+    assert panel(s).contains(r#""sign":1"#)
+    s.rows[1].through=true
+    assert panel(s)=="{}"
+    s.rows[1].through=false
+    s.rows[1].reference_b=1
+    assert panel(s)=="{}"
+    s.rows[1].reference_b=0
+    s.rows[1].form=1
+    assert panel(s)=="{}"
+}
+
+test "dimension handles distinguish primitive height, face distance, shell thickness and plane offset" {
+    let s=handle_state("Edit")
+    assert panel(s).contains(r#""anchor":"primitive""#) && panel(s).contains(r#""reversible":false"#)
+    s.preview=false
+    assert panel(s)=="{}"
+    s.preview=true
+    s.assembly=true
+    assert panel(s)=="{}"
+    s.assembly=false
+    s.rows[1].sketch=true
+    assert panel(s)=="{}"
+    s.rows[1].sketch=false
+    s.rows[1].shell_kind=2
+    assert panel(s).contains(r#""anchor":"body""#) && panel(s).contains(r#""sign":-1"#)
+    s.rows[1].shell_kind=3
+    s.rows[1].open_face=5
+    assert panel(s).contains(r#""face":5"#) && panel(s).contains(r#""sign":1"#)
+    s.rows[1].shell_kind=5
+    assert panel(s).contains(r#""min":0.0"#)
+    s.rows[1].shell_kind=39
+    s.rows[1].face=2
+    assert panel(s).contains(r#""anchor":"face""#) && panel(s).contains(r#""signed":true"#)
+    s.rows[1].shell_kind=25
+    assert panel(s).contains(r#""key":"depth""#) && panel(s).contains(r#""sign":-1"#)
+    s.rows[1].through=true
+    assert panel(s)=="{}"
+    s.mode="Plane"
+    s.rows[1].shell_kind=0
+    s.rows[1].datum=1
+    s.rows[1].reverse=true
+    assert panel(s).contains(r#""key":"z""#) && panel(s).contains(r#""sign":-1"#)
+    s.rows[1].datum=2
+    assert panel(s)=="{}"
+}
+
+test "dimension arrows share pointer targets and escape projected labels" {
+    let s=State {region_name:"dimension-arrow",query:"bevel",name:"Distance"}
+    s.values.insert("x","125")
+    s.values.insert("y","73")
+    s.values.insert("angle","-90")
+    s.values.insert("lx","0")
+    s.values.insert("ly","-80")
+    s.values.insert("display","2 mm")
+    let arrow=panel(s)
+    for attr in [r#"class="handle""#,r#"data-dimension="bevel""#,"translate(125 73)","rotate(-90)","translate(0 -80)",
+        r#"data-handle="arrow""#,r#"data-handle="value""#,"2 mm","Drag"] {
+        assert arrow.contains(attr)
+    }
+    assert !arrow.contains("reverse") && !arrow.contains("<line")
+    s.values.insert("lead","23")
+    assert panel(s).contains("translate(23 0)") && panel(s).contains(r#"<line x1="0" x2="23""#)
+    s.query="depth"
+    s.ready=true
+    s.values.insert("display","2 <foreignObject>")
+    s.values.insert("angle","0\" onclick=\"oops")
+    let depth=panel(s)
+    assert depth.contains(r#"data-handle="depth""#) && depth.contains("reverse")
+    assert !depth.contains("<foreignObject>") && !depth.contains(r#"" onclick=""#)
+}

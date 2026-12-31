@@ -1,0 +1,119 @@
+namespace bloodform
+
+// A planar face can have extra vertices where another face once met it.
+// Remove straight subdivisions before testing how much of a leg survives.
+priv fn edge_corners(points:[Point],axis:Point,closed:bool,mut corners:Vec<Point>) -> bool {
+    let count=points.len()
+    for i in 0..count {
+        let p=points[i]
+        if !query_point(p) || dot(sub(p,points[0]),axis).abs()>TOL { return false }
+        if closed || (i>0 && i+1<count) {
+            let a=sub(p,points[(i+count-1)%count])
+            let b=sub(points[(i+1)%count],p)
+            if norm(a)<=TOL || norm(b)<=TOL { return false }
+            if 1.0+dot(unit(a),unit(b))<=EPS { return false }
+            if norm(cross(unit(a),unit(b)))<=EPS { continue }
+        }
+        corners.push(p)
+        if corners.len()>4096 { return false }
+    }
+    corners.len()>=2 && (!closed || corners.len()>=3) && norm(sub(corners[1],corners[0]))>TOL
+}
+
+priv fn edge_join(p:Point,a:Point,b:Point,axis:Point,d:f64,gap:u32,mut out:Vec<Point>) {
+    let sine=dot(axis,cross(a,b))
+    let cosine=dot(a,b)
+    if sine*d>=0.0 || gap==2 {
+        // The intersection projects to the same signed distance on both normals.
+        out.push(add(p,times(cross(axis,add(a,b)),d/(1.0+cosine))))
+        return
+    }
+    let start=times(cross(axis,a),d)
+    out.push(add(p,start))
+    if gap==0 {
+        let angle=sine.atan2(cosine)
+        let arc=OpenArc {center:p,arm:start,axis,sweep:angle}
+        // Sagitta <= r * step^2 / 8. Limit it to 0.01 mm and keep small
+        // rounds smooth by also limiting the angle to pi/16 per chord.
+        let steps=std.num.max(arc_divisions(angle.abs(),16),(angle.abs()*(d.abs()/0.08).sqrt()).ceil().to_u64())
+        for k in 1..steps {
+            out.push(add(p,arc_direction(arc,angle*k.to_f64()/steps.to_f64())))
+        }
+    }
+    out.push(add(p,times(cross(axis,b),d)))
+}
+
+// Each offset leg travels parallel to itself. A bevel or a round's chords
+// grow from a single source vertex. Test moving vertex/leg contacts even
+// when a narrow neck would pass through itself before the final position.
+priv fn edge_motion(path:[Point],start:[u64],finish:[Point],axis:Point,closed:bool) -> bool {
+    let count=finish.len()
+    for i in 0..count {
+        if !query_point(finish[i]) { return false }
+        if !closed && i+1==count { break }
+        let j=(i+1)%count
+        let edge=sub(finish[j],finish[i])
+        let length=norm(edge)
+        if length<=TOL { return false }
+        let u=times(edge,1.0/length)
+        let v=cross(axis,u)
+        let width=dot(sub(path[start[j]],path[start[i]]),u)
+        if start[i]!=start[j] && width<=TOL { return false }
+        for k in 0..count {
+            // All chord ends at one corner share its source vertex. Their
+            // initial contact with the incident legs is intentional.
+            if start[k]==start[i] || start[k]==start[j] { continue }
+            let a=sub(path[start[k]],path[start[i]])
+            let b=sub(finish[k],finish[i])
+            let before=dot(a,v)
+            let after=dot(b,v)
+            if before*after>=0.0 { continue }
+            let t=before/(before-after)
+            let station=(1.0-t)*dot(a,u)+t*dot(b,u)
+            if station>= -TOL && station<=(1.0-t)*width+t*length+TOL { return false }
+        }
+    }
+    true
+}
+
+// Ordered chain, with no duplicate closing vertex. Positive distances
+// follow axis x tangent. Only divergent corners need a gap treatment.
+priv fn edge_parallel(points:[Point],n:Point,d:f64,closed:bool,gap:u32,mut result:Vec<Point>) -> bool {
+    if gap>2 || !query_point(n) || norm(n)<=TOL || !d.is_finite() || d.abs()<=TOL || d.abs()>10000.0 { return false }
+    let axis=unit(n)
+    let path:Vec<Point>=[]
+    if !edge_corners(points,axis,closed,mut path) { return false }
+    let count=path.len()
+    let tangent=unit(sub(path[1],path[0]))
+    let frame=Frame {origin:path[0],n:tangent,v:cross(axis,tangent),u:axis}
+    let source:Vec<XY>=[]
+    for p in path { source.push(guide_xy(p,frame)) }
+    if (closed && !simple(source)) || (!closed && !open_chain(source)) { return false }
+    let start:Vec<u64>=[]
+    let finish:Vec<Point>=[]
+    for i in 0..count {
+        let p=path[i]
+        let a=unit(sub(p,path[(i+count-1)%count]))
+        let b=unit(sub(path[(i+1)%count],p))
+        if !closed && (i==0 || i+1==count) {
+            let direction=if i==0 { b } else { a }
+            finish.push(add(p,times(cross(axis,direction),d)))
+        } else {
+            edge_join(p,a,b,axis,d,gap,mut finish)
+        }
+        // Bound the quadratic contact checks without relaxing chord accuracy.
+        if finish.len()>4096 { return false }
+        while start.len()<finish.len() { start.push(i) }
+    }
+    if !edge_motion(path,start,finish,axis,closed) { return false }
+    let local:Vec<XY>=[]
+    for q in finish { local.push(guide_xy(q,frame)) }
+    if closed {
+        if !simple(local) { return false }
+        path.push(path[0])
+        local.push(local[0])
+    } else if !open_chain(local) { return false }
+    if !chain_clear(path,local,frame) { return false }
+    result.append_move(move finish)
+    true
+}

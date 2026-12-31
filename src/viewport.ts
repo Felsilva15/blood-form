@@ -1,10 +1,11 @@
 import './origin.css'
+import { dimensionArrow, type DimensionHandle } from './dimension-handle'
 import * as T from 'three'
 import { render as workbench } from './panels'
 import { additive, areaPicks, type Pick, type ScreenPoint } from './selection'
 import { contact, createRenderer, displayMesh, grid, metal, materialTint } from './solid'
 import { viewCube, dimension, dimensions, sketchAnchor, worldOrigin, type ProjectPoint } from './overlays'
-import type { Part, Engine, ModelEdge, Frame, FaceRef } from './engine'
+import { splitRegions, type Part, type Engine, type ModelEdge, type Frame, type FaceRef } from './engine'
 import { feature, type Project, type Feature } from './project'
 
 const V = T.Vector3
@@ -36,6 +37,8 @@ type Tool = 'Box' | 'Lasso' | 'Select' | 'Measure' | 'Sketch' | 'Hole'
 type ViewInput = MouseEvent & { pointerType?: string; pointerId?: number }
 type Interaction = {
   select(i: number, edge?: ModelEdge, add?: boolean, face?: number): void
+  touchDrag(x: number, startX: number): boolean
+  panDrag(dx: number): void
   area(picks: Pick[], add: boolean): void
   create(f: Partial<Feature>): void
   report(s: string): void
@@ -53,7 +56,7 @@ export class Viewport {
   grid = grid()
   private palette?: boolean
   private axes = [new T.Color(), new T.Color(), new T.Color()]
-  dragAxis = new T.Vector2(0, -1)
+  dimension?: DimensionHandle
   referenceSheets = Array.from({ length: 3 }, () => {
     const face = new T.Mesh(
       new T.PlaneGeometry(2, 2),
@@ -327,7 +330,8 @@ export class Viewport {
     }
     this.display = undefined
     if (part) {
-      const d = (this.display = displayMesh(part, this.assembly ? this.hidden : undefined))
+      const regions = splitRegions(part, project.features)
+      const d = (this.display = displayMesh(part, this.assembly ? this.hidden : undefined, regions))
       this.solid.geometry = d.geometry
       this.line.geometry = d.edgeGeometry
       this.size = Math.max(...part.box.max.map((v, i) => v - part.box.min[i]))
@@ -807,48 +811,6 @@ export class Viewport {
     )
       if (this.frames.has(i))
         svg += dimensions(f, 0, (p) => pp(p.applyMatrix4(screenBasis(this.frames.get(i)!))))
-    if (f?.profile && !f.form && part && this.editing && !f.through && !f.reference_b) {
-      const source = this.resolvedProfiles[f.profile - 1]
-      const [x, y] = pp(new V(source.x, source.y, 0).applyMatrix4(screenBasis(this.frames.get(i)!)))
-      const endFrame = this.frames.get(i)!
-      const axis = new V(...endFrame.normal).transformDirection(this.camera.matrixWorldInverse)
-      const sign = f.reverse !== f.cut ? -1 : 1
-      this.dragAxis.set(axis.x, -axis.y).multiplyScalar(sign)
-      if (this.dragAxis.length() < 0.05) this.dragAxis.set(0, -sign)
-      this.dragAxis.normalize()
-      const { x: dx, y: dy } = this.dragAxis
-      const label =
-        Number((f.inch ? this.engine.units(f.depth, false) : f.depth).toFixed(4)) + (f.inch ? ' in' : ' mm')
-      const angle = Math.atan2(dy, dx) / rad
-      const lx = dx * 48 + (dx < -0.4 ? -58 : 58),
-        ly = dy * 48
-      svg +=
-        '<g class="handle" transform="translate(' +
-        x +
-        ' ' +
-        y +
-        ')">' +
-        '<g transform="rotate(' +
-        angle +
-        ')"><path d="M0 0H52"/><circle r="5"/><path d="M43 -7L57 0L43 7Z"/>' +
-        '<rect data-handle="arrow" x="-6" y="-9" width="64" height="18"><title>Drag depth · Click to reverse</title></rect></g>' +
-        '<rect x="' +
-        (lx - 45) +
-        '" y="' +
-        (ly - 12) +
-        '" width="90" height="24" rx="4"/><text x="' +
-        lx +
-        '" y="' +
-        (ly + 4) +
-        '">' +
-        label +
-        '</text>' +
-        '<rect data-handle="depth" x="' +
-        (lx - 60) +
-        '" y="' +
-        (ly - 18) +
-        '" width="120" height="36"><title>Drag depth · Click to reverse</title></rect></g>'
-    }
     if (
       part &&
       f &&
@@ -857,6 +819,7 @@ export class Viewport {
       !this.chosenEdge &&
       !f.datum &&
       !f.dress &&
+      !f.shell_kind &&
       !f.sketch &&
       !f.profile &&
       !f.hidden &&
@@ -904,6 +867,8 @@ export class Viewport {
     if (this.marquee.length)
       svg +=
         '<polygon class="selection-path ' + this.marqueeKind + '" points="' + this.marquee.join(' ') + '"/>'
+    if (f && this.dimension && this.editing)
+      svg += dimensionArrow(this, this.dimension, f, this.resolvedProfiles[f.profile - 1])
     get('guides').innerHTML = svg
     get('cube').innerHTML = viewCube(this.camera)
     get('zoom-level').textContent = Math.round(this.zoom * 100) + '%'
@@ -1104,7 +1069,7 @@ export class Viewport {
       const ref = this.project.features.findLastIndex(
         (f, i) =>
           !f.datum &&
-          !f.datum &&
+          f.shell_kind !== 51 &&
           !f.dress &&
           !f.sketch &&
           !f.cut &&
@@ -1258,6 +1223,12 @@ export class Viewport {
     }
     this.cancelDrag = cancel
     window.addEventListener('blur', cancel)
+    // Without pointer capture, a release outside the window may never arrive.
+    document.documentElement.addEventListener('mouseleave', () => {
+      if (press?.button !== 1) return
+      const id = press.start.pointerId
+      if (id == null || !canvas.hasPointerCapture(id)) reset()
+    })
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) cancel()
     })
@@ -1331,6 +1302,16 @@ export class Viewport {
       if (gesture === 'draw' && !this.points.length) this.cursor = this.pick(e).p
     }
     canvas.onpointerdown = down
+    // A mouse drag can start as a PointerEvent and continue as MouseEvents
+    // without a pointer id. Never merge two pointers or a touch with a mouse.
+    const mouse = (e: ViewInput) => !e.pointerType || e.pointerType === 'mouse'
+    const matchesPress = (e: ViewInput) =>
+      press &&
+      (press.start.pointerId === e.pointerId ||
+        (press.button === 1 &&
+          mouse(press.start) &&
+          mouse(e) &&
+          (press.start.pointerId == null || e.pointerId == null)))
     const move = (e: ViewInput) => {
       if (e.pointerId != null && touch.has(e.pointerId)) {
         const previous = touch.get(e.pointerId)!
@@ -1353,7 +1334,6 @@ export class Viewport {
       }
       if (press) {
         const { start, last, button } = press
-        if (start.pointerId !== e.pointerId) return
         if (!press.dragged) {
           if (button === 1) {
             if (e.clientX === start.clientX && e.clientY === start.clientY) return
@@ -1377,8 +1357,14 @@ export class Viewport {
         const dx = e.clientX - last.clientX,
           dy = e.clientY - last.clientY
         press.last = e
+        // An active distance handle can consume a one-finger drag. A second
+        // contact already reset the press and is handled by pan/zoom above.
+        if (start.pointerType === 'touch' && this.actions.touchDrag(e.clientX, start.clientX)) return
         if (this.marquee.length) return trace(e, gesture)
-        if (gesture === 'pan') return this.pan(dx, dy)
+        if (gesture === 'pan') {
+          this.actions.panDrag(dx)
+          return this.pan(dx, dy)
+        }
         if (gesture === 'zoom') return this.zoomBy(Math.exp(-dy * 0.01))
         if (gesture === 'orbit' || gesture === 'snap-orbit') {
           // Use the whole displacement so small moves accumulate across snap boundaries.
@@ -1421,12 +1407,21 @@ export class Viewport {
     // those events the browser reports button changes through pointermove.
     const masks = [1, 4, 2, 8, 16]
     const trackMove = (e: ViewInput) => {
-      if (press && e.pointerId !== press.start.pointerId) return
+      if (press && !matchesPress(e)) return
+      // A second button pressed over a captured dimension is reported as
+      // a move on the SVG. Transfer that drag to the camera.
+      if (!press && e.target === guides && mouse(e) && e.button === 1 && e.buttons & 4) return down(e, 1)
       if (!press && e.target !== canvas && !(e.pointerId != null && touch.has(e.pointerId))) return
-      if (!e.pointerType || e.pointerType === 'mouse') {
+      if (mouse(e)) {
         if (e.buttons & 4 && press?.button !== 1 && (press || e.button === 1)) return down(e, 1)
+        // A plain move may carry an empty or stale button mask. Only a
+        // change to the middle button itself can release it during a chord.
+        if (press?.button === 1) {
+          if (e.type === 'pointermove' && e.button === 1 && e.buttons !== 0 && !(e.buttons & 4))
+            return reset()
+          return move(e)
+        }
         // A queued move on macOS may already report zero held buttons.
-        // Keep the captured press for the final delta on its matching up.
         if (
           press &&
           e.buttons === 0 &&
@@ -1462,7 +1457,7 @@ export class Viewport {
     })
     const up = (e: ViewInput) => {
       if (e.pointerId != null) touch.delete(e.pointerId)
-      if (!press || press.start.pointerId !== e.pointerId) return
+      if (!press || !matchesPress(e)) return
       const { start: down, button, last } = press
       if (e.button !== button) return reset()
       if (
@@ -1493,23 +1488,33 @@ export class Viewport {
       if (end === 'pick' || end === 'draw') this.click(e)
     }
     window.addEventListener('pointerup', up, true)
-    // Some mouse utilities only deliver mouse events. A pointer press owns
-    // its whole sequence, so compatibility events never apply movement twice.
+    // Some mouse utilities send only MouseEvents, even after pointerdown.
     const mouseDown = (e: MouseEvent) => {
+      if (e.button === 1) e.preventDefault()
       if (!press && !touch.size && (e.target === canvas || e.button === 1 || e.button === 2)) down(e)
     }
     canvas.onmousedown = guides.onmousedown = mouseDown
     window.addEventListener(
       'mousemove',
       (e) => {
-        if (press && press.start.pointerId == null) trackMove(e)
+        if (!press || (press.start.pointerId != null && press.button !== 1)) return
+        // Compatibility events round the just-processed pointer coordinates
+        // down to whole pixels. Keep the original subpixel position.
+        const { last } = press
+        if (
+          last.pointerId != null &&
+          Math.floor(last.clientX) === e.clientX &&
+          Math.floor(last.clientY) === e.clientY
+        )
+          return
+        trackMove(e)
       },
       true,
     )
     window.addEventListener(
       'mouseup',
       (e) => {
-        if (press && press.start.pointerId == null) up(e)
+        if (press && (press.start.pointerId == null || (press.button === 1 && e.button === 1))) up(e)
       },
       true,
     )

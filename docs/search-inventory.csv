@@ -169,6 +169,7 @@ Normal to plane,normal,"Model, Sketch, Sketch edit, Assemble",,,,Normal view
 Occurrence appearance,occurrence-appearance,Assemble,Articulated probe arm,Part 1 <1>,,Override the display finish of one instance
 Offset body,modify1,Model,,,,Edit the current solid
 Offset curve,construct52,Model,Cam indexing template,Travel,,Offset this open guide on its sketch plane
+Offset Edge,modify63,Model,3MF detent ladder,Profile plane,,Split adjacent faces at a distance from selected edges (O)
 Offset sketch,sketch-tool1,Model,3MF detent ladder,Imported sketch,,Create a linked polyline at a signed distance
 Offset surface,construct31,Model,,,,Copy a sheet along its normals
 Open arc,construct40,Model,,,,Create a planar guide from XY coordinates or selected points

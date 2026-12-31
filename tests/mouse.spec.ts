@@ -196,6 +196,69 @@ test('a missing held-button flag does not discard a middle drag on release', asy
   await expect.poll(() => origin(page)).toEqual({ x: before.x + 40, y: expect.closeTo(before.y + 20, 3) })
 })
 
+test('middle pan updates live when a captured move omits the held-button flag', async ({ page }) => {
+  await load(page)
+  const before = await origin(page)
+  await page.mouse.move(760, 383)
+  await page.mouse.down({ button: 'middle' })
+  await page.locator('#scene').dispatchEvent('pointermove', {
+    pointerId: 1,
+    pointerType: 'mouse',
+    button: -1,
+    buttons: 0,
+    clientX: 783,
+    clientY: 397,
+  })
+  await expect
+    .poll(() => origin(page), { timeout: 1500 })
+    .toEqual({
+      x: before.x + 23,
+      y: expect.closeTo(before.y + 14, 3),
+    })
+  // A mouse bridge can repeat the initiating button on each move.
+  await page.locator('#scene').dispatchEvent('pointermove', {
+    pointerId: 1,
+    pointerType: 'mouse',
+    button: 1,
+    buttons: 0,
+    clientX: 790,
+    clientY: 402,
+  })
+  await expect.poll(() => origin(page)).toEqual({ x: before.x + 30, y: expect.closeTo(before.y + 19, 3) })
+  await page.mouse.move(790, 402)
+  await page.mouse.up({ button: 'middle' })
+  await expect(page.locator('#mouse-action')).toBeEmpty()
+})
+
+for (const start of ['mousedown', 'pointerdown'] as const) {
+  test(`middle pan survives ${start} followed by mouse-only motion with no buttons mask`, async ({
+    page,
+  }) => {
+    await load(page)
+    const before = await origin(page)
+    const scene = page.locator('#scene')
+    await scene.dispatchEvent(start, {
+      pointerId: 7,
+      pointerType: 'mouse',
+      button: 1,
+      buttons: 4,
+      clientX: 760,
+      clientY: 383,
+    })
+    await scene.dispatchEvent('mousemove', { button: 0, buttons: 0, clientX: 793, clientY: 390 })
+    await expect
+      .poll(() => origin(page), { timeout: 1500 })
+      .toEqual({
+        x: before.x + 33,
+        y: expect.closeTo(before.y + 7, 3),
+      })
+    await scene.dispatchEvent('mouseup', { button: 1, buttons: 0, clientX: 794, clientY: 395 })
+    await expect(page.locator('#mouse-action')).toBeEmpty()
+    await page.mouse.move(815, 415)
+    await expect.poll(() => origin(page)).toEqual({ x: before.x + 34, y: expect.closeTo(before.y + 12, 3) })
+  })
+}
+
 test('the viewport keeps dragging across an overlay when pointer capture is unavailable', async ({
   page,
 }) => {

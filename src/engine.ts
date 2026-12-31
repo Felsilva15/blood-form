@@ -217,6 +217,19 @@ export type SectionCurves = {
 }
 export type ModelEdge = { owner: number; code: number; segments: number[] }
 export type FaceRef = { owner: number; code: number }
+
+// Decode support_key from kernel/face_support.blood for display. A curved
+// region can have a triangle key without appearing in the planar frame table.
+export function splitRegions(part: Part, features: Feature[]) {
+  const regions = new Set<number>()
+  if (part.assembly || !features.some((f) => f.shell_kind === 44 || f.shell_kind === 51)) return regions
+  for (const key of part.mesh.faceKeys) {
+    const owner = Math.floor((key - 129) / 64000)
+    const kind = features[owner]?.shell_kind
+    if (kind === 44 || kind === 51) regions.add(key)
+  }
+  return regions
+}
 export type EdgeComparison = {
   samples: number
   gap: number
@@ -478,6 +491,17 @@ type Kernel = {
     size: number,
   ): number
   cad_edge_length(p: number, n: number): number
+  cad_finish_grip(
+    v: number,
+    nv: number,
+    t: number,
+    nt: number,
+    owners: number,
+    count: number,
+    owner: number,
+    out: number,
+    size: number,
+  ): number
   cad_distance(x: number, y: number, z: number): number
   cad_snap(x: number, pitch: number): number
 }
@@ -1143,6 +1167,11 @@ export async function startEngine(wasm: BufferSource) {
         throw new Error(
           f.name +
             ' — Keep the part convex with planar supports. Check the rotation axis and avoid collapsed walls.',
+        )
+      if (f?.shell_kind === 51 && status % 100 === 87)
+        throw new Error(
+          f.name +
+            ' — Pick distinct edges or rims. Use a signed distance of at least 0.01 mm that fits inside the adjacent face.',
         )
       if (f?.shell_kind === 46 && status % 100 === 87)
         throw new Error(
@@ -1881,6 +1910,18 @@ export async function startEngine(wasm: BufferSource) {
       if (code) throw new Error(errors[code % 100])
       return resultPart
     },
+    finishGrip: ({ vertProperties: v, triVerts: t, source }: Part['mesh'], owner: number, seed: number[]) =>
+      buffer(48 + v.byteLength + t.byteLength + source.byteLength, (out) => {
+        const p = out + 48
+        const q = p + v.byteLength
+        const at = q + t.byteLength
+        new Float64Array(e.memory.buffer, out, 3).set(seed)
+        new Float64Array(e.memory.buffer, p, v.length).set(v)
+        new Uint32Array(e.memory.buffer, q, t.length).set(t)
+        new Uint32Array(e.memory.buffer, at, source.length).set(source)
+        if (e.cad_finish_grip(p, v.length, q, t.length, at, source.length, owner, out, 6) !== 6) return
+        return new Float64Array(e.memory.buffer, out, 6).slice()
+      }),
     edgeLength: (segments: number[]) =>
       buffer(8 * segments.length, (p) => {
         new Float64Array(e.memory.buffer, p, segments.length).set(segments)

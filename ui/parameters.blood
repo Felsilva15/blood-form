@@ -43,7 +43,9 @@ priv fn parameter_editor(s:State) -> str {
         let fields=sheet_join_fields(s.rows[index])
         if !fields.is_empty() { out.push("<p>Use <code>$fields</code> for the dimensionless surface controls.</p>") }
     }
-    if s.rows[index].shell_kind==46 {
+    if s.rows[index].shell_kind==51 {
+        out.push("<p>Use <code>thickness</code> for the signed edge offset in mm.</p>")
+    } else if s.rows[index].shell_kind==46 {
         out.push("<p>Use angle in degrees and thickness for the neutral plane offset in mm.</p>")
     } else if s.rows[index].shell_kind==47 {
         out.push("<p>Use thickness, offset_x (start setback), offset_y (end setback) and signed depth in mm. Use draft in degrees. Depth is available only without an end reference.</p>")

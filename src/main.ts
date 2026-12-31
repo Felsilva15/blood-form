@@ -21,7 +21,7 @@ import { samplePreviews, sampleProject } from './home-previews'
 import * as agent from './agent'
 import { actionReplay } from './replay'
 import kernelURL from './bloodform.wasm?url'
-import { errors, startEngine, type Engine, type ModelEdge, type FaceRef } from './engine'
+import { errors, startEngine, type Engine, type ModelEdge, type FaceRef, type Frame } from './engine'
 import {
   empty,
   componentPart,
@@ -43,6 +43,7 @@ import { drawingPlotDialog } from './drawing-plot'
 import { drawingDimensions, drawingSheetEditor } from './drawing-sheets'
 import { configurationEditor } from './configurations'
 import { Viewport } from './viewport'
+import { bindDimension, dragDimension } from './dimension-handle'
 import { additive, updatePicks, type Pick } from './selection'
 import { initIcons } from './icons'
 import { el, render, boot } from './panels'
@@ -145,6 +146,7 @@ let folds: ProjectSession['folds']
 let cameras: ProjectSession['cameras']
 const searchTree = () => el('filter-tree') as HTMLInputElement
 type ProfileOperation = { cut: boolean; form: number }
+type EdgeMode = 'Fillet' | 'Chamfer' | 'Offset Edge'
 type Mode =
   | 'Rollback'
   | 'Plane'
@@ -159,8 +161,7 @@ type Mode =
   | 'Agent'
   | 'Section'
   | 'Exploded view'
-  | 'Fillet'
-  | 'Chamfer'
+  | EdgeMode
 let pending:
   | {
       base: Snapshot
@@ -175,10 +176,13 @@ let pending:
       }
       playback?: 'play' | 'pause' | 'advance'
       playbackTimer?: number
-      edgeSize?: number
+      edgeDraft?: Feature
       edgeIndex?: number
+      offsetOnPick?: boolean
+      offsetDrag?: { x?: number; value: number; pointer?: number }
       openingSlot?: number
       openingOptions?: OpeningFace[]
+      sourceFrame?: Frame
       face?: FaceRef
       operation?: ProfileOperation
       ruleEdge?: number
@@ -186,6 +190,8 @@ let pending:
     }
   | undefined
 let invalid = ''
+let viewportX: number | undefined
+let touchInput = false
 let atSketch = false
 const sectionNormal = { normalX: 1, normalY: 1, normalZ: 0 }
 let sectionSide = 0
@@ -300,6 +306,7 @@ function context() {
     edge_source: v.chosenEdge && v.chosenEdge.owner + 1,
     edge_code: v.chosenEdge?.code,
     edge_count: v.picks.filter((p) => p.edge).length,
+    offset_drag: !!pending?.offsetDrag,
     preview: !!pending,
     warnings: v.assembly ? [] : Array.from(v.part?.inactive ?? []),
     name: pending?.name ?? v.project.name,
@@ -322,6 +329,7 @@ function inspector() {
   const panel = el('properties')
   panel.hidden = !pending || pending.mode === 'Agent'
   if (panel.hidden) {
+    v.dimension = undefined
     panel.innerHTML = ''
     return
   }
@@ -348,14 +356,16 @@ function inspector() {
         : String(Number(val.toFixed(6)))
   }
   const top = panel.scrollTop
-  panel.innerHTML = render('properties', {
+  const editor = {
     ...context(),
     opening_options: pending?.openingOptions,
     opening_slot: pending?.openingSlot,
     values,
     ready: !!pending && v.selected >= pending.base.doc.features.length,
     bindings: current()?.parameters ? engine.parameterValues(v.project.features) : [],
-  })
+  }
+  panel.innerHTML = render('properties', editor)
+  v.dimension = bindDimension(panel, editor, pending?.sourceFrame)
   panel.scrollTop = top
   initIcons()
   validation(invalid)
@@ -381,6 +391,10 @@ function validation(msg = '') {
   if (!msg && pending?.mode === 'Extrude' && current()?.cut && v.part?.inactive.has(v.selected))
     msg = 'The cut misses the part. Check the profile, depth and direction.'
   invalid = msg
+  if (v.dimension) {
+    v.dimension.invalid = !!msg
+    v.request()
+  }
   const files = el('section-files')
   if (files) files.innerHTML = render('section-files', { invalid: !!msg })
   const label = el('error')
@@ -736,13 +750,44 @@ function matchesEdge(ref: EdgeRef, edge: ModelEdge) {
 function selectedEdges() {
   return v.picks.flatMap(({ edge }) => (edge ? [{ reference: edge.owner + 1, edge: edge.code }] : []))
 }
-function openEdgeTool(mode: 'Fillet' | 'Chamfer') {
+function openEdgeTool(mode: EdgeMode, draft?: Feature) {
   if (v.assembly || !v.part) return toast('Create a solid in Model first.')
   if (!v.part.edges.length) return toast('No eligible sharp edges or rims on this part.', true)
   const edges = selectedEdges()
   const count = v.project.features.filter((f) => f.dress === (mode === 'Fillet' ? 1 : 2)).length
-  begin(mode, mode + ' ' + (count + 1))
+  begin(mode, draft?.name ?? mode + ' ' + (count + 1))
+  pending!.edgeDraft = draft
   if (edges.length) previewEdges(edges)
+}
+
+function offsetDrag(enabled: boolean) {
+  if (pending?.mode !== 'Offset Edge') return
+  const panel = el('properties')
+  const field = panel.querySelector<HTMLInputElement>('input[data-key=thickness]')
+  if (enabled && field?.readOnly) return toast('Distance is linked. Open Parameters from search to edit it.')
+  pending.offsetDrag =
+    enabled && field
+      ? {
+          x: viewportX,
+          value: Number.isFinite(field.valueAsNumber) ? field.valueAsNumber : current()!.thickness,
+        }
+      : undefined
+  panel.querySelector('[data-act=offset-drag]')?.setAttribute('aria-pressed', String(!!pending.offsetDrag))
+}
+
+function moveOffset(x: number, startX?: number) {
+  const drag = pending?.offsetDrag
+  if (!drag) return false
+  const field = el('properties').querySelector<HTMLInputElement>('input[data-key=thickness]')
+  if (!field || field.readOnly) return false
+  const travel = (x - (startX ?? (drag.x ??= x))) / (v.scale * v.zoom)
+  // Returning to the pointer origin restores the exact, possibly off-grid value.
+  const thickness = travel === 0 ? drag.value : engine.snap(drag.value + travel, v.snap ? v.pitch : 0.01)
+  if (field.valueAsNumber !== thickness) {
+    field.value = String(thickness)
+    change({ thickness }, true)
+  }
+  return true
 }
 
 // Rebuild from the transaction snapshot, never from the previous cut.
@@ -751,25 +796,34 @@ function previewEdges(refs: EdgeRef[]) {
   if (pending?.edgeIndex === undefined) return
   const index = pending.edgeIndex
   const round = pending.mode === 'Fillet'
-  const key = round ? 'radius' : 'bevel'
+  const offset = pending.mode === 'Offset Edge'
+  const key = offset ? 'thickness' : round ? 'radius' : 'bevel'
   const field = el('properties').querySelector<HTMLInputElement>('input[data-key="' + key + '"]')
-  if (field && Number.isFinite(field.valueAsNumber)) pending.edgeSize = field.valueAsNumber
   const doc = structuredClone(pending.base.doc)
   const existing = doc.features[index]
+  const draft =
+    current() ??
+    pending.edgeDraft ??
+    feature({ name: pending.name, dress: round ? 1 : 2, [key]: round ? 2 : 1 })
+  // Keep the edited controls even when removing the last reference.
+  const f = { ...draft }
+  if (field && Number.isFinite(field.valueAsNumber)) f[key] = field.valueAsNumber
+  if (!offset) {
+    const extra = round ? 'end_radius' : 'second_bevel'
+    const second = el('properties').querySelector<HTMLInputElement>('input[data-key="' + extra + '"]')
+    if (second && Number.isFinite(second.valueAsNumber)) f[extra] = second.valueAsNumber
+  }
+  pending.edgeDraft = f
   if (!refs.length) {
+    pending.offsetDrag = undefined
     if (existing) existing.hidden = true
     stage(doc, -1)
     return
   }
   const [first, ...rest] = refs
-  const f = existing ?? feature({ name: pending.name, dress: round ? 1 : 2 })
   f.reference = first.reference
   f.edge = first.edge
   f.extra_edges = rest.length ? rest : undefined
-  f[key] = pending.edgeSize ?? (round ? 2 : 1)
-  const extra = round ? 'end_radius' : 'second_bevel'
-  const second = el('properties').querySelector<HTMLInputElement>('input[data-key="' + extra + '"]')
-  if (second && Number.isFinite(second.valueAsNumber)) f[extra] = second.valueAsNumber
   doc.features[index] = f
   try {
     stage(doc, index)
@@ -780,7 +834,10 @@ function previewEdges(refs: EdgeRef[]) {
     refresh()
     validation((error as Error).message)
   }
-  if (!field) focusField(key)
+  if (offset) {
+    if (pending.offsetOnPick && !touchInput) offsetDrag(true)
+    pending.offsetOnPick = false
+  } else if (!field) focusField(key)
 }
 function toggleFinishEdge(edge: ModelEdge) {
   const refs = finishRefs(current())
@@ -811,6 +868,7 @@ function select(i: number, edge?: ModelEdge, add = false, face?: number) {
     return change({ reference: edge.owner + 1, edge: edge.code, support: 0 })
   }
   if (v.waitingEdge) {
+    if (pending?.offsetDrag) return offsetDrag(false)
     if (edge) toggleFinishEdge(edge)
     else report('Hover over a sharp edge or rim until it highlights, then click.')
     return
@@ -828,7 +886,7 @@ function selectPicks(picks: Pick[]) {
   else if (edge) {
     const length = engine.edgeLength(edge.segments)
     hint =
-      render('edge', { tool_id: edge.code }) +
+      render('edge', { tool_id: edge.code, edge_source: edge.owner + 1, rows: rows() }) +
       ' · ' +
       Number(length.toFixed(4)) +
       ' mm · ' +
@@ -876,15 +934,31 @@ function begin(mode: Mode, name = '', index = -1, operation?: ProfileOperation) 
   el('toast').hidden = true
   // The live mesh loses sharp edges as soon as they are rounded. Pick and
   // highlight against their original Blood references throughout the edit.
-  const editingEdges = mode === 'Fillet' || mode === 'Chamfer'
+  const editingEdges = mode === 'Fillet' || mode === 'Chamfer' || mode === 'Offset Edge'
   if (editingEdges) {
     const sources = index < 0 ? v.part : engine.build(v.project.features.slice(0, index))
     v.finishEdges = sources?.edges.filter((e) => index < 0 || e.owner < index) ?? []
+  }
+  // A dome consumes its planar support. Retrieve that original frame once
+  // on reopen, just as we retain sharp edges throughout a finish preview.
+  let sourceFrame: Frame | undefined
+  if (mode === 'Edit') {
+    const row = v.project.features[index]
+    const key = v.faceKey()
+    if (index < 0 && key != null) sourceFrame = v.frames.get(key)
+    else if (row?.face && v.frames.get(index)?.error) {
+      const source = engine.build(v.project.features.slice(0, index))
+      if (source)
+        sourceFrame = Array.from(source.frames.values()).find(
+          ({ face }) => face?.owner === row.reference - 1 && face.code === row.face,
+        )
+    }
   }
   pending = {
     base: pending?.mode === 'PickProfile' ? pending.base : snapshot(),
     mode,
     name,
+    sourceFrame,
     operation,
     openingOptions:
       (mode === 'Edit' || mode === 'Plane') && v.project.features[index]?.opening_faces
@@ -1180,7 +1254,7 @@ function change(data: Partial<Feature>, live = false) {
       ((pending.mode === 'Plane' && doc.features[v.selected]?.datum >= 3) ||
         doc.features[v.selected]?.shell_kind === 15 ||
         doc.features[v.selected]?.shell_kind === 16 ||
-        [30, 33, 34, 35, 36, 37, 38, 45, 47, 49].includes(doc.features[v.selected]?.shell_kind) ||
+        [30, 33, 34, 35, 36, 37, 38, 45, 47, 49, 51].includes(doc.features[v.selected]?.shell_kind) ||
         doc.features[v.selected]?.opening_faces ||
         doc.features[v.selected]?.shell_kind === 24 ||
         doc.features[v.selected]?.shell_kind === 42 ||
@@ -1369,11 +1443,14 @@ function modifyBody(id: number) {
         })
       : undefined
   const draft = JSON.parse(render('body-draft', { ...context(), tool_id: id, opening_picks }))
-  if (draft.edge_tool) return openEdgeTool(draft.edge_tool)
+  if (draft.edge_tool) {
+    const { edge_tool, ...params } = draft
+    return openEdgeTool(edge_tool, params.name ? feature(params) : undefined)
+  }
   if (!draft.name) return toast(draft.error || 'Select the block to round first.')
   if (draft.dress) {
     begin('Fillet', draft.name)
-    pending!.edgeSize = draft.radius
+    pending!.edgeDraft = feature(draft)
     previewEdges([{ reference: draft.reference, edge: draft.edge }])
     return
   }
@@ -1405,6 +1482,7 @@ function edit(i = v.selected) {
   if (f.sketch_op) return begin('Edit', f.name, i)
   if (f.sketch) v.sketchRef = f.face ? i : f.reference ? f.reference - 1 : -1 - f.support
   if (f.dress) return begin(f.dress === 1 ? 'Fillet' : 'Chamfer', f.name, i)
+  if (f.shell_kind === 51) return begin('Offset Edge', f.name, i)
   begin(f.sketch ? 'Sketch' : f.profile ? 'Extrude' : 'Edit', f.name, i)
   if (f.sketch && f.face) pending!.face = { owner: f.reference - 1, code: f.face }
   if (f.sketch) v.normal(v.sketchRef)
@@ -3613,6 +3691,10 @@ function run(act: string, i = v.selected, add = false) {
         return openEdgeTool('Fillet')
       case 'chamfer':
         return openEdgeTool('Chamfer')
+      case 'offset-drag':
+        return offsetDrag(!pending?.offsetDrag)
+      case 'offset-gap':
+        return change(JSON.parse(render('offset-gap', context())))
       case 'repick':
         return previewEdges([])
       case 'remove-edge':
@@ -3680,11 +3762,11 @@ function run(act: string, i = v.selected, add = false) {
       case 'duplicate': {
         const f = v.project.features[i]
         if (v.assembly || !f) return
-        // Reusing the same edge is not valid. Ask for a new reference and
-        // preserve the original setback when copying a fillet or chamfer.
-        if (f.dress) {
-          begin(f.dress === 1 ? 'Fillet' : 'Chamfer', f.name.slice(0, 58) + ' copy')
-          pending!.edgeSize = f.dress === 1 ? f.radius : f.bevel
+        // Keep the original settings, but ask for new edge references.
+        if (f.dress || f.shell_kind === 51) {
+          const name = f.name.slice(0, 58) + ' copy'
+          begin(f.shell_kind === 51 ? 'Offset Edge' : f.dress === 1 ? 'Fillet' : 'Chamfer', name)
+          pending!.edgeDraft = { ...f, name, hidden: false }
           return
         }
         const doc = f.body_id
@@ -3890,6 +3972,7 @@ function events() {
   // macOS can omit click for Ctrl + left button. Capture on the original
   // pick target so a short press toggles it and a drag stages one copy.
   document.addEventListener('pointerdown', (start) => {
+    touchInput = start.pointerType === 'touch'
     if (start.button !== 0 || !(start.ctrlKey || start.metaKey) || pending || agent.busy()) return
     const selector = '[data-act=feature],[data-act=part],[data-region]'
     const item = (start.target as Element).closest<HTMLElement>(selector)
@@ -3981,6 +4064,7 @@ function events() {
     }
     const k = input.dataset.key!
     if (!k || input.tagName !== 'INPUT') return
+    if (k === 'thickness' && pending?.offsetDrag) offsetDrag(false)
     if (k === 'separation') return updateExploded()
     if (k === 'lettering' || k.startsWith('equation_')) return change({ [k]: input.value }, true)
     const val = input.valueAsNumber
@@ -4181,32 +4265,27 @@ function events() {
       },
     )
   }
+  v.canvas.addEventListener('pointerleave', () => {
+    viewportX = undefined
+  })
+  v.canvas.addEventListener('pointerdown', (event) => {
+    if (!event.isPrimary) return
+    viewportX = event.pointerType === 'touch' ? undefined : event.clientX
+    if (event.button === 0 && pending?.offsetDrag) pending.offsetDrag.pointer = event.pointerId
+  })
+  v.canvas.addEventListener('pointermove', (event) => {
+    if (event.pointerType === 'touch') return
+    viewportX = event.clientX
+    if (event.buttons <= 1) moveOffset(viewportX)
+  })
+  v.canvas.addEventListener('pointerup', (event) => {
+    if (pending?.offsetDrag?.pointer === event.pointerId) offsetDrag(false)
+  })
   el('guides').onpointerdown = (e) => {
-    if (e.button !== 0 || !(e.target as Element).closest('[data-handle]')) return
-    if (!current() || pending?.mode !== 'Extrude') return
-    if (document.querySelector<HTMLInputElement>('[data-key=depth]')?.readOnly)
-      return toast('Depth is linked. Open Parameters from search to edit it.')
-    const start = e.clientY,
-      startX = e.clientX,
-      axis = v.dragAxis.clone(),
-      f = current()!
-    const handle = el('guides')
-    handle.setPointerCapture(e.pointerId)
-    let moved = false
-    handle.onpointermove = (ev) => {
-      const travel = (ev.clientX - startX) * axis.x + (ev.clientY - start) * axis.y
-      if (Math.abs(travel) < 3 && !moved) return
-      moved = true
-      const depth = engine.snap(f.depth + (travel * (f.symmetric ? 2 : 1)) / (v.scale * v.zoom), v.pitch)
-      change({ depth }, true)
-      const input = document.querySelector<HTMLInputElement>('[data-key=depth]')!
-      input.value = String(Number((f.inch ? engine.units(depth, false) : depth).toFixed(5)))
-    }
-    handle.onpointerup = handle.onpointercancel = () => {
-      handle.onpointermove = null
-      handle.onpointerup = handle.onpointercancel = null
-      if (!moved) change({ reverse: !f.reverse })
-    }
+    if (!e.isPrimary || e.button !== 0 || !(e.target as Element).closest('[data-handle]')) return
+    if (!pending || !v.dimension) return
+    if (pending.offsetDrag) offsetDrag(false)
+    dragDimension(v, e, change)
   }
   document.addEventListener('keydown', (e) => {
     if (dialog.open) return
@@ -4247,6 +4326,19 @@ function events() {
       else if (!main.hidden) select(-1)
       return
     }
+    if (
+      !modified &&
+      !e.altKey &&
+      pending?.mode === 'Offset Edge' &&
+      ['d', 's', 'v'].includes(e.key.toLowerCase())
+    ) {
+      const action = render('offset-key', { ...context(), name: e.key.toLowerCase() })
+      e.preventDefault()
+      if (e.repeat || action === 'ignore') return
+      // D always starts from the current distance. The inspector button toggles.
+      if (action === 'offset-drag') return offsetDrag(true)
+      return run(action)
+    }
     if (t.matches('input,select')) {
       if (e.key === 'Enter') t.blur()
       return
@@ -4266,6 +4358,7 @@ function events() {
       }
     }
     if (e.key === 'Enter' && pending) {
+      if (pending.mode === 'Offset Edge' && t.matches('#properties button')) return
       e.preventDefault()
       finish(true)
       return
@@ -4286,6 +4379,7 @@ function events() {
           s: 'sketch',
           e: 'extrude',
           q: 'modify47',
+          o: 'modify63',
           v: 'select',
           p: 'help',
           m: 'measure',
@@ -4302,7 +4396,14 @@ function events() {
     const cmd = keys[e.key.toLowerCase()]
     if (cmd) {
       e.preventDefault()
-      if (!e.repeat) run(cmd)
+      if (e.repeat) return
+      run(cmd)
+      // O starts the keyboard tool's free mouse preview. Launching from the
+      // ribbon or a menu leaves the dimension steady until the user grabs it.
+      if (cmd === 'modify63' && pending?.mode === 'Offset Edge') {
+        if (current()) offsetDrag(true)
+        else pending.offsetOnPick = true
+      }
     }
   })
   for (const handle of document.querySelectorAll<HTMLElement>('.resize')) {
@@ -4381,9 +4482,15 @@ async function init() {
   replay = actionReplay(wasm)
   v = new Viewport(engine, {
     select,
+    touchDrag: moveOffset,
+    panDrag: (dx) => {
+      // Keep the free preview's starting point attached to the model.
+      const drag = pending?.offsetDrag
+      if (drag?.x != null) drag.x += dx
+    },
     create,
     report,
-    context: openContext,
+    context: (...args) => (pending?.mode === 'Offset Edge' ? finish(true) : openContext(...args)),
     area: (picks, add) => {
       if (!pending) selectPicks(updatePicks(v.picks, picks, add))
     },

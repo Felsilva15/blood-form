@@ -173,6 +173,7 @@ priv fn permit(s:State) -> str {
         "Sketch" => key=="auto-constrain" || key=="auto-finish" || key=="sketch-diagnostics" || key=="constraint" || key=="constraint-value" || key=="remove-constraint" || key=="sketch" || key=="equal" || key=="sketch-stage" || key=="sketch-final"
         "Section" => key=="slice" || key=="half" || key=="section-step" || key=="section-stl" || key=="section-dxf" || key=="section-properties"
         "Fillet" | "Chamfer" => key=="repick" || key=="remove-edge"
+        "Offset Edge" => key=="repick" || key=="remove-edge" || key=="symmetric" || key=="one-side" || key=="offset-gap" || key=="offset-drag"
         "Insert" => key=="pick-part" || key=="pick-tab" || key=="pick-file"
         "PickProfile" => key=="feature" || key=="pick-profile" || key=="sketch"
         "Edit" | "Extrude" => match key {

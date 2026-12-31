@@ -12,7 +12,7 @@ test('gallery projects preserve corrected geometry and rim picks after invalid p
   context,
   page,
 }) => {
-  // This test opens, edits, saves and reopens twelve designs using software WebGL in CI.
+  // This test opens, edits, saves and reopens fourteen designs using software WebGL in CI.
   test.setTimeout(process.env.CI ? 360_000 : 60_000)
   await context.setOffline(true)
   const errors: string[] = []
@@ -20,10 +20,10 @@ test('gallery projects preserve corrected geometry and rim picks after invalid p
   const gallery = await context.newPage()
   gallery.on('pageerror', (error) => errors.push(error.message))
   await gallery.goto(offline('KernelGallery'))
-  await expect(gallery.locator('.tile')).toHaveCount(466, { timeout: 20000 })
+  await expect(gallery.locator('.tile')).toHaveCount(468, { timeout: 20000 })
   await page.goto(offline('BloodForm'))
   await expect(page.locator('#loading')).toBeHidden()
-  for (const [title, field, bad, value] of [
+  for (const [title, field, bad, value, featureName] of [
     ['Three-axis miter', 'Station 1 Z', '0', '15'],
     ['Twisted transition', 'Station 2 scale', '0', '0.75'],
     ['Raised thread', 'Pitch', '0', '7'],
@@ -36,6 +36,8 @@ test('gallery projects preserve corrected geometry and rim picks after invalid p
     ['Cylindrical lens', 'Diameter', '0', '18'],
     ['Crescent cut', 'Diameter', '0', '18'],
     ['Tilted unequal lens', 'Rotation', '20000', '45'],
+    ['Raised seal tray', 'Distance', '25', '3', 'Offset rim'],
+    ['Overhanging wear rail', 'Distance', '20', '3', 'Offset both faces'],
   ]) {
     await test.step(title, async () => {
       await gallery
@@ -56,7 +58,13 @@ test('gallery projects preserve corrected geometry and rim picks after invalid p
         buffer: original,
       })
       await expect(page.locator('#doc-name')).toHaveText(title)
-      const row = page.locator('#tree .row').last()
+      const index = featureName
+        ? doc.features.findIndex((f) => f.name === featureName)
+        : doc.features.length - 1
+      expect(index).toBeGreaterThanOrEqual(0)
+      const row = featureName
+        ? page.getByRole('button', { name: featureName, exact: true })
+        : page.locator('#tree .row').last()
       await row.dblclick()
       const input = page.getByRole('spinbutton', { name: field, exact: true })
       const accept = page.getByRole('button', { name: 'Accept', exact: true })
@@ -83,8 +91,10 @@ test('gallery projects preserve corrected geometry and rim picks after invalid p
       const [saved] = await Promise.all([page.waitForEvent('download'), page.keyboard.press('Control+s')])
       const buffer = await readFile(await saved.path())
       const changed = readProject(buffer.toString())
-      expect(changed.features.slice(0, -1)).toEqual(doc.features.slice(0, -1))
-      expect(changed.features.at(-1)).not.toEqual(doc.features.at(-1))
+      expect(changed.features.filter((_, i) => i !== index)).toEqual(
+        doc.features.filter((_, i) => i !== index),
+      )
+      expect(changed.features[index]).not.toEqual(doc.features[index])
       await page.getByRole('button', { name: 'File', exact: true }).click()
       await page.getByText('New part', { exact: true }).click()
       await expect(page.locator('#doc-name')).toHaveText('Untitled part')

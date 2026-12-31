@@ -112,7 +112,7 @@ priv fn bom_csv(s:State) -> str {
 }
 priv fn selection_hint(s:State) -> str {
     if s.mode=="Box" || s.mode=="Lasso" { return "${s.mode} selection · Drag to select · Ctrl or Shift to add · Esc to cancel" }
-    if s.edge_count>1 { return "${s.picks.len()} selected · ${s.edge_count} edges for Fillet or Chamfer · Esc to clear" }
+    if s.edge_count>1 { return "${s.picks.len()} selected · ${s.edge_count} edges for Fillet, Chamfer or Offset Edge (O) · Esc to clear" }
     if s.picks.len()>1 { return "${s.picks.len()} selected · Tools use the last pick · Esc to clear" }
     if s.face_selected {
         if s.face_code==0 { return "Face selected · Choose a planar face to sketch" }
@@ -148,6 +148,7 @@ priv fn contextual(s:State) -> str {
     } else if s.name=="edge" {
         out.push(item("fillet","Fillet","radius"))
         out.push(item("chamfer","Chamfer","tangent"))
+        out.push(offset_edge_menu())
         if s.tool_id>0 && s.tool_id<=64 { out.push(item("datum","Plane","plane")) }
         out.push(item("measure","Measure","measure"))
     } else if s.name!="canvas" && selected(s) {

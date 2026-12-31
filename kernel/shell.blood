@@ -185,6 +185,7 @@ priv fn apply_shell(mut history:History,f:Feature,id:u32,fs:[Feature]) -> u32 {
     if k==45 { return apply_pipe(mut history,f,id,fs) }
     if weld_member(k) { return apply_weld(mut history,f,id,fs) }
     if k==29 { return apply_thread(mut history,f,id,fs) }
+    if k==51 { return offset_edge(mut history,f,id,fs) }
     if k==44 || k==46 { return edit_selected_planes(mut history,f,id,fs) }
     if k==39 || k==40 || k==43 { return apply_face_edit(mut history,f,id,fs) }
     if k==38 { return apply_cell_grid(mut history,f,id,fs) }

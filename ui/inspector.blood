@@ -51,7 +51,10 @@ priv fn repeat_fields(s:State,f:Row) -> str {
     out
 }
 priv fn editor_title(title:str,ok:bool) -> str {
-    let accept=control("data-act=\"apply\" title=\"Accept (Enter)\" aria-label=\"Accept\" class=\"accept\"","",Control { disabled:!ok,lead:glyph("tick"),variant:.Default })
+    editor_header(title,ok,"")
+}
+priv fn editor_header(title:str,ok:bool,accept_text:str) -> str {
+    let accept=control("data-act=\"apply\" title=\"Accept (Enter)\" aria-label=\"Accept\" class=\"accept\"",accept_text,Control { disabled:!ok,lead:glyph("tick"),variant:.Default })
     "<div class=\"editor-title\">${card_title(title)}$accept${button("discard","",Caption { icon:"close", help:"Cancel (Esc)" })}</div><div id=\"error\" role=\"alert\"></div>"
 }
 
@@ -153,7 +156,7 @@ priv fn inspector(s:State) -> str {
     if s.mode=="PickProfile" { return profile_picker(s) }
     if s.mode=="Rollback" { return history_panel(s) }
     if s.mode=="Plane" && selected(s) { return plane_editor(s,s.rows[s.selected.to_u64()]) }
-    if s.mode=="Fillet" || s.mode=="Chamfer" { return edge_editor(s) }
+    if s.mode=="Fillet" || s.mode=="Chamfer" || s.mode=="Offset Edge" { return edge_editor(s) }
     if s.mode=="Section" { return section_editor(s) }
     if s.mode=="Exploded view" { return exploded_editor(s) }
     if s.assembly { return instance_editor(s) }
@@ -276,7 +279,15 @@ priv fn agent(s:State) -> str {
     out
 }
 
-priv fn edge_label(code:u32) -> str {
+priv fn edge_label(s:State,source:u32,code:u32) -> str {
+    if source>0 && source.to_u64()<=s.rows.len() {
+        let f:view Row=s.rows[source-1]
+        if f.shell_kind==51 && code<=128 { return "Offset edge $code" }
+        if f.shape==8 {
+            if code==301 { return "Top outer rim" }
+            if code==302 { return "Bottom outer rim" }
+        }
+    }
     if code>=401 { return "Boundary ${code-400}" }
     if code==300 { return "All block edges" }
     if code==301 { return "Top rim" }
@@ -289,11 +300,7 @@ priv fn edge_label(code:u32) -> str {
 }
 priv fn edge_row(s:State,target:EdgeRef,index:u64) -> str {
     let label = escape(s.rows[target.reference.to_u64()-1].name)
-    let name = edge_label(target.edge)
-    if s.rows[target.reference.to_u64()-1].shape==8 {
-        if target.edge==301 { name="Top outer rim" }
-        if target.edge==302 { name="Bottom outer rim" }
-    }
+    let name=edge_label(s,target.reference,target.edge)
     let remove=control("data-act=\"remove-edge$index\" aria-label=\"Remove $name from $label\" title=\"Remove $name\"","",Control { lead:glyph("close") })
     "<li class=\"reference\">${glyph("aim")}<span>$label · $name</span>$remove</li>"
 }
@@ -304,11 +311,13 @@ priv fn variable_edge(s:State,f:Row) -> bool {
     return !source.through && ((f.edge>100)!=source.reverse)
 }
 priv fn edge_editor(s:State) -> str {
-    let out = editor_title(s.name,selected(s))
+    let offset=s.mode=="Offset Edge"
+    let out=editor_header(s.name,selected(s),if offset { "OK" } else { "" })
     out.push("<div class=\"section\">")
     if !selected(s) {
         out.push("<div class=\"reference\">${glyph("aim")}Select an edge</div>")
-        out.push("<p>Click one or more highlighted edges or rims to preview the result.</p>")
+        if offset { out.push("<p>Click one or more edges to split the adjacent faces at a set distance.</p>") }
+        else { out.push("<p>Click one or more highlighted edges or rims to preview the result.</p>") }
     } else {
         let f:view Row = s.rows[s.selected.to_u64()]
         let count=f.extra_edges.len()+1
@@ -318,7 +327,10 @@ priv fn edge_editor(s:State) -> str {
         out.push("<ul class=\"finish-edges\" aria-label=\"Selected edges\">")
         out.push(edge_row(s,EdgeRef{reference:f.reference,edge:f.edge},0))
         for k in 0..f.extra_edges.len() { out.push(edge_row(s,f.extra_edges[k],k+1)) }
-        out.push("</ul><p>Click an edge to add or remove it.</p><div class=\"fields\">")
+        if offset { return "$out</ul>${offset_edge_fields(s,f)}</div>" }
+        let key=if f.dress==1 { "radius" } else { "bevel" }
+        let hint=if driven(s,key) { "" } else { "Drag the arrow to adjust the size. " }
+        out.push("</ul><p>${hint}Click an edge to add or remove it.</p><div class=\"fields\">")
         if f.dress==1 { out.push(mm(s,"radius","Radius")) }
         else { out.push(mm(s,"bevel","Distance")) }
         out.push("</div>")

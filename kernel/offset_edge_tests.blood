@@ -1,0 +1,135 @@
+namespace bloodform
+
+test "edge offset splits a box cap and leaves material unchanged" {
+    let fs:Vec<Feature>=[Feature {width:40.0,length:20.0,depth:10.0},
+        Feature {shell_kind:51,reference:1,edge:1,thickness:3.0}]
+    let h=History {}
+    assert replay(fs,mut h)==0
+    assert (volume_of(h.model.faces)-8000.0).abs()<TOL
+    assert pack_supports(h.model.faces).len()==7*15
+    assert (support_area(h.model.faces,support_key(1,1))-120.0).abs()<TOL
+    fs.push(Feature {shell_kind:39,reference:2,face:1,thickness:2.0})
+    let up=History {}
+    assert replay(fs,mut up)==0
+    assert (volume_of(up.model.faces)-8240.0).abs()<TOL
+    assert properties(tessellate(up.model.faces),false)[19]==2.0
+}
+
+test "edge offset handles both the flat and curved walls of an obround rim" {
+    for profile in [Feature {shape:2,width:40.0,length:20.0,depth:10.0},
+        Feature {width:40.0,length:20.0,radius:4.0,depth:10.0}] {
+        let h=History {}
+        let fs=[profile.clone(),Feature {shell_kind:51,reference:1,edge:301,thickness:2.0,symmetric:true}]
+        assert replay(fs,mut h)==0
+        assert h.sets[1].offset_seams.len()>=5
+        let mesh=tessellate(h.model.faces)
+        let lines=selectable(mesh,h.sets)
+        for j in 0..(lines.len()/8) {
+            let i=j*8
+            if lines[i]!=1.0 { continue }
+            let z=if lines[i+1]==1.0 { 10.0 } else { 8.0 }
+            assert (lines[i+4]-z).abs()<TOL && (lines[i+7]-z).abs()<TOL
+        }
+        assert properties(mesh,false)[19]==2.0
+    }
+}
+
+test "edge offset remembers earlier seams when another offset follows" {
+    let fs=[Feature {width:40.0,length:20.0,depth:10.0},
+        Feature {shell_kind:51,reference:1,edge:1,thickness:3.0},
+        Feature {shell_kind:51,reference:2,edge:1,thickness:2.0}]
+    let h=History {}
+    assert replay(fs,mut h)==0
+    let lines=selectable(tessellate(h.model.faces),h.sets)
+    let first=false
+    let second=false
+    for j in 0..(lines.len()/8) {
+        let i=j*8
+        if lines[i]==1.0 && lines[i+1]==1.0 && (lines[i+3]-7.0).abs()<TOL { first=true }
+        if lines[i]==2.0 && lines[i+1]==1.0 && (lines[i+3]-5.0).abs()<TOL { second=true }
+    }
+    assert first && second
+}
+
+test "both rim offsets and a repeated wall offset keep the intervening cylindrical band" {
+    let shaft=Feature {shape:1,width:40.0,depth:10.0}
+    let rim=Feature {shell_kind:51,reference:1,edge:301,thickness:2.0,symmetric:true,
+        extra_edges:[EdgeRef {reference:1,edge:302}]}
+    let both=History {}
+    assert replay([shaft.clone(),rim],mut both)==0
+    assert both.sets[1].offset_seams.len()==4
+    let h=History {}
+    assert replay([shaft.clone(),Feature {shell_kind:51,reference:1,edge:301,thickness: -3.0},
+        Feature {shell_kind:51,reference:2,edge:1,thickness:2.0}],mut h)==0
+    let lines=selectable(tessellate(h.model.faces),h.sets)
+    let corners=0u64
+    for j in 0..(lines.len()/8) {
+        let i=8*j
+        if lines[i]!=2.0 { continue }
+        assert (lines[i+4]-5.0).abs()<TOL && (lines[i+7]-5.0).abs()<TOL
+        corners+=1
+    }
+    assert corners>=32
+}
+
+test "edge offset refuses ambiguous picks and any collapsed or inverted patch" {
+    let stock=Feature {width:40.0,length:20.0,depth:10.0}
+    let row=Feature {shell_kind:51,reference:1,edge:1,thickness:2.0}
+    for d in [0.0f64,0.009,20.0,30.0,-10.0,-17.0] {
+        row.thickness=d
+        let h=History {}
+        assert replay([stock.clone(),row.clone()],mut h)==287
+    }
+    row.thickness=4.0
+    for pick in [EdgeRef {reference:1,edge:1},EdgeRef {reference:2,edge:2},EdgeRef {reference:1,edge:0}] {
+        row.extra_edges=[pick]
+        assert issue(row,1)==87
+    }
+    row.extra_edges=[EdgeRef {reference:1,edge:3}]
+    for d in [10.0f64,11.0] {
+        row.thickness=d
+        let h=History {}
+        assert replay([stock.clone(),row.clone()],mut h)==287
+    }
+    row.open_face=3
+    assert issue(row,1)==87
+}
+
+test "edge offset sign stays tied to the source seam after its band was split" {
+    let fs=[Feature {width:40.0,length:20.0,depth:10.0},
+        Feature {shell_kind:51,reference:1,edge:1,thickness:3.0},
+        Feature {shell_kind:51,reference:2,edge:1,thickness: -1.0},
+        Feature {shell_kind:51,reference:2,edge:1,thickness:2.0}]
+    let h=History {}
+    assert replay(fs,mut h)==0
+    assert (support_area(h.model.faces,support_key(3,1))-80.0).abs()<TOL
+}
+
+test "a closed rim offset cannot run off the edge of the stock" {
+    let fs=[Feature {width:40.0,length:20.0,depth:10.0},
+        Feature {shape:1,through:true,cut:true,x:14.0,width:6.0},
+        Feature {shell_kind:51,reference:2,edge:301,thickness:4.0}]
+    let h=History {}
+    assert replay(fs,mut h)==387
+}
+
+test "a repeated cap offset preserves the radius of the parallel circle" {
+    let fs=[Feature {shape:1,width:40.0,depth:10.0},
+        Feature {shell_kind:51,reference:1,edge:301,thickness:3.0},
+        Feature {shell_kind:51,reference:2,edge:1,thickness:2.0}]
+    let h=History {}
+    assert replay(fs,mut h)==0
+    let lines=selectable(tessellate(h.model.faces),h.sets)
+    let r=0.0f64
+    for i in 0..(lines.len()/8) {
+        let j=i*8
+        if lines[j]==2.0 { r=std.num.max(r,norm(vec(lines[j+2],lines[j+3],0.0))) }
+    }
+    assert (r-15.0).abs()<TOL
+}
+
+test "an offset shrinking a circular cap below the minimum radius cannot become a polygon" {
+    let h=History {}
+    assert replay([Feature {shape:1,width:6.01,depth:10.0},
+        Feature {shell_kind:51,reference:1,edge:301,thickness:3.0}],mut h)==287
+}

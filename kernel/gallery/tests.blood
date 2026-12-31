@@ -9,7 +9,7 @@ test "gallery titles are unique and expected rejections are explicit" {
         titles.insert(c.title.clone())
         if c.error!=0 || c.reject_trim { refused+=1 }
     }
-    assert GALLERY_COUNT==466 && refused==36
+    assert GALLERY_COUNT==468 && refused==36
 }
 
 // Separate expensive modeling families so each runs within Blood's per-test
@@ -121,4 +121,5 @@ test "gallery extended walls" { gallery_test_range(452,457) }
 test "gallery folded rails and trimmed sheet networks" { gallery_test_range(457,460) }
 test "gallery body copies and molded housings" { gallery_test_range(460,462) }
 test "gallery projected dimensions" { gallery_test_range(462,464) }
-test "gallery trimmed IGES and named 3MF" { gallery_test_range(464,GALLERY_COUNT) }
+test "gallery trimmed IGES and named 3MF" { gallery_test_range(464,466) }
+test "gallery edge offsets and raised bands" { gallery_test_range(466,GALLERY_COUNT) }

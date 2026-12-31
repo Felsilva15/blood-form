@@ -83,12 +83,23 @@ priv fn imprint_regions(move input:Vec<Polygon>,tool:Imprint) -> Sides {
 // Fragments on either side of a preexisting gap are not a split. Require
 // a shared seam and a connected selection on each side of every divider.
 priv fn imprint_connected(faces:[Polygon],id:u32,count:u64) -> bool {
+    let links:Vec<OffsetSeam>=[]
+    for i in 0..count {
+        let a=support_key(id,1+2*i.to_u32())
+        links.push(OffsetSeam {pair:edge_id(a,a+1)})
+    }
+    imprint_topology(faces,id,2*count,links)
+}
+
+priv fn imprint_topology(faces:[Polygon],id:u32,regions:u64,links:[OffsetSeam]) -> bool {
     let skin=tessellate(faces)
     let mesh=Incidence {}
     if !index_shells(skin.mesh.vertices,skin.mesh.indices,mut mesh) { return false }
     let base=support_key(id,1)
     let seen:Set<u32>=Set.new()
-    let seams:Set<u32>=Set.new()
+    let seams:Set<u64>=Set.new()
+    let closed:Set<u64>=Set.new()
+    for link in links { if link.closed { closed.insert(link.pair) } }
     let queue:Vec<u64>=[]
     for i in 0..skin.supports.len() {
         let key=skin.supports[i]
@@ -102,11 +113,26 @@ priv fn imprint_connected(faces:[Polygon],id:u32,count:u64) -> bool {
                 let other=mesh.twin[k]/3
                 let adj=skin.supports[other]
                 if adj==key { queue.push(other) }
-                else if adj>=base && (adj-base)/2==(key-base)/2 { seams.insert(key) }
+                else if adj>key {
+                    let pair=edge_id(key,adj)
+                    seams.insert(pair)
+                    // A closed offset must not terminate on a boundary or
+                    // graze a third region. Visit the incident triangle fan.
+                    if !closed.contains(pair) { continue }
+                    for vertex in [k,next_use(k)] {
+                        let j=next_use(mesh.twin[vertex])
+                        while j!=vertex {
+                            let other_key=skin.supports[j/3]
+                            if other_key!=key && other_key!=adj { return false }
+                            j=next_use(mesh.twin[j])
+                        }
+                    }
+                }
             }
         }
     }
-    seen.len()==2*count && seams.len()==2*count
+    for link in links { if !seams.contains(link.pair) { return false } }
+    seen.len()==regions
 }
 
 priv fn edit_selected_planes(mut h:History,f:Feature,id:u32,fs:[Feature]) -> u32 {

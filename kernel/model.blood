@@ -307,7 +307,7 @@ priv fn replay_rows(fs:[Feature],end:u64,mut history:History) -> u32 {
 // patterns and transforms with unavailable supports returned before the
 // Boolean step. An ordinary active edit must still end recognition.
 priv fn recognition_skip(f:Feature,i:u64,frames:[Frame]) -> bool {
-    if f.hidden || f.sketch || f.datum!=0 || f.shell_kind==33 || f.shell_kind==28 || f.shell_kind==44 { return true }
+    if f.hidden || f.sketch || f.datum!=0 || f.shell_kind==33 || f.shell_kind==28 || f.shell_kind==44 || f.shell_kind==51 { return true }
     if frames[i].applied || frames[i].error==0 { return false }
     f.profile!=0 || f.pattern_guide!=0 || f.transform!=0 || f.shell_kind==15 || f.shell_kind==16 || f.shell_kind==23 || (f.shell_kind>=38 && f.shell_kind<=40) || f.shell_kind==43 || f.shell_kind==46 || f.shell_kind==25 || f.shell_kind==26 || f.shell_kind==27 || f.shell_kind==45 || f.shell_kind==47 || weld_member(f.shell_kind)
 }

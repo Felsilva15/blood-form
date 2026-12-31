@@ -164,6 +164,12 @@ For a hole normal to a selected flat face, search for [Hole on face, Counterbore
 
 Double-click a feature to edit it. Use the green check to accept a preview or **Esc** to cancel it. Right-click a feature and choose **Show dependencies** to inspect its references or **Roll to here** to review an earlier state.
 
+Drag the red arrow or its number along the shaft to increase the dimension. Drag back to decrease it. The preview and inspector update together. Hold **Shift** for 0.01 mm steps, or type an exact value. The arrow controls the primary size for edge finishes, blind extrusions and pockets, solid heights, plane offsets, face edits, shell thickness, blind drills and bounding stock. Linked dimensions stay under **Parameters**.
+
+For **Fillet**, the arrow sits on the rounded face and follows its surface normal as you orbit or adjust the radius. The dashed line marks the original sharp edge.
+
+Select an edge or rim and choose **Modify → Offset Edge** to drag the arrow. Press **O** for a [free mouse preview](docs/direct-face.md#offset-edge) instead. Press **S** to offset both faces, then right-click to accept. Select a new planar strip and press **Q** to raise or recess it.
+
 Select edges before or after starting **Fillet** or **Chamfer**. Click an edge to toggle it in the preview, or use **×** to remove a reference. For eligible straight edges, expand **Variable radius** or **Unequal setbacks** to set the second value. A zero second value uses the initial size for both. Accept the preview to create one feature for the selected set.
 
 In **Mitered guide window**, **Distance** sets the axial drop and **Second distance** sets the width added to each side of the opening. In **Graduated pocket corners**, **Radius** controls the lower end of each upright cut edge and **End radius** controls the upper end. Blind floor edges also allow two radii. Opening lips require a constant radius.

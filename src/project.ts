@@ -190,7 +190,9 @@ const validEdge = (edge: number, source?: Partial<Feature>) =>
 
 // Existing one-edge projects keep their original representation.
 export function finishRefs(f?: Feature): EdgeRef[] {
-  return f?.dress ? [{ reference: f.reference, edge: f.edge }, ...(f.extra_edges ?? [])] : []
+  return f?.dress || f?.shell_kind === 51
+    ? [{ reference: f.reference, edge: f.edge }, ...(f.extra_edges ?? [])]
+    : []
 }
 
 function defaults() {
@@ -652,7 +654,8 @@ function readPart(raw: ComponentPart, invalid: Error, depth = 0): ComponentPart 
         if (value === undefined) continue
         if (
           !Array.isArray(value) ||
-          !input.dress ||
+          (!input.dress && input.shell_kind !== 51) ||
+          (input.shell_kind === 51 && value.length > 63) ||
           value.some(
             (ref) =>
               !Number.isSafeInteger(ref?.reference) ||
@@ -814,6 +817,40 @@ function readPart(raw: ComponentPart, invalid: Error, depth = 0): ComponentPart 
       }
       if (typeof val !== typeof value || (typeof val === 'number' && !Number.isFinite(value))) throw invalid
       Object.assign(f, { [key]: value })
+    }
+    if (f.shell_kind === 51) {
+      const refs = finishRefs(f)
+      if (
+        !f.edge ||
+        refs.some(
+          ({ reference }) => !Number.isSafeInteger(reference) || reference < 1 || reference > index,
+        ) ||
+        new Set(refs.map((ref) => ref.reference + '/' + ref.edge)).size !== refs.length ||
+        f.open_face > 2 ||
+        (!f.parameters && (Math.abs(f.thickness) < 0.01 || Math.abs(f.thickness) > 10000)) ||
+        f.sketch ||
+        f.datum ||
+        f.profile ||
+        f.dress ||
+        f.shape ||
+        f.form ||
+        f.transform ||
+        f.reference_b ||
+        f.reference_c ||
+        f.support ||
+        f.cut ||
+        f.intersect ||
+        f.through ||
+        f.keep ||
+        f.reverse ||
+        f.nx !== 1 ||
+        f.ny !== 1 ||
+        f.polar ||
+        f.path.length ||
+        f.rail.length ||
+        f.pattern_guide
+      )
+        throw invalid
     }
     if (f.datum === 58 || f.datum === 59) {
       const source = raw.features[f.reference - 1]
@@ -1056,7 +1093,7 @@ function readPart(raw: ComponentPart, invalid: Error, depth = 0): ComponentPart 
       ![0, 1, 2, 3, 4, 5, 6].includes(f.form) ||
       ![
         0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
-        33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50,
+        33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51,
       ].includes(f.shell_kind) ||
       (f.shell_kind === 45 &&
         (!Number.isSafeInteger(f.reference) ||
@@ -2258,7 +2295,7 @@ export function removeFeature(doc: Project, i: number) {
   if (doc.features.some((row) => (row.datum || row.sketch) && row.reference === i + 1))
     throw new Error('Remove dependent planes and sketches first.')
   if (doc.features.some((item) => finishRefs(item).some((ref) => ref.reference === i + 1)))
-    throw new Error('Remove dependent fillets and chamfers first.')
+    throw new Error('Remove dependent fillets, chamfers and edge offsets first.')
   if (doc.features.some((item) => item.profile === i + 1))
     throw new Error('Remove dependent extrusions first.')
   doc.features.splice(i, 1)

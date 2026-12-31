@@ -1,0 +1,48 @@
+namespace bloodform
+
+// The selected sharp edge is still available in the reference model. Project
+// its midpoint onto the live round, excluding the adjacent faces and any
+// other feature that has subsequently trimmed the fillet.
+@export("cad_finish_grip")
+pub fn finish_grip(v:[f64],ids:[u32],owners:[u32],owner:u32,mut grip:[f64]) -> u32 {
+    if grip.len()!=6 || v.len()%3!=0 || ids.len()!=owners.len()*3 { return 0 }
+    let p=at3(grip,0)
+    if !query_point(p) { return 0 }
+    let hit=NearestBoundary {}
+    let normal=vec(0.0,0.0,0.0)
+    let count=v.len()/3
+    for i in 0..owners.len() {
+        if owners[i]!=owner { continue }
+        let k=i*3
+        let ia=ids[k]
+        let ib=ids[k+1]
+        let ic=ids[k+2]
+        if ia.to_u64()>=count || ib.to_u64()>=count || ic.to_u64()>=count { return 0 }
+        let a=at3(v,ia)
+        let b=at3(v,ib)
+        let c=at3(v,ic)
+        if !query_point(a) || !query_point(b) || !query_point(c) { return 0 }
+        let raw=cross(sub(b,a),sub(c,a))
+        if norm(raw)<1e-14 { continue }
+        let n=unit(raw)
+        let before=hit.squared
+        test_triangle(mut hit,p,a,b,c,n)
+        if hit.squared<before { normal=n }
+    }
+    if hit.squared==1e50 { return 0 }
+    // At a chord junction either facet can win. The shortest displacement
+    // recovers the smooth radial direction, with winding deciding its sign
+    // on inside corners. Keep the facet normal at a clipped end of the arc.
+    let radial=unit(sub(p,hit.closest))
+    let facing=dot(normal,radial)
+    if facing.abs()>0.995 {
+        normal=if facing<0.0 { times(radial,-1.0) } else { radial }
+    }
+    grip[0]=hit.closest.x
+    grip[1]=hit.closest.y
+    grip[2]=hit.closest.z
+    grip[3]=normal.x
+    grip[4]=normal.y
+    grip[5]=normal.z
+    6
+}

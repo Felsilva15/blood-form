@@ -1,6 +1,6 @@
 # BloodForm feature coverage
 
-The [workflow checklist](workflows.md) records inputs, commands, checks and remaining limits for the implementation plan. The [command inventory](search-inventory.csv) records which actions appear in each workspace. The [kernel snapshot](kernel-status.md#verification-snapshot-for-466-cases) measures regression coverage.
+The [workflow checklist](workflows.md) records inputs, commands, checks and remaining limits for the implementation plan. The [command inventory](search-inventory.csv) records which actions appear in each workspace. The [kernel snapshot](kernel-status.md#verification-snapshot-for-468-cases) measures regression coverage.
 
 **Available** refers to an operation that can be used in the editor. **Limited** describes the specific supported subset. A kernel helper without a user workflow is listed as **Missing**. See the [kernel guide](kernel.md) and [geometry queries](geometry-queries.md) for API coverage.
 

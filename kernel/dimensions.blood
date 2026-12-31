@@ -440,7 +440,7 @@ priv fn bind_dimension(mut f:Feature,key:str,value:f64) -> bool {
         return true
     }
     if f.shell_kind!=0 {
-        if key=="thickness" && (f.shell_kind<=9 || f.shell_kind==11 || f.shell_kind==15 || f.shell_kind==39 || f.shell_kind==43 || f.shell_kind==44) {
+        if key=="thickness" && (f.shell_kind<=9 || f.shell_kind==11 || f.shell_kind==15 || f.shell_kind==39 || f.shell_kind==43 || f.shell_kind==44 || f.shell_kind==51) {
             f.thickness=value
             return true
         }

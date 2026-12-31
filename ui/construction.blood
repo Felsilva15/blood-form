@@ -17,7 +17,7 @@ priv fn face_name(s:State,owner:i32,code:u32) -> str {
     }
     if (f.shell_kind==2 || f.shell_kind==4) && f.opening_faces.is_empty() && code>=11 { return "${f.name} · Inset wall ${code-10}" }
     if f.shell_kind==46 { return "${f.name} · Drafted wall $code" }
-    if f.shell_kind==44 { return "${f.name} · Region $code" }
+    if f.shell_kind==44 || f.shell_kind==51 { return "${f.name} · Region $code" }
     if f.shell_kind==38 { return cell_title(f.name,code) }
     if f.shell_kind==39 || f.shell_kind==40 {
         let end=if code==1 { "Edited face" } else { "Side patch $code" }
@@ -61,7 +61,7 @@ priv fn plane_editor(s:State,f:Row) -> str {
     out.push("</div><div class=\"fields\">")
     out.push(supports(s,f))
     if f.datum==2 {
-        let label=if f.edge==0 { "Select rotation axis" } else { edge_label(f.edge) }
+        let label=if f.edge==0 { "Select rotation axis" } else { edge_label(s,f.reference,f.edge) }
         out.push("<div class=\"reference\">${glyph("axis")}$label</div>")
         out.push(field("angle","Angle",Quantity { value:value(s,"angle"), unit:"°" }))
     } else { out.push(mm(s,"z","Offset")) }

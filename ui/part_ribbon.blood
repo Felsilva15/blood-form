@@ -57,6 +57,7 @@ priv fn modify_ribbon(s:State) -> str {
     faces.push(ribbon_action("modify54","Draft",Caption {icon:"cad-loft",help:"Draft faces · Taper walls about a neutral plane"},solid))
     faces.push(ribbon_action("modify25","Open shell",Caption {icon:"cad-shell",help:"Multi-face shell · Remove two or more faces"},solid))
     let finish=ribbon_action("corner-radii","Corners",Caption {icon:"cad-fillet",help:"Corner radii · Select an extrusion with three or more corners"},!s.preview && corner_count(s)>=3)
+    finish.push(offset_edge_button(solid))
     finish.push(ribbon_action("modify28","Counterbore",Caption {icon:"cad-pocket",help:"Drill a counterbore on a planar face"},solid))
     finish.push(ribbon_action("modify29","Countersink",Caption {icon:"cad-hole",help:"Drill a countersink on a planar face"},solid))
     finish.push(ribbon_action("modify40","Thread",Caption {icon:"cad-tube",help:"Thread a shaft or bore"},solid))

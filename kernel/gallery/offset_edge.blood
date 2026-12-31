@@ -1,0 +1,51 @@
+namespace bloodform
+
+priv fn gallery_seal_tray() -> GalleryCase {
+    GalleryCase {
+        title:"Raised seal tray",group:"History",
+        check:"Offset the four top edges inward by 4 mm. Pull the rim up 3 mm and leave the 72 × 40 mm seat at its original height.",
+        input:r#"[{"name":"Tray base","width":80,"length":48,"depth":6},
+            {"name":"Offset rim","shell_kind":51,"reference":1,"edge":1,"thickness":4,
+             "extra_edges":[{"reference":1,"edge":2},{"reference":1,"edge":3},{"reference":1,"edge":4}]},
+            {"name":"Raise rim","shell_kind":39,"reference":2,"face":1,"thickness":3}]"#,
+        volume:.Some(80.0*48.0*6.0+(80.0*48.0-72.0*40.0)*3.0),euler:.Some(2)
+    }
+}
+
+priv fn gallery_wear_rail() -> GalleryCase {
+    GalleryCase {
+        title:"Overhanging wear rail",group:"History",
+        check:"Offset one long edge 4 mm onto both faces. Raise the top strip by 2 mm, then pull the 6 mm tall side strip out by 3 mm.",
+        input:r#"[{"name":"Rail","width":64,"length":24,"depth":16},
+            {"name":"Offset both faces","shell_kind":51,"reference":1,"edge":1,"thickness":4,"symmetric":true},
+            {"name":"Raise wear strip","shell_kind":39,"reference":2,"face":1,"thickness":2},
+            {"name":"Extend lip","shell_kind":39,"reference":2,"face":3,"thickness":3}]"#,
+        volume:.Some(64.0*(24.0*16.0+4.0*2.0+6.0*3.0)),euler:.Some(2)
+    }
+}
+
+test "edge offset gallery reopens both editable projects and their STEP and IGES solids" {
+    for id in 466..468u32 {
+        let c=gallery_case(id)
+        let run=gallery_execute(c,"2026-01-01T00:00:00.000Z")
+        if run.row.status!="pass" { assert run.row.note=="" }
+        assert run.row.solid && run.row.editable
+        let doc=std.json.decode<PartDocument>(gallery_project(c))?
+        assert doc.version==1 && doc.name==c.title
+        let recipe=std.json.encode(doc.features)
+        let rows=std.json.decode<Vec<Feature>>(recipe)?
+        assert rows[1].shell_kind==51 && rows[2].shell_kind==39 && rows[2].reference==2
+        if id==466 { assert rows[1].extra_edges.len()==3 && !rows[1].symmetric }
+        else { assert rows[1].symmetric && rows[3].reference==2 && rows[3].face==3 }
+        let step:Vec<Feature>=[]
+        assert step_recover(run.step,mut step)
+        let file=iges_write(run.part.body.mesh)
+        let iges=std.json.decode<PartDocument>(iges_document(std.bytes.of_str(file)))?
+        for data in [recipe,std.json.encode(step),std.json.encode(iges.features)] {
+            let part=EvaluatedPart {}
+            assert evaluate_build(std.bytes.of_str(data),mut part)==0
+            let measured=run.row.clone()
+            assert gallery_measure(c,part,mut measured).is_empty()
+        }
+    }
+}

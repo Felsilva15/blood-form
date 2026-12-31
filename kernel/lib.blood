@@ -160,6 +160,7 @@ priv fn issue(f: Feature, index: u64) -> u32 {
     // Guide and patch replay exit before the solid validators. Reject mixed
     // operation fields first, allowing a direction for surface extrusion.
     if f.shell_kind==0 && (f.thickness!=0.0 || f.open_face!=0) { return 43 }
+    if f.shell_kind==51 { return offset_edge_issue(f,index) }
     if f.shell_kind==44 || f.shell_kind==46 { return selected_planes_issue(f,index) }
     if f.shell_kind==39 || f.shell_kind==40 || f.shell_kind==43 { return face_edit_issue(f,index) }
     let directed=f.datum==27 || ((f.datum==4 || f.datum==5) && f.reference_b==0)

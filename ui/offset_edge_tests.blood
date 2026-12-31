@@ -1,0 +1,78 @@
+namespace workbench
+
+test "Offset Edge starts in Model with or without an edge selection" {
+    let s=State {region_name:"body-draft",tool_id:63,ribbon_tab:"Modify"}
+    assert panel(s).contains("solid") && !search(s).contains("modify63")
+    s.has_part=true
+    assert ribbon(s).contains("modify63") && body_commands(false,true).contains("Offset Edge")
+    assert search(s).contains("Offset Edge")
+    s.name="edge"
+    assert contextual(s).contains("modify63")
+    let draft=panel(s)
+    assert draft.contains(r#""edge_tool":"Offset Edge""#)
+    assert draft.contains("Offset Edge 1") && draft.contains(r#""shell_kind":51"#)
+    assert draft.contains(r#""thickness":2.0"#) && draft.contains(r#""open_face":0"#) && draft.contains(r#""symmetric":false"#)
+    s.edge_count=2
+    s.picks=[0,0]
+    assert panel(s)==draft
+    s.assembly=true
+    assert panel(s).contains("solid") && !search(s).contains("modify63")
+}
+
+test "Offset Edge edits a signed distance across the selected edges" {
+    let s=State {region_name:"properties",name:"Offset Edge 1",preview:true,mode:"Offset Edge"}
+    assert panel(s).contains("Select an edge") && panel(s).contains("disabled")
+    let base=Row {name:"Block",shape:0,reference:0,cut:false,through:false,intersect:false,hidden:false,polar:false,nx:1,ny:1}
+    let f=base.clone()
+    f.name=s.name.clone()
+    f.shell_kind=51
+    f.reference=1
+    f.edge=1
+    f.extra_edges=[EdgeRef {reference:1,edge:2}]
+    f.open_face=2
+    s.rows=[base,f]
+    s.selected=1
+    s.values.insert("thickness","-3.5")
+    let html=panel(s)
+    for text in ["Block · Top edge 1","Block · Top edge 2","remove-edge1","Clear all","Distance","-3.5","mm",
+        "One side","Symmetric","Drag distance","Click to hold","Gap fill","Round","Linear","selected>Natural","Right-click"] {
+        assert html.contains(text)
+    }
+    assert !html.contains("Unequal setbacks") && !html.contains("Radius")
+    assert feature_kind(s.rows[1])=="Offset Edge"
+    assert face_name(s,1,1).contains("Region")
+    s.bindings=[DimensionBinding {index:1,key:"thickness",value:3.0}]
+    assert panel(s).contains("readonly") && !panel(s).contains("Click to hold")
+    s.region_name="edge"
+    s.edge_source=2
+    s.tool_id=101
+    assert panel(s)=="Offset edge 101"
+    s.edge_source=1
+    assert panel(s)=="Bottom edge 1"
+}
+
+test "Offset Edge handles local shortcuts without enabling unrelated actions" {
+    let row=Row {name:"Offset Edge 1",shape:0,shell_kind:51,reference:1,edge:1,cut:false,through:false,intersect:false,hidden:false,polar:false,nx:1,ny:1}
+    let s=State {region_name:"offset-key",mode:"Offset Edge",selected:0,rows:[row],preview:true}
+    s.name="s"
+    assert panel(s)=="symmetric"
+    s.rows[0].symmetric=true
+    assert panel(s)=="one-side"
+    s.name="d"
+    assert panel(s)=="offset-drag"
+    s.bindings=[DimensionBinding {index:0,key:"thickness",value:3.0}]
+    assert panel(s)=="ignore"
+    s.name="v"
+    assert panel(s)=="offset-gap"
+    s.region_name="offset-gap"
+    for i in 0..3u32 {
+        s.rows[0].open_face=i
+        assert panel(s)=="{\"open_face\":${(i+1)%3}}"
+    }
+    for action in ["symmetric","one-side","offset-drag","offset-gap","repick","remove-edge"] {
+        s.name=action.clone()
+        assert permit(s)=="ok"
+    }
+    s.name="modify"
+    assert permit(s)!="ok"
+}

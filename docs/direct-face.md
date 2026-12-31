@@ -41,6 +41,19 @@ Pick a planar face and search for **Cell Grid**. Choose honeycomb, square or tri
 The default checks every cell. Choose **Skip incomplete** to omit cells that cross the outer edge, an existing opening or the required edge clearance on either skin. At least one cell must fit. Hidden interruptions in the removed material still invalidate the cut. Up to 64 positions are supported. The row and column identify each cell even when a previous position is omitted.
 
 In **Honeycomb service cover**, 35 center cells run through the cover. The two side arrays have 12 triangular pockets between them. Change the center grid's edge clearance from 3 to 2 mm to admit two more rows.
+## Offset Edge
+
+Select an edge or a complete rim in **Model**. Hold **Ctrl** or **Cmd** while selecting to include more edges. Choose **Offset Edge** from **Modify → Finishes**, the edge menu or command search.
+
+1. Drag the arrow or its number to adjust **Distance** for all selected edges. Hold **Shift** for 0.01 mm steps. You can also type a signed value. Starting with **O** or pressing **D** during the edit lets you move the mouse left or right without holding a button. Click to hold the preview, then click edges to add or remove them.
+2. Change the sign to switch faces. On an extrusion rim, positive distances run across the cap and negative distances run along the wall. Press **S** for equal offsets on both faces.
+3. Press **V** to cycle through **Gap fill** options where adjacent offsets diverge. **Round** follows an arc, **Linear** bridges the ends with a straight segment and **Natural** extends the two lines until they meet. Try the four edges of a rectangular opening to see the difference.
+4. Right-click in the viewport or choose **OK** to accept. **Esc** cancels the preview. Double-click the feature in the tree to change its references or distance.
+
+The [Blood operation](../kernel/offset_edge.blood) adds selectable edges without changing the volume. Use **Press Pull** on a new planar region, start a sketch there or offset a new edge again. The gallery includes **Raised seal tray** and **Overhanging wear rail**. Save a `.bloodform` project to keep the editable regions. Neutral exports can merge coplanar faces.
+
+Choose up to 64 distinct exposed edges on planar faces or supported extrusion rims. Open offsets extend to the face boundary. Round corners and curved rims use sampled segments. Arbitrary freeform walls are unsupported. Keep the distance at least 0.01 mm and small enough to avoid crossing, collapsing a region or clipping a closed loop.
+
 ## Split face
 
 In **Model**, select one or more planar faces, press **/** and choose **Split face**. Select **Plane by normal** for a plane through the world origin. Enter its normal components and a signed **Plane offset**, or choose a construction plane or planar face to extend and offset. The positive side becomes Region 1. The other side becomes Region 2. Each additional target gets the next pair of region numbers.

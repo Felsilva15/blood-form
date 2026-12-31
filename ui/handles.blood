@@ -1,0 +1,80 @@
+namespace workbench
+
+// One primary linear dimension per editor. The viewport projects the anchor
+// and reports pointer travel. Only extrusion supports click-to-reverse.
+@derive(std.Json)
+priv struct DimensionHandle {
+    key:str, label:str, anchor:str
+    signed:bool=false, min:f64=0.01
+    sign:i32=1, factor:u32=1, face:u32=1
+    reversible:bool=false, inch:bool=false
+}
+
+priv fn handle_for(mode:str,f:Row) -> Option<DimensionHandle> {
+    if f.hidden || f.sketch || f.sketch_op!=0 || f.transform!=0 || f.form!=0 { return .None }
+    if mode=="Plane" && f.datum==1 {
+        return .Some(DimensionHandle {key:"z",label:"Offset",anchor:"plane",signed:true,sign:if f.reverse { -1 } else { 1 }})
+    }
+    if f.datum!=0 { return .None }
+    if f.dress!=0 || f.shell_kind==51 {
+        if f.reference==0 || f.edge==0 { return .None }
+        if mode=="Fillet" && f.dress==1 { return .Some(DimensionHandle {key:"radius",label:"Radius",anchor:"fillet"}) }
+        if mode=="Chamfer" && f.dress==2 { return .Some(DimensionHandle {key:"bevel",label:"Distance",anchor:"edge"}) }
+        if mode=="Offset Edge" && f.shell_kind==51 {
+            return .Some(DimensionHandle {key:"thickness",label:"Distance",anchor:"edge",signed:true})
+        }
+        return .None
+    }
+    let sign=if f.reverse!=f.cut { -1i32 } else { 1i32 }
+    if mode=="Extrude" && f.profile!=0 && f.reference_b==0 && !f.through && f.shell_kind==0 {
+        return .Some(DimensionHandle {key:"depth",label:"Depth",anchor:"extrude",sign,inch:f.inch,
+            factor:if f.symmetric { 2 } else { 1 },reversible:true})
+    }
+    if mode!="Edit" { return .None }
+    let k=f.shell_kind
+    if k==0 && f.profile==0 && !f.through && f.shape!=7 && f.constraints.is_empty() {
+        return .Some(DimensionHandle {key:"depth",label:if f.cut { "Depth" } else { "Height" },anchor:"primitive",sign})
+    }
+    if k>=1 && k<=8 {
+        let side=if (k==2 || k==3) && f.open_face!=0 { f.open_face } else { 1u32 }
+        let label=if k==1 { "Offset" } else if k>=5 { "Clearance" } else { "Thickness" }
+        return .Some(DimensionHandle {key:"thickness",label,anchor:"body",face:side,signed:k==1,
+            sign:if k==2 || k==4 { -1 } else { 1 },min:if k>=5 { 0.0 } else { 0.01 }})
+    }
+    if f.reference==0 || f.face==0 { return .None }
+    match k {
+        11 | 39=>.Some(DimensionHandle {key:"thickness",label:"Distance",anchor:"face",signed:true})
+        43=>.Some(DimensionHandle {key:"thickness",label:"Height",anchor:"face"})
+        25 if !f.through=>.Some(DimensionHandle {key:"depth",label:"Total depth",anchor:"face",sign: -1})
+        _=>.None
+    }
+}
+
+priv fn dimension_handle(s:State) -> str {
+    if !s.preview || s.assembly || !selected(s) { return "{}" }
+    let handle=handle_for(s.mode,s.rows[s.selected.to_u64()]) ?? { return "{}" }
+    if driven(s,handle.key) { return "{}" }
+    std.json.encode(handle)
+}
+
+priv fn dimension_arrow(s:State) -> str {
+    let x=escape(value(s,"x"))
+    let y=escape(value(s,"y"))
+    let angle=escape(value(s,"angle"))
+    let lx=escape(value(s,"lx"))
+    let ly=escape(value(s,"ly"))
+    let lead=escape(s.values.lookup("lead") ?? "0")
+    let target=if s.query=="depth" { "depth" } else { "value" }
+    let title="Drag ${escape(s.name.lower())} · Shift for fine steps"
+    if s.ready { title.push(" · Click to reverse") }
+    let out="<g class=\"handle\" data-dimension=\"${escape(s.query)}\" transform=\"translate($x $y)\">"
+    out.push("<g transform=\"rotate($angle)\">")
+    out.push("<path transform=\"translate($lead 0)\" d=\"M0 0H52\"/>")
+    if lead!="0" { out.push("<line x1=\"0\" x2=\"$lead\"/>") }
+    out.push("<circle r=\"4\"/><path transform=\"translate($lead 0)\" d=\"M43 -7L57 0L43 7Z\"/>")
+    out.push("<rect transform=\"translate($lead 0)\" data-handle=\"arrow\" x=\"8\" y=\"-14\" width=\"54\" height=\"28\"><title>$title</title></rect></g>")
+    out.push("<g transform=\"translate($lx $ly)\"><rect x=\"-45\" y=\"-13\" width=\"90\" height=\"26\" rx=\"5\"/>")
+    out.push("<text y=\"4\">${escape(value(s,"display"))}</text>")
+    out.push("<rect data-handle=\"$target\" x=\"-49\" y=\"-17\" width=\"98\" height=\"34\"><title>$title</title></rect></g></g>")
+    out
+}
