@@ -30,9 +30,13 @@ sh scripts/ui.sh --wasm-only
 pnpm build:web
 pnpm test
 
-# Publish only standalone files. Keep source, build tools and the local agent private.
+# Messages reads at most 1 MB of HTML. Serve Vite's small entry page online
+# and keep the self-contained workbench in the offline download.
 mkdir -p site/gallery
-cp dist/BloodForm.html site/index.html
+cp dist/index.html dist/bloodform-share.png site/
+cp brand/mark.png site/apple-touch-icon.png
+cp -R dist/assets site/
+test "$(wc -c < site/index.html)" -lt 1000000
 cp dist/KernelGallery.html site/gallery/index.html
 cp LICENSE site/LICENSE.txt
 cp dist/THIRD-PARTY-NOTICES.txt site/

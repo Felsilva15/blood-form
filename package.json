@@ -12,6 +12,7 @@
     "test": "node --experimental-strip-types --test tests/*.test.ts",
     "ui": "playwright test",
     "artwork": "node --experimental-strip-types scripts/release-images.ts",
+    "artwork:share": "node --experimental-strip-types scripts/share-image.ts",
     "verify": "pnpm build && pnpm test && pnpm ui",
     "ui:build": "sh scripts/ui.sh",
     "start": "pnpm dev",

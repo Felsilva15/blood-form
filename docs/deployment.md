@@ -24,7 +24,13 @@ The build runs Blood checks and lint, both module policy checks, TypeScript chec
 and export tests against the compiled modules. Run `pnpm verify` locally for native Blood tests and
 the full Chrome suite.
 
-Hostinger publishes the workbench, [gallery](https://bloodform.silvafelipe.dev/gallery/),
+Hostinger serves Vite’s small `index.html` and its `assets/` directory so messaging apps can
+read the Open Graph tags without downloading the workbench. The [share image](https://bloodform.silvafelipe.dev/bloodform-share.png)
+is a 1200 × 630 PNG. To regenerate it from the Home impeller sample, run `pnpm artwork:share`
+after a local build and commit `public/bloodform-share.png`. The ZIP still contains the
+self-contained `BloodForm.html` for offline use.
+
+Hostinger also publishes the [gallery](https://bloodform.silvafelipe.dev/gallery/),
 [offline ZIP](https://bloodform.silvafelipe.dev/BloodForm.zip), licenses and
 [version file](https://bloodform.silvafelipe.dev/version.txt) from `site/`.
 The version is the Git commit when the build has Git metadata, or the workbench SHA-256 checksum
