@@ -59,8 +59,9 @@ priv struct CamChange {
     @std.Json(omit_empty) depths:Vec<f64> = []
 }
 
-@derive(Copy,std.Json)
+@derive(std.Json)
 priv struct CamEngagement {
+    measured:CamCutMeasure=CamCutMeasure {},fixed:CamCutMeasure=CamCutMeasure {}
     op:u64,passes:u64=0,entries:u64=0,skipped_mm:f64=0.0,cut_mm:f64=0.0
     peak_degrees:f64=0.0,limited:bool=false
 }

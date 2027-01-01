@@ -95,34 +95,81 @@ priv fn cam_material(g:CamGrid,line:Span,y:f64,z:f64,mut spans:Vec<Span>,mut bud
     true
 }
 
-// Probe the leading semicircle at 24 angular bins, spaced along each
-// proposed chord by at most one cutter radius. This is a stock-grid
-// estimate of lateral engagement, not a force model or a hard maximum.
-priv fn cam_engagement(g:CamGrid,row:Span,y:f64,z:f64) -> f64 {
-    let count=std.num.max(1.0,((row.high-row.low)/g.r).ceil()).to_u64()
-    let peak=0.0f64
-    for i in 0..count {
-        let x=row.low+(row.high-row.low)*i.to_f64()/count.to_f64()
-        let angle=0.0f64
-        for j in 0..24u64 {
-            let (s,c)=((j.to_f64()+0.5)*PI/24.0).sin_cos()
-            let ix=cam_cell(x+g.r*s,g.dx,g.nx-1)
-            let iy=cam_cell(y+g.r*c,g.dy,g.ny-1)
-            if g.heights[iy*g.nx+ix]>z { angle+=7.5 }
-        }
-        peak=std.num.max(peak,angle)
+priv fn cam_stock_pass(mut g:CamGrid,index:u64,job:CamJob,row:Span,y:f64,z:f64,fixed:bool,mut path:CamPath) -> bool {
+    if !fixed {
+        if !cam_emit(mut path,index,"rapid",row.low,y,job.clearance,0.0) ||
+            !cam_emit(mut path,index,"plunge",row.low,y,z,job.tool.plunge) ||
+            !cam_emit(mut path,index,"cut",row.high,y,z,job.tool.feed) ||
+            !cam_emit(mut path,index,"rapid",row.high,y,job.clearance,0.0) { return false }
     }
-    peak
-}
-
-priv fn cam_stock_pass(mut g:CamGrid,index:u64,job:CamJob,row:Span,y:f64,z:f64,mut path:CamPath) -> bool {
-    if !cam_emit(mut path,index,"rapid",row.low,y,job.clearance,0.0) ||
-        !cam_emit(mut path,index,"plunge",row.low,y,z,job.tool.plunge) ||
-        !cam_emit(mut path,index,"cut",row.high,y,z,job.tool.feed) ||
-        !cam_emit(mut path,index,"rapid",row.high,y,job.clearance,0.0) { return false }
     let s=cam_wall(XY {x:row.low,y},XY {x:row.high,y})
     s.z=z
     cam_sample(s,mut g)
+}
+
+priv struct CamRoughScan {
+    fixed:bool=false,passes:u64=0,skipped:f64=0.0,load:CamCutMeasure=CamCutMeasure {}
+}
+
+// The control takes every accessible full chord at the programmed step.
+// It only updates its private grid and never appends motion to the job.
+priv fn cam_stock_rows(station:CamJob,index:u64,op:CamOp,shape:CamRoughProfile,
+    mut g:CamGrid,mut path:CamPath,mut scan:CamRoughScan) -> str {
+    let adaptive=op.kind=="adaptive"
+    let target=if !adaptive { 180.0 } else if op.engagement==0.0 { 90.0 } else { op.engagement }
+    let levels=(op.depth/op.step_down).ceil().to_u64()
+    let budget=16000000u64
+    let probes=16000000u64
+    let samples=32000000u64
+    let attempts=0u64
+    for k in 1..(levels+1) {
+        let z= -std.num.min(op.depth,k.to_f64()*op.step_down)
+        let y=shape.low
+        let step=0.0f64
+        while true {
+            attempts+=1
+            if attempts>50000 || attempts*shape.walls.len()>500000 { return CAM_XY_LIMIT }
+            let at=std.num.min(shape.high,y+step)
+            let lines:Vec<Span>=[]
+            if !cam_rough_chords(shape,op,at,mut lines) { return "Could not bound a roughing chord" }
+            let spans:Vec<Span>=[]
+            let skipped=0.0f64
+            for line in lines {
+                if scan.fixed { spans.push(line); continue }
+                skipped+=line.high-line.low
+                // Distinct chords never merge across a protected wall.
+                let fresh:Vec<Span>=[]
+                if !cam_material(g,line,at,z,mut fresh,mut budget) { return CAM_XY_LIMIT }
+                for span in fresh { spans.push(span) }
+            }
+            if adaptive && !scan.fixed && step>g.dy*1.01 {
+                let trial=CamCutMeasure {}
+                for span in spans {
+                    if !cam_scan_angles(g,span,at,z,target,shape.probes,mut probes,mut trial) { return CAM_XY_LIMIT }
+                    if trial.peak_degrees>target { break }
+                }
+                if trial.peak_degrees>target {
+                    step=std.num.max(g.dy,step*0.5)
+                    continue
+                }
+            }
+            for span in spans {
+                if !cam_scan_angles(g,span,at,z,target,shape.probes,mut probes,mut scan.load) ||
+                    !cam_cut_footprint(g,span,at,z,mut samples,mut scan.load) ||
+                    !cam_stock_pass(mut g,index,station,span,at,z,scan.fixed,mut path) { return CAM_XY_LIMIT }
+                skipped-=span.high-span.low
+            }
+            if !spans.is_empty() { scan.passes+=1 }
+            scan.skipped+=std.num.max(0.0,skipped)
+            if at>=shape.high { break }
+            y=at
+            step=std.num.min(op.step_over,shape.high-y)
+        }
+    }
+    // Exclude first contact. The angular integral spans lateral feeds only.
+    if scan.load.reentries>0 { scan.load.reentries-=1 }
+    if scan.load.cut_mm>0.0 { scan.load.mean_degrees/=scan.load.cut_mm }
+    ""
 }
 
 priv fn cam_stock_rough(job:CamJob,index:u64,mut path:CamPath,mut report:CamResult) -> str {
@@ -135,58 +182,26 @@ priv fn cam_stock_rough(job:CamJob,index:u64,mut path:CamPath,mut report:CamResu
     }
     let levels=(op.depth/op.step_down).ceil()
     if levels>1024.0 || report.engagement.len()>=8 { return CAM_XY_LIMIT }
-    let boundary=cam_clearance_region(job,op,tool.diameter*0.5+op.allowance)
-    if boundary.is_empty() { return "Cleanup requires a reachable rectangular or convex pocket" }
+    let shape=CamRoughProfile {}
+    let boundary=cam_rough_profile(job,op,tool.diameter*0.5,mut shape)
+    if !boundary.is_empty() { return boundary }
     let g=CamGrid {nx:0,ny:0,dx:0.0,dy:0.0,r:tool.diameter*0.5,heights:[],inside:[],outside:[]}
     let issue=cam_prefix(job,index,path,mut g)
     if !issue.is_empty() { return issue }
-    let low=boundary[0].y
-    let high=low
-    for p in boundary { low=std.num.min(low,p.y); high=std.num.max(high,p.y) }
-    let adaptive=op.kind=="adaptive"
-    let target=if op.engagement==0.0 { 90.0 } else { op.engagement }
-    let stats=CamEngagement {op:index}
-    let budget=16000000u64
-    let attempts=0u64
-    for k in 1..(levels.to_u64()+1) {
-        let z= -std.num.min(op.depth,k.to_f64()*op.step_down)
-        let y=low
-        let step=0.0f64
-        while true {
-            attempts+=1
-            if attempts>50000 { return CAM_XY_LIMIT }
-            let at=std.num.min(high,y+step)
-            let line=cam_chord(boundary,at)
-            let spans:Vec<Span>=[]
-            if !cam_material(g,line,at,z,mut spans,mut budget) { return CAM_XY_LIMIT }
-            let peak=0.0f64
-            for span in spans { peak=std.num.max(peak,cam_engagement(g,span,at,z)) }
-            // A full-width first entry can exceed the requested engagement.
-            // Refine subsequent rows until reaching the stock resolution.
-            if adaptive && peak>target && step>g.dy*1.01 {
-                step*=0.5
-                continue
-            }
-            if adaptive && peak>target { stats.limited=true }
-            stats.peak_degrees=std.num.max(stats.peak_degrees,peak)
-            let skipped=std.num.max(0.0,line.high-line.low)
-            for span in spans {
-                if !cam_stock_pass(mut g,index,station,span,at,z,mut path) { return CAM_XY_LIMIT }
-                stats.entries+=1
-                stats.cut_mm+=span.high-span.low
-                skipped-=span.high-span.low
-            }
-            if !spans.is_empty() { stats.passes+=1 }
-            stats.skipped_mm+=std.num.max(0.0,skipped)
-            if at>=high { break }
-            y=at
-            step=std.num.min(op.step_over,high-y)
-        }
-    }
-    if stats.entries==0 { return "No reachable stock remains at this resolution" }
-    if stats.limited {
+    let control=g.clone()
+    let measured=CamRoughScan {}
+    let fixed=CamRoughScan {fixed:true}
+    issue=cam_stock_rows(station,index,op,shape,mut g,mut path,mut measured)
+    if !issue.is_empty() { return issue }
+    if measured.load.entries==0 { return "No reachable stock remains at this resolution" }
+    issue=cam_stock_rows(station,index,op,shape,mut control,mut path,mut fixed)
+    if !issue.is_empty() { return issue }
+    let limited=measured.load.above_target_mm>0.0
+    if limited {
         report.warnings.push("Operation ${index+1}: sampled engagement exceeds the target at entry or minimum row spacing.")
     }
-    report.engagement.push(move stats)
+    report.engagement.push(CamEngagement {op:index,passes:measured.passes,entries:measured.load.entries,
+        skipped_mm:measured.skipped,cut_mm:measured.load.cut_mm,peak_degrees:measured.load.peak_degrees,limited,
+        measured:measured.load,fixed:fixed.load})
     ""
 }

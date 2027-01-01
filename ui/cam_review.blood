@@ -12,9 +12,14 @@ priv struct SetupEvent { op:u64,at:u64,tool_id:u64,operation_id:u64 }
 @derive(Copy,std.Json)
 priv struct SetupCheckpoint { op:u64,at:u64,removed:f64 }
 @derive(Copy,std.Json)
+priv struct SetupCutMeasure {
+    entries:u64,reentries:u64,cut_mm:f64,peak_degrees:f64,mean_degrees:f64
+    above_target_mm:f64,recut_mm2:f64,removed_mm3:f64
+}
+@derive(std.Json)
 priv struct SetupEngagement {
-    op:u64,passes:u64,entries:u64,skipped_mm:f64,cut_mm:f64
-    peak_degrees:f64,limited:bool
+    measured:SetupCutMeasure,fixed:SetupCutMeasure
+    op:u64,passes:u64,skipped_mm:f64,limited:bool
 }
 @derive(Copy,std.Json)
 priv struct SetupSurface { pitch:f64,cusp:f64 }
@@ -102,6 +107,28 @@ priv fn setup_sheet_box(title:str,b:SetupBox) -> str {
     "<tr><th scope=\"row\">$title</th><td>${b.x}, ${b.y}, ${b.z}</td><td>${b.width} × ${b.length} × ${b.height}</td></tr>"
 }
 
+priv fn setup_cut_metric(label:str,measured:f64,fixed:f64) -> str {
+    "<tr><th scope=\"row\">$label</th><td>${cam_measure(measured)}</td><td>${cam_measure(fixed)}</td></tr>"
+}
+
+priv fn setup_cut_comparison(e:SetupEngagement,adaptive:bool) -> str {
+    let a=e.measured
+    let b=e.fixed
+    let limit=if e.limited { " · Target exceeded" } else { "" }
+    let out="<p><strong>Operation ${e.op+1}</strong> · ${e.passes} rows · ${cam_measure(e.skipped_mm)} mm skipped$limit</p>"
+    out.push("<table><thead><tr><th>Measure</th><th>Planned</th><th>Fixed step</th></tr></thead><tbody>")
+    out.push("<tr><th scope=\"row\">Entries</th><td>${a.entries}</td><td>${b.entries}</td></tr>")
+    out.push("<tr><th scope=\"row\">Re-entries</th><td>${a.reentries}</td><td>${b.reentries}</td></tr>")
+    out.push(setup_cut_metric("Lateral cut (mm)",a.cut_mm,b.cut_mm))
+    out.push(setup_cut_metric("Peak (°)",a.peak_degrees,b.peak_degrees))
+    out.push(setup_cut_metric("Mean (°)",a.mean_degrees,b.mean_degrees))
+    if adaptive { out.push(setup_cut_metric("Over target (mm)",a.above_target_mm,b.above_target_mm)) }
+    out.push(setup_cut_metric("Recut (mm²)",a.recut_mm2,b.recut_mm2))
+    out.push(setup_cut_metric("Removed (mm³)",a.removed_mm3,b.removed_mm3))
+    out.push("</tbody></table>")
+    out
+}
+
 priv fn setup_sheet_body(review:SetupReview,summary:CamSummary) -> str {
     let sheet:view SetupSheet=review.setup
     let job:view SetupJob=sheet.job
@@ -141,12 +168,12 @@ priv fn setup_sheet_body(review:SetupReview,summary:CamSummary) -> str {
         out.push("<h3>Surface passes</h3><p>Maximum pitch ${surface.pitch} mm · Nominal cusp on flat interiors ${surface.cusp} mm</p>")
     }
     if !review.engagement.is_empty() {
-        out.push("<h3>Stock-aware milling</h3><table><thead><tr><th>Operation</th><th>Passes</th><th>Entries</th><th>Cut (mm)</th><th>Skipped (mm)</th><th>Peak</th></tr></thead><tbody>")
+        out.push("<h3>Stock-aware milling</h3>")
+        out.push("<p>Fixed step compares full rows on the same starting stock. The comparison omits clearance checks. Angles are sampled along lateral cuts.</p>")
         for e in review.engagement {
-            let limit=if e.limited { " · Limited" } else { "" }
-            out.push("<tr><td>${e.op+1}</td><td>${e.passes}</td><td>${e.entries}</td><td>${cam_measure(e.cut_mm)}</td><td>${cam_measure(e.skipped_mm)}</td><td>${cam_measure(e.peak_degrees)}°$limit</td></tr>")
+            let adaptive=e.op<job.operations.len() && job.operations[e.op].kind=="adaptive"
+            out.push(setup_cut_comparison(e,adaptive))
         }
-        out.push("</tbody></table>")
     }
     out.push("<h3>Verification scope</h3><p>Comparison · ${escape(review.comparison)}</p>")
     if setup_compared(review) {
