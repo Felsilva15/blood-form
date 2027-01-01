@@ -3,6 +3,10 @@ on:
   pull_request:
     types: [opened, reopened, synchronize, edited, ready_for_review]
 
+concurrency:
+  group: commit-policy-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
