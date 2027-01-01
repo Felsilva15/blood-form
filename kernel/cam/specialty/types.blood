@@ -14,7 +14,9 @@ priv struct PanelRect { sheet:u64,x:f64,y:f64,width:f64,length:f64 }
 @derive(std.Json)
 priv struct PanelJob {
     process:str,sheets:Vec<PanelSheet>,parts:Vec<PanelPart>
-    spacing:f64,margin:f64,tab:f64,feed:f64,head:f64
+    @std.Json(omit_empty) units:str=""
+    @std.Json(omit_empty) fixtures:Vec<PanelFixture> = []
+    spacing:f64,margin:f64,tab:f64,feed:f64=0.0,head:f64=0.0
     cutter:f64=0.0,flute:f64=0.0,step_down:f64=0.0,kerf:f64=0.0
     clearance:f64=5.0,zones:Vec<PanelRect> = []
 }
@@ -31,6 +33,7 @@ priv struct PanelStock {
 }
 @derive(std.Json)
 priv struct PanelReport {
+    @std.Json(omit_empty) snapshot:Option<PanelSnapshot> = .None
     placements:Vec<PanelPlaced> = [],moves:Vec<PanelMove> = []
     remnants:Vec<PanelRect> = [],stock:Vec<PanelStock> = []
     utilization:f64=0.0,cut_mm:f64=0.0,feed_minutes:f64=0.0,warnings:Vec<str> = []

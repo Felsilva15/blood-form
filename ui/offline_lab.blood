@@ -17,7 +17,9 @@ priv fn lab_rules(group:str) -> str {
         "bushing"=>" front length radius outer "
         "programs"=>" id job features "
         "events"=>" id channel kind start duration wait program value station "
-        "router"=>" process sheets parts zones spacing margin tab feed head cutter flute step_down kerf clearance "
+        "router"=>" process sheets parts zones spacing margin tab feed head cutter flute step_down kerf clearance units tool tools fixtures "
+        "tools"=>" id name process head feed cutter flute step_down kerf "
+        "fixtures"=>" id sheet x y width length "
         "sheets"=>" id width length thickness "
         "parts"=>" id width length thickness quantity grain sheet holes points "
         "holes"=>" x y diameter "
@@ -143,6 +145,8 @@ priv fn offline_lab(s:State,spec:OfflineLab) -> str {
     if s.region_name=="lab-${spec.family}" {
         if s.query=="open" || s.query=="reset" { return spec.example.clone() }
         if spec.family=="router" && (s.query=="laser" || s.query=="plasma") { return nest_example(s.query) }
+        if spec.family=="router" && s.query=="library" { return nest_library_example() }
+        if spec.family=="router" { return nest_edit(s,input) }
         if spec.family=="wire" && s.query=="vertical" { return wire_example(false) }
         if spec.family=="mesh" && s.query=="repair" { return mesh_repair_example() }
         return lab_request(input,spec.family)
@@ -157,7 +161,9 @@ priv fn offline_lab(s:State,spec:OfflineLab) -> str {
     html.push(lab_button("export","Export request"))
     html.push(lab_button("reset","Load example"))
     html.push(spec.options)
-    html.push("</div><label>${label_text("Request · JSON, mm")}")
+    html.push("</div>")
+    if spec.family=="router" { html.push(nest_picker(s,input)) }
+    html.push("<label>${label_text("Request · JSON, mm")}")
     html.push(entry("Request JSON",Entry {multiline:true,value:input.clone(),attrs:"name=\"request\" spellcheck=\"false\" maxlength=\"262144\""}))
     html.push("</label></section><section class=\"lab-side\" aria-label=\"Simulation review\">")
     html.push("<div id=\"lab-result\" aria-live=\"polite\">$result</div>")

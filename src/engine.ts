@@ -1726,6 +1726,15 @@ export async function startEngine(wasm: BufferSource) {
     },
     nestCam(raw: string) {
       return camOutput<{
+        snapshot?: {
+          units: 'mm'
+          job: string
+          revision: string
+          tool: { id: number; name: string; feed: number; head: number } & (
+            | { process: 'router'; cutter: number; flute: number; step_down: number }
+            | { process: 'laser' | 'plasma'; kerf: number }
+          )
+        }
         placements: {
           sheet: number
           part: number

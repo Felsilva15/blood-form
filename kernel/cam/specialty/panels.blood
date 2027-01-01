@@ -118,6 +118,15 @@ priv fn panel_verify(job:PanelJob,station:CamJob,sheet:PanelSheet,begin:u64,mut 
         if m.sheet!=sheet.id || !cam_xy_fits(station.stock,XY {x:m.x,y:m.y},job.head*0.5-CAM_XY_EPS) {
             return "Head exceeds the selected sheet envelope"
         }
+        let entry=if job.process=="router" { "plunge" } else { "pierce" }
+        if m.kind!="cut" && m.kind!=entry && m.kind!="tab" && m.kind!="rapid" && m.kind!="retract" {
+            return "Unsupported sheet head motion at move $i"
+        }
+        if !job.fixtures.is_empty() {
+            let prior=if i==begin { i } else { i-1 }
+            let hit=panel_head_sweep(job,m,report.moves[prior],i)
+            if !hit.is_empty() { return hit }
+        }
         let kind=if m.kind=="cut" { "cut" } else if m.kind=="pierce" || m.kind=="plunge" { "plunge" } else { "rapid" }
         let feed=if kind=="rapid" { 0.0 } else { job.feed }
         if !cam_emit(mut path,0,kind,m.x,m.y,m.z,feed) { return CAM_XY_LIMIT }
@@ -136,8 +145,12 @@ priv fn panel_verify(job:PanelJob,station:CamJob,sheet:PanelSheet,begin:u64,mut 
 priv fn panel_generate(job:PanelJob,mut report:PanelReport) -> str {
     let error=panel_validate(job)
     if !error.is_empty() { return error }
+    let limits=panel_fixture_limits(job)
+    if !limits.is_empty() { return limits }
     let fit=panel_layout(job,mut report)
     if !fit.is_empty() { return fit }
+    let conflict=panel_fixture_regions(job,mut report)
+    if !conflict.is_empty() { return conflict }
     let router=job.process=="router"
     for sheet in job.sheets {
         let begin=report.moves.len()
@@ -165,7 +178,7 @@ priv fn panel_generate(job:PanelJob,mut report:PanelReport) -> str {
         if !issue.is_empty() { return "Sheet ${sheet.id}: $issue" }
     }
     report.feed_minutes=report.cut_mm/job.feed
-    report.warnings.push("Simulation only. A tab holds each edge. Manual release, clamps and approach to each sheet are unchecked.")
+    report.warnings.push("Simulation only. A tab holds each edge. Manual release, undeclared clamps and approach to each sheet are unchecked.")
     if router {
         if job.zones.is_empty() { report.warnings.push("Vacuum coverage unchecked. No zones declared.") }
         report.warnings.push("Zones constrain placement only. Verify suction, spoilboard, fixture and cutter retention separately.")

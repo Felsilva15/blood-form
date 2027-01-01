@@ -2,6 +2,24 @@
 
 Both reviews take JSON inputs. Lengths are in millimetres, feed in mm/min and taper in degrees. Reports describe ideal material paths and feed time. They exclude rapid time, acceleration, setup, tool changes, pierce dwell, threading and manual release. Neither review generates controller instructions.
 
+## Reuse a named tool library
+
+Open **Manufacturing → Simulation → Nest sheets** and choose **Tool library**, or import the [four-tool recipe](../examples/cam/panel-library.json). Existing requests with inline cutting parameters still work.
+
+1. Select **Finish 3** under **Sheet tool** and run the simulation. Both 6 mm panels take three layers with the 3 mm router cutter. Inspect the feed, head and red fixture 7 in the review. **Export request** saves the layout, selected name and complete library together.
+2. Choose **Fine laser** and run again. The selected process changes to laser and each hole gets a single compensated pierce. **Download review** includes the selected settings, calculated motion, stock and snapshot. **Use fixed settings** replaces the editable recipe with a standalone job. Run it again to verify the same motion without the library.
+3. Import the saved router recipe and choose **Import layout**. Select [the two-sheet input](../examples/cam/panels.json). This replaces the sheets, parts, zones, fixtures, spacing, margins, tab width and clearance together. The active library and choice stay in place. Run again to inspect three panels. Switching to a beam now blocks the simulation because the imported job has router vacuum zones.
+
+A named recipe requires `units: "mm"`, a top-level `tool` name and a `tools` list of 1 to 64 entries. Each entry has a unique integer `id` from 1 to 999999, a unique case-sensitive `name` up to 128 bytes, `process`, `head` diameter and `feed` in mm/min. Use positive `cutter`, `flute` and `step_down` for a router. Step down cannot exceed flute length. For laser or plasma use a positive `kerf`. Head diameter must cover the cutting width. The kernel checks every row, including unused entries. One selected tool serves the whole run and must match the request's process. Omit all inline cutting parameters when naming a tool. Unknown fields, tilted or rotating heads and implicit unit conversions are unsupported.
+
+Edit the JSON to add or revise entries. A selection changes the requested name and process on the next run or export. Editing the form invalidates the previous review. Exporting preserves draft settings. Run the simulation to validate them. The kernel returns `snapshot.tool`, `snapshot.units`, the standalone JSON string `snapshot.job` and a `snapshot.revision` tied to the selected tool and resolved job. Edits to unused entries do not change this revision. This identifier does not authorize machine use.
+
+## Check fixed fixtures
+
+Add up to 32 `fixtures` with distinct positive integer IDs, a `sheet` ID and a lower-left rectangle specified by `x`, `y`, `width` and `length`. A fixture excludes that footprint at every height. The kernel checks the complete circular head sweep, including clearance moves and tab crossings, from the first reported position on each sheet. Tangency blocks the job. The approach to that position is unchecked. The planner rejects conflicts with reserved part boxes or motion and does not search for alternate routes. Remnants exclude the fixed rectangles.
+
+In the library example, move fixture 7 to X 50, Y 17 with width 1 and length 2 mm. The rapid move between the two holes crosses it although neither endpoint is inside the fixture. Generation must stop with the fixture ID and move index.
+
 ## Route panels on two sheets
 
 Load the [panel sample](../examples/cam/panels.json) into sheet nesting. The 6 mm stock receives two grain-locked panels, each with a clipped corner and a 10 mm hole. The 9 mm stock receives a quarter-turned blank. Set that blank's `grain` to true to demonstrate a failed fit inside its vacuum zone.
@@ -26,7 +44,7 @@ The planner clears all holes on a sheet before cutting outer profiles. A router 
 
 ## Compare laser and plasma
 
-Load the [beam sample](../examples/cam/beam-panels.json). Set `process` to `laser` or `plasma`. Supply a positive `kerf` and omit router cutter, flute, stepdown and vacuum fields. The planner compensates inner and outer profiles, pierces each chain once and preserves the tabs. Negative cut Z represents through-thickness removal, independent of head standoff. Arrange support for loose hole slugs separately. Heat, focus, power, lead ignition, workholding, the approach to each sheet and released-piece motion are outside this model.
+Load the [beam sample](../examples/cam/beam-panels.json). Set `process` to `laser` or `plasma`. Supply a positive `kerf` and omit router cutter, flute, stepdown and vacuum fields. The planner compensates inner and outer profiles, pierces each chain once and preserves the tabs. Negative cut Z represents through-thickness removal, independent of head standoff. Arrange support for loose hole slugs separately. Heat, focus, power, lead ignition, holding forces, the approach to each sheet and released-piece motion are outside this model.
 
 ## Inspect a tapered wire opening
 
