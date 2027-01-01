@@ -87,6 +87,10 @@ Open the [nested plate](../examples/cam/nested-plate.bloodform). The 60 × 60 mm
 
 ## Imported geometry
 
+Use **File → Import model** or drop a STEP or DXF file onto the workbench. The tab keeps the bytes passed to the Blood reader. **File → Save original STEP** or **Save original DXF** downloads that snapshot unchanged, even after feature edits. Save the original beside the project before closing or reloading. Source snapshots stay out of project files, components and local recovery.
+
+**Reimport original STEP** or **Reimport original DXF** reads the same bytes again in a separate tab with no manufacturing setup. To evaluate a new revision on disk use **Import model** again. Compare the recovered features and units, select the targets and regenerate. Reimport never transfers approval or silently retargets a setup. A recovered feature name does not establish that a supplier preserved the same manufacturing intent.
+
 The [compiled-module tests](../tests/cam-targets.test.ts) rebuild an axis-aligned STEP plate with through and blind holes. They verify the recovered solid and drive a separate operation from each named cut. A DXF test reopens one closed outline, places it on the stock top and references its cut extrusion. Recheck units and orientation after import. A transformed or ambiguous input can require a new setup or explicit reselection.
 
 See [manufacturing](manufacturing.md), [STEP exchange](step-import.md) and [DXF import](dxf-import.md) for the supported inputs.

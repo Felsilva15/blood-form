@@ -38,6 +38,12 @@ priv fn file_menu(s:State) -> str {
     let out=item("new","New part","new")
     out.push(choice("open","Open project…",Caption { icon:"open",help:"⌘O" },false))
     out.push(item("import-model","Import model…","upload"))
+    let source=value(s,"exchange")
+    if source=="step" || source=="stp" || source=="dxf" {
+        let format=if source=="dxf" { "DXF" } else { "STEP" }
+        out.push(choice("save-source","Save original $format",Caption {icon:"download",help:"This session"},false))
+        out.push(choice("reimport-source","Reimport original $format",Caption {icon:"open",help:"New tab"},false))
+    }
     out.push(choice("save","Save project",Caption { icon:"save",help:"⌘S" },false))
     out.push(control("class=\"menu-item\" data-choice=\"export\" aria-controls=\"export-options\" aria-expanded=\"false\"","Export",
         Control { kind:.Item,lead:glyph("download"),tail:glyph("next") }))
@@ -182,4 +188,13 @@ test "View tab menus offer orientation and display choices" {
     assert popup(s).contains("Front")
     s.name="styles"
     assert popup(s).contains("X-ray")
+}
+
+test "File offers original exchange bytes only in an import tab" {
+    let s=State {region_name:"menu",name:"file"}
+    assert !file_menu(s).contains("save-source")
+    s.values.insert("exchange","stp")
+    assert file_menu(s).contains("Save original STEP")
+    s.values.insert("exchange","dxf")
+    assert file_menu(s).contains("Reimport original DXF")
 }
