@@ -37,3 +37,21 @@ test('wrapped development preserves the synchronized feed at the seam', async ()
   assert.ok(r.moves[1].c < 180 && r.moves[2].c > 180)
   assert.equal(r.moves[2].seconds, 2.5)
 })
+
+test('varying tilt pocket checks crest, floor, untouched perimeter and a protected rib', async () => {
+  const request = JSON.parse(await readFile('examples/cam/guide-pocket.json', 'utf8'))
+  const result = engine.guideCam(JSON.stringify(request))
+  const [floor, crest, left, above] = result.sections
+  const h = 2.5 - Math.sqrt(3 ** 2 - 0.75 ** 2)
+  assert.ok(Math.abs(floor.height + 0.5) < 1e-8)
+  assert.ok(Math.abs(crest.height - h) < 1e-8)
+  assert.ok(crest.low <= h && h <= crest.high)
+  assert.equal(left.low, 0)
+  assert.equal(above.low, 0)
+  assert.ok(result.moves.some((m) => m.b > 35) && result.moves.some((m) => m.b < 31))
+  request.samples[0].floor = -0.4
+  assert.throws(() => engine.guideCam(JSON.stringify(request)), /Protected/)
+  delete request.samples[0].floor
+  request.fixtures = [{ x: -2, y: 0, z: 7, width: 4, length: 2, height: 12 }]
+  assert.throws(() => engine.guideCam(JSON.stringify(request)), /fixture/)
+})
