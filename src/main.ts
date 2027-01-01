@@ -40,6 +40,7 @@ import {
   type Feature,
 } from './project'
 import { drawingPlotDialog } from './drawing-plot'
+import { camLab } from './cam-lab'
 import { camDialog, lastCamOperation } from './cam-dialog'
 import { drawingDimensions, drawingSheetEditor } from './drawing-sheets'
 import { configurationEditor } from './configurations'
@@ -72,6 +73,10 @@ let featureClipboard: { tab: WeakRef<ProjectSession>; features: Feature[]; ids: 
 let projects: ProjectSession[] = []
 let activeProject = 0
 const active = () => projects[activeProject]
+// Keep the bytes that passed the Blood reader, scoped to the import tab.
+// The project, history, local recovery and component snapshots stay portable.
+const exchangeFiles = new WeakMap<ProjectSession, File>()
+let reopenExchange: (source: File) => void
 const snapshot = (): Snapshot => ({
   doc: v.project,
   index: v.selected,
@@ -2763,6 +2768,8 @@ function run(act: string, i = v.selected, add = false) {
         'manufacturing',
         'open',
         'import-model',
+        'save-source',
+        'reimport-source',
         'save',
         'new',
         'add-studio',
@@ -2937,6 +2944,33 @@ function run(act: string, i = v.selected, add = false) {
         }
         return
       }
+      case 'cam-strategy':
+        return camLab(dialog, cmd, engine.strategyCam, download)
+      case 'cam-guide':
+        return camLab(dialog, cmd, engine.guideCam, download)
+      case 'cam-channels':
+        return camLab(dialog, cmd, engine.camChannels, download)
+      case 'cam-router':
+        return camLab(dialog, cmd, engine.nestCam, download)
+      case 'cam-wire':
+        return camLab(dialog, cmd, engine.wireCam, download)
+      case 'cam-probe':
+        return camLab(dialog, cmd, engine.probeCam, download)
+      case 'cam-mesh':
+        return camLab(dialog, cmd, engine.meshCam, download)
+      case 'cam-process':
+        return camLab(
+          dialog,
+          cmd,
+          engine.processCam,
+          download,
+          JSON.stringify({ features: v.project.features, assembly: v.assembly }),
+        )
+      case 'cam-chain':
+        return camLab(dialog, cmd, engine.chainCam, download)
+      case 'cam-workcell':
+        return camLab(dialog, cmd, engine.workcellCam, download)
+      case 'cam-manager':
       case 'cam':
       case 'cam-relief':
       case 'cam-face':
@@ -2962,6 +2996,11 @@ function run(act: string, i = v.selected, add = false) {
           ribbonTab,
           download,
           drawRibbon,
+          (manufacturing) => {
+            const doc = { ...v.project, manufacturing }
+            checkFileSize(JSON.stringify(doc))
+            commit(doc, v.selected)
+          },
         )
       case 'access-analysis':
         return accessibilityDialog()
@@ -3300,6 +3339,15 @@ function run(act: string, i = v.selected, add = false) {
         return file.click()
       case 'import-model':
         return el('import-model').click()
+      case 'save-source':
+      case 'reimport-source': {
+        const source = exchangeFiles.get(active())
+        if (source) {
+          if (cmd === 'save-source') return download('', source, source.name)
+          reopenExchange(source)
+        }
+        return
+      }
       case 'pick-file':
         if (pending?.mode === 'Insert' && v.selected < 0) el('insert-model').click()
         return
@@ -3949,7 +3997,10 @@ function events() {
     const target = active()
     reading = true
     try {
-      const doc = await readModelFile(engine, input, picked)
+      let source: File | undefined
+      const doc = await readModelFile(engine, input, picked, (file) => {
+        source = file
+      })
       // A slow disk read must not land in a different tab or a canceled placement.
       if (
         active() !== target ||
@@ -3970,6 +4021,7 @@ function events() {
       if (input === modelFile) {
         checkFileSize(JSON.stringify(doc))
         openCopy(doc)
+        if (source && active() !== target) exchangeFiles.set(active(), source)
       } else openDocument(doc)
       remember(doc, v.assembly)
     } catch (e) {
@@ -3978,6 +4030,7 @@ function events() {
       reading = false
     }
   }
+  reopenExchange = (source) => void loadFile(modelFile, source)
   for (const input of [file, assemblyFile, modelFile, insertFile]) {
     input.onchange = () => {
       const picked = input.files?.[0]
@@ -4057,7 +4110,7 @@ function events() {
     if (act !== 'feature') lastIndex = -1
     if (t.closest('#menu,dialog')) return
     const btn = t.closest<HTMLElement>('[data-menu]')
-    if (btn) return menu(btn, v, run, tabs)
+    if (btn) return menu(btn, v, run, tabs, exchangeFiles.get(active())?.name.split('.').pop()?.toLowerCase())
     hideMenu()
     const category = t.closest<HTMLElement>('[data-ribbon]')?.dataset.ribbon
     if (category) {

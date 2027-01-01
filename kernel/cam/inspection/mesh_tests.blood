@@ -1,0 +1,161 @@
+namespace bloodform
+
+priv fn inspection_tetra() -> InspectionInput {
+    InspectionInput {repair:true,vertices:[0.0,0.0,0.0,8.0,0.0,0.0,0.0,6.0,0.0,0.0,0.0,5.0,0.0,0.0,5.0],
+        indices:[0,1,2, 0,1,3, 1,2,4, 1,4,2, 0,2,0]}
+}
+
+test "CAM mesh welds exact duplicates, drops bad faces and closes a triangular hole" {
+    let q=inspection_tetra()
+    let raw=inspection_request(std.json.encode(q))
+    assert !raw.contains("error")
+    let report=std.json.decode<InspectionReport>(raw)?
+    assert report.closed && report.boundaries.is_empty()
+    assert report.welded==1 && report.dropped==2 && report.flipped==1 && report.filled==1
+    assert report.vertices.len()==12 && report.indices.len()==12
+    assert (report.volume-40.0).abs()<1e-8
+    let clean=InspectionInput {vertices:report.vertices.clone(),indices:report.indices.clone()}
+    let ok=std.json.decode<InspectionReport>(inspection_request(std.json.encode(clean)))?
+    assert ok.closed && ok.flipped==0 && ok.filled==0
+    q.repair=false
+    assert inspection_request(std.json.encode(q)).contains("error")
+}
+
+test "CAM mesh preserves the requested opening through repair or fails closed" {
+    let q=inspection_tetra()
+    q.preserve=[[0,4,2]]
+    let report=std.json.decode<InspectionReport>(inspection_request(std.json.encode(q)))?
+    assert !report.closed && report.volume==0.0 && report.boundaries.len()==1 && report.filled==0
+    assert report.boundaries[0].len()==3 && report.indices.len()==9
+    q.preserve=[[0,1,3]]
+    assert inspection_request(std.json.encode(q)).contains("boundary")
+    q.preserve=[[0,2,99]]
+    assert inspection_request(std.json.encode(q)).contains("error")
+}
+
+test "CAM mesh rejects invalid indices, pinched vertices and multiply occupied edges" {
+    let q=inspection_tetra()
+    q.indices[0]=999
+    assert inspection_request(std.json.encode(q)).contains("index")
+    q=inspection_tetra()
+    q.vertices[12]=5.0
+    q.indices=[0,1,2, 0,1,3, 0,1,4]
+    assert inspection_request(std.json.encode(q)).contains("edge")
+    q.indices=[0,1,2, 0,3,4]
+    assert inspection_request(std.json.encode(q)).contains("error")
+}
+
+priv fn inspection_duct(throat:f64) -> InspectionInput {
+    let mesh=Mesh {}
+    for i in 0..3u64 {
+        let z=i.to_f64()*5.0
+        let r=if i==1 { throat } else { 2.0 }
+        for x in [-r,r] {
+            mesh.vertices.push(x)
+            mesh.vertices.push(-r)
+            mesh.vertices.push(z)
+        }
+        for x in [r,-r] {
+            mesh.vertices.push(x)
+            mesh.vertices.push(r)
+            mesh.vertices.push(z)
+        }
+    }
+    stitch(mut mesh,4,8)
+    let port=InspectionPort {rings:[[0,1,2,3],[4,5,6,7],[8,9,10,11]],diameter:2.0,
+        reach_a:6.0,reach_b:6.0,overlap:1.0}
+    InspectionInput {vertices:mesh.vertices.clone(),indices:mesh.indices.clone(),port:.Some(move port),
+        preserve:[[0,1,2,3],[8,9,10,11]]}
+}
+
+test "CAM mesh verifies opposite reach, overlap and the uncovered length of a triangulated port" {
+    let q=inspection_duct(2.0)
+    let report=std.json.decode<InspectionReport>(inspection_request(std.json.encode(q)))?
+    let port=report.port ?? PortReport {}
+    assert !report.closed && report.boundaries.len()==2 && port.complete
+    assert port.from_a==6.0 && port.from_b==6.0 && port.overlap==2.0 && port.uncut==0.0
+    assert port.sections.len()==3 && port.sections[1].clearance==1.0
+    assert port.sections[1].a && port.sections[1].b && !port.sections[2].a
+    let req=q.port.clone() ?? InspectionPort {rings:[],diameter:0.0,reach_a:0.0,reach_b:0.0,overlap:0.0}
+    req.reach_a=3.0
+    req.reach_b=4.0
+    q.port=.Some(move req)
+    let limited=std.json.decode<InspectionReport>(inspection_request(std.json.encode(q)))?
+    let short=limited.port ?? PortReport {}
+    assert !short.complete && short.overlap==0.0 && short.uncut==3.0
+}
+
+test "CAM mesh accounts for a throat between stations and rejects invalid port correspondence" {
+    let q=inspection_duct(0.5)
+    let report=std.json.decode<InspectionReport>(inspection_request(std.json.encode(q)))?
+    let port=report.port ?? PortReport {}
+    assert !port.complete && (port.from_a-10.0/3.0).abs()<1e-6 && (port.from_b-10.0/3.0).abs()<1e-6
+    assert port.sections[1].clearance== -0.5 && (port.uncut-10.0/3.0).abs()<1e-6
+    let req=q.port.clone() ?? InspectionPort {rings:[],diameter:0.0,reach_a:0.0,reach_b:0.0,overlap:0.0}
+    req.rings[1]=[5,6,7,4]
+    q.port=.Some(move req)
+    assert inspection_request(std.json.encode(q)).contains("error")
+    q=inspection_duct(2.0)
+    q.vertices[14]+=0.2
+    assert inspection_request(std.json.encode(q)).contains("error")
+}
+
+test "CAM mesh validates ports after rotation into a different spindle frame" {
+    let q=inspection_duct(2.0)
+    for k in 0..q.vertices.len()/3 {
+        let x=q.vertices[k*3]
+        let z=q.vertices[k*3+2]
+        q.vertices[k*3]=10.0+z*0.8+x*0.6
+        q.vertices[k*3+2]=5.0+z*0.6-x*0.8
+    }
+    let report=std.json.decode<InspectionReport>(inspection_request(std.json.encode(q)))?
+    let port=report.port ?? PortReport {}
+    assert port.complete && (port.length-10.0).abs()<1e-7 && (port.overlap-2.0).abs()<1e-7
+}
+
+test "CAM mesh returns the uncut interval and distinguishes insufficient overlap" {
+    let q=inspection_duct(2.0)
+    let p=q.port.clone() ?? InspectionPort {rings:[],diameter:0.0,reach_a:0.0,reach_b:0.0,overlap:0.0}
+    p.reach_a=3.0
+    p.reach_b=4.0
+    q.port=.Some(p.clone())
+    let gap=inspection_request(std.json.encode(q))
+    assert gap.contains("uncut_start") && gap.contains("uncut_end")
+    let audit=std.json.decode<InspectionReport>(gap)?
+    let bounds=audit.port ?? PortReport {}
+    assert bounds.uncut_start==3.0 && bounds.uncut_end==6.0
+    p.reach_a=6.0
+    q.port=.Some(move p)
+    let result=std.json.decode<InspectionReport>(inspection_request(std.json.encode(q)))?
+    let port=result.port ?? PortReport {}
+    assert !port.complete && port.uncut==0.0 && port.overlap==0.0
+}
+
+test "CAM mesh rejects folded overlapping faces and undeclared boundaries" {
+    let q=InspectionInput {repair:true,vertices:[0.0,0.0,0.0, 5.0,0.0,0.0, 0.0,5.0,0.0, 1.0,1.0,0.0],
+        indices:[0,1,2,1,0,3],preserve:[[0,2,1,3]]}
+    assert inspection_request(std.json.encode(q)).contains("overlapping")
+    q.vertices[10]= -1.0
+    let clean=std.json.decode<InspectionReport>(inspection_request(std.json.encode(q)))?
+    assert !clean.closed && clean.boundaries.len()==1
+    q.preserve=[]
+    assert inspection_request(std.json.encode(q)).contains("boundary")
+}
+
+test "CAM mesh rejects any positive axial shortfall and a tangent throat" {
+    let q=inspection_duct(1.0)
+    let req=q.port.clone() ?? InspectionPort {rings:[],diameter:0.0,reach_a:0.0,reach_b:0.0,overlap:0.0}
+    req.overlap=0.0
+    q.port=.Some(req.clone())
+    for i in 0..q.vertices.len()/3 { q.vertices[3*i+2]*=0.01 }
+    let report=std.json.decode<InspectionReport>(inspection_request(std.json.encode(q)))?
+    let blocked=report.port ?? PortReport {}
+    assert blocked.sections[1].clearance==0.0 && !blocked.complete
+    q=inspection_duct(2.0)
+    req.reach_a=5.0
+    req.reach_b=5.0-1e-9
+    q.port=.Some(move req)
+    let short=std.json.decode<InspectionReport>(inspection_request(std.json.encode(q)))?
+    let port=short.port ?? PortReport {}
+    assert port.uncut>0.0 && !port.complete
+}

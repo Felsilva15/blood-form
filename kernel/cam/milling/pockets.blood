@@ -6,13 +6,13 @@ namespace bloodform
 priv fn mill_raster(job:CamJob,op:CamOp,mut points:Vec<XY>) -> str {
     let face=op.kind=="face"
     if op.step_over<=0.0 || op.step_over>job.tool.diameter { return "Expected 0 < step_over <= tool diameter" }
+    let r=job.tool.diameter*0.5+op.allowance
     if face {
         if op.x!=0.0 || op.y!=0.0 || op.width!=0.0 || op.length!=0.0 { return "Facing uses the entire stock" }
-    } else if op.width-job.tool.diameter<=CAM_XY_EPS || op.length-job.tool.diameter<=CAM_XY_EPS ||
+    } else if op.width-2.0*r<=CAM_XY_EPS || op.length-2.0*r<=CAM_XY_EPS ||
         op.x<0.0 || op.y<0.0 || op.x+op.width>job.stock.width || op.y+op.length>job.stock.length {
         return "Pocket must fit on stock and be wider and longer than the cutter"
     }
-    let r=job.tool.diameter*0.5
     let x0=if face { -r } else { op.x+r }
     let x1=if face { job.stock.width+r } else { op.x+op.width-r }
     let y0=if face { 0.0 } else { op.y+r }
@@ -44,7 +44,7 @@ priv fn mill_polygon_pocket(job:CamJob,op:CamOp,mut points:Vec<XY>) -> str {
         return "Specify a rectangular pocket or polygon points, not both"
     }
     if op.step_over<=0.0 || op.step_over>job.tool.diameter { return "Expected 0 < step_over <= tool diameter" }
-    let inset=cam_xy_pocket_inset(job.stock,op.points,job.tool.diameter*0.5)
+    let inset=cam_xy_pocket_inset(job.stock,op.points,job.tool.diameter*0.5+op.allowance)
     if inset.is_empty() { return "Pocket needs 3 to 256 strictly convex vertices on stock and room for the cutter" }
     let low=inset[0].y
     let high=low
@@ -80,5 +80,33 @@ priv fn mill_polygon_pocket(job:CamJob,op:CamOp,mut points:Vec<XY>) -> str {
         if d<best { first=j; best=d }
     }
     for j in 0..(inset.len()+1) { points.push(inset[(j+first)%inset.len()]) }
+    ""
+}
+
+// An independent operation keeps its own tool snapshot and depth schedule.
+// Positive allowance offsets the cutter center farther into the pocket.
+// Only the actual cutter radius participates in stock and clearance checks.
+priv fn mill_boundary(job:CamJob,op:CamOp,mut points:Vec<XY>) -> str {
+    if op.step_over!=0.0 { return "Boundary finishing has no lateral stepover" }
+    let r=job.tool.diameter*0.5+op.allowance
+    if op.points.is_empty() {
+        if op.width-2.0*r<=CAM_XY_EPS || op.length-2.0*r<=CAM_XY_EPS ||
+            op.x<0.0 || op.y<0.0 || op.x+op.width>job.stock.width || op.y+op.length>job.stock.length {
+            return "Boundary finish needs room for the cutter and allowance"
+        }
+        let x0=op.x+r
+        let x1=op.x+op.width-r
+        let y0=op.y+r
+        let y1=op.y+op.length-r
+        points=[XY {x:x0,y:y0},XY {x:x1,y:y0},XY {x:x1,y:y1},XY {x:x0,y:y1}]
+    } else {
+        if op.x!=0.0 || op.y!=0.0 || op.width!=0.0 || op.length!=0.0 {
+            return "Choose either a rectangular or polygonal boundary"
+        }
+        points=cam_xy_pocket_inset(job.stock,op.points,r)
+        if points.len()<3 { return "Boundary finish requires a reachable convex pocket" }
+    }
+    let start=points[0]
+    points.push(start)
     ""
 }

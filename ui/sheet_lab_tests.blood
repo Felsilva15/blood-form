@@ -1,0 +1,42 @@
+namespace workbench
+
+test "Sheet process labs provide separate router and four-axis wire requests" {
+    for key in ["router","wire"] {
+        let s=State {region_name:"lab-$key",query:"open"}
+        let raw=panel(s)
+        assert raw.contains("tab")
+        s.query="import"
+        s.laboratory_input=raw.clone()
+        assert panel(s)==raw
+        s.region_name="cam-$key"
+        assert panel(s).contains("id=\"lab-form\"")
+        assert cam_simulation_commands(s).contains("data-act=\"cam-$key\"")
+    }
+}
+
+test "Sheet process labs preserve process-specific examples and reject unknown nested settings" {
+    let s=State {region_name:"lab-router"}
+    for process in ["laser","plasma"] {
+        s.query=process.clone()
+        let raw=panel(s)
+        assert raw.contains(process) && raw.contains("kerf") && !raw.contains("step_down")
+        assert lab_request(raw,"router")==raw
+    }
+    let request=std.json.decode<NestRequest>(nest_example("router"))?
+    request.parts[0].points=[Corner {x:0.0,y:0.0},Corner {x:20.0,y:0.0},Corner {x:20.0,y:20.0}]
+    let source=std.json.encode(request)
+    assert lab_request(source,"router")==source
+    assert lab_request(r#"{"parts":[{"holes":[{"z":4}]}]}"#,"router").contains("Unknown field")
+    assert lab_request(r#"{"travel":{"x":1,"x":2}}"#,"wire").contains("Duplicate")
+    let raw=panel(State {region_name:"lab-wire",query:"vertical"})
+    assert !raw.contains("top") && lab_request(raw,"wire")==raw
+}
+
+test "Sheet process labs plot only returned placement envelopes and guide coordinates" {
+    let raw=r#"{"placements":[{"sheet":1,"part":1,"copy":1,"x":6,"y":8,"width":40,"length":30,"rotated":false}],"remnants":[],"stock":[],"cut_mm":245,"utilization":24.5,"warnings":[]}"#
+    let layout=nest_report(nest_example("router"),raw)
+    assert layout.contains("24.5%") && layout.contains("class=\"lab-piece\"")
+    let trace=r#"{"moves":[{"pass":0,"kind":"thread","x":25,"y":25,"u":25,"v":25},{"pass":0,"kind":"cut","x":20,"y":10,"u":19,"v":11}],"passes":[{"allowance":0,"offset":0.155,"cut_mm":12}],"cut_mm":12,"taper":6,"warnings":[]}"#
+    let html=wire_report(wire_example(true),trace)
+    assert html.contains("lab-lower") && html.contains("lab-upper") && html.contains("0.155")
+}

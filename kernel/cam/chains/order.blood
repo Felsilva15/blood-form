@@ -1,0 +1,102 @@
+namespace bloodform
+
+priv fn cam_chain_same(p:XY,q:XY) -> bool { p.x==q.x && p.y==q.y }
+
+// Edges are directed. Never turn a segment around, close a gap or snap
+// nearby coordinates. A loop starts at the lexicographically first joint.
+priv fn cam_chain_order(segments:[CamChainSegment],tolerance:f64,allow_open:bool,mut out:Vec<CamChainPiece>,mut closed:bool) -> str {
+    let n=segments.len()
+    if n==0 || n>128 { return "Expected 1 to 128 directed chain segments" }
+    let next=Vec.filled<u64>(n,n)
+    let entry=n
+    let first=0u64
+    for i in 0..n {
+        let s:view CamChainSegment=segments[i]
+        if !cam_chain_coordinate(s.start) || !cam_chain_coordinate(s.end) || !cam_xy_distinct(s.start,s.end) {
+            return "Segment endpoints must be finite and distinct"
+        }
+        let p=segments[first].start
+        if s.start.x<p.x || (s.start.x==p.x && s.start.y<p.y) { first=i }
+        let source=false
+        for j in 0..n {
+            if i==j { continue }
+            let t:view CamChainSegment=segments[j]
+            if cam_chain_same(s.start,t.start) || cam_chain_same(s.end,t.end) {
+                return "Chain branch or inconsistent direction"
+            }
+            if cam_chain_same(s.end,t.start) { next[i]=j }
+            if cam_chain_same(s.start,t.end) { source=true }
+        }
+        if !source {
+            if entry!=n { return "Chain gap or disconnected open segments" }
+            entry=i
+        }
+    }
+    closed=entry==n
+    if !closed && !allow_open { return "Expected a closed chain without gaps" }
+    let start=if closed { first } else { entry }
+    let index=start
+    let seen=Vec.filled<bool>(n,false)
+    for _ in 0..n {
+        if index>=n || seen[index] { return "Multiple disconnected chains or loops" }
+        seen[index]=true
+        let issue=cam_chain_flatten(segments[index],tolerance,mut out)
+        if !issue.is_empty() { return issue }
+        index=next[index]
+    }
+    if (closed && index!=start) || (!closed && index!=n) { return "Unexpected chain termination" }
+    ""
+}
+
+// The sum of unit chord directions gives a separating axis at the joint.
+// If a control hull crosses that plane we cannot certify a unique junction.
+priv fn cam_chain_join(a:CamChainPiece,b:CamChainPiece) -> bool {
+    let x=cam_length_xy(a.a,a.b)
+    let y=cam_length_xy(b.a,b.b)
+    if x<=CAM_XY_EPS || y<=CAM_XY_EPS { return false }
+    let u=(a.b.x-a.a.x)/x+(b.b.x-b.a.x)/y
+    let v=(a.b.y-a.a.y)/x+(b.b.y-b.a.y)/y
+    if u*u+v*v<=1e-12 { return false }
+    for p in [a.a,a.p,a.q] {
+        if (p.x-a.b.x)*u+(p.y-a.b.y)*v>0.0 { return false }
+    }
+    for p in [b.b,b.p,b.q] {
+        if (p.x-b.a.x)*u+(p.y-b.a.y)*v<0.0 { return false }
+    }
+    true
+}
+
+priv fn cam_chain_measure(pieces:[CamChainPiece],tol:f64,mut result:CamChainResult) -> str {
+    let n=pieces.len()
+    if n==0 || (result.closed && n<3) { return "Chain has too few distinct points" }
+    let origin=pieces[0].a
+    let twice=0.0f64
+    for i in 0..n {
+        let p:view CamChainPiece=pieces[i]
+        let edge=cam_wall(p.a,p.b)
+        if edge.span2<=CAM_XY_EPS*CAM_XY_EPS { return "Vanishing chain edge" }
+        for j in 0..i {
+            let q:view CamChainPiece=pieces[j]
+            if j+1==i {
+                if !cam_chain_join(q,p) { return "Reversed or ambiguous joint" }
+            } else if result.closed && i+1==n && j==0 {
+                if !cam_chain_join(p,q) { return "Reversed or ambiguous closing joint" }
+            } else if sheet_intersects(edge,cam_wall(q.a,q.b),p.error+q.error) {
+                return "Chain self-intersection or overlapping chord error bounds"
+            }
+        }
+        result.points.push(p.a)
+        result.length+=edge.span2.sqrt()
+        twice+=(p.a.x-origin.x)*(p.b.y-origin.y)-(p.a.y-origin.y)*(p.b.x-origin.x)
+    }
+    if !result.closed {
+        let end=pieces[n-1].b
+        if cam_length_xy(origin,end)<=2.0*tol { return "Ambiguous open chain gap within tolerance" }
+        result.points.push(end)
+        return ""
+    }
+    result.area=0.5*twice.abs()
+    if result.area<=tol*(result.length+PI*tol) { return "Vanishing loop or ambiguous winding at this tolerance" }
+    result.orientation=if twice>0.0 { "ccw" } else { "cw" }
+    ""
+}

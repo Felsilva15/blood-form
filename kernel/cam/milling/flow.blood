@@ -1,0 +1,110 @@
+namespace bloodform
+
+// A pair of corresponding guide segments bounds a bilinear XY patch.
+// Keep the convex hull and its outward normals for global fold checks.
+priv struct CamFlowPatch { corners:Vec<XY>,normals:Vec<XY> }
+
+priv fn cam_flow_apart(a:CamFlowPatch,b:CamFlowPatch) -> bool {
+    for i in 0..4u64 {
+        let p=a.corners[i]
+        let n=a.normals[i]
+        let outside=for q in b.corners {
+            if (q.x-p.x)*n.x+(q.y-p.y)*n.y<=CAM_XY_EPS {
+                break false
+            }
+        } else { true }
+        if outside { return true }
+    }
+    false
+}
+
+// Strict convexity gives four nonzero corner Jacobians of the same sign.
+// The determinant is affine in the patch coordinates, so there cannot be
+// an interior singularity. Equal winding separates adjacent cells across
+// their common ruling. For distant cells require a separating axis.
+priv fn cam_flow_check(points:[XY]) -> str {
+    if points.len()<4 || points.len()>256 || points.len()%2!=0 {
+        return "Enter two guides with matching point counts from 2 to 128"
+    }
+    let n=points.len()/2
+    let patches:Vec<CamFlowPatch>=[]
+    let positive=false
+    for i in 1..n {
+        let a=points[i-1]
+        let b=points[i]
+        let c=points[n+i]
+        let d=points[n+i-1]
+        let corners:Vec<XY>=[a,b,c,d]
+        let normals:Vec<XY>=[]
+        let forward=(b.x-a.x)*(d.y-a.y)>(b.y-a.y)*(d.x-a.x)
+        if !cam_xy_normals(corners,mut normals) || (i>1 && positive!=forward) {
+            return "Guide boundaries cross, fold or collapse"
+        }
+        positive=forward
+        let patch=CamFlowPatch {corners:move corners,normals:move normals}
+        for j in 0..patches.len() {
+            if j+1==patches.len() { break }
+            if !cam_flow_apart(patch,patches[j]) && !cam_flow_apart(patches[j],patch) {
+                return "Guide patches overlap or touch beyond an adjacent station"
+            }
+        }
+        patches.push(move patch)
+    }
+    ""
+}
+
+// Hold one patch coordinate fixed for a whole pass. At corresponding
+// fractions across each cell, the spacing vector interpolates linearly
+// between its endpoint values, so its norm is largest at a boundary.
+priv fn cam_flow_rows(job:CamJob,op:CamOp,index:u64,step:f64,mut plan:CamDrive,mut path:CamPath,mut report:CamResult) -> str {
+    let problem=cam_flow_check(op.points)
+    if !problem.is_empty() { return problem }
+    let count=op.points.len()/2
+    let pitch=0.0f64
+    if op.kind=="blend" {
+        let width=0.0f64
+        for i in 0..count {
+            width=std.num.max(width,cam_length_xy(op.points[i],op.points[count+i]))
+        }
+        let n=(width/step).ceil()
+        if n>4096.0 { return RELIEF_LIMIT }
+        pitch=width/n
+        for j in 0..(n.to_u64()+1) {
+            let row:Vec<XY>=[]
+            let t=j.to_f64()/n
+            for k in 0..count {
+                let i=if j%2==0 { k } else { count-1-k }
+                row.push(cam_mix_xy(op.points[i],op.points[count+i],t))
+            }
+            let issue=cam_drive_curve(job,op,index,row,mut plan,mut path)
+            if !issue.is_empty() { return issue }
+        }
+    } else {
+        let intervals=0u64
+        for i in 1..count {
+            let a=op.points[i-1]
+            let b=op.points[i]
+            let c=op.points[count+i-1]
+            let d=op.points[count+i]
+            let length=std.num.max(cam_length_xy(a,b),cam_length_xy(c,d))
+            let n=(length/step).ceil()
+            if n+intervals.to_f64()>4096.0 { return RELIEF_LIMIT }
+            pitch=std.num.max(pitch,length/n)
+            let start=if i==1 { 0u64 } else { 1u64 }
+            for j in start..(n.to_u64()+1) {
+                let t=j.to_f64()/n
+                let p=cam_mix_xy(a,b,t)
+                let q=cam_mix_xy(c,d,t)
+                let row=if (intervals+j)%2==0 { [p,q] } else { [q,p] }
+                let issue=cam_drive_curve(job,op,index,row,mut plan,mut path)
+                if !issue.is_empty() { return issue }
+            }
+            intervals+=n.to_u64()
+        }
+    }
+    let r=0.5*job.tool.diameter
+    let cusp=if job.tool.ball { r-std.num.max(0.0,r*r-0.25*pitch*pitch).sqrt() } else { 0.0 }
+    report.surface=.Some(CamSurfaceStats {pitch,cusp})
+    report.warnings.push("Pitch bounds corresponding XY stations on the guide strip. Inspect residuals at bends and changes of height.")
+    ""
+}

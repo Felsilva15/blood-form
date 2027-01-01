@@ -222,3 +222,78 @@ dialog:has(.cam-layout) {
     gap: 2px;
   }
 }
+
+dialog:has(.cell-editor) {
+  width: min(680px, 95vw);
+  max-width: 95vw;
+  max-height: 92dvh;
+  overflow: auto;
+}
+.cell-editor {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.cell-editor textarea {
+  display: block;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  color: inherit;
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  width: 100%;
+  min-height: 11rem;
+  font:
+    12px/1.5 ui-monospace,
+    monospace;
+  resize: vertical;
+}
+.cell-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.cell-editor p {
+  line-height: 1.5;
+  margin: 0;
+}
+.cell-editor [role='alert']:empty {
+  display: none;
+}
+.cell-editor [role='alert'] {
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+.cell-editor button,
+#guided-examples button {
+  padding: 6px 10px;
+  font-size: 12px;
+}
+.cell-editor button:not(.primary),
+#guided-examples button {
+  background: var(--soft);
+}
+.cell-editor button:not(.primary):hover,
+#guided-examples button:hover {
+  background: var(--hover);
+}
+.cell-editor #lab-result {
+  border-top: 1px solid var(--line);
+  padding-block-start: 10px;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.cell-editor #lab-result p:first-child {
+  font-weight: 600;
+  color: var(--brand-ink);
+}
+.cell-editor #lab-result ol {
+  padding-inline-start: 20px;
+  line-height: 1.6;
+  margin: 6px 0;
+}
+.cell-editor #lab-result button {
+  margin-block-start: 8px;
+  margin-inline-end: 6px;
+}

@@ -1,0 +1,41 @@
+namespace workbench
+
+// Store independent snapshots. Only the selected recipe is read back through
+// the kernel's setup importer, keeping the editor payload small.
+priv fn setup_recipe_action(s:State,mut job:SetupJob,mut index:u64,mut title:str) -> str {
+    if s.query=="load-recipe" || s.query=="delete-recipe" {
+        let i=std.num.parse_u64(value(s,"recipe_index")) ?? s.cam_recipes.len()
+        if i>=s.cam_recipes.len() { return "Choose a saved recipe." }
+        title=s.cam_recipes[i].clone()
+        if s.query=="load-recipe" {
+            let .Some(recipe)=s.cam_recipe else { return "This recipe is unavailable. Import a valid job to continue." }
+            job=recipe.clone()
+            index=0
+            return ""
+        }
+    }
+    if s.query=="store-recipe" {
+        title=value(s,"recipe_name").trim()
+        if title.is_empty() || title.len()>96 { return "Give the recipe a name of up to 96 bytes." }
+        if s.cam_recipes.contains(title) { return "This recipe already exists. Use a new name or delete the previous version." }
+        if s.cam_recipes.len()>=12 { return "Delete a saved recipe to free a slot." }
+    }
+    setup_action(s,mut job,mut index)
+}
+
+priv fn setup_recipe_editor(s:State,job:SetupJob) -> str {
+    let out=disclosure("class=\"setup-section\"","Local recipes · ${s.cam_recipes.len()}",s.query.contains("recipe"))
+    if !s.cam_recipes.is_empty() {
+        let names=""
+        for i in 0..s.cam_recipes.len() { names.push(option("$i",s.cam_recipes[i],i==0)) }
+        out.push("<div class=\"setup-line\">${setup_select("recipe_index","Saved recipe",names)}")
+        out.push(setup_button("load-recipe","Load",false))
+        out.push(setup_button("delete-recipe","Delete recipe",false))
+        out.push("</div>")
+    }
+    out.push("<div class=\"setup-line\">")
+    out.push(entry("Recipe name",Entry {attrs:"name=\"recipe_name\" maxlength=\"96\" style=\"min-width:0;flex:1\"",placeholder:"New recipe name"}))
+    out.push(setup_button("store-recipe","Store recipe",job.operations.is_empty() || s.cam_recipes.len()>=12))
+    out.push("</div><p class=\"cam-note\">Recipes store job settings in this browser. Loading replaces the draft. Review named cuts, fixtures and tools before generating.</p></details>")
+    out
+}

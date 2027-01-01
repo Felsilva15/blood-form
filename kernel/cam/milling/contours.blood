@@ -1,0 +1,172 @@
+namespace bloodform
+
+// Critical flats only. Intersect each run of equal target height with
+// its accessible spans and approach the precise floor in bounded levels.
+priv fn cam_flats(job:CamJob,op:CamOp,index:u64,mut path:CamPath) -> str {
+    let dx=job.stock.width/op.columns.to_f64()
+    let dy=job.stock.length/op.rows.to_f64()
+    let n=(dy/op.step_over).ceil()
+    if n*op.rows.to_f64()*op.columns.to_f64()*op.heights.len().to_f64()>8000000.0 { return RELIEF_LIMIT }
+    for j in 0..op.rows {
+        let i=0u64
+        while i<op.columns {
+            let start=i
+            let z=op.heights[j*op.columns+i]
+            i+=1
+            while i<op.columns && op.heights[j*op.columns+i]==z { i+=1 }
+            if z+op.allowance>=0.0 { continue }
+            let pass=CamOp {kind:"trace",depth: -z-op.allowance,step_down:op.step_down}
+            let levels=(pass.depth/pass.step_down).ceil().to_u64()
+            for k in 0..n.to_u64() {
+                let y=dy*(j.to_f64()+(k.to_f64()+0.5)/n)
+                let blocks=relief_obstacles(op,job.stock,y,z,job.tool.diameter*0.5)
+                let x=dx*start.to_f64()
+                let end=dx*i.to_f64()
+                for b in 0..(blocks.len()+1) {
+                    let far=if b==blocks.len() { end } else { std.num.min(end,blocks[b].lo) }
+                    if far>x+CAM_XY_EPS {
+                        let line=[XY {x,y},XY {x:far,y}]
+                        let error=cam_xy_repeat(job,pass,index,line,levels,mut path)
+                        if !error.is_empty() { return error }
+                    }
+                    if b<blocks.len() { x=std.num.max(x,blocks[b].hi) }
+                    if x>=end { break }
+                }
+            }
+        }
+    }
+    ""
+}
+
+// At a horizontal/vertical tile step, the ball touches the lower plane
+// and either the wall or its top corner. Protect the complete curve
+// against neighboring tiles as well, including its two endpoints.
+priv fn cam_pencil(job:CamJob,op:CamOp,index:u64,mut plan:CamDrive,mut path:CamPath) -> str {
+    if !job.tool.ball { return "Pencil passes require a ball end mill" }
+    let r=0.5*job.tool.diameter
+    let dx=job.stock.width/op.columns.to_f64()
+    let dy=job.stock.length/op.rows.to_f64()
+    let start=path.moves.len()
+    for j in 0..op.rows {
+        for i in 0..op.columns {
+            let k=j*op.columns+i
+            let z=std.num.min(0.0,op.heights[k]+op.allowance)
+            for vertical in [false,true] {
+                if (vertical && i+1==op.columns) || (!vertical && j+1==op.rows) { continue }
+                let next=if vertical { k+1 } else { k+op.columns }
+                let rise=std.num.min(0.0,op.heights[next]+op.allowance)-z
+                if rise.abs()<=CAM_XY_EPS { continue }
+                let h=std.num.min(rise.abs(),r)
+                let reach=(h*(2.0*r-h)).sqrt()+2.0*CAM_XY_EPS
+                let offset=if rise>0.0 { -reach } else { reach }
+                let x=(i+1).to_f64()*dx
+                let y=(j+1).to_f64()*dy
+                let a=if vertical { XY {x:x+offset,y:y-dy} } else { XY {x:x-dx,y:y+offset} }
+                let b=if vertical { XY {x:x+offset,y} } else { XY {x,y:y+offset} }
+                if !cam_xy_fits(job.stock,a,0.0) || !cam_xy_fits(job.stock,b,0.0) { continue }
+                let issue=cam_drive_curve(job,op,index,[a,b],mut plan,mut path)
+                if !issue.is_empty() { return issue }
+            }
+        }
+    }
+    if start==path.moves.len() { return "No accessible valley for pencil passes" }
+    ""
+}
+
+// Directed grid edges keep reachable cells on the left. At diagonal
+// contacts there can be two outgoing edges. Retain both until consumed.
+@derive(Copy)
+priv struct CamWaterNode { next:u64=0,other:u64=0 }
+
+priv fn cam_water_edge(mut nodes:Vec<CamWaterNode>,a:u64,b:u64) {
+    nodes[a].other=nodes[a].next
+    nodes[a].next=b+1
+}
+
+priv fn cam_water_trace(job:CamJob,index:u64,z:f64,nx:u64,ny:u64,active:[bool],mut path:CamPath) -> str {
+    let stride=nx+1
+    let nodes=Vec.filled<CamWaterNode>(stride*(ny+1),CamWaterNode {})
+    for j in 0..ny {
+        for i in 0..nx {
+            let k=j*nx+i
+            if !active[k] { continue }
+            let a=j*stride+i
+            let b=a+1
+            let c=b+stride
+            let d=a+stride
+            if j==0 || !active[k-nx] { cam_water_edge(mut nodes,a,b) }
+            if i+1==nx || !active[k+1] { cam_water_edge(mut nodes,b,c) }
+            if j+1==ny || !active[k+nx] { cam_water_edge(mut nodes,c,d) }
+            if i==0 || !active[k-1] { cam_water_edge(mut nodes,d,a) }
+        }
+    }
+    for start in 0..nodes.len() {
+        while nodes[start].next!=0 {
+            let node=start
+            let first=true
+            loop {
+                let x=job.stock.width*((node%stride).to_f64()/nx.to_f64())
+                let y=job.stock.length*((node/stride).to_f64()/ny.to_f64())
+                if first {
+                    if !cam_emit(mut path,index,"rapid",x,y,job.clearance,0.0) ||
+                        !cam_emit(mut path,index,"plunge",x,y,z,job.tool.plunge) { return RELIEF_LIMIT }
+                    first=false
+                } else {
+                    if !cam_emit(mut path,index,"cut",x,y,z,job.tool.feed) { return RELIEF_LIMIT }
+                    if node==start {
+                        if !cam_emit(mut path,index,"rapid",x,y,job.clearance,0.0) { return RELIEF_LIMIT }
+                        break
+                    }
+                }
+                let next=nodes[node].next
+                if next==0 { return "Open waterline boundary" }
+                nodes[node].next=nodes[node].other
+                nodes[node].other=0
+                node=next-1
+            }
+        }
+    }
+    ""
+}
+
+// Retain a cell only when all four boundary chords are reachable.
+// Adjacent reachable cells cancel their shared edge, so only complete
+// constant-Z shells remain. Interior stock is deliberately unmachined.
+priv fn cam_waterline(job:CamJob,op:CamOp,index:u64,mut plan:CamDrive,mut path:CamPath) -> str {
+    let request=op.clone()
+    for i in 0..request.heights.len() { request.heights[i]=std.num.min(0.0,request.heights[i]+op.allowance) }
+    let levels:Vec<f64>=[]
+    let issue=relief_levels(job,request,mut levels)
+    if !issue.is_empty() { return issue }
+    let w=(job.stock.width/plan.step).ceil()
+    let h=(job.stock.length/plan.step).ceil()
+    if w*h>65536.0 || w*h*levels.len().to_f64()>1000000.0 { return RELIEF_LIMIT }
+    let nx=w.to_u64()
+    let ny=h.to_u64()
+    let floors:Vec<f64>=[]
+    for j in 0..ny {
+        let y=job.stock.length*(j.to_f64()/h)
+        let top=job.stock.length*((j+1).to_f64()/h)
+        for i in 0..nx {
+            let x=job.stock.width*(i.to_f64()/w)
+            let right=job.stock.width*((i+1).to_f64()/w)
+            let a=XY {x,y}
+            let b=XY {x:right,y}
+            let c=XY {x:right,y:top}
+            let d=XY {x,y:top}
+            let z=cam_chord_floor(job,op,a,b,mut plan.budget)
+            z=std.num.max(z,cam_chord_floor(job,op,b,c,mut plan.budget))
+            z=std.num.max(z,cam_chord_floor(job,op,c,d,mut plan.budget))
+            z=std.num.max(z,cam_chord_floor(job,op,d,a,mut plan.budget))
+            if z>0.0 { return RELIEF_LIMIT }
+            floors.push(z)
+        }
+    }
+    for z in levels {
+        let active:Vec<bool>=[]
+        for limit in floors { active.push(limit<=z) }
+        let error=cam_water_trace(job,index,z,nx,ny,active,mut path)
+        if !error.is_empty() { return error }
+    }
+    ""
+}

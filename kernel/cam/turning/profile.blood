@@ -1,0 +1,63 @@
+namespace bloodform
+
+// A station names an outside radius over an axial length measured toward
+// negative Z. Front to back sections must be reachable by a straight feed.
+@derive(Copy,std.Json)
+priv struct TurnStation { x:f64,length:f64 }
+
+priv fn turn_profile(job:CamJob,i:u64,mut path:CamPath,mut bands:Vec<CamBand>,
+    mut removed:f64,mut error:f64) -> str {
+    let op:view CamOp=job.operations[i]
+    if op.profile.is_empty() || op.profile.len()>64 || op.x!=0.0 || op.y!=0.0 || op.z!=0.0 ||
+        op.length!=0.0 || op.width!=0.0 || op.depth!=0.0 || op.step_over!=0.0 || !op.points.is_empty() ||
+        op.step_down<LATHE_MIN { return "Expected 1 to 64 ordered OD stations and a radial step" }
+    let front=bands[0].z
+    let last=0.0f64
+    let station=cam_station(job,i)
+    let count=path.moves.len()
+    for row in op.profile {
+        let x=row.x+op.allowance
+        if !cam_size(row.x) || !cam_size(row.length) || x>job.stock.radius+LATHE_EPS ||
+            row.x<last+LATHE_MIN-LATHE_EPS {
+            return "Profile needs increasing positive radii within stock, including allowance"
+        }
+        let back=front-row.length
+        if back<bands[bands.len()-1].z-bands[bands.len()-1].length-LATHE_EPS {
+            return "Turning profile exceeds remaining bar length"
+        }
+        let cutting=false
+        for b in bands {
+            if b.z<=back+LATHE_EPS || b.z-b.length>=front-LATHE_EPS { continue }
+            if b.outer+LATHE_EPS<x { return "Insufficient stock for requested profile" }
+            if b.outer>x+LATHE_EPS { cutting=true }
+        }
+        if cutting {
+            let pass=CamOp {kind:"turn",x,z:front,length:row.length,step_down:op.step_down}
+            let cut=LatheCut {front:0.0,back:0.0,initial:0.0,target:0.0}
+            let issue=lathe_limits(station,pass,bands,mut cut)
+            if !issue.is_empty() { return issue }
+            if !turn_cut_stock(pass,cut,station.tool,mut bands,mut removed,mut error) {
+                return "Profile would disconnect the stock or exceed the insert resolution"
+            }
+            if !lathe_passes(job,i,mut path,cut) { return "Profile motion exceeds the pass budget" }
+        }
+        front=back
+        last=row.x
+    }
+    if count==path.moves.len() { return "No appreciable stock to remove from profile" }
+    ""
+}
+
+// Limit the cross-sectional area of each radial infeed. Carrying a fixed
+// radial step alone removes more material on large diameters.
+priv fn turn_section_passes(job:CamJob,i:u64,c:LatheCut,mut path:CamPath) -> bool {
+    let op:view CamOp=job.operations[i]
+    let x=c.initial
+    while x>c.target {
+        let square=x*x-op.section_limit/PI
+        let next=std.num.max(c.target,std.num.max(x-op.step_down,std.num.max(0.0,square).sqrt()))
+        if next>=x || !lathe_axial(job,i,mut path,next,c.back,false) { return false }
+        x=next
+    }
+    true
+}

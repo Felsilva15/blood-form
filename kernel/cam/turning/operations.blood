@@ -6,6 +6,9 @@ priv fn lathe_limits(job:CamJob,op:CamOp,bands:[CamBand],mut c:LatheCut) -> str 
     let bore=op.kind=="bore"
     let groove=op.kind=="groove"
     if !face && !drill && !bore && !groove && op.kind!="turn" { return "Unavailable lathe operation" }
+    if job.tool.nose_radius>0.0 && op.kind!="turn" && !bore && !groove {
+        return "Use a nose radius on OD turning, boring or grooving"
+    }
     if op.length<LATHE_MIN || op.step_down<LATHE_MIN || op.y!=0.0 || op.width!=0.0 ||
         op.depth!=0.0 || op.step_over!=0.0 || !op.points.is_empty() ||
         op.columns!=0 || op.rows!=0 || !op.heights.is_empty() { return "Invalid lathe operation dimensions" }
@@ -20,6 +23,9 @@ priv fn lathe_limits(job:CamJob,op:CamOp,bands:[CamBand],mut c:LatheCut) -> str 
     }
     if drill && (op.x!=0.0 || (op.z-surface).abs()>LATHE_EPS) { return "Drill from the exposed front on axis" }
     if groove && op.length<job.tool.diameter { return "Groove narrower than blade" }
+    if groove && op.length>job.tool.diameter && job.tool.diameter-2.0*job.tool.nose_radius+LATHE_EPS<LATHE_MIN {
+        return "A flat cutting edge of at least 0.001 mm is required for a wider groove"
+    }
     if !groove && surface-c.back>job.tool.flute+LATHE_EPS { return "Lathe cut exceeds tool reach" }
     let inside=drill || bore
     c.target=if drill { 0.5*job.tool.diameter } else { op.x }
@@ -34,6 +40,7 @@ priv fn lathe_limits(job:CamJob,op:CamOp,bands:[CamBand],mut c:LatheCut) -> str 
         else { c.initial=std.num.max(c.initial,row.outer) }
     }
     if bore && c.initial==0.0 { return "Boring requires a pilot hole through the cut" }
+    if bore && c.initial*2.0+LATHE_EPS<job.tool.diameter { return "Boring bar diameter exceeds the pilot opening" }
     let amount=if inside { c.target-c.initial } else { c.initial-c.target }
     if amount+LATHE_EPS<LATHE_MIN { return "No appreciable stock to remove" }
     if groove && amount>job.tool.flute+LATHE_EPS { return "Groove exceeds radial tool reach" }
@@ -43,17 +50,24 @@ priv fn lathe_limits(job:CamJob,op:CamOp,bands:[CamBand],mut c:LatheCut) -> str 
 priv fn cam_lathe(job:CamJob,mut path:CamPath,mut result:CamResult) -> str {
     let bands:Vec<CamBand>=[]
     if !lathe_stock(job,mut bands) { return "Invalid lathe stock bands or flip" }
+    let grip=turn_grip(job,bands,true)
+    if !grip.is_empty() { return grip }
     let removed=0.0
     for i in 0..job.operations.len() {
         let op:view CamOp=job.operations[i]
+        if op.suppressed { continue }
+        if op.kind=="turn-profile" {
+            let issue=turn_profile(job,i,mut path,mut bands,mut removed,mut result.turning_bound)
+            if !issue.is_empty() { return "Operation ${i+1}: $issue" }
+            continue
+        }
         let cut=LatheCut {front:0.0,back:0.0,initial:0.0,target:0.0}
-        let reason=lathe_limits(job,op,bands,mut cut)
+        let reason=lathe_limits(cam_station(job,i),op,bands,mut cut)
         if reason!="" { return "Operation ${i+1}: $reason" }
-        let next:Vec<CamBand>=[]
-        if !lathe_apply(op,cut,bands,mut next,mut removed) { return "Operation ${i+1}: stock would be degenerate or disconnected" }
-        if next.len()>1024 { return "Operation ${i+1}: too many stock sections" }
+        if !turn_cut_stock(op,cut,cam_tool(job,i),mut bands,mut removed,mut result.turning_bound) {
+            return "Operation ${i+1}: degenerate, disconnected or over-resolved stock"
+        }
         if !lathe_passes(job,i,mut path,cut) { return "Operation ${i+1}: invalid or oversized lathe path" }
-        bands=move next
     }
     let volume=0.0
     for row in bands { volume+=PI*row.length*(row.outer-row.inner)*(row.outer+row.inner) }

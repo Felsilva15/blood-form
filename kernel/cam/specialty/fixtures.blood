@@ -1,0 +1,65 @@
+namespace bloodform
+
+// A fixed exclusion spans every Z, including clearance. Its footprint is
+// specific to one sheet. Neither the part nor a reusable remnant may own it.
+@derive(Copy,std.Json)
+priv struct PanelFixture { id:u64,sheet:u64,x:f64,y:f64,width:f64,length:f64 }
+
+priv fn panel_fixture_limits(job:PanelJob) -> str {
+    if job.fixtures.len()>32 { return "Use at most 32 sheet fixtures" }
+    for i in 0..job.fixtures.len() {
+        let f=job.fixtures[i]
+        if f.id==0 || f.id>999999 || !cam_size(f.width) || !cam_size(f.length) {
+            return "Invalid sheet fixture dimensions or ID"
+        }
+        for j in 0..i {
+            if job.fixtures[j].id==f.id { return "Duplicate sheet fixture ID ${f.id}" }
+        }
+        let fits=false
+        for s in job.sheets {
+            if f.sheet==s.id {
+                fits=f.x>=0.0 && f.y>=0.0 && f.x+f.width<=s.width && f.y+f.length<=s.length
+            }
+        }
+        if !fits { return "Fixture ${f.id} lies outside the selected sheet" }
+    }
+    ""
+}
+
+priv fn panel_fixture_regions(job:PanelJob,mut report:PanelReport) -> str {
+    for f in job.fixtures {
+        for p in report.placements {
+            if p.sheet==f.sheet && p.x<=f.x+f.width && f.x<=p.x+p.width &&
+                p.y<=f.y+f.length && f.y<=p.y+p.length {
+                return "Sheet ${f.sheet}: fixture ${f.id} overlaps part ${p.part}, copy ${p.copy}"
+            }
+        }
+        let box=PanelPlaced {part:0,copy:0,sheet:f.sheet,x:f.x,y:f.y,width:f.width,length:f.length,rotated:false}
+        // Work backwards because panel_split removes the current entry
+        // by swapping the final (already processed) rectangle into it.
+        let i=report.remnants.len()
+        while i>0 {
+            i-=1
+            let r=report.remnants[i]
+            if r.sheet==f.sheet && r.x<f.x+f.width && f.x<r.x+r.width && r.y<f.y+f.length && f.y<r.y+r.length {
+                panel_split(i,box,0.0,mut report.remnants)
+            }
+        }
+        if report.remnants.len()>2048 { return "Too many remnant regions after fixture exclusions" }
+    }
+    ""
+}
+
+priv fn panel_head_sweep(job:PanelJob,m:PanelMove,prior:PanelMove,index:u64) -> str {
+    let a=CamMove {op:0,kind:"rapid",x:prior.x,y:prior.y,z:prior.z,feed:0.0}
+    let b=CamMove {op:0,kind:"rapid",x:m.x,y:m.y,z:m.z,feed:0.0}
+    let sweep=cam_sweep(a,b)
+    for f in job.fixtures {
+        if f.sheet!=m.sheet { continue }
+        let box=CamBox {x:f.x,y:f.y,z:0.0,width:f.width,length:f.length,height:1.0}
+        if cam_clamp_distance(sweep,box)<=0.5*job.head+CAM_XY_EPS {
+            return "Head contacts fixture ${f.id} at move $index"
+        }
+    }
+    ""
+}

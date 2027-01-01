@@ -10,23 +10,45 @@ priv fn cam_run(job:CamJob,mut report:CamResult) -> str {
         if !issue.is_empty() { return issue }
         let order=cam_sequence(job,path)
         if !order.is_empty() { return order }
+        let replay=cam_turning_review(job,path,mut report)
+        if !replay.is_empty() { return replay }
         report.removed_min=report.removed
         report.removed_max=report.removed
+        if report.turning_bound>0.0 {
+            if !turn_prove_wall(job,mut report) {
+                return "Cannot establish a connected wall within the insert approximation bound"
+            }
+            report.warnings.push("Rounded insert. Retained stock encloses the nominal nose arc within ${report.turning_bound} mm radially.")
+        }
     } else {
         for i in 0..job.operations.len() {
             let op:view CamOp=job.operations[i]
-            let issue=if cam_beam(job) { cam_sheet(job,op,i,mut path) }
-                else if op.kind=="relief" { cam_relief(job,op,i,mut path) }
-                else { cam_mill(job,op,i,mut path) }
+            if op.suppressed { continue }
+            let station=cam_station(job,i)
+            let issue=if cam_beam(job) { cam_sheet(station,op,i,mut path) }
+                else if op.kind=="rest" || op.kind=="adaptive" { cam_stock_rough(job,i,mut path,mut report) }
+                else if op.kind=="relief" { cam_relief(station,op,i,mut path) }
+                else if cam_surface(op.kind) { cam_finish_surface(station,op,i,mut path,mut report) }
+                else { cam_mill(station,op,i,mut path) }
             if !issue.is_empty() { return "Operation ${i+1}: $issue" }
         }
         let issue=cam_simulate(job,path,mut report)
         if !issue.is_empty() { return issue }
-        if job.operations[0].kind=="relief" {
+        if cam_surface(job.operations[0].kind) {
             let rest=cam_relief_rest(job.stock,job.operations[0],mut report)
             if !rest.is_empty() { return rest }
         }
     }
+    for i in 1..path.moves.len() {
+        let index=path.moves[i].op
+        if i==1 || index!=path.moves[i-1].op {
+            let op:view CamOp=job.operations[index]
+            let end_at=i
+            while end_at+1<path.moves.len() && path.moves[end_at+1].op==index { end_at+=1 }
+            report.tooling.push(CamToolEvent {op:index,at:i-1,end_at,tool_id:op.tool_id,operation_id:op.id})
+        }
+    }
+    cam_compare_stock(job,mut report)
     let travel=cam_travel(job,path)
     if !travel.is_empty() { return travel }
     let program=cam_post(path,lathe)

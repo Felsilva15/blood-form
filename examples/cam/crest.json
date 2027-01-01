@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "machine": "mill",
+  "stock": { "width": 12, "length": 6, "depth": 5 },
+  "tool": { "diameter": 2, "flute": 8, "feed": 300, "plunge": 60, "ball": true },
+  "clearance": 3,
+  "resolution": 0.125,
+  "review": true,
+  "operations": [
+    {
+      "id": 1,
+      "kind": "hybrid",
+      "columns": 6,
+      "rows": 1,
+      "heights": [-4, -4, -4, -1, -1, -1],
+      "step_down": 2,
+      "step_over": 1,
+      "transition": 35,
+      "scallop": 0.135,
+      "x": 0.125,
+      "y": 0.125,
+      "width": 10.75,
+      "length": 5.75
+    }
+  ]
+}

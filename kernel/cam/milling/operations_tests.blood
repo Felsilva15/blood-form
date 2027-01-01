@@ -106,7 +106,7 @@ test "mill rejects unknown, oversized, degenerate and ambiguous operations" {
         CamOp {kind:"slot",points:[p,p],depth:2.0,step_down:1.0},
         CamOp {kind:"slot",points:[p,q,r],depth:2.0,step_down:1.0},
         CamOp {kind:"trace",points:[p,q],depth:8.1,step_down:1.0},
-        CamOp {kind:"profile",points:[p,q,r,XY {x:16.0,y:13.0},s],depth:1.0,step_down:1.0},
+        CamOp {kind:"profile",points:[p,q,r,XY {x:16.0,y:11.0},s],depth:1.0,step_down:1.0},
         CamOp {kind:"profile",points:[p,r,q,s],depth:1.0,step_down:1.0},
         CamOp {kind:"profile",points:[p,q,r,s,p],depth:1.0,step_down:1.0}] {
         let path=cam_path(job)
@@ -127,4 +127,29 @@ test "mill profile preserves the full cutter radius at oblique walls" {
         oblique+=1
     }
     assert oblique==1
+}
+
+// The original five-sided concave outline has a 5 mm web and is
+// reachable with the 4 mm cutter. The 3 mm web above remains invalid.
+test "mill external profile clears the walls of an oblique notch" {
+    let wire:Vec<XY>=[XY {x:8.0,y:8.0},XY {x:26.0,y:8.0},XY {x:26.0,y:20.0},
+        XY {x:16.0,y:13.0},XY {x:8.0,y:20.0}]
+    let path=mill_test_path(CamOp {kind:"profile",points:wire.clone(),depth:1.0,step_down:1.0})
+    let reached=false
+    for i in 1..path.moves.len() {
+        let a=path.moves[i-1]
+        let b=path.moves[i]
+        if b.kind!="cut" { continue }
+        if b.x>15.0 && b.x<17.0 && b.y>15.0 && b.y<16.0 { reached=true }
+        for k in 0..101u64 {
+            let t=k.to_f64()/100.0
+            let x=a.x+t*(b.x-a.x)
+            let y=a.y+t*(b.y-a.y)
+            assert trim_location(wire,XY {x,y})== -1
+            for j in 0..wire.len() {
+                assert cam_axis_distance2(cam_wall(wire[j],wire[(j+1)%wire.len()]),x,y)>=4.0-1e-8
+            }
+        }
+    }
+    assert reached
 }

@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "machine": "mill",
+  "stock": { "width": 60, "length": 40, "depth": 10 },
+  "tool": { "diameter": 4, "flute": 12, "feed": 320, "plunge": 80 },
+  "tools": [
+    { "id": 1, "diameter": 4, "flute": 12, "feed": 320, "plunge": 80 },
+    { "id": 2, "diameter": 4, "flute": 14, "feed": 240, "plunge": 60 }
+  ],
+  "clearance": 6,
+  "resolution": 0.25,
+  "fixtures": [{ "x": 59, "y": 14, "z": -3, "width": 8, "length": 12, "height": 8 }],
+  "operations": [
+    { "id": 1, "tool_id": 1, "kind": "pocket", "target": "Tray", "step_down": 2, "step_over": 2 },
+    { "id": 2, "tool_id": 2, "kind": "drill", "target": "Mounts", "step_down": 4 }
+  ]
+}

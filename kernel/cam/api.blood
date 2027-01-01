@@ -8,8 +8,8 @@ priv fn cam_request_for(raw:str,features:[Feature]) -> str {
     let job=std.json.decode<CamJob>(raw) ?? { return invalid }
     let value=std.json.Value.parse(raw) ?? { return invalid }
     if !cam_keys(value,"job") { return invalid }
-    if !features.is_empty() {
-        if job.machine!="mill" || job.operations.len()!=1 || job.operations[0].kind!="relief" ||
+    if !features.is_empty() && job.operations.len()==1 && cam_surface(job.operations[0].kind) {
+        if job.machine!="mill" || !job.operations[0].target.is_empty() ||
             !job.operations[0].heights.is_empty() {
             return r#"{"error":"A part requires one mill relief operation with no competing heights"}"#
         }
@@ -17,10 +17,14 @@ priv fn cam_request_for(raw:str,features:[Feature]) -> str {
         let issue=cam_model_heights(features,job.stock,job.operations[0].columns,job.operations[0].rows,mut heights)
         if !issue.is_empty() { return std.json.encode(CamError {error:move issue}) }
         job.operations[0].heights=move heights
+    } else {
+        let issue=cam_bind_targets(mut job,features)
+        if !issue.is_empty() { return std.json.encode(CamError {error:move issue}) }
     }
     let report=CamResult {}
     let issue=cam_run(job,mut report)
     if !issue.is_empty() { return std.json.encode(CamError {error:move issue}) }
+    if job.review { cam_review_keys(raw,features,mut report) }
     std.json.encode(report)
 }
 

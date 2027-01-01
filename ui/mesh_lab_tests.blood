@@ -1,0 +1,32 @@
+namespace workbench
+
+test "Mesh lab opens with two preserved boundary loops and a port request" {
+    let s=State {region_name:"lab-mesh",query:"open"}
+    let raw=panel(s)
+    assert raw.contains("preserve") && raw.contains("rings")
+    s.laboratory_input=raw.clone()
+    s.query="import"
+    assert panel(s)==raw
+    s.region_name="cam-mesh"
+    assert panel(s).contains("id=\"lab-form\"")
+    assert cam_simulation_commands(s).contains("data-act=\"cam-mesh\"")
+}
+
+test "Mesh lab plots only kernel triangles, protects boundary IDs and suppresses open volume" {
+    let sample=r#"{"vertices":[0,0,0,1,0,0,0,1,0],"indices":[0,1,2],"boundaries":[[0,1,2]],"closed":false,"volume":0,"welded":0,"dropped":1,"flipped":0,"filled":0,"warnings":[]}"#
+    let html=mesh_report(sample)
+    assert html.contains("Open mesh") && html.contains("lab-loop") && html.contains("lab-edge")
+    assert !html.contains("0.0 mm³")
+    let r=std.json.decode<MeshResultView>(sample)?
+    r.indices[1]=900
+    assert mesh_plot(r).is_empty()
+}
+
+test "Mesh lab separates port limits from repair and rejects unknown settings" {
+    let sample=panel(State {region_name:"lab-mesh",query:"repair"})
+    assert !sample.contains("port") && lab_request(sample,"mesh")==sample
+    let bad=r#"{"port":{"diameter":2,"cut":true}}"#
+    assert lab_request(bad,"mesh").contains("Unknown field")
+    let r=LabReach {length:10.0,from_a:3.0,from_b:4.0,overlap:0.0,uncut:3.0,complete:false,sections:[]}
+    assert reach_report(r).contains("Insufficient reach")
+}

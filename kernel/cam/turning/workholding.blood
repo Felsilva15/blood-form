@@ -1,0 +1,124 @@
+namespace bloodform
+
+// Radial envelopes use X radius and the same absolute Z as the path.
+// Jaws are swept through one revolution. No gap between jaws is usable.
+@derive(Copy,std.Json)
+priv struct CamChuck {
+    front:f64,grip:f64,grip_radius:f64,jaw_radius:f64,body_radius:f64,body_length:f64
+    advance:f64=0.0
+}
+
+priv fn turn_chuck_valid(chuck:CamChuck) -> bool {
+    chuck.front.is_finite() && chuck.front<0.0 && chuck.front>= -100000.0 &&
+        cam_size(chuck.grip) && cam_size(chuck.grip_radius) &&
+        cam_size(chuck.jaw_radius) && chuck.jaw_radius>chuck.grip_radius &&
+        cam_size(chuck.body_radius) && chuck.body_radius>chuck.grip_radius &&
+        cam_size(chuck.body_length) && (chuck.advance==0.0 || cam_size(chuck.advance))
+}
+
+@derive(Copy,std.Json)
+priv struct TurnGrip {
+    start_front:f64,front:f64,back:f64,bar_tail:f64,checked_cuts:u64
+}
+
+priv fn turn_grip_span(chuck:CamChuck,front:f64,back:f64,rows:[CamBand]) -> bool {
+    let engaged=0.0f64
+    for row in rows {
+        let width=std.num.min(row.z,front)-std.num.max(row.z-row.length,back)
+        if width>LATHE_EPS {
+            if (row.outer-chuck.grip_radius).abs()>LATHE_EPS { return false }
+            engaged+=width
+        }
+        if row.z-row.length<back-LATHE_EPS && row.outer>chuck.grip_radius+LATHE_EPS { return false }
+    }
+    (engaged-(front-back)).abs()<=LATHE_EPS
+}
+
+priv fn turn_grip(job:CamJob,rows:[CamBand],initial:bool) -> str {
+    let .Some(chuck)=job.chuck else { return "" }
+    let active=chuck.front-chuck.advance
+    if !turn_chuck_valid(chuck) || !turn_grip_span(chuck,active,active-chuck.grip,rows) {
+        return "Insufficient bar grip or mismatched jaw radius"
+    }
+    if initial && chuck.advance>0.0 {
+        if !turn_grip_span(chuck,chuck.front,chuck.front-chuck.grip,rows) {
+            return "Bar advance starts without full grip"
+        }
+        // The union of all axial jaw positions is a single interval.
+        // For long advances the two endpoint grips leave a gap between
+        // them. Even a short relief inside that gap breaks full contact.
+        if chuck.advance>chuck.grip && !turn_grip_span(chuck,chuck.front,active-chuck.grip,rows) {
+            return "Incomplete jaw grip during bar advance"
+        }
+    }
+    ""
+}
+
+@derive(Copy)
+priv struct TurnBox { lo:f64,hi:f64,front:f64,back:f64 }
+
+priv fn turn_box_gap(a:TurnBox,b:TurnBox) -> f64 {
+    let x=std.num.max(0.0,std.num.max(a.lo-b.hi,b.lo-a.hi))
+    let z=std.num.max(0.0,std.num.max(a.back-b.front,b.back-a.front))
+    (x*x+z*z).sqrt()
+}
+
+priv fn turn_pair(gap:f64,pair:str,i:u64,mut report:CamResult) -> str {
+    if gap<=LATHE_EPS { return "move $i: $pair contact (clearance <= 1e-9 mm)" }
+    cam_clearance(gap,pair,i,mut report)
+    ""
+}
+
+// All supported moves are axis-aligned. Sweep the virtual insert corner,
+// blade or drill separately from the non-cutting holder. An OD holder
+// extends radially outward. A boring or drilling holder extends toward +Z.
+priv fn turn_clearance(job:CamJob,a:CamMove,b:CamMove,tool:CamTool,i:u64,
+    rows:[CamBand],mut report:CamResult) -> str {
+    if tool.holder_diameter==0.0 && job.chuck is .None { return "" }
+    let kind=job.operations[b.op].kind.clone()
+    let axial=kind=="drill" || kind=="bore"
+    let lo=std.num.min(a.x,b.x)
+    let hi=std.num.max(a.x,b.x)
+    let front=std.num.max(a.z,b.z)
+    let back=std.num.min(a.z,b.z)
+    let half=0.5*tool.holder_diameter
+    let assembly=half>0.0
+    let tip=TurnBox {lo,hi:hi+2.0*tool.nose_radius,front:front+2.0*tool.nose_radius,back}
+    let holder=TurnBox {lo:lo+tool.stickout,hi:hi+tool.stickout+tool.holder_length,front:front+half,back:back-half}
+    if kind=="groove" {
+        tip.back-=tool.diameter
+        tip.front=front
+        holder.front-=tool.diameter*0.5
+        holder.back-=tool.diameter*0.5
+    }
+    if axial {
+        tip.lo=std.num.max(0.0,lo-tool.diameter)
+        tip.hi=std.num.max(hi,0.5*tool.diameter)
+        holder=TurnBox {lo:std.num.max(0.0,lo-half),hi:hi+half,front:front+tool.stickout+tool.holder_length,
+            back:back+tool.stickout}
+    }
+    if job.chuck is .Some(chuck) {
+        let jaw=chuck.front-chuck.advance
+        let rear=jaw-chuck.grip
+        let jaws=TurnBox {lo:chuck.grip_radius,hi:chuck.jaw_radius,front:jaw,back:rear}
+        let body=TurnBox {lo:chuck.grip_radius,hi:chuck.body_radius,front:rear,back:rear-chuck.body_length}
+        let jaw_tip=turn_pair(turn_box_gap(tip,jaws),"insert / jaw",i,mut report)
+        if !jaw_tip.is_empty() { return jaw_tip }
+        let body_tip=turn_pair(turn_box_gap(tip,body),"insert / chuck",i,mut report)
+        if !body_tip.is_empty() { return body_tip }
+        if assembly {
+            let jaw_gap=turn_pair(turn_box_gap(holder,jaws),"holder / jaw",i,mut report)
+            if !jaw_gap.is_empty() { return jaw_gap }
+            let body_gap=turn_pair(turn_box_gap(holder,body),"holder / chuck",i,mut report)
+            if !body_gap.is_empty() { return body_gap }
+        }
+    }
+    if assembly {
+        for row in rows {
+            let occupied=TurnBox {lo:row.inner,hi:row.outer,front:row.z,back:row.z-row.length}
+            let stock_gap=turn_pair(turn_box_gap(holder,occupied),"holder / stock",i,mut report)
+            if !stock_gap.is_empty() { return stock_gap }
+        }
+    }
+    ""
+}

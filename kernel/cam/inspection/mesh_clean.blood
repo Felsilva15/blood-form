@@ -1,0 +1,100 @@
+namespace bloodform
+
+priv fn inspection_face_key(a:u64,b:u64,c:u64) -> u64 {
+    let lo=std.num.min(a,std.num.min(b,c))
+    let hi=std.num.max(a,std.num.max(b,c))
+    (lo*2048+a+b+c-lo-hi)*2048+hi
+}
+
+// Weld identical coordinates only. Two nearby, distinct observations can
+// represent a narrow wall or slot and must never move or collapse.
+priv fn inspection_clean(q:InspectionInput,mut mesh:Mesh,mut remap:Vec<u32>,mut report:InspectionReport) -> str {
+    if q.vertices.len()%3!=0 || q.vertices.len()>6144 || q.indices.len()%3!=0 ||
+        q.indices.is_empty() || q.indices.len()>6144 { return "Use at most 2048 vertices and 2048 complete triangles" }
+    for i in 0..q.vertices.len()/3 {
+        let p=at3(q.vertices,i.to_u32())
+        if !query_point(p) { return "Invalid vertex coordinate" }
+        let n=mesh.vertices.len()/3
+        let j=0u64
+        while j<n {
+            let seen=at3(mesh.vertices,j.to_u32())
+            if p.x==seen.x && p.y==seen.y && p.z==seen.z { break }
+            j+=1
+        }
+        remap.push(j.to_u32())
+        if j<n { report.welded+=1 }
+        else {
+            mesh.vertices.push(p.x)
+            mesh.vertices.push(p.y)
+            mesh.vertices.push(p.z)
+        }
+    }
+    let seen:Set<u64>=Set.new()
+    for k in q.indices { if k.to_u64()>=remap.len() { return "Triangle index outside the vertex array" } }
+    for t in 0..q.indices.len()/3 {
+        let a=remap[q.indices[3*t]]
+        let b=remap[q.indices[3*t+1]]
+        let c=remap[q.indices[3*t+2]]
+        let p=at3(mesh.vertices,a)
+        let area=cross(sub(at3(mesh.vertices,b),p),sub(at3(mesh.vertices,c),p))
+        if a==b || b==c || c==a || norm(area)==0.0 ||
+            !seen.insert(inspection_face_key(a.to_u64(),b.to_u64(),c.to_u64())) {
+            report.dropped+=1
+            continue
+        }
+        if norm(area)<=TOL*TOL { return "Triangle too small for a reliable repair" }
+        triangle(mut mesh,a,b,c)
+    }
+    if mesh.indices.is_empty() { return "No usable triangles" }
+    if !q.repair && (report.welded!=0 || report.dropped!=0) {
+        return "Duplicate vertex, duplicate triangle or degenerate triangle. Enable repair to resolve exact defects."
+    }
+    ""
+}
+
+priv fn inspection_edge(a:u32,b:u32) -> u64 {
+    if a<b { edge_id(a,b) } else { edge_id(b,a) }
+}
+
+priv fn inspection_adjacency(ids:[u32],mut mates:Vec<u64>) -> bool {
+    let first:Map<u64,u64>=Map.new()
+    for k in 0..ids.len() {
+        let key=inspection_edge(ids[k],ids[next_use(k)])
+        if first.lookup(key) is .Some(j) {
+            if mates[j]!=ids.len() { return false }
+            mates[j]=k
+            mates.push(j)
+        } else {
+            first.insert(key,k)
+            mates.push(ids.len())
+        }
+    }
+    true
+}
+
+// Propagate consistent winding through one connected sheet. A border
+// has a single use and therefore does not introduce a neighbour.
+priv fn inspection_orient(mut mesh:Mesh) -> str {
+    let mates:Vec<u64>=[]
+    if !inspection_adjacency(mesh.indices,mut mates) { return "More than two triangles on an edge" }
+    let labels=Vec.filled<u64>(mesh.indices.len()/3,0)
+    let queue:Vec<u64>=[0]
+    labels[0]=1
+    let cursor=0u64
+    while cursor<queue.len() {
+        let i=queue[cursor]
+        cursor+=1
+        for k in (3*i)..(3*i+3) {
+            let j=mates[k]
+            if j==mesh.indices.len() { continue }
+            let next=if mesh.indices[k]==mesh.indices[j] { 3-labels[i] } else { labels[i] }
+            if labels[j/3]==0 {
+                queue.push(j/3)
+                labels[j/3]=next
+            } else if labels[j/3]!=next { return "Inconsistent winding around a mesh cycle" }
+        }
+    }
+    if queue.len()!=labels.len() { return "Expected one connected mesh" }
+    for i in 0..labels.len() { if labels[i]==2 { flip_sewn(mut mesh,i) } }
+    ""
+}

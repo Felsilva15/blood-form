@@ -7,6 +7,7 @@ priv fn cam_sequence(job:CamJob,path:CamPath) -> str {
     let next=0u64
     let i=1u64
     for index in 0..job.operations.len() {
+        if job.operations[index].suppressed { continue }
         let cutting=false
         while i<path.moves.len() && path.moves[i].op==index {
             let m:view CamMove=path.moves[i]
