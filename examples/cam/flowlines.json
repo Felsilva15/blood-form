@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "machine": "mill",
+  "stock": { "width": 22, "length": 14, "depth": 7 },
+  "tool": { "diameter": 2, "flute": 10, "feed": 240, "plunge": 70, "ball": true },
+  "clearance": 4,
+  "resolution": 0.25,
+  "review": true,
+  "operations": [
+    {
+      "id": 1,
+      "kind": "crossflow",
+      "columns": 44,
+      "rows": 28,
+      "step_over": 0.75,
+      "step_down": 2,
+      "scallop": 0.045,
+      "points": [
+        { "x": 1, "y": 1 },
+        { "x": 10, "y": 4 },
+        { "x": 21, "y": 1 },
+        { "x": 2, "y": 10 },
+        { "x": 13, "y": 13 },
+        { "x": 20, "y": 10 }
+      ]
+    }
+  ]
+}

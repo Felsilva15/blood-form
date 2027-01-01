@@ -129,3 +129,38 @@ test "CAM finishing pencil localizes ball passes next to raised tile walls" {
     job.operations[0].heights=Vec.filled<f64>(12,-1.0)
     assert cam_request(std.json.encode(job)).contains("valley")
 }
+
+test "CAM hybrid wall and ridge zones use both sides of each selected tile" {
+    let job=cam_strategy_case("hybrid")
+    job.operations[0].transition=.Some(30.0)
+    let r=std.json.decode<CamResult>(cam_request(std.json.encode(job)))?
+    let surface=r.surface ?? CamSurfaceStats {pitch:0.0,cusp:0.0}
+    let stats=surface.hybrid ?? CamHybridStats {minimum_pitch:0.0}
+    assert r.max_overcut<1e-8 && stats.steep>0 && stats.shallow>0
+    assert stats.minimum_pitch<surface.pitch
+    job.operations[0].width=4.0
+    assert cam_request(std.json.encode(job)).contains("window")
+    job.operations[0].length=4.0
+    let clipped=std.json.decode<CamResult>(cam_request(std.json.encode(job)))?
+    for m in clipped.path.moves {
+        assert m.x>=0.0 && m.x<=4.0 && m.y>=0.0 && m.y<=4.0
+    }
+    job.operations[0].transition=.Some(90.0)
+    assert cam_request(std.json.encode(job)).contains("transition")
+}
+
+test "CAM finishing paired guides bound both flow directions and reject folds" {
+    for kind in ["blend","crossflow"] {
+        let job=cam_strategy_case(kind)
+        job.operations[0].points=[
+            XY {x:1.0,y:1.0},XY {x:6.0,y:3.0},XY {x:13.0,y:1.0},
+            XY {x:1.0,y:5.0},XY {x:6.0,y:7.0},XY {x:13.0,y:5.0}]
+        job.operations[0].scallop=0.04
+        let result=std.json.decode<CamResult>(cam_request(std.json.encode(job)))?
+        assert result.max_overcut<1e-7 && result.removed>0.0
+        let surface=result.surface ?? CamSurfaceStats {pitch:0.0,cusp:1.0}
+        assert surface.pitch>0.0 && surface.cusp<=0.04
+        job.operations[0].points[5]=XY {x:1.0,y:5.0}
+        assert cam_request(std.json.encode(job)).contains("fold")
+    }
+}

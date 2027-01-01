@@ -1,0 +1,18 @@
+namespace workbench
+
+test "Indexed review displays only removed cells and keeps the stock mask read-only" {
+    let review=IndexReview {lower:1.0,upper:2.0,removed:1.5,cuts:[1.5],remaining:6.5,
+        feed_mm:5.0,nx:2,ny:2,nz:2,removed_hex:"39",moves:[]}
+    let picture=index_display(review)
+    assert picture.contains("XY removed cells") && picture.contains("XZ removed cells") && picture.contains("YZ removed cells")
+    assert index_marked(review.removed_hex,4) && index_marked(review.removed_hex,7)
+    assert !index_marked(review.removed_hex,5) && !index_marked(review.removed_hex,6)
+    assert review.removed_hex=="39"
+    review.nx=200
+    assert !index_display(review).contains("<svg")
+    let s=State {region_name:"cam-workcell"}
+    assert panel(s).contains("Angled slot example")
+    s.region_name="lab-workcell"
+    s.query="slot"
+    assert panel(s).contains("points")
+}
