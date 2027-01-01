@@ -297,3 +297,201 @@ dialog:has(.cell-editor) {
   margin-block-start: 8px;
   margin-inline-end: 6px;
 }
+
+/* The job tree and setup inspector share the CAD workspace. */
+#stock-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+#job-tree {
+  flex: 0 1 auto;
+  max-height: 53%;
+  border-bottom: 1px solid var(--border);
+  padding: 10px;
+  overflow: auto;
+  font-size: 12px;
+  overscroll-behavior: contain;
+}
+#job-tree .job-head,
+.job-actions {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 7px;
+}
+#job-tree .job-head span,
+#job-tree p,
+#job-tree small {
+  color: var(--muted);
+  font-size: 11px;
+  display: block;
+  margin: 2px 6px;
+}
+#job-tree button {
+  min-height: 26px;
+  height: auto;
+  text-align: left;
+  font-size: 12px;
+  padding: 5px 7px;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  justify-content: flex-start;
+}
+#job-tree button[aria-pressed='true'] {
+  background: var(--brand-wash);
+  color: var(--brand-ink);
+}
+#job-tree .job-actions button {
+  background: var(--soft);
+  flex: 1;
+  justify-content: center;
+}
+.job-node {
+  margin-top: 8px;
+}
+.job-node button {
+  width: 100%;
+  font-weight: 600;
+}
+.job-operation {
+  margin: 6px 0 0 8px;
+  border-left: 2px solid var(--border);
+  padding-left: 5px;
+}
+.job-operation.current {
+  border-color: #139e8b;
+}
+.job-operation.stale {
+  border-color: #d69322;
+}
+.job-log {
+  padding: 9px 6px 0;
+  font-size: 11px;
+}
+.job-log summary {
+  cursor: pointer;
+}
+body.editing-job header,
+body.editing-job footer,
+body.editing-job #parts,
+body.editing-job #details,
+body.editing-job .panel-head {
+  pointer-events: none;
+  opacity: 0.62;
+}
+#dialog.job-dock[open] {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  position: relative;
+  inset: auto;
+  width: clamp(344px, 29vw, 428px);
+  max-width: 100%;
+  height: 100%;
+  max-height: 100%;
+  box-sizing: border-box;
+  border: none;
+  border-radius: 0;
+  border-left: 1px solid var(--border);
+  margin: 0;
+  background: var(--bg);
+  padding: 14px;
+  box-shadow: none;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+#dialog.job-dock h2 {
+  font-size: 15px;
+  margin: 0 0 10px;
+}
+#dialog.job-dock .cam-layout {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  flex: 1;
+}
+#dialog.job-dock #cam-manager-form {
+  min-height: 0;
+  flex: 1;
+}
+#dialog.job-dock #cam-manager-form .setup-editor {
+  max-height: none;
+  min-height: 0;
+  overflow: auto;
+  flex: 1;
+}
+#dialog.job-dock #cam-manager-form .setup-footer {
+  margin: 0;
+}
+#dialog.job-dock .cam-preview:has(#cam-empty) {
+  display: none;
+}
+#dialog.job-dock .cam-preview {
+  flex: 0 0 43%;
+  overflow: auto;
+  border-top: 1px solid var(--line);
+  padding-top: 6px;
+  min-height: 136px;
+}
+#dialog.job-dock .cam-view {
+  min-height: 158px;
+  flex: none;
+}
+#dialog.job-dock .cam-controls,
+#dialog.job-dock .cam-downloads,
+#dialog.job-dock .review-nav {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+#dialog.job-dock #cam-results {
+  grid-template-columns: 1fr 1fr;
+}
+#dialog.job-dock .job-diagnostics {
+  padding: 9px;
+  background: var(--soft);
+  border-radius: 6px;
+}
+#dialog.job-dock .job-diagnostics p {
+  font-size: 11px;
+  margin: 5px 0;
+}
+#dialog.job-dock #pick-hint.lost {
+  color: var(--danger);
+}
+@media (max-width: 800px) {
+  #dialog.job-dock[open] {
+    width: min(360px, 65vw);
+  }
+}
+@media (max-width: 600px) {
+  #dialog.job-dock[open] {
+    position: absolute;
+    inset: auto 0 0;
+    width: 100%;
+    height: 59%;
+    z-index: 5;
+  }
+  .editing-job #work {
+    height: 41%;
+  }
+}
+body.editing-job:has(.overlay-off) #stock-layer {
+  display: none;
+}
+body.editing-job #details,
+body.editing-job #parts {
+  display: none;
+}
+@media (min-width: 900px) {
+  #dialog.job-dock.expanded-review:has(#cam-canvas) {
+    width: min(52vw, 720px);
+  }
+  #dialog.job-dock.expanded-review .cam-preview:has(#cam-canvas) {
+    flex-basis: 56%;
+  }
+}

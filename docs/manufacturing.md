@@ -4,7 +4,7 @@ Plan a machining job, inspect the motion and estimate the remaining material. Th
 
 **Simulation only.** The preview contains inert comments. No hardware driver, spindle command or machine-ready post is provided. The checks apply to the ideal geometry and motion described below. They do not certify a physical setup.
 
-[Nine walkthroughs with expected results](manufacturing-demos.md) · [Linked pockets and hole patterns](linked-machining.md) · [Material replay, review files and batch evaluation](stock-review.md)
+[Job tree, setup inspector and replay](integrated-manufacturing.md) · [Nine walkthroughs with expected results](manufacturing-demos.md) · [Linked pockets and hole patterns](linked-machining.md) · [Material replay, review files and batch evaluation](stock-review.md)
 
 ## Choose a workflow
 
@@ -42,9 +42,9 @@ jobs receive version 1 and stable operation IDs in the Blood kernel.
    Editing a shared definition updates every reference. The default tool has ID zero.
 3. **Generate job** validates and previews all enabled operations. **Export job** writes
    an editable definition. **Save setup** validates the plan and stores inputs in this
-   part as an undoable document change. A later save replaces the embedded setup.
+   part as an undoable document change. **+ Setup** keeps the current setup and adds another.
 4. Reopen **Job setup** after editing or reloading a part. Generate again to evaluate
-   the current inputs. Results and playback positions stay out of project history.
+   the current inputs or choose **Replay saved path** to check a cached path. The project stores compact history summaries.
 
 The project stores a versioned manufacturing record with the job JSON text, part attachment flag, setup ID and last successful revision. Save the project to keep the setup with it. Use
 `pnpm --silent cam --project part.bloodform` to evaluate this same setup offline.

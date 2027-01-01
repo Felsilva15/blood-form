@@ -12,7 +12,8 @@ priv fn cam_keys(value:std.json.Value,group:str) -> bool {
         "index"=>" stock pitch radius reach holder length fixtures cuts "
         "cuts"=>" x y z b c depth points "
         "pilot"=>" profile job features file "
-        "job"=>" material version origin tools machine stock tool clearance operations fixtures resolution bands flip travel review near chuck "
+        "placement"=>" side x y z "
+        "job"=>" placement material version origin tools machine stock tool clearance operations fixtures resolution bands flip travel review near chuck "
         "replay"=>" job features path checkpoint revision "
         "batch"=>" entries "
         "entries"=>" job features "
@@ -24,7 +25,8 @@ priv fn cam_keys(value:std.json.Value,group:str) -> bool {
         "stock"=>" width length depth radius "
         "tool" | "tools"=>" id ball diameter flute feed plunge stickout holder_diameter holder_length nose_radius "
         "origin"=>" x y z "
-        "operations"=>" cutting lead id tool_id suppressed kind target allowance engagement scallop profile section_limit x y z width length depth step_down step_over points islands columns rows heights transition "
+        "chain"=>" start reverse "
+        "operations"=>" chain source_id cutting lead id tool_id suppressed kind target allowance engagement scallop profile section_limit x y z width length depth step_down step_over points islands columns rows heights transition "
         "cutting"=>" material feed plunge "
         "points"=>" x y "
         "surfaces" | "fixtures" | "travel"=>" x y z width length height "
@@ -33,14 +35,14 @@ priv fn cam_keys(value:std.json.Value,group:str) -> bool {
         _=>{ return false }
     }
     let .Object {keys,values}=value else { return false }
-    if keys.len()>24 && (group!="operations" || keys.len()>26) { return false }
+    if keys.len()>24 && (group!="operations" || keys.len()>28) { return false }
     for i in 0..keys.len() {
         let key=keys.get(i).clone()
         if group=="workholding" && (key=="shape" || key=="role" || key=="id") &&
             std.json.encode(values.get(i))=="null" { return false }
         if key.is_empty() || key.contains(" ") || !allowed.contains(" $key ") { return false }
         for j in 0..i { if keys.get(j)==key { return false } }
-        if key=="chuck" || key=="cutting" || key=="path" || key=="checkpoint" || key=="origin" || key=="stock" || key=="tool" || key=="travel" {
+        if key=="chain" || key=="placement" || key=="chuck" || key=="cutting" || key=="path" || key=="checkpoint" || key=="origin" || key=="stock" || key=="tool" || key=="travel" {
             if !cam_keys(values.get(i),key) { return false }
         } else if key=="islands" {
             let .List {items}=values.get(i) else { return false }
@@ -66,6 +68,7 @@ priv fn cam_size(x:f64) -> bool { x>=0.001 && x<=100000.0 }
 priv fn cam_beam(job:CamJob) -> bool { job.machine=="laser" || job.machine=="plasma" }
 
 priv fn cam_validate(job:CamJob) -> str {
+    if job.placement is .Some(p) && (job.machine!="mill" || !cam_valid_placement(p)) { return "Invalid mill setup frame" }
     if !job.near.is_finite() || job.near<0.0 || job.near>100000.0 ||
         (job.near>0.0 && job.machine!="mill" && job.machine!="lathe") { return "Near miss limit requires a mill or lathe and a distance in [0, 100000] mm" }
     if job.chuck is .Some(chuck) {
@@ -99,6 +102,9 @@ priv fn cam_validate(job:CamJob) -> str {
     let issue=cam_setup_check(job)
     if !issue.is_empty() { return issue }
     for op in job.operations {
+        if op.chain.is_some() && (op.kind!="finish" || job.machine!="mill" || op.lead.is_some() || !op.islands.is_empty()) {
+            return "Directed start requires one mill finish loop without leads"
+        }
         let settings=cam_drive_settings(stock,op)
         if !settings.is_empty() { return settings }
         if op.engagement!=0.0 && (job.machine!="mill" || op.kind!="adaptive" ||

@@ -1,0 +1,134 @@
+namespace bloodform
+
+// Placement maps stock-local coordinates into the design view. Machine
+// travel remains in the existing, separately translated machine frame.
+@derive(std.Json)
+priv struct CamPlacement { side:str,x:f64,y:f64,z:f64 }
+@derive(std.Json)
+priv struct CamIncident { at:u64,op:u64,pair:str,fixture:u64,x:f64,y:f64,z:f64 }
+
+priv fn cam_incident(at:u64,m:CamMove,pair:str,fixture:u64) -> CamIncident {
+    CamIncident {at,op:m.op,pair:pair.clone(),fixture,x:m.x,y:m.y,z:m.z}
+}
+
+priv fn cam_valid_placement(p:CamPlacement) -> bool {
+    if !(p.x.abs()<=100000.0 && p.y.abs()<=100000.0 && p.z.abs()<=100000.0) { return false }
+    match p.side {
+        "top" | "bottom" | "left" | "right" | "front" | "back"=>true
+        _=>false
+    }
+}
+
+priv fn cam_check_references(job:CamJob,features:[Feature]) -> str {
+    if job.placement.is_some() && !features.is_empty() {
+        return "A CAD target owns its frame. Remove the manual placement first."
+    }
+    for i in 0..job.operations.len() {
+        let op:view CamOp=job.operations[i]
+        if op.source_id.is_empty() || op.suppressed { continue }
+        let found=0u64
+        for f in features {
+            if f.cam_id==op.source_id {
+                found+=1
+                if f.name!=op.target { return "Operation ${i+1}: target changed. Rebind the CAD feature." }
+            }
+        }
+        if op.target.is_empty() || found!=1 || op.source_id.len()!=36 {
+            return "Operation ${i+1}: missing or ambiguous identity. Rebind the CAD feature."
+        }
+    }
+    ""
+}
+
+@derive(std.Json)
+priv struct CamLayoutRequest { job:str,features:Vec<Feature>,attached:bool,side:str="" }
+@derive(std.Json)
+priv struct CamOutline { row:u64,points:Vec<Point>=[] }
+@derive(std.Json)
+priv struct CamLayout {
+    origin:Point=Point {x:0.0,y:0.0,z:0.0}
+    u:Point=Point {x:1.0,y:0.0,z:0.0}
+    v:Point=Point {x:0.0,y:1.0,z:0.0}
+    n:Point=Point {x:0.0,y:0.0,z:1.0}
+    contours:Vec<CamOutline>=[],keys:Vec<str>=[],aligned:bool=false
+}
+
+// Prefix keys describe inputs, never approval. Include all design history
+// conservatively. A later tool edit cannot invalidate an earlier station.
+priv fn cam_dependencies(job:CamJob,features:[Feature],attached:bool,mut layout:CamLayout) {
+    let common=job.clone()
+    common.operations=[]
+    common.tools=[]
+    let base=cam_input_revision(common,features,attached)
+    let key="${base.algorithm}-${base.inputs}-${base.design}-$attached"
+    for i in 0..job.operations.len() {
+        let op:view CamOp=job.operations[i]
+        let tool=cam_tool(job,i)
+        let item=std.json.encode(op)
+        let cutter=std.json.encode(tool)
+        key=std.enc.hex_32(std.hash.blake3(std.bytes.of_str("$key:$item:$cutter")))
+        layout.keys.push(key.clone())
+    }
+}
+
+priv fn cam_plate_layout(features:[Feature],mut layout:CamLayout) {
+    let fs:Vec<Feature>=[]
+    let h=History {}
+    let plate=CamPlate {}
+    if !cam_identify(features,mut fs,mut h,mut plate).is_empty() { return }
+    // Do not imply an overlay for a placement we have not recovered.
+    for f in fs { if f.transform!=0 { return } }
+    layout.origin=plate.origin
+    layout.aligned=true
+    let budget=32768u64
+    for index in 0..plate.rows.len() {
+        let i=plate.rows[index]
+        let c:view CamCandidate=plate.catalog.targets[index]
+        if !c.error.is_empty() || fs[i].shell_kind!=0 { continue }
+        let s=Feature {}
+        let basis=Frame {}
+        if !cam_section(fs,i,h,mut s,mut basis) || grouped_sketch(s) { continue }
+        for j in 0..c.count {
+            let m=Mesh {}
+            ring(mut m,s,placement(s,j),0.0,0.0)
+            let count=m.vertices.len()/3
+            if count>budget { return }
+            budget-=count
+            let line=CamOutline {row:i}
+            for k in 0..count {
+                let p=world(basis,at3(m.vertices,k.to_u32()))
+                line.points.push(vec(p.x-layout.origin.x,p.y-layout.origin.y,0.0))
+            }
+            layout.contours.push(move line)
+        }
+    }
+}
+
+@export("cad_cam_layout")
+pub fn cam_layout(data:[u8],mut out:[u8]) -> i32 {
+    if data.len()>3145728 { return -12 }
+    let raw=data.to_str() ?? { return -13 }
+    let req=std.json.decode<CamLayoutRequest>(raw) ?? { return -13 }
+    let job=std.json.decode<CamJob>(req.job) ?? { return -13 }
+    if req.features.len()>128 || job.operations.len()>128 || job.tools.len()>64 { return -13 }
+    let layout=CamLayout {}
+    if !req.side.is_empty() { job.placement=.Some(CamPlacement {side:req.side.clone(),x:0.0,y:0.0,z:0.0}) }
+    if job.placement is .Some(p) {
+        if req.attached || !cam_valid_placement(p) || job.machine!="mill" { return -13 }
+        layout.origin=vec(p.x,p.y,p.z)
+        layout.aligned=true
+        let x=layout.u
+        let y=layout.v
+        let z=layout.n
+        match p.side {
+            "right"=>{ layout.u=y; layout.v=z; layout.n=x }
+            "left"=>{ layout.u=vec(0.0,-1.0,0.0); layout.v=z; layout.n=vec(-1.0,0.0,0.0) }
+            "front"=>{ layout.v=z; layout.n=vec(0.0,-1.0,0.0) }
+            "back"=>{ layout.u=vec(-1.0,0.0,0.0); layout.v=z; layout.n=y }
+            "bottom"=>{ layout.v=vec(0.0,-1.0,0.0); layout.n=vec(0.0,0.0,-1.0) }
+            _=>{}
+        }
+    } else if job.machine=="mill" && req.attached { cam_plate_layout(req.features,mut layout) }
+    cam_dependencies(job,req.features,req.attached,mut layout)
+    cam_write(std.json.encode(layout),mut out)
+}

@@ -5,6 +5,8 @@ import { initIcons } from './icons'
 import { el, render } from './panels'
 import type { Manufacturing, Project } from './project'
 import { connectSetup } from './cam-setup'
+import { openWorkspace, type WorkspaceHost } from './cam-workspace'
+import type { Feature } from './project'
 
 type Settings = Record<string, string>
 type Request = { job: CamJob; part: boolean }
@@ -26,8 +28,10 @@ export function camDialog(
   ribbon_tab: string,
   download: (suffix: string, content: string) => void,
   refreshRibbon: () => void,
-  persist: (setup: Manufacturing) => void,
+  persist: (setup: Manufacturing, rows: Feature[]) => void,
+  host: WorkspaceHost,
 ) {
+  const desk = operation === 'manager' ? openWorkspace(host, engine, project, dialog) : undefined
   const plan = ({ job, part }: Request) => engine.planCam(job, part ? project.features : undefined)
   const saveReport = (report: CamPlan) => download('-simulation.json', JSON.stringify(report))
   const saveJob = (job: CamJob) => download('-job.json', JSON.stringify(job, null, 2))
@@ -39,6 +43,7 @@ export function camDialog(
   const stop = () => {
     release?.()
     release = undefined
+    desk?.stop()
   }
 
   function preview(job: CamJob, report: CamPlan, attached = false, historical = false) {
@@ -99,6 +104,7 @@ export function camDialog(
         : undefined,
     }
     pane.innerHTML = render('cam-preview', details)
+    desk?.review(job, report, attached, historical)
     initIcons()
     const canvas = el('cam-canvas') as HTMLCanvasElement
     const slider = el('cam-step') as HTMLInputElement
@@ -113,6 +119,7 @@ export function camDialog(
         cam_move: { index, total, kind, x, y, z, op: frame?.op, tool_id: frame?.tool.id },
       })
       drawCamPreview(canvas, job, report, index, frame, display?.value)
+      if (!historical) desk?.frame(frame, index, display?.value)
     }
     let timer: number | undefined
     function pause() {
@@ -163,7 +170,7 @@ export function camDialog(
             '-review.json',
             JSON.stringify({
               job: JSON.stringify(job),
-              features: attached ? project.features : [],
+              features: attached ? (desk?.rows ?? project.features) : [],
               path,
               revision: setup.revision,
             }),
@@ -183,7 +190,7 @@ export function camDialog(
             ? new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await file.arrayBuffer())
             : undefined
           if (current !== selection || !pilot.isConnected || !dialog.open) return
-          const result = engine.pilotCam(job, attached ? project.features : [], source)
+          const result = engine.pilotCam(job, attached ? (desk?.rows ?? project.features) : [], source)
           note.innerHTML = render('pilot-feedback', {
             query: file ? 'verified' : 'export',
             values: {
@@ -221,14 +228,32 @@ export function camDialog(
       theme.disconnect()
     }
     paint()
-    if (pane.getBoundingClientRect().bottom > dialog.getBoundingClientRect().bottom) {
+    if (desk) pane.scrollIntoView({ block: 'nearest' })
+    else if (pane.getBoundingClientRect().bottom > dialog.getBoundingClientRect().bottom) {
       pane.scrollIntoView({ block: 'nearest' })
     }
   }
 
   if (operation === 'manager') {
     dialog.addEventListener('close', stop, { once: true })
-    return connectSetup(dialog, engine, project, ribbon_tab, persist, saveJob, stop, preview)
+    try {
+      return connectSetup(
+        dialog,
+        engine,
+        project,
+        ribbon_tab,
+        persist,
+        saveJob,
+        stop,
+        preview,
+        desk!,
+        host.intent.selected,
+      )
+    } catch (error) {
+      if (dialog.open) dialog.close()
+      else dialog.dispatchEvent(new Event('close'))
+      throw error
+    }
   }
 
   function show(values: Settings) {

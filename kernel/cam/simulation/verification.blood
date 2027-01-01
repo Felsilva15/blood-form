@@ -74,10 +74,16 @@ priv fn cam_simulate(job:CamJob,path:CamPath,mut result:CamResult) -> str {
         let s=cam_sweep(from,to)
         for f in 0..job.fixtures.len() {
             let hit=cam_fixture_gap(s,std.num.max(from.z,to.z),tool,job.fixtures[f],f+1,i,mut result)
-            if !hit.is_empty() { return "Operation ${to.op+1}, move $i: $hit" }
+            if !hit.is_empty() {
+                result.event=.Some(cam_incident(i,to,"fixture",f+1))
+                return "Operation ${to.op+1}, move $i: $hit"
+            }
         }
         let collision=cam_holder_stock(s,tool,job.near,i,mut g,mut result)
-        if !collision.is_empty() { return "Operation ${to.op+1}, move $i: $collision" }
+        if !collision.is_empty() {
+            result.event=.Some(cam_incident(i,to,"holder / stock",0))
+            return "Operation ${to.op+1}, move $i: $collision"
+        }
         g.r=tool.diameter*0.5
         if to.kind!="rapid" && s.z<0.0 && !cam_motion_sample(from,to,tool,mut g) {
             return "simulation limit reached, increase resolution in mm"

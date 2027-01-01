@@ -23,6 +23,7 @@ priv fn exchange_ribbon(s:State) -> str {
     files.push(ribbon_action("glb","GLB",Caption {icon:"cad-view",help:"Export the mesh as binary glTF in meters"},ready))
     files.push(ribbon_action("3mf","3MF",Caption {icon:"cad-print",help:"Export a 3MF mesh in millimeters"},ready))
     if !s.assembly {
+        files.push(ribbon_action("step-audit","STEP fidelity",Caption {icon:"cad-inspect",help:"Inspect the representation before saving STEP"},!s.preview && s.has_part))
         files.push(ribbon_action("body-export","Body",Caption {icon:"cad-bodies",help:"Export body · Save only the selected solid"},!s.preview && s.has_part))
     }
     let tree=ribbon_action("open-step-assembly","Open STEP",Caption {icon:"open",help:"Open STEP assembly · Keep the product tree and shared parts"},!s.preview)

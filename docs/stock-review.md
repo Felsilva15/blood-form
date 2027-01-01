@@ -1,5 +1,7 @@
 # Reviewing a machining simulation
 
+See the [in-viewport review workflow](integrated-manufacturing.md) for interruption, event locations, revision history and saved paths.
+
 Set `"review": true` on a [manufacturing job](manufacturing.md) to include the setup, intermediate material, checks and comparison in the JSON report. The result is an offline simulation. Its motion text contains comments only. A report cannot certify machine motion or workholding.
 
 Use the [linked plate](../examples/cam/linked-plate.json) with [its CAD part](../examples/cam/linked-plate.bloodform). Save a copy of the job with review enabled. Generate it with the part. Inspect these checkpoints in order.

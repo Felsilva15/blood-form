@@ -1,6 +1,7 @@
 import './origin.css'
 import { dimensionArrow, type DimensionHandle } from './dimension-handle'
 import * as T from 'three'
+import { paintCam, type CamOverlay } from './cam-overlay'
 import { render as workbench } from './panels'
 import { additive, areaPicks, type Pick, type ScreenPoint } from './selection'
 import { contact, createRenderer, displayMesh, grid, metal, materialTint } from './solid'
@@ -49,6 +50,8 @@ const get = (id: string) => document.getElementById(id)!
 export class Viewport {
   canvas = get('scene') as HTMLCanvasElement
   renderer = createRenderer(this.canvas)
+  camPick?: (i: number) => void
+  camOverlay?: CamOverlay
   scene = new T.Scene()
   depth = new T.WebGLRenderTarget(1, 1, { depthTexture: new T.DepthTexture(1, 1) })
   depthMaterial = new T.MeshDepthMaterial()
@@ -618,6 +621,7 @@ export class Viewport {
     }
     r.render(scene, cam)
     this.overlays()
+    paintCam(this, this.camOverlay)
   }
   projectPoint: ProjectPoint = (point) => {
     const p = point.clone().project(this.camera)

@@ -1,13 +1,15 @@
 namespace bloodform
 
 @derive(std.Json)
-priv struct CamError { error:str }
+priv struct CamError { error:str, @std.Json(omit_empty) event:Option<CamIncident> = .None }
 
 priv fn cam_request_for(raw:str,features:[Feature]) -> str {
     let invalid=r#"{"error":"Malformed CAM job or unsupported field"}"#
     let job=std.json.decode<CamJob>(raw) ?? { return invalid }
     let value=std.json.Value.parse(raw) ?? { return invalid }
     if !cam_keys(value,"job") { return invalid }
+    let identity=cam_check_references(job,features)
+    if !identity.is_empty() { return std.json.encode(CamError {error:move identity}) }
     if !features.is_empty() && job.operations.len()==1 && cam_surface(job.operations[0].kind) {
         if job.machine!="mill" || !job.operations[0].target.is_empty() ||
             !job.operations[0].heights.is_empty() {
@@ -23,7 +25,7 @@ priv fn cam_request_for(raw:str,features:[Feature]) -> str {
     }
     let report=CamResult {}
     let issue=cam_run(job,mut report)
-    if !issue.is_empty() { return std.json.encode(CamError {error:move issue}) }
+    if !issue.is_empty() { return std.json.encode(CamError {error:move issue,event:report.event.clone()}) }
     if job.review { cam_review_keys(raw,features,mut report) }
     std.json.encode(report)
 }

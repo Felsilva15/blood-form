@@ -13,10 +13,9 @@ Use the [linked plate](../examples/cam/linked-plate.bloodform) to review a two-t
 5. Suppress or rename **Mounts**. Its active drilling operation must fail until you restore the cut, select a valid replacement or suppress the operation. Assigning the same name to a second feature also blocks the link.
 
 Use **Local recipes** to store a copy of the setup in this browser. Load it
-on another part and review every target. Stored names refer to unique compatible
-features on the current part. Renaming a feature requires reselection. Replacing a
-feature with a different one of the same name and type can bind the replacement,
-so keep the names dedicated to a single machining role. Recipes are independent
+on another part and review every target. A pinned feature from a different part
+requires an explicit rebind. Name-only definitions require extra care when names
+are reused. Recipes are independent
 snapshots. Export JSON for transport between devices.
 
 After building the kernel, compare the saved and standalone inputs from the repository root.
@@ -43,7 +42,7 @@ The standalone job needs its original part. The full job contains an array of op
 
 The [Blood target resolver](../kernel/cam/targets.blood) reevaluates dimensions, sketch profiles, feature history and the solid boundary. It requires a single closed plate with an axis-aligned rectangular base. The blank dimensions must match the stock. All coordinates are measured from the lower-left corner of the stock top. A translation of the complete part leaves this coordinate system unchanged. Rotations of the complete blank, assembly work, added bosses, draft, free-form surfaces, dress operations and tilted setups are unavailable here.
 
-An exact, unique **feature name** identifies the cut. Its role must still match. History reordering preserves the link when the CAD dependencies remain valid. Names are user-managed keys. Replacing a deleted feature with another compatible feature of the same name can reuse that link. Review the geometry after replacement or reimport. Do not use a name from a previous file as proof of persistent identity.
+An exact, unique **feature name** identifies a compatible cut. Saving the setup in the [job inspector](integrated-manufacturing.md) also pins its identity. History reordering preserves the link when the CAD dependencies remain valid. A different feature with the same name needs an explicit rebind. Legacy name-only definitions can still resolve by name until saved. Check geometry after replacement or reimport.
 
 The `cad_cam_targets` export accepts a JSON object containing `features` and returns `stock` and `targets`. Each candidate reports the name, kind, count, diameter, depth, through flag, seat and a reason when unavailable. Invalid part histories can fail the entire query. Candidate discovery describes geometry. Actual cutter fit, clearances, operation order and travel still require planning.
 

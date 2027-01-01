@@ -57,6 +57,7 @@ priv fn setup_stock(s:State,job:SetupJob) -> str {
     out.push(setup_number("origin.y","Origin Y",job.origin.y))
     out.push(setup_number("origin.z","Origin Z",job.origin.z))
     out.push("</fieldset><p class=\"cam-note\">Travel limits use the machine origin. Cuts and fixtures use stock coordinates.</p>")
+    out.push(work_placement(job))
     if job.travel is .Some(box) {
         out.push("<fieldset class=\"cam-fields\"><legend>Travel limits</legend>${setup_dims("travel",box)}</fieldset>")
         out.push(setup_button("remove-travel","Remove limits",false))
@@ -152,7 +153,15 @@ priv fn setup_parameters(job:SetupJob,op:SetupCut) -> str {
             if pocket { out.push(setup_number("length","Pocket length",op.length)) }
         }
         if pocket || key=="region" || key=="profile" { out.push(setup_number("allowance","Wall allowance",op.allowance)) }
-        if key=="finish" { out.push(setup_number("lead","Entry and exit lead",op.lead ?? 0.0)) }
+        if key=="finish" {
+            out.push(setup_number("lead","Entry and exit lead",op.lead ?? 0.0))
+            let chain=op.chain ?? WorkChain {start:0,reverse:false}
+            let choices=option("auto","Automatic",!op.chain.is_some())
+            choices.push(option("forward","Forward",op.chain.is_some() && !chain.reverse))
+            choices.push(option("reverse","Reverse",chain.reverse))
+            out.push("<label>Loop direction${setup_select("chain_order","Loop direction",choices)}</label>")
+            out.push(setup_number("chain_start","Start vertex · 1 based",chain.start.to_f64()+1.0))
+        }
         if key=="adaptive" { out.push(setup_number("engagement","Engagement · °",op.engagement)) }
         if surface && key!="relief" { out.push(setup_number("allowance","Vertical allowance",op.allowance)) }
         if key=="hybrid" { out.push(setup_number("transition","Steep from · °",op.transition ?? 45.0)) }

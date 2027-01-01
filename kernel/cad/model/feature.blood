@@ -12,6 +12,7 @@ pub struct EdgeRef {
 // The feature starts at the referenced end plane plus z, even if suppressed.
 @derive(std.Json)
 pub struct Feature {
+    @std.Json(omit_empty) cam_id:str=""
     // Identity is local to this history and independent of row order.
     // Zero keeps the original accumulated model.
     body_id:u32=0,target_body:u32=0

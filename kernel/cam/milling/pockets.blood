@@ -106,6 +106,16 @@ priv fn mill_boundary(job:CamJob,op:CamOp,mut points:Vec<XY>) -> str {
         points=cam_xy_pocket_inset(job.stock,op.points,r)
         if points.len()<3 { return "Boundary finish requires a reachable convex pocket" }
     }
+    if op.chain is .Some(pick) {
+        let n=points.len()
+        if pick.start>=n { return "Requested start no longer exists. Rebind the loop." }
+        let ordered:Vec<XY>=[]
+        for i in 0..n {
+            let delta=if pick.reverse { n-i } else { i }
+            ordered.push(points[(pick.start+delta)%n])
+        }
+        points=move ordered
+    }
     let start=points[0]
     points.push(start)
     ""

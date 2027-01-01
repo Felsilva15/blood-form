@@ -104,6 +104,7 @@ priv struct State {
     setup_id:str=""
     last_valid:Option<SetupRevision> = .None
     current_revision:Option<SetupRevision> = .None
+    work_setups:Vec<WorkSetup> = []
     cam_plan:Option<SetupJob> = .None
     cam_targets:Option<SetupTargets> = .None
     cam_recipes:Vec<str> = []
@@ -261,6 +262,9 @@ priv fn panel(s:State) -> str {
         "cam"=>cam_dialog(s)
         "cam-operation"=>cam_operation(s)
         "cam-revision"=>setup_revision(s)
+        "work-tree"=>work_tree(s)
+        "work-diagnostics"=>work_diagnostics(s)
+        "exchange-report"=>exchange_report(s)
         "cam-manager"=>setup_manager(s)
         "cam-job"=>cam_job(s)
         "cam-preview"=>cam_preview(s)

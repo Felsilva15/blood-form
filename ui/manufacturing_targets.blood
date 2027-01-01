@@ -30,6 +30,8 @@ priv fn setup_link(mut op:SetupCut,target:str) {
         op=move manual
         return
     }
+    op.chain=.None
+    op.source_id=""
     op.target=target.clone()
     op.x=0.0
     op.y=0.0
@@ -129,6 +131,8 @@ priv fn setup_source(s:State,op:SetupCut) -> str {
     if !op.target.is_empty() && !resolved { items.push(option(op.target,"Review · ${op.target}",true)) }
     let out="<label>CAD target${setup_select("target","CAD target",items)}</label>"
     if !op.target.is_empty() {
+        if resolved && op.kind=="pocket" { out.push(setup_button("finish-chain","Add boundary finish",false)) }
+        if resolved && !op.source_id.is_empty() { out.push(setup_button("rebind","Rebind to this feature",false)) }
         if resolved { out.push("<p class=\"cam-note\">The kernel reads the boundary and depth on each regeneration.</p>") }
         else {
             let reason=if explanation.is_empty() { "Missing or incompatible feature." } else { escape(explanation) }

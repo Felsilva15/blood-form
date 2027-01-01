@@ -1,0 +1,55 @@
+1
+00:00:01,380 --> 00:00:04,620
+Here's how to catch a fixture collision in BloodForm.
+
+2
+00:00:04,820 --> 00:00:09,610
+This aluminum plate has a central pocket and four mounting holes.
+
+3
+00:00:09,760 --> 00:00:11,830
+In the Manufacturing workspace,
+
+4
+00:00:11,830 --> 00:00:14,960
+I select the tray to highlight the pocket.
+
+5
+00:00:15,230 --> 00:00:19,780
+On the right, the orange box represents our clamp.
+
+6
+00:00:20,480 --> 00:00:24,420
+Let's move the clamp over the pocket and generate the job.
+
+7
+00:00:24,550 --> 00:00:28,210
+BloodForm stops at move three.
+
+8
+00:00:28,460 --> 00:00:32,710
+Locate Move shows where that segment ends.
+
+9
+00:00:32,910 --> 00:00:37,440
+I'll put the clamp back at the edge and generate again.
+
+10
+00:00:38,130 --> 00:00:43,910
+Watch the end mill clear the pocket, one layer at a time.
+
+11
+00:00:44,000 --> 00:00:47,900
+Then the drill visits all four holes.
+
+12
+00:00:48,120 --> 00:00:53,080
+Verify Replay checks the motion and recalculates the remaining stock.
+
+13
+00:00:53,340 --> 00:00:56,720
+I can save the review with this setup.
+
+14
+00:00:56,880 --> 00:00:59,710
+This is simulation only.

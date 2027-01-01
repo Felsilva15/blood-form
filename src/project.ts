@@ -102,7 +102,14 @@ export type AsBuiltOptions = Pick<Instance, (typeof jointFields)[number]> & {
 // The optional metadata identifies a setup and its last successful input
 // check. No motion, sampled stock or output authorization is saved.
 export type SetupRevision = { algorithm: string; inputs: string; design: string; attached: boolean }
+export type StationResult = { key: string; moveCount: number; removed?: number }
+export type SimulationRecord = { revision: string; moveCount: number; warnings: number; reviewed: boolean }
 export type Manufacturing = {
+  name?: string
+  selected?: number
+  stations?: StationResult[]
+  records?: SimulationRecord[]
+  parent?: { id: string; count: number; key: string }
   version: 1
   part: boolean
   job: string
@@ -111,6 +118,7 @@ export type Manufacturing = {
 }
 export type Project = {
   manufacturing?: Manufacturing
+  otherSetups?: Manufacturing[]
   version: 1
   extrusion_unit?: 'mm' | 'in'
   start_in_assembly?: boolean
@@ -190,7 +198,11 @@ export type SketchConstraint = {
   value?: number
 }
 export type RailSection = { x: number; y: number; z: number; scale?: number; angle?: number }
-export type Feature = ReturnType<typeof defaults> & { operand?: ComponentPart; operand_b?: ComponentPart }
+export type Feature = ReturnType<typeof defaults> & {
+  cam_id?: string
+  operand?: ComponentPart
+  operand_b?: ComponentPart
+}
 export type OpeningFace = { reference: number; face: number }
 export type EdgeRef = { reference: number; edge: number }
 
@@ -383,9 +395,15 @@ function readPart(raw: ComponentPart, invalid: Error, depth = 0): ComponentPart 
   )
     throw invalid
   const bodyIds = new Set<number>()
+  const featureKeys = new Set<string>()
   const features = raw.features.map((input: Record<string, unknown>, index: number) => {
     if (!input || !validName(input.name)) throw invalid
     const f: Feature = defaults()
+    if (input.cam_id !== undefined) {
+      if (!validSetupId(input.cam_id) || featureKeys.has(input.cam_id)) throw invalid
+      f.cam_id = input.cam_id
+      featureKeys.add(input.cam_id)
+    }
     for (const [key, val] of Object.entries(f)) {
       const value = input[key]
       if (
@@ -1992,18 +2010,68 @@ function readConfigurations(raw: unknown, features: Feature[], invalid: Error): 
   })
 }
 
+function validSetupId(id: unknown): id is string {
+  return (
+    typeof id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)
+  )
+}
 function readManufacturing(raw: Manufacturing): Manufacturing {
   const invalid = new Error('Unsupported manufacturing setup or revision. Open it in a compatible version.')
   if (
     raw?.version !== 1 ||
     typeof raw.job !== 'string' ||
     typeof raw.part !== 'boolean' ||
-    Object.keys(raw).some((key) => !['version', 'part', 'job', 'id', 'lastValid'].includes(key))
+    Object.keys(raw).some(
+      (key) =>
+        ![
+          'version',
+          'part',
+          'job',
+          'id',
+          'lastValid',
+          'name',
+          'selected',
+          'stations',
+          'records',
+          'parent',
+        ].includes(key),
+    )
   )
     throw invalid
   const setup: Manufacturing = { version: 1, job: raw.job, part: raw.part }
   const { id, lastValid } = raw
-  if (id === undefined && lastValid === undefined) return setup
+  const key = (v: unknown) => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v)
+  const count = (v: number) => Number.isSafeInteger(v) && v >= 0 && v <= 50000
+  if (raw.name !== undefined) {
+    if (typeof raw.name !== 'string' || !raw.name.trim() || raw.name.length > 64) throw invalid
+    setup.name = raw.name
+  }
+  if (raw.selected !== undefined) {
+    if (!count(raw.selected) || raw.selected >= 128) throw invalid
+    setup.selected = raw.selected
+  }
+  if (raw.stations !== undefined) {
+    if (!Array.isArray(raw.stations) || raw.stations.length > 128) throw invalid
+    setup.stations = raw.stations.map(({ key: k, moveCount, removed }) => {
+      if (!key(k) || !count(moveCount) || (removed !== undefined && !Number.isFinite(removed))) throw invalid
+      return { key: k, moveCount, ...(removed === undefined ? {} : { removed }) }
+    })
+  }
+  if (raw.records !== undefined) {
+    if (!Array.isArray(raw.records) || raw.records.length > 8) throw invalid
+    setup.records = raw.records.map(({ revision, moveCount, warnings, reviewed }) => {
+      if (!key(revision) || !count(moveCount) || !count(warnings) || typeof reviewed !== 'boolean')
+        throw invalid
+      return { revision, moveCount, warnings, reviewed }
+    })
+  }
+  if (raw.parent !== undefined) {
+    const { id: source, count: n, key: k } = raw.parent
+    if (!validSetupId(source) || source === id || !count(n) || !n || n > 128 || !key(k)) throw invalid
+    setup.parent = { id: source, count: n, key: k }
+  }
+  if (id === undefined && lastValid === undefined && !setup.stations && !setup.records && !setup.parent)
+    return setup
   if (
     typeof id !== 'string' ||
     !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id) ||
@@ -2059,10 +2127,29 @@ export function readProject(text: string): Project {
     ...(assemblyConfigs.length ? { assembly_configurations: assemblyConfigs } : {}),
     instances,
   }
+  if (project.manufacturing?.parent && raw.otherSetups === undefined) throw invalid
+  if (raw.otherSetups !== undefined) {
+    if (!project.manufacturing || !Array.isArray(raw.otherSetups) || raw.otherSetups.length > 15)
+      throw invalid
+    project.otherSetups = raw.otherSetups.map(readManufacturing)
+    const all = [project.manufacturing, ...project.otherSetups!]
+    const ids = all.map((s) => s.id).filter(Boolean)
+    if (new Set(ids).size !== ids.length) throw invalid
+    for (const s of all) {
+      const seen = new Set<string>()
+      for (let p = s.parent; p;) {
+        const source = all.find((a) => a.id === p!.id)
+        if (!source || seen.has(p.id)) throw invalid
+        seen.add(p.id)
+        p = source.parent
+      }
+    }
+  }
   // Sparse feature records can expand when defaults are restored. Refuse
   // projects that the next save could not reopen. The picker counts UTF-8 bytes.
   if (
-    (components?.length ||
+    (project.manufacturing ||
+      components?.length ||
       configurations.length ||
       assemblyConfigs.length ||
       sheets.length ||
