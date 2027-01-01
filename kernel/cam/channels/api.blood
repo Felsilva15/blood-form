@@ -1,0 +1,104 @@
+namespace bloodform
+
+priv fn channel_fields(value:std.json.Value,group:str) -> bool {
+    let allowed=match group {
+        "cell"=>" radius length grip exposed guide kerf bushing programs events "
+        "bushing"=>" front length radius outer "
+        "events"=>" id channel kind start duration wait program value station "
+        "programs"=>" id job features "
+        _=>{ return false }
+    }
+    let .Object {keys,values}=value else { return false }
+    if keys.len()>10 { return false }
+    for i in 0..keys.len() {
+        let key=keys.get(i).clone()
+        if key.is_empty() || key.contains(" ") || !allowed.contains(" $key ") { return false }
+        for j in 0..i { if keys.get(j)==key { return false } }
+        if key=="bushing" && !channel_fields(values.get(i),key) { return false }
+        if key=="programs" || key=="events" {
+            let .List {items}=values.get(i) else { return false }
+            if items.len()>128 { return false }
+            for k in 0..items.len() { if !channel_fields(items.get(k),key) { return false } }
+        }
+    }
+    true
+}
+
+priv fn channel_step(plan:ChannelPlan,e:ChannelEvent,mut bar:ChannelBody,mut sub:ChannelBody,
+    mut report:ChannelReport,mut record:ChannelRecord) -> str {
+    if channel_motion(e) {
+        if sub.id==bar.id { return "Separate the double-gripped body before machining" }
+        let drive=if e.kind=="cross" { "indexed spindle + live tool" } else { "turning spindle" }
+        record.resource="$drive ${e.channel} + station ${e.station}"
+        if e.channel==1 { return channel_program(plan,e,mut bar,mut report,mut record) }
+        return channel_program(plan,e,mut sub,mut report,mut record)
+    }
+    if e.kind=="advance" {
+        record.resource="main + sliding bar"
+        record.body=bar.id
+        return channel_advance(plan,e,mut bar,sub)
+    }
+    if e.kind=="pickup" {
+        record.resource="main + sub"
+        record.body=bar.id
+        return channel_pickup(plan,bar,mut sub,report.holes)
+    }
+    if e.kind=="cutoff" {
+        record.resource="main + sub + station ${e.station}"
+        return channel_separate(plan,e,mut bar,mut sub,mut report,mut record)
+    }
+    if e.kind=="release" {
+        if sub.id==0 || sub.id==bar.id { return "Cannot release without a separated, supported part" }
+        record.body=sub.id
+        record.resource="sub + receiver"
+        channel_inventory(sub,"receiver",mut report)
+        report.parts+=1
+        sub=ChannelBody {}
+        return ""
+    }
+    record.resource="wait for event ${e.wait}"
+    ""
+}
+
+priv fn cam_channel_request(raw:str) -> str {
+    let bad=r#"{"error":"Invalid channel schedule, unsupported field or duplicate key"}"#
+    let v=std.json.Value.parse(raw) ?? { return bad }
+    if !channel_fields(v,"cell") { return bad }
+    let plan=std.json.decode<ChannelPlan>(raw) ?? { return bad }
+    plan.events.sort_by_key { e => e.start.abs().to_bits() }
+    let why=channel_validate(plan)
+    if !why.is_empty() { return std.json.encode(CamError {error:why}) }
+    // Apply effects at completion. Concurrent events can only touch
+    // independent spindles and stations, and never change the same body.
+    plan.events.sort_by_key { e => (e.start+e.duration).to_bits() }
+    let bar=ChannelBody {id:1,length:plan.length,exposed:plan.exposed,
+        rows:[CamBand {z:0.0,length:plan.length,outer:plan.radius,inner:0.0}]}
+    bar.support=plan.exposed
+    if plan.bushing is .Some(b) { bar.support=b.front }
+    let sub=ChannelBody {}
+    let report=ChannelReport {}
+    for e in plan.events {
+        let rec=ChannelRecord {id:e.id,channel:e.channel,kind:e.kind.clone(),start:e.start,end:e.start+e.duration}
+        let issue=channel_step(plan,e,mut bar,mut sub,mut report,mut rec)
+        if !issue.is_empty() { return std.json.encode(CamError {error:"Event ${e.id}: $issue"}) }
+        rec.sub=sub.id
+        rec.support=bar.support
+        rec.exposed=bar.exposed
+        rec.remaining=bar.length
+        report.seconds=rec.end
+        report.trace.push(move rec)
+    }
+    if sub.id>1 { channel_inventory(sub,"sub",mut report) }
+    channel_inventory(bar,if sub.id==bar.id { "shared" } else { "main" },mut report)
+    report.warnings.push("Simulation only. Durations supplied by the schedule. Feed time is a lower bound.")
+    report.warnings.push("Ideal grip, transfer and cutoff. Spindle dynamics, loads, machine motion and receiver clearance unchecked.")
+    if plan.guide==0.0 { report.warnings.push("No guide support limit supplied.") }
+    std.json.encode(report)
+}
+
+@export("cad_cam_channels")
+pub fn cam_channels(data:[u8],mut out:[u8]) -> i32 {
+    if data.len()>3145728 { return -12 }
+    let raw=data.to_str() ?? { return -13 }
+    cam_write(cam_channel_request(raw),mut out)
+}

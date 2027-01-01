@@ -1,0 +1,96 @@
+namespace bloodform
+
+// Main spindle on channel one. Pickup and cutoff reserve both spindles.
+// Turret stations remain shared even for independent bodies.
+priv fn channel_pair(e:ChannelEvent) -> bool { e.kind=="pickup" || e.kind=="cutoff" }
+priv fn channel_motion(e:ChannelEvent) -> bool { e.kind=="turn" || e.kind=="cross" }
+
+priv fn channel_event_valid(e:ChannelEvent) -> bool {
+    if e.id==0 || e.id>999999 || e.channel<1 || e.channel>2 ||
+        !e.start.is_finite() || e.start<0.0 || !cam_size(e.duration) ||
+        e.start+e.duration>1000000.0 || !e.value.is_finite() { return false }
+    if (channel_motion(e) || e.kind=="cutoff")!=(e.station!=0) ||
+        e.station>64 || channel_motion(e)!=(e.program!=0) { return false }
+    match e.kind {
+        "advance" | "cutoff" => e.channel==1 && cam_size(e.value)
+        "pickup" | "release" => e.channel==2 && e.value==0.0
+        "cross" => e.value>=0.0 && e.value<360.0
+        "turn" => e.value==0.0
+        "wait" => e.value==0.0 && e.wait>0
+        _ => false
+    }
+}
+
+priv fn channel_validate(plan:ChannelPlan) -> str {
+    if !cam_size(plan.radius) || !cam_size(plan.length) || !cam_size(plan.grip) ||
+        !cam_size(plan.exposed) || !cam_size(plan.kerf) ||
+        (plan.guide!=0.0 && !cam_size(plan.guide)) { return "Invalid bar, guide or kerf" }
+    if plan.exposed+plan.grip>plan.length { return "Insufficient initial grip" }
+    let unsupported=plan.exposed
+    if plan.bushing is .Some(b) {
+        if !cam_size(b.front) || !cam_size(b.length) || !cam_size(b.radius) || !cam_size(b.outer) ||
+            b.radius<plan.radius || b.outer<=b.radius || b.front+b.length>plan.exposed {
+            return "Guide bushing must clear the bar and lie ahead of the main grip"
+        }
+        unsupported=b.front
+    }
+    if plan.guide>0.0 && unsupported>plan.guide { return "Bar extends beyond guide support" }
+    if plan.programs.len()>16 || plan.events.is_empty() || plan.events.len()>128 {
+        return "Use 1 to 128 events and at most 16 programs"
+    }
+    for i in 0..plan.programs.len() {
+        let prog:view ChannelProgram=plan.programs[i]
+        if prog.id==0 || prog.id>999999 || prog.job.len()>1048576 ||
+            prog.features.len()>128 { return "Invalid channel program" }
+        for k in 0..i { if prog.id==plan.programs[k].id { return "Duplicate program ID" } }
+    }
+    let n=plan.events.len()
+    let prev=Vec.filled<u64>(n,n)
+    let dep=Vec.filled<u64>(n,n)
+    let cuts=0u64
+    for i in 0..n {
+        let e:view ChannelEvent=plan.events[i]
+        if !channel_event_valid(e) { return "Invalid channel event ${e.id}" }
+        if channel_motion(e) { cuts+=1 }
+        for j in 0..n {
+            let f:view ChannelEvent=plan.events[j]
+            if i!=j && e.id==f.id { return "Duplicate event ID" }
+            if e.wait!=0 && e.wait==f.id { dep[i]=j }
+            if j<i && e.channel==f.channel { prev[i]=j }
+        }
+        if e.wait!=0 && (dep[i]==n || plan.events[dep[i]].channel==e.channel) {
+            return "Event ${e.id}: wait requires a different channel and a known predecessor"
+        }
+    }
+    if cuts>16 { return "Use at most 16 program runs" }
+    // Check the order graph independently of the stated clock times.
+    // Implicit in-channel predecessors participate in wait cycles.
+    let done=Vec.filled<bool>(n+1,false)
+    done[n]=true
+    let count=0u64
+    while count<n {
+        let before=count
+        for i in 0..n {
+            if !done[i] && done[prev[i]] && done[dep[i]] { done[i]=true; count+=1 }
+        }
+        if count==before { return "Channel deadlock in event order and waits" }
+    }
+    for i in 0..n {
+        let e:view ChannelEvent=plan.events[i]
+        if dep[i]!=n {
+            let pred:view ChannelEvent=plan.events[dep[i]]
+            if pred.start+pred.duration>e.start { return "Event ${e.id}: unmet wait for ${e.wait}" }
+        }
+        for j in 0..i {
+            let p:view ChannelEvent=plan.events[j]
+            if p.start+p.duration<=e.start { continue }
+            if p.station!=0 && p.station==e.station {
+                return "Events ${p.id} and ${e.id}: occupied station ${e.station}"
+            }
+            if p.channel==e.channel || (p.kind!="wait" && e.kind!="wait" && (channel_pair(p) || channel_pair(e))) {
+                return "Events ${p.id} and ${e.id}: occupied channel or spindle"
+            }
+        }
+    }
+    ""
+}

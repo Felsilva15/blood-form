@@ -1,0 +1,135 @@
+namespace bloodform
+
+// A full-depth drill crosses a solid cylindrical station. At distance y
+// off the common centre plane the intersecting rectangle has side lengths
+// 2*sqrt(R²-y²) and 2*sqrt(r²-y²). Ordered endpoint sums enclose the
+// integral because both factors decrease on [0,r].
+priv fn channel_cross_volume(stock:f64,r:f64,mut record:ChannelRecord) {
+    let strips=1024u64
+    let step=r/strips.to_f64()
+    let upper=stock*r
+    for k in 1..(strips+1) {
+        let y=step*k.to_f64()
+        let lower=std.num.max(0.0,(stock*stock-y*y)*(r*r-y*y)).sqrt()
+        record.removed_max+=8.0*step*upper
+        record.removed+=8.0*step*lower
+        upper=lower
+    }
+}
+
+// The verified mill path lives in the bar's rectangular envelope. X is
+// distance from its free face. Only a through centreline cut is accepted.
+priv fn channel_cross_stock(plan:ChannelPlan,e:ChannelEvent,job:CamJob,result:CamResult,
+    body:ChannelBody,mut report:ChannelReport,mut record:ChannelRecord) -> str {
+    let d=2.0*plan.radius
+    if job.machine!="mill" || job.stock.width!=body.length || job.stock.length!=d ||
+        job.stock.depth!=d || job.operations.len()!=1 || job.operations[0].kind!="drill" {
+        return "Use one through drill on the current stock envelope"
+    }
+    let tool=cam_tool(job,0)
+    let r=tool.diameter*0.5
+    let x= -1.0f64
+    let through=false
+    for m in result.path.moves {
+        if m.kind=="start" || m.kind=="rapid" { continue }
+        if x<0.0 { x=m.x }
+        if m.x!=x || m.y!=plan.radius || m.kind!="plunge" {
+            return "Only one centreline cross drill is available"
+        }
+        if m.z== -d { through=true }
+    }
+    if !through || x<=r { return "Cross drill requires a complete diameter through the stock" }
+    if x+std.num.max(r,tool.holder_diameter*0.5)>=body.support {
+        return "Cross tool reaches the spindle support"
+    }
+    let outside=0.0
+    for row in body.rows {
+        if x-r>= -row.z && x+r<=row.length-row.z && row.inner==0.0 { outside=row.outer }
+    }
+    if outside<=r { return "Cross drill intersects a shoulder, pilot or unsupported wall" }
+    for hole in report.holes {
+        if hole.body==body.id && (hole.x-x).abs()<=hole.radius+r { return "Cross drill overlaps another hole" }
+    }
+    channel_cross_volume(outside,r,mut record)
+    report.holes.push(ChannelHole {body:body.id,x,radius:r,angle:e.value,
+        removed:record.removed,removed_max:record.removed_max})
+    ""
+}
+
+priv fn channel_turn_stock(plan:ChannelPlan,body:ChannelBody,holes:[ChannelHole],mut job:CamJob) -> str {
+    if job.machine!="lathe" || job.stock.depth!=body.length || job.stock.radius!=plan.radius ||
+        job.flip || !job.bands.is_empty() {
+        return "Use the current bar stock without independent bands or reversal"
+    }
+    for h in holes { if h.body==body.id { return "Cannot turn a body with interrupted cross holes" } }
+    for op in job.operations {
+        if !op.suppressed && op.kind=="face" { return "Facing changes the channel datum" }
+    }
+    if job.chuck is .Some(c) {
+        if c.front!= -body.exposed || c.grip!=plan.grip || c.advance!=0.0 {
+            return "Program chuck differs from the channel grip"
+        }
+    }
+    job.bands=body.rows.clone()
+    ""
+}
+
+priv fn channel_turn_support(job:CamJob,result:CamResult,body:ChannelBody) -> str {
+    for i in 1..result.path.moves.len() {
+        let a:view CamMove=result.path.moves[i-1]
+        let b:view CamMove=result.path.moves[i]
+        let tool=cam_tool(job,b.op)
+        let kind=job.operations[b.op].kind.clone()
+        let span=if kind=="groove" { std.num.max(tool.diameter,(tool.diameter+tool.holder_diameter)*0.5) }
+            else if kind=="drill" || kind=="bore" { 0.0 }
+            else { 0.5*tool.holder_diameter }
+        if std.num.min(a.z,b.z)-span<= -body.support {
+            return "Turning assembly reaches spindle support at move $i"
+        }
+    }
+    ""
+}
+
+priv fn channel_program(plan:ChannelPlan,e:ChannelEvent,mut body:ChannelBody,
+    mut report:ChannelReport,mut record:ChannelRecord) -> str {
+    if body.id==0 { return "Program requires a supported body" }
+    let k=0u64
+    while k<plan.programs.len() && plan.programs[k].id!=e.program { k+=1 }
+    if k==plan.programs.len() { return "Missing program ${e.program}" }
+    let source:view ChannelProgram=plan.programs[k]
+    let bad="Invalid program ${source.id}"
+    let raw=std.json.Value.parse(source.job) ?? { return bad }
+    if !cam_keys(raw,"job") { return bad }
+    let job=std.json.decode<CamJob>(source.job) ?? { return bad }
+    if e.kind=="turn" {
+        let why=channel_turn_stock(plan,body,report.holes,mut job)
+        if !why.is_empty() { return why }
+    }
+    let input=std.json.encode(job)
+    if input.len()>1048576 { return "Channel program exceeds 1 MiB" }
+    let text=cam_request_for(input,source.features)
+    if text.len()>16777216 { return "Program report exceeds 16 MiB" }
+    let err=std.json.decode<CamError>(text) ?? CamError {error:""}
+    if !err.error.is_empty() { return "Invalid program ${source.id}: ${err.error}" }
+    let result=std.json.decode<CamResult>(text) ?? { return bad }
+    if 60.0*result.feed_minutes>e.duration { return "Event duration is shorter than its verified feed time" }
+    record.body=body.id
+    record.moves=result.path.moves.len()
+    let digest=std.hash.Blake3.new()
+    digest.update(std.bytes.of_str(input))
+    digest.update(std.bytes.of_str(std.json.encode(source.features)))
+    digest.update(std.bytes.of_str(std.json.encode(result.path)))
+    record.revision=std.enc.hex_32(digest.finish())
+    for warning in result.warnings {
+        if report.warnings.len()<128 { report.warnings.push("Program ${e.program}: $warning") }
+    }
+    if e.kind=="cross" {
+        return channel_cross_stock(plan,e,job,result,body,mut report,mut record)
+    }
+    let why=channel_turn_support(job,result,body)
+    if !why.is_empty() { return why }
+    record.removed=result.removed
+    record.removed_max=result.removed_max
+    body.rows=result.bands.clone()
+    ""
+}

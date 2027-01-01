@@ -1,0 +1,19 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct GuideReview { seconds:f64,maximum:f64,azimuth:f64,moves:Vec<std.json.Value>,sections:Vec<GuideSample> }
+@derive(std.Json)
+priv struct GuideSample { x:f64,y:f64,low:f64,high:f64,height:f64 }
+
+priv fn guide_dialog(s:State) -> str {
+    let body=""
+    if !s.laboratory_result.is_empty() {
+        let r=std.json.decode<GuideReview>(s.laboratory_result) ?? { return "Invalid review" }
+        body.push("<p>${r.moves.len()} positions · ${cam_measure(r.seconds)} s · maximum center error bound ${coordinate_number(r.maximum)} mm</p>")
+        if r.azimuth!=0.0 { body.push("<p>Tool directions adjusted by ${r.azimuth}° in azimuth.</p>") }
+        for q in r.sections {
+            body.push("<p>At (${q.x}, ${q.y}) · Z ${cam_measure(q.height)} mm · ${cam_measure(q.low)} to ${cam_measure(q.high)} mm</p>")
+        }
+    }
+    cell_frame(s,"Rotary motion","Simulation only. Enter ball centers and unit directions i, j, k on a horizontal face. Enable rewind to retract at the C limit. In wrap mode provide drum radius and XYZ only. Y is developed arc length and Z is radial height above the drum.",body)
+}

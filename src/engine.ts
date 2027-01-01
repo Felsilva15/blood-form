@@ -481,6 +481,8 @@ type Kernel = {
   cad_clearance(p: number, n: number, first: number, second: number, out: number, size: number): number
   cad_accessibility(p: number, n: number, out: number, size: number): number
   cad_cam_plan(p: number, n: number, out: number, size: number): number
+  cad_cam_guide: Kernel['cad_cam_plan']
+  cad_cam_channels: Kernel['cad_cam_plan']
   cad_cam_workcell: Kernel['cad_cam_plan']
   cad_cam_pilot: Kernel['cad_cam_plan']
   cad_cam_batch: Kernel['cad_cam_plan']
@@ -1576,6 +1578,65 @@ export async function startEngine(wasm: BufferSource) {
   }
   return {
     build,
+    guideCam(raw: string) {
+      return camOutput<{
+        seconds: number
+        maximum: number
+        azimuth: number
+        sections: { x: number; y: number; height: number; low: number; high: number }[]
+        qualified: boolean
+        moves: {
+          kind: string
+          center: { x: number; y: number; z: number }
+          pivot: { x: number; y: number; z: number }
+          b: number
+          c: number
+          seconds: number
+          error: number
+        }[]
+      }>(raw, e.cad_cam_guide)
+    },
+    camChannels(raw: string) {
+      return camOutput<{
+        seconds: number
+        parts: number
+        trace: {
+          id: number
+          channel: number
+          kind: string
+          start: number
+          end: number
+          main: number
+          sub: number
+          support: number
+          exposed: number
+          remaining: number
+          body: number
+          resource: string
+          moves: number
+          revision: string
+          removed: number
+          removed_max: number
+        }[]
+        bodies: {
+          id: number
+          owner: string
+          length: number
+          bands: CamBand[]
+          volume_min: number
+          volume_max: number
+        }[]
+        holes: {
+          body: number
+          x: number
+          radius: number
+          angle: number
+          removed: number
+          removed_max: number
+        }[]
+        warnings: string[]
+      }>(raw, e.cad_cam_channels)
+    },
     workcellCam(raw: string) {
       return camOutput<{
         lower: number

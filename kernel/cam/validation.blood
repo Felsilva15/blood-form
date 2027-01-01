@@ -5,6 +5,9 @@ namespace bloodform
 priv fn cam_keys(value:std.json.Value,group:str) -> bool {
     let allowed=match group {
         "job"=>" version origin tools machine stock tool clearance operations fixtures resolution bands flip travel review near chuck "
+        "guide"=>" mode radius reach holder length feed tolerance rewind avoid samples drum curve fixtures "
+        "samples"=>" x y floor "
+        "curve"=>" x y z i j k "
         "index"=>" stock pitch radius reach holder length fixtures cuts "
         "cuts"=>" x y z b c depth "
         "pilot"=>" profile job features file "
@@ -41,7 +44,7 @@ priv fn cam_keys(value:std.json.Value,group:str) -> bool {
                     if !cam_keys(points.get(j),"points") { return false }
                 }
             }
-        } else if (key=="profile" && group=="operations") || key=="cuts" || key=="moves" || key=="tools" || key=="operations" || key=="points" || key=="fixtures" || key=="bands" {
+        } else if (key=="profile" && group=="operations") || key=="samples" || key=="curve" || key=="cuts" || key=="moves" || key=="tools" || key=="operations" || key=="points" || key=="fixtures" || key=="bands" {
             let .List {items}=values.get(i) else { return false }
             for k in 0..items.len() {
                 if !cam_keys(items.get(k),key) { return false }

@@ -68,7 +68,7 @@ export function camLab(
         if (parsed.error) throw new Error(parsed.error)
         show(next)
       } catch (e) {
-        if (form.isConnected && dialog.open) fail(e)
+        if (form.isConnected && dialog.open) fail(e, Object.fromEntries(new FormData(form)))
       }
     }
   }

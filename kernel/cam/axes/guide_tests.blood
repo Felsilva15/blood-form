@@ -1,0 +1,100 @@
+namespace bloodform
+
+priv fn guide_sample() -> GuideJob {
+    GuideJob {mode:"guide",radius:3.0,reach:16.0,holder:6.0,length:12.0,feed:120.0,tolerance:0.01,
+        curve:[GuidePoint {x: -8.0,y:0.0,z:2.5,i:0.5,j:0.0,k:0.8660254037844386},
+               GuidePoint {x:8.0,y:0.0,z:2.5,i:0.0,j:0.5,k:0.8660254037844386}]}
+}
+
+test "CAM guide inverse kinematics and bounded contact at interpolated rotary positions" {
+    let job=guide_sample()
+    let report=GuideReport {}
+    assert guide_run(job,mut report)==""
+    assert report.moves.len()>12 && report.maximum<=job.tolerance
+    assert report.moves[0].kind=="approach" && report.moves[report.moves.len()-1].kind=="retract"
+    for m in report.moves {
+        let axis=times(sub(m.pivot,m.center),1.0/28.0)
+        assert (axis.z-0.8660254037844386).abs()<1e-7 && (norm(axis)-1.0).abs()<1e-7
+        assert (m.b-30.0).abs()<1e-7
+    }
+}
+
+test "CAM guide rejects singularities, inaccessible shank contact and swept fixtures" {
+    let job=guide_sample()
+    let report=GuideReport {}
+    job.curve[0].i=0.0
+    job.curve[0].k=1.0
+    assert guide_run(job,mut report).contains("singular")
+    report=GuideReport {}
+    job=guide_sample()
+    job.curve[1].z=0.1
+    assert guide_run(job,mut report).contains("shank")
+    report=GuideReport {}
+    job=guide_sample()
+    job.fixtures=[CamBox {x:5.0,y:5.0,z:19.0,width:2.0,length:2.0,height:5.0}]
+    assert guide_run(job,mut report).contains("fixture")
+}
+
+test "CAM wrap synchronizes developed length across the rotary seam and rejects cable travel" {
+    let job=guide_sample()
+    job.mode="wrap"
+    job.drum=20.0
+    job.curve=[GuidePoint {x:0.0,y:60.0,z:2.5}, GuidePoint {x:3.0,y:64.0,z:2.5}]
+    let report=GuideReport {}
+    assert guide_run(job,mut report)==""
+    let cut=report.moves[2]
+    assert cut.c>180.0 && (cut.c*PI/180.0*20.0-64.0).abs()<1e-7
+    assert (cut.seconds-2.5).abs()<1e-7
+    job.curve[1].y=140.0
+    assert guide_run(job,mut report).contains("travel")
+}
+
+test "CAM guide switches rotary winding only across an explicit retract" {
+    let job=guide_sample()
+    job.curve.push(GuidePoint {x:0.0,y:0.0,z:2.5,i: -0.5,j:0.0,k:0.8660254037844386})
+    job.curve.push(GuidePoint {x:0.0,y:5.0,z:2.5,i:0.0,j: -0.5,k:0.8660254037844386})
+    job.curve.push(GuidePoint {x:0.0,y:8.0,z:2.5,i:0.5,j:0.0,k:0.8660254037844386})
+    job.curve.push(GuidePoint {x:5.0,y:8.0,z:2.5,i:0.0,j:0.5,k:0.8660254037844386})
+    let report=GuideReport {}
+    assert guide_run(job,mut report).contains("travel")
+    job.rewind=true
+    report=GuideReport {}
+    assert guide_run(job,mut report)==""
+    let seen=false
+    for m in report.moves {
+        if m.kind=="rewind" {
+            assert m.center.z>40.0 && m.c.abs()<1e-7
+            seen=true
+        }
+    }
+    assert seen
+}
+
+test "CAM guide measures an independent groove section and reserves protected material" {
+    let job=guide_sample()
+    job.samples=[GuideCheck {x:0.0,y:0.0},GuideCheck {x:0.0,y:1.0},GuideCheck {x:0.0,y:2.0,floor:0.0}]
+    let r=GuideReport {}
+    assert guide_run(job,mut r)==""
+    assert r.sections.len()==3
+    assert (r.sections[0].height+0.5).abs()<1e-7
+    let h=2.5-(8.0f64).sqrt()
+    assert (r.sections[1].height-h).abs()<1e-7
+    assert r.sections[1].low<=h && r.sections[1].high>=h
+    assert r.sections[2].height==0.0
+    job.samples[1].floor=0.0
+    r=GuideReport {}
+    assert guide_run(job,mut r).contains("Protected")
+}
+
+test "CAM guide changes azimuth only when explicitly enabled and keeps the centerline" {
+    let job=guide_sample()
+    job.curve[1].i=0.5
+    job.curve[1].j=0.0
+    job.fixtures=[CamBox {x:19.0,y:0.0,z:24.0,width:2.0,length:1.0,height:2.0}]
+    let r=GuideReport {}
+    assert guide_run(job,mut r).contains("fixture")
+    r=GuideReport {}
+    job.avoid=true
+    assert guide_run(job,mut r)==""
+    assert r.azimuth!=0.0 && r.moves[2].center.x==8.0 && r.moves[2].center.z==2.5
+}

@@ -1,0 +1,233 @@
+namespace bloodform
+
+@derive(Copy,std.Json)
+priv struct GuidePoint { x:f64,y:f64,z:f64,i:f64=0.0,j:f64=0.0,k:f64=0.0 }
+@derive(std.Json)
+priv struct GuideCheck { x:f64,y:f64,floor:f64= -1000.0 }
+@derive(std.Json)
+priv struct GuideSection { x:f64,y:f64,height:f64,low:f64,high:f64 }
+@derive(std.Json)
+priv struct GuideJob {
+    avoid:bool=false,samples:Vec<GuideCheck> = []
+    mode:str,radius:f64,reach:f64,holder:f64,length:f64,feed:f64,tolerance:f64
+    rewind:bool=false,drum:f64=0.0,curve:Vec<GuidePoint>,fixtures:Vec<CamBox> = []
+}
+@derive(std.Json)
+priv struct GuideMove {
+    kind:str,center:Point,pivot:Point,b:f64,c:f64,seconds:f64,error:f64
+}
+@derive(std.Json)
+priv struct GuideReport {
+    azimuth:f64=0.0,sections:Vec<GuideSection> = []
+    moves:Vec<GuideMove> = [],seconds:f64=0.0,maximum:f64=0.0,qualified:bool=false
+}
+
+// The five-axis head follows XYZ pivots and B,C angles linearly between
+// records. In wrap mode C drives the work instead, about the stock X axis.
+@derive(Copy)
+priv struct GuidePose { p:Point,b:f64,c:f64 }
+
+priv fn guide_angles(job:GuideJob,node:GuidePoint,prev:f64,mut pose:GuidePose) -> str {
+    for v in [node.x,node.y,node.z,node.i,node.j,node.k] {
+        if !v.is_finite() || v.abs()>1000.0 { return "Invalid guide point" }
+    }
+    if node.z<=0.0 || node.z>=job.radius || node.x.abs()>100.0 { return "Ball center outside supported contact range" }
+    if job.mode=="wrap" {
+        if node.i!=0.0 || node.j!=0.0 || node.k!=0.0 { return "Wrapped paths require a radial axis" }
+        pose.p=vec(node.x,0.0,node.z+job.drum)
+        pose.c=node.y/job.drum*180.0/PI
+        if pose.c.abs()>360.0 || (pose.c*PI/180.0*job.drum-node.y).abs()>1e-7 { return "Wrapped travel limit" }
+        return ""
+    }
+    let d=vec(node.i,node.j,node.k)
+    if (norm(d)-1.0).abs()>1e-7 || node.y.abs()>100.0 { return "Expected unit tool axis and bounded position" }
+    let horizontal=(d.x*d.x+d.y*d.y).sqrt()
+    pose.b=horizontal.atan2(d.z)*180.0/PI
+    pose.c=d.y.atan2(d.x)*180.0/PI
+    if pose.b<1.0 || pose.b>75.0 { return "Axis singularity or tilt limit" }
+    while pose.c-prev>180.0 { pose.c-=360.0 }
+    while pose.c-prev< -180.0 { pose.c+=360.0 }
+    if pose.c.abs()>360.0 || (pose.c-prev).abs()>=179.999 { return "Rotary travel or ambiguous branch" }
+    if norm(sub(head_axis(pose.b,pose.c),d))>1e-7 { return "Inverse reconstruction failed" }
+    pose.p=vec(node.x,node.y,node.z)
+    ""
+}
+
+priv fn guide_extreme(a:Point,b:Point,low:bool) -> Point {
+    if low { return vec(std.num.min(a.x,b.x),std.num.min(a.y,b.y),std.num.min(a.z,b.z)) }
+    vec(std.num.max(a.x,b.x),std.num.max(a.y,b.y),std.num.max(a.z,b.z))
+}
+
+priv fn guide_record(job:GuideJob,m:GuidePose,kind:str,seconds:f64,error:f64,mut result:GuideReport) -> str {
+    if result.moves.len()>=4096 { return "Guide interpolation budget exceeded" }
+    let gauge=job.reach+job.length
+    let pivot=add(m.p,times(head_axis(m.b,m.c),gauge))
+    if pivot.x.abs()>200.0 || pivot.y.abs()>200.0 || pivot.z>250.0 || pivot.z<0.0 { return "Linear travel limit" }
+    let low=guide_extreme(m.p,pivot,true)
+    let high=guide_extreme(m.p,pivot,false)
+    let z=m.p.z
+    let tilt=m.b
+    if !result.moves.is_empty() {
+        let old:view GuideMove=result.moves[result.moves.len()-1]
+        low=guide_extreme(low,guide_extreme(old.center,old.pivot,true),true)
+        high=guide_extreme(high,guide_extreme(old.center,old.pivot,false),false)
+        z=std.num.min(z,old.center.z)
+        tilt=std.num.max(tilt,old.b)
+        // Reconstruct actual mid-chord contact from programmed axes.
+        let d=head_axis((m.b+old.b)*0.5,(m.c+old.c)*0.5)
+        let actual=sub(times(add(pivot,old.pivot),0.5),times(d,gauge))
+        if norm(sub(actual,times(add(m.p,old.center),0.5)))>error+1e-7 { return "Forward interpolation error" }
+    }
+    let b=tilt*PI/180.0
+    if z-job.drum-error<=job.radius*b.sin() { return "Exposed shank reaches stock" }
+    if z-job.drum-error+job.reach*b.cos()<=job.holder*b.sin() { return "Holder reaches stock" }
+    for box in job.fixtures {
+        if axis_block(low,high,job.holder+error,box) { return "Swept assembly intersects fixture envelope" }
+    }
+    result.maximum=std.num.max(result.maximum,error)
+    result.seconds+=seconds
+    result.moves.push(GuideMove {kind:kind.clone(),center:m.p,pivot,b:m.b,c:m.c,seconds,error})
+    ""
+}
+
+priv fn guide_span(job:GuideJob,a:GuidePose,b:GuidePose,length:f64,mut result:GuideReport) -> str {
+    if length<1e-6 { return "Zero length guide" }
+    // For linearly varying B and C, the norm of d'' is bounded by
+    // (|delta B| + |delta C|)^2 in radians. Linear chord error <= M/8.
+    let turn=if job.mode=="wrap" { 0.0 } else { ((b.b-a.b).abs()+(b.c-a.c).abs())*PI/180.0 }
+    let bound=(job.reach+job.length)*turn*turn/8.0
+    let steps=std.num.max(1.0,(bound/job.tolerance).sqrt().ceil())
+    let seconds=60.0*length/job.feed/steps
+    for i in 0..steps.to_u64() {
+        let t=(i+1).to_f64()/steps
+        let m=GuidePose {p:add(a.p,times(sub(b.p,a.p),t)),b:a.b+t*(b.b-a.b),c:a.c+t*(b.c-a.c)}
+        let why=guide_record(job,m,"cut",seconds,bound/(steps*steps),mut result)
+        if !why.is_empty() { return why }
+    }
+    ""
+}
+
+// Only the C head spins on a rewind. B and the XYZ pivot remain locked.
+// The ball center follows a horizontal circle at the retracted height.
+priv fn guide_rewind(job:GuideJob,mut last:GuidePose,mut result:GuideReport) -> str {
+    let safe=last
+    safe.p.z+=40.0
+    let why=guide_record(job,safe,"retract",2400.0/job.feed,0.0,mut result)
+    if !why.is_empty() { return why }
+    let pivot=result.moves[result.moves.len()-1].pivot
+    let radius=(job.length+job.reach)*(safe.b*PI/180.0).sin()+job.holder
+    for box in job.fixtures {
+        if axis_block(pivot,safe.p,radius,box) { return "Rewind envelope intersects fixture" }
+    }
+    last.c+=if last.c>0.0 { -360.0 } else { 360.0 }
+    result.moves.push(GuideMove {kind:"rewind",center:safe.p,pivot,b:last.b,c:last.c,seconds:12.0,error:0.0})
+    result.seconds+=12.0
+    guide_record(job,last,"plunge",2400.0/job.feed,0.0,mut result)
+}
+
+priv fn guide_plan(job:GuideJob,mut result:GuideReport) -> str {
+    if job.mode!="guide" && job.mode!="wrap" { return "Unknown guide mode" }
+    if !job.drum.is_finite() || (job.mode=="guide" && job.drum!=0.0) ||
+        (job.mode=="wrap" && (job.drum<job.radius || job.drum>80.0)) { return "Invalid stock radius" }
+    for v in [job.radius,job.reach,job.length,job.holder,job.feed,job.tolerance] {
+        if !v.is_finite() || v<=0.0 { return "Invalid guide dimensions" }
+    }
+    if job.reach<job.radius || job.holder<job.radius || job.holder>20.0 || job.reach+job.length>80.0 ||
+        job.tolerance<0.0001 || job.tolerance>0.1 || job.feed>12000.0 || job.curve.len()<2 || job.curve.len()>128 ||
+        job.fixtures.len()>32 { return "Guide budget or dimensions exceeded" }
+    for box in job.fixtures { if !cam_valid_box(box) { return "Invalid fixture" } }
+    let last=GuidePose {p:vec(0.0,0.0,0.0),b:0.0,c:0.0}
+    for i in 0..job.curve.len() {
+        let node=job.curve[i]
+        let m=last
+        let reason=guide_angles(job,node,last.c,mut m)
+        if !reason.is_empty() {
+            if job.mode!="guide" || !job.rewind || m.c.abs()<=360.0 || i==0 { return reason }
+            let why=guide_rewind(job,mut last,mut result)
+            if !why.is_empty() { return why }
+            let retry=guide_angles(job,node,last.c,mut m)
+            if !retry.is_empty() { return retry }
+        }
+        if i==0 {
+            let start=m
+            start.p.z+=40.0
+            let why=guide_record(job,start,"approach",0.0,0.0,mut result)
+            if !why.is_empty() { return why }
+            let err=guide_record(job,m,"plunge",2400.0/job.feed,0.0,mut result)
+            if !err.is_empty() { return err }
+        } else {
+            let a=job.curve[i-1]
+            let why=guide_span(job,last,m,norm(vec(node.x-a.x,node.y-a.y,node.z-a.z)),mut result)
+            if !why.is_empty() { return why }
+        }
+        last=m
+    }
+    last.p.z+=40.0
+    guide_record(job,last,"retract",2400.0/job.feed,0.0,mut result)
+}
+
+@export("cad_cam_guide")
+pub fn cam_guide(data:[u8],mut out:[u8]) -> i32 {
+    if data.len()>1048576 { return -12 }
+    let raw=data.to_str() ?? { return -13 }
+    let tree=std.json.Value.parse(raw) ?? { return -13 }
+    if !cam_keys(tree,"guide") { return -13 }
+    let job=std.json.decode<GuideJob>(raw) ?? { return -13 }
+    let report=GuideReport {}
+    let reason=guide_run(job,mut report)
+    if !reason.is_empty() { return cam_write(std.json.encode(CamError {error:reason}),mut out) }
+    cam_write(std.json.encode(report),mut out)
+}
+
+// In planar stock every contact is on the spherical cap below the tool
+// equator. Enclosing and inscribed spheres bound the interpolated motion.
+priv fn guide_sections(job:GuideJob,mut result:GuideReport) -> str {
+    for q in job.samples {
+        if !q.x.is_finite() || !q.y.is_finite() || !q.floor.is_finite() ||
+            q.x.abs()>100.0 || q.y.abs()>100.0 || q.floor>0.0 { return "Invalid protected sample" }
+        let section=GuideSection {x:q.x,y:q.y,height:0.0,low:0.0,high:0.0}
+        for i in 1..result.moves.len() {
+            let move_to:view GuideMove=result.moves[i]
+            if move_to.kind!="cut" { continue }
+            let x=result.moves[i-1].center
+            let y=move_to.center
+            let r=job.radius
+            let a=CamMove {op:1,kind:"cut",x:x.x,y:x.y,z:x.z-r,feed:job.feed}
+            let b=CamMove {op:1,kind:"cut",x:y.x,y:y.y,z:y.z-r,feed:job.feed}
+            let sweep=cam_sweep(a,b)
+            let error=move_to.error+1e-9
+            section.height=std.num.min(section.height,cam_line_contact(sweep,q.x,q.y,a.z,b.z-a.z,r,r,true))
+            section.low=std.num.min(section.low,cam_line_contact(sweep,q.x,q.y,a.z,b.z-a.z,r,r+error,true))
+            section.high=std.num.min(section.high,cam_line_contact(sweep,q.x,q.y,a.z,b.z-a.z,r,r-error,true))
+        }
+        if section.low<q.floor { return "Protected stock sample could be cut" }
+        result.sections.push(move section)
+    }
+    ""
+}
+
+priv fn guide_run(job:GuideJob,mut result:GuideReport) -> str {
+    if job.samples.len()>128 || (job.mode=="wrap" && (!job.samples.is_empty() || job.avoid || job.rewind)) {
+        return "Unsupported sample or rotary options"
+    }
+    let reason=guide_plan(job,mut result)
+    if reason.is_empty() { return guide_sections(job,mut result) }
+    if !job.avoid || !reason.contains("fixture") { return reason }
+    for angle in [45.0f64,-45.0,90.0,-90.0,135.0,-135.0,180.0] {
+        let alt=job.clone()
+        let rad=angle*PI/180.0
+        for i in 0..job.curve.len() {
+            let p=job.curve[i]
+            alt.curve[i].i=p.i*rad.cos()-p.j*rad.sin()
+            alt.curve[i].j=p.i*rad.sin()+p.j*rad.cos()
+        }
+        let check=GuideReport {azimuth:angle}
+        if guide_plan(alt,mut check).is_empty() {
+            let issue=guide_sections(alt,mut check)
+            if !issue.is_empty() { return issue }
+            result=move check
+            return ""
+        }
+    }
+    reason
+}
