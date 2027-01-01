@@ -481,6 +481,7 @@ type Kernel = {
   cad_clearance(p: number, n: number, first: number, second: number, out: number, size: number): number
   cad_accessibility(p: number, n: number, out: number, size: number): number
   cad_cam_plan(p: number, n: number, out: number, size: number): number
+  cad_cam_strategy: Kernel['cad_cam_plan']
   cad_cam_guide: Kernel['cad_cam_plan']
   cad_cam_channels: Kernel['cad_cam_plan']
   cad_cam_workcell: Kernel['cad_cam_plan']
@@ -1578,6 +1579,27 @@ export async function startEngine(wasm: BufferSource) {
   }
   return {
     build,
+    strategyCam(raw: string) {
+      return camOutput<{
+        kind: string
+        qualified: boolean
+        moves: {
+          kind: string
+          center: { x: number; y: number; z: number }
+          pivot: { x: number; y: number; z: number }
+          b: number
+          c: number
+          seconds: number
+          error: number
+        }[]
+        seconds: number
+        maximum: number
+        minimum: number
+        width: number
+        sections: { at: number; actual: number; target: number; error: number }[]
+        warnings: string[]
+      }>(raw, e.cad_cam_strategy)
+    },
     guideCam(raw: string) {
       return camOutput<{
         seconds: number

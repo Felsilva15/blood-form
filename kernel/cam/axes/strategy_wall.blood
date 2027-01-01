@@ -1,0 +1,51 @@
+namespace bloodform
+
+// A straight ruled face satisfies y = z tan(B), with material on the
+// negative side of its outward unit normal. The flat mill's whole side
+// is tangent to the offset plane and the pocket is open at both X ends.
+priv fn strategy_flank(job:StrategyJob,mut result:StrategyReport) -> str {
+    if !job.tilt.is_finite() || job.tilt<1.0 || job.tilt>75.0 { return "Invalid flank tilt" }
+    if !cam_size(job.span) || job.span>200.0 || !job.floor.is_finite() || job.floor< -100.0 ||
+        !job.allowance.is_finite() || job.allowance<0.0 || job.allowance>=job.radius {
+        return "Invalid flank span, floor or radial allowance"
+    }
+    let angle=job.tilt*PI/180.0
+    let normal=vec(0.0,angle.cos(),-angle.sin())
+    let base=times(normal,job.radius+job.allowance)
+    let top=(job.height+job.allowance*angle.sin())/angle.cos()
+    if top>job.reach { return "Insufficient flank reach" }
+    let floor=base.z-job.radius*angle.sin()-job.floor
+    if floor<=TOL { return "Flank cutter reaches protected floor" }
+    let holder=base.z+job.reach*angle.cos()-job.holder*angle.sin()-job.height
+    if holder<=TOL { return "Flank holder reaches wall" }
+    result.minimum=std.num.min(floor,holder)
+    result.width=job.span
+    let end=job.span*0.5+job.holder+job.clearance
+    let safe=job.height+job.clearance+job.radius*angle.sin()
+    let index=0u64
+    for p in [vec(-end,base.y,safe),vec(-end,base.y,base.z),vec(end,base.y,base.z),vec(end,base.y,safe)] {
+        let kind=if index==0 { "approach" } else if index==1 { "lower" } else if index==2 { "cut" } else { "retract" }
+        let why=strategy_move(job,p,job.tilt,90.0,kind,0.0,mut result)
+        if !why.is_empty() { return why }
+        index+=1
+    }
+    // Reconstruct the cutting station from pivots and B,C, independent
+    // of the nominal tip. Measure the radial stock at nine wall heights.
+    let first=strategy_center(job,result.moves[1])
+    let last=strategy_center(job,result.moves[2])
+    let center=times(add(first,last),0.5)
+    let axis=head_axis(result.moves[2].b,result.moves[2].c)
+    if first.x> -job.span*0.5 || last.x<job.span*0.5 || dot(axis,normal).abs()>TOL {
+        return "Flank path misses the ruled face"
+    }
+    for i in 0..9u64 {
+        let at=job.height*i.to_f64()/8.0
+        let travel=(at+normal.z*job.radius-center.z)/axis.z
+        if travel< -TOL || travel>job.reach+TOL { return "Flank reach fails at the wall" }
+        let skin=sub(add(center,times(axis,travel)),times(normal,job.radius))
+        strategy_sample(at,dot(skin,normal),job.allowance,mut result)
+    }
+    if result.maximum>job.tolerance { return "Flank section outside tolerance" }
+    result.warnings.push("One planar wall with both ends open. Section stations are vertical heights. Stock is measured normal to the face.")
+    ""
+}

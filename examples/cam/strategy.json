@@ -1,0 +1,15 @@
+{
+  "kind": "flank",
+  "radius": 3,
+  "reach": 30,
+  "holder": 6,
+  "length": 12,
+  "feed": 120,
+  "clearance": 5,
+  "height": 12,
+  "tolerance": 0.01,
+  "span": 40,
+  "tilt": 20,
+  "floor": -5,
+  "allowance": 0.2
+}

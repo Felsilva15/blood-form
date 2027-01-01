@@ -260,6 +260,8 @@ priv fn panel(s:State) -> str {
         "cam-manager"=>setup_manager(s)
         "cam-job"=>cam_job(s)
         "cam-preview"=>cam_preview(s)
+        "cam-strategy"=>strategy_dialog(s)
+        "lab-strategy"=>strategy_request(s)
         "cam-guide"=>guide_dialog(s)
         "lab-guide"=>workcell_request(s)
         "cam-workcell"=>workcell_dialog(s)

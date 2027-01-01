@@ -1,0 +1,29 @@
+namespace workbench
+
+test "Guided strategies offer independent flank and backbore samples" {
+    let s=State {region_name:"lab-strategy",query:"open"}
+    let sample=strategy_request(s)
+    assert sample.contains("flank")
+    s.query="backbore"
+    let rear=strategy_request(s)
+    assert rear.contains("backbore") && !rear.contains("tilt")
+    for source in [sample,rear] {
+        s.query="import"
+        s.laboratory_input=source.clone()
+        assert strategy_request(s)==source
+        assert strategy_dialog(s).contains("data-lab=\"run\"")
+    }
+    s.laboratory_input=r#"{"curve":[],"mode":"guide"}"#
+    assert strategy_request(s).contains("error")
+}
+
+test "Guided strategies show kernel section errors, travel and limits" {
+    let s=State {region_name:"cam-strategy"}
+    s.laboratory_result=r#"{"kind":"flank","qualified":false,"moves":[{"kind":"approach"}],"seconds":3,"maximum":0.005,"minimum":2,"width":40,"sections":[{"at":3,"actual":0.205,"target":0.2,"error":0.005}],"warnings":["<check>"]}"#
+    let html=strategy_dialog(s)
+    assert html.contains("0.005") && html.contains("&lt;check&gt;")
+    assert html.contains("id=\"lab-result\"") && html.contains("data-lab=\"download\"")
+    s.laboratory_result="{}"
+    let bad=strategy_dialog(s)
+    assert bad.contains("id=\"lab-form\"") && !bad.contains("data-lab=\"download\"")
+}

@@ -1,0 +1,110 @@
+namespace workbench
+
+// Keep raw input intact until the kernel checks motion, geometry and limits.
+// Reject mismatched files before replacing an edited request in either editor.
+priv fn guided_input(s:State,required:str) -> str {
+    let raw=if s.query=="import" { s.laboratory_input.clone() } else { value(s,"request") }
+    if raw.len()>262144 { return r#"{"error":"Use a request up to 256 KiB."}"# }
+    let tree=std.json.Value.parse(raw) ?? { return r#"{"error":"Invalid request JSON"}"# }
+    let .Object {keys,values:_}=tree else { return r#"{"error":"Expected a JSON object"}"# }
+    if keys.len()>64 { return r#"{"error":"Too many settings"}"# }
+    for i in 0..keys.len() {
+        for j in 0..i {
+            if keys.get(i)==keys.get(j) { return r#"{"error":"Duplicate request field"}"# }
+        }
+    }
+    for key in required.split(" ") {
+        if tree.get_view(key).is_none() { return r#"{"error":"Check the imported file. Required settings are missing."}"# }
+    }
+    raw
+}
+
+priv struct GuidedCaption { title:str,help:str,options:str }
+
+priv fn guided_frame(s:State,caption:GuidedCaption,body:str) -> str {
+    let html=cell_frame(s,caption.title,caption.help,body)
+    html.push("<div class=\"cell-actions\" id=\"guided-examples\">${caption.options}</div>")
+    html.push(r#"<style>
+dialog:has(#guided-examples){width:min(830px,95vw)}
+#guided-examples{margin-top:9px;padding-top:8px;border-top:1px solid var(--line)}
+dialog:has(#guided-examples) .cell-editor textarea{max-width:100%;height:clamp(165px,25dvh,360px)}
+dialog:has(#guided-examples) .cell-editor p{overflow-wrap:anywhere}
+dialog:has(#guided-examples) [role=alert]{color:var(--danger)}
+dialog:has(#guided-examples) #lab-result{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;border-top:1px solid var(--line);padding-top:9px}
+dialog:has(#guided-examples) #lab-result button{justify-self:start}
+dialog:has(#guided-examples) .lab-stats{display:flex;flex-wrap:wrap;gap:15px;background:var(--brand-wash);border-radius:5px;padding:10px 12px}
+dialog:has(#guided-examples) .lab-stats strong{display:block;color:var(--brand-ink);font-size:15px;font-variant-numeric:tabular-nums}
+dialog:has(#guided-examples) .lab-table{overflow:auto;max-height:22dvh}
+dialog:has(#guided-examples) table{width:100%;text-align:left;white-space:nowrap;border-collapse:collapse;font-variant-numeric:tabular-nums}
+dialog:has(#guided-examples) th,dialog:has(#guided-examples) td{border-bottom:1px solid var(--line);padding:5px 7px}
+dialog:has(#guided-examples) th{position:sticky;top:0;background:var(--soft)}
+</style>"#)
+    html
+}
+
+priv fn strategy_request(s:State) -> str {
+    if s.query=="open" || s.query=="reset" || s.query=="flank" {
+        return r#"{
+  "kind": "flank",
+  "radius": 3, "reach": 30, "holder": 6, "length": 12,
+  "feed": 120, "clearance": 5, "height": 12, "tolerance": 0.01,
+  "span": 40, "tilt": 20, "floor": -5, "allowance": 0.2,
+  "fixtures": []
+}"#
+    }
+    if s.query=="backbore" {
+        return r#"{
+  "kind": "backbore",
+  "radius": 3, "reach": 30, "holder": 6, "length": 12,
+  "feed": 120, "clearance": 5, "height": 12, "tolerance": 0.01,
+  "bore": 6, "neck": 1, "orbit": 4.5, "depth": 1, "web": 8,
+  "fixtures": []
+}"#
+    }
+    guided_input(s,"kind radius reach holder length feed clearance height tolerance")
+}
+
+@derive(Copy,std.Json)
+priv struct StrategyStation { at:f64,actual:f64,target:f64,error:f64 }
+@derive(std.Json)
+priv struct StrategyPosition { kind:str }
+@derive(std.Json)
+priv struct StrategySummary {
+    kind:str,moves:Vec<StrategyPosition>,seconds:f64,maximum:f64,minimum:f64
+    width:f64,sections:Vec<StrategyStation>,warnings:Vec<str>
+}
+
+priv fn strategy_summary(r:StrategySummary) -> str {
+    let flank=r.kind=="flank"
+    let width=if flank { "Wall span" } else { "Radial width" }
+    let station=if flank { "Height mm" } else { "Angle °" }
+    let section=if flank { "Residual stock normal to the inclined wall" } else { "Radial width beyond the bore wall" }
+    let html="<div class=\"lab-stats\">"
+    html.push(lab_metric("Positions","${r.moves.len()}"))
+    html.push(lab_metric("Time","${cam_measure(r.seconds)} s"))
+    html.push(lab_metric(width,"${cam_measure(r.width)} mm"))
+    html.push(lab_metric("Min clearance","${cam_measure(r.minimum)} mm"))
+    html.push(lab_metric("Max deviation","${cam_measure(r.maximum)} mm"))
+    html.push("</div>")
+    html.push(lab_messages(r.warnings))
+    html.push("<strong>$section</strong><div class=\"lab-table\"><table><thead><tr><th>$station</th><th>Actual mm</th><th>Target mm</th><th>Error mm</th></tr></thead><tbody>")
+    for s in r.sections {
+        html.push("<tr><td>${cam_measure(s.at)}</td><td>${cam_measure(s.actual)}</td><td>${cam_measure(s.target)}</td><td>${cam_measure(s.error)}</td></tr>")
+    }
+    html.push("</tbody></table></div>")
+    html
+}
+
+priv fn strategy_dialog(s:State) -> str {
+    let help="Simulation only. Set flank tilt in degrees and allowance normal to the wall. The backbore example checks backside access through a bore. Dimensions use mm and feed uses mm/min."
+    let caption=GuidedCaption {title:"Guided milling",help,options:cell_button("backbore","Backbore example")}
+    let body=""
+    if !s.laboratory_result.is_empty() {
+        let r=std.json.decode<StrategySummary>(s.laboratory_result) ?? {
+            caption.options.push("<p role=\"alert\">Unable to read the simulation.</p>")
+            return guided_frame(s,caption,"")
+        }
+        body=strategy_summary(r)
+    }
+    guided_frame(s,caption,body)
+}

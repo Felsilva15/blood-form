@@ -2938,6 +2938,8 @@ function run(act: string, i = v.selected, add = false) {
         }
         return
       }
+      case 'cam-strategy':
+        return camLab(dialog, cmd, engine.strategyCam, download)
       case 'cam-guide':
         return camLab(dialog, cmd, engine.guideCam, download)
       case 'cam-channels':
