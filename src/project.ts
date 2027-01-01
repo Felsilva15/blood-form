@@ -99,8 +99,16 @@ export type AsBuiltOptions = Pick<Instance, (typeof jointFields)[number]> & {
   space?: number
 }
 // Preserve the job text verbatim for duplicate-key and version checks in Blood.
-// Keep only the definition and its attachment, never a cached simulation.
-export type Manufacturing = { version: 1; part: boolean; job: string }
+// The optional metadata identifies a setup and its last successful input
+// check. No motion, sampled stock or output authorization is saved.
+export type SetupRevision = { algorithm: string; inputs: string; design: string; attached: boolean }
+export type Manufacturing = {
+  version: 1
+  part: boolean
+  job: string
+  id?: string
+  lastValid?: SetupRevision
+}
 export type Project = {
   manufacturing?: Manufacturing
   version: 1
@@ -1984,16 +1992,41 @@ function readConfigurations(raw: unknown, features: Feature[], invalid: Error): 
   })
 }
 
+function readManufacturing(raw: Manufacturing): Manufacturing {
+  const invalid = new Error('Unsupported manufacturing setup or revision. Open it in a compatible version.')
+  if (
+    raw?.version !== 1 ||
+    typeof raw.job !== 'string' ||
+    typeof raw.part !== 'boolean' ||
+    Object.keys(raw).some((key) => !['version', 'part', 'job', 'id', 'lastValid'].includes(key))
+  )
+    throw invalid
+  const setup: Manufacturing = { version: 1, job: raw.job, part: raw.part }
+  const { id, lastValid } = raw
+  if (id === undefined && lastValid === undefined) return setup
+  if (
+    typeof id !== 'string' ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id) ||
+    !lastValid ||
+    Object.keys(lastValid).length !== 4 ||
+    lastValid.attached !== raw.part ||
+    typeof lastValid.algorithm !== 'string' ||
+    !/^[a-z][a-z0-9-]{0,31}$/.test(lastValid.algorithm) ||
+    typeof lastValid.inputs !== 'string' ||
+    !/^[0-9a-f]{64}$/.test(lastValid.inputs) ||
+    typeof lastValid.design !== 'string' ||
+    !/^[0-9a-f]{64}$/.test(lastValid.design)
+  )
+    throw invalid
+  return { ...setup, id, lastValid }
+}
+
 export function readProject(text: string): Project {
   const invalid = new Error('Choose a valid BloodForm v1 project.')
   if (text.length > 1_000_000 || new TextEncoder().encode(text).length > 1_000_000) throw invalid
   const raw = JSON.parse(text)
   if (
     raw?.version !== 1 ||
-    (raw.manufacturing !== undefined &&
-      (raw.manufacturing?.version !== 1 ||
-        typeof raw.manufacturing.job !== 'string' ||
-        typeof raw.manufacturing.part !== 'boolean')) ||
     (raw.start_in_assembly !== undefined && typeof raw.start_in_assembly !== 'boolean') ||
     (raw.components !== undefined && (!Array.isArray(raw.components) || raw.components.length > 32))
   )
@@ -2022,9 +2055,7 @@ export function readProject(text: string): Project {
     ...(components ? { components } : {}),
     ...(configurations.length ? { configurations } : {}),
     ...(sheets.length ? { drawing_sheets: sheets } : {}),
-    ...(raw.manufacturing
-      ? { manufacturing: { version: 1 as const, job: raw.manufacturing.job, part: raw.manufacturing.part } }
-      : {}),
+    ...(raw.manufacturing !== undefined ? { manufacturing: readManufacturing(raw.manufacturing) } : {}),
     ...(assemblyConfigs.length ? { assembly_configurations: assemblyConfigs } : {}),
     instances,
   }

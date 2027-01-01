@@ -32,6 +32,7 @@ for (const name of [
   'cad_build',
   'cad_cam_plan',
   'cad_cam_setup',
+  'cad_cam_revision',
   'cad_cam_model',
   'cad_cam_part',
   'cad_gallery_count',

@@ -185,8 +185,15 @@ priv fn setup_collect(s:State,mut job:SetupJob,index:u64) -> Option<bool> {
     op.depth=setup_read(s,"depth",op.depth)?
     op.step_down=setup_read(s,"step_down",op.step_down)?
     op.step_over=setup_read(s,"step_over",op.step_over)?
-    if s.values.lookup("columns") is .Some(columns) { op.columns=std.num.parse_u64(columns) ?? { return .None } }
-    if s.values.lookup("rows") is .Some(rows) { op.rows=std.num.parse_u64(rows) ?? { return .None } }
+    if s.values.contains("columns") || s.values.contains("rows") {
+        let columns=setup_read(s,"columns",op.columns.to_f64())?
+        let rows=setup_read(s,"rows",op.rows.to_f64())?
+        for count in [columns,rows] {
+            if count<1.0 || count>64.0 || count.floor()!=count { return .None }
+        }
+        op.columns=columns.to_u64()
+        op.rows=rows.to_u64()
+    }
     if s.values.lookup("points") is .Some(text) {
         op.points=[]
         for line in text.split("\n") {

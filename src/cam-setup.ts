@@ -1,5 +1,5 @@
 import type { CamJob, CamPlan, Engine } from './engine'
-import type { Manufacturing, Project } from './project'
+import type { Manufacturing, Project, SetupRevision } from './project'
 import { initIcons } from './icons'
 import { el, render } from './panels'
 
@@ -20,6 +20,16 @@ export function connectSetup(
 ) {
   const undo: Snapshot[] = []
   const redo: Snapshot[] = []
+  const saved = project.manufacturing
+  const id = saved?.id ?? crypto.randomUUID()
+  let lastValid = saved?.lastValid
+  function revision(current?: SetupRevision) {
+    const notice: { html: string; invalidate: boolean } = JSON.parse(
+      render('cam-revision', { setup_id: id, last_valid: lastValid, current_revision: current }),
+    )
+    el('cam-revision').innerHTML = notice.html
+    return notice.invalidate
+  }
   function display(
     query: string,
     snapshot?: Snapshot,
@@ -51,6 +61,12 @@ export function connectSetup(
     const picker = el('cam-import') as HTMLInputElement
     const editor = form.querySelector('.setup-editor')!
     editor.scrollTop = previous
+    revision(engine.camRevision(job, project.features, view.part))
+    const formValues = () => {
+      const values = Object.fromEntries(new FormData(form))
+      delete values['']
+      return values
+    }
     function clear() {
       stop()
       dialog.querySelector('.cam-preview')!.innerHTML = render('cam-preview')
@@ -89,8 +105,7 @@ export function connectSetup(
           }
           return
         }
-        const fields = Object.fromEntries(new FormData(form))
-        delete fields['']
+        const fields = formValues()
         const next = display(action, snapshot, fields)
         if (next.error) return message(next.error)
         if (action === 'save' || action === 'generate' || action === 'export') {
@@ -98,8 +113,10 @@ export function connectSetup(
           const checked = engine.readCamJob(raw)
           if (action === 'export') return download(checked)
           const result = engine.planCam(checked, next.part ? project.features : undefined)
+          lastValid = engine.camRevision(checked, project.features, next.part)
+          revision(lastValid)
           if (action === 'save') {
-            persist({ version: 1, job: raw, part: next.part })
+            persist({ version: 1, job: raw, part: next.part, id, lastValid })
             dialog.close()
           } else preview(checked, result)
           return
@@ -121,12 +138,22 @@ export function connectSetup(
       event.preventDefault()
       dispatch('generate')
     }
-    form.oninput = clear
+    form.oninput = () => {
+      try {
+        const draft = display('generate', snapshot, formValues())
+        const current = draft.error ? undefined : engine.camRevision(draft.job, project.features, draft.part)
+        if (revision(current)) clear()
+        else el('cam-manager-error').textContent = ''
+      } catch (error) {
+        clear()
+        revision()
+        message(error)
+      }
+    }
     form.onchange = (event) => {
       if ((event.target as HTMLInputElement).name === 'tool_id') dispatch('switch-tool')
     }
   }
-  const saved = project.manufacturing
   const setup = saved ? { job: engine.readCamJob(saved.job), selected: 0 } : undefined
   mount(display('open', setup))
   dialog.showModal()

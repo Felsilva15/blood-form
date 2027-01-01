@@ -18,6 +18,7 @@ import {
   type JointDynamics,
   type Instance,
   type Project,
+  type SetupRevision,
 } from './project.ts'
 
 // STEP transport can exceed the native project size. The kernel checks
@@ -413,6 +414,7 @@ type Kernel = {
   cad_accessibility(p: number, n: number, out: number, size: number): number
   cad_cam_plan(p: number, n: number, out: number, size: number): number
   cad_cam_setup: Kernel['cad_cam_plan']
+  cad_cam_revision: Kernel['cad_cam_plan']
   cad_cam_model: Kernel['cad_cam_plan']
   cad_cam_part: Kernel['cad_cam_plan']
   cad_draft_analysis(p: number, n: number, out: number, size: number): number
@@ -1501,6 +1503,9 @@ export async function startEngine(wasm: BufferSource) {
   }
   return {
     build,
+    camRevision(job: CamJob, features: Feature[], attached: boolean): SetupRevision {
+      return camOutput({ job: JSON.stringify(job), features, attached }, e.cad_cam_revision)
+    },
     readCamJob(raw: string): CamJob {
       return camOutput(raw, e.cad_cam_setup)
     },
