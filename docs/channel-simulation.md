@@ -19,7 +19,7 @@ All dimensions are millimetres, time is in seconds, angle is in degrees and volu
 | `turrets`          | Two shared-frame spindle registrations, required for concurrent cutting programs. See [timed clearance](#timed-clearance).                                                                                             |
 | `events`           | 1–128 reservations, including up to 16 program runs. Each supplies a unique positive `id`, `channel`, `kind`, nonnegative `start` and positive `duration`.                                                             |
 
-Channel 1 controls the main spindle. Channel 2 controls the pickup spindle. An event may name an event on the opposite channel in `wait`. That event must finish by the stated start. The kernel rejects unknown waits, cycles including channel order, overlapping use of a channel, shared turret station conflicts and conflicting access to the two spindles. Intervals include their start and exclude their end. Independent events may run concurrently. Overlapping cutting programs also require timed clearance, even if they use different stations. Effects are recorded in completion order.
+Channel 1 controls the main spindle. Channel 2 controls the pickup spindle. An event may name an event on the opposite channel in `wait`. That event must finish by the stated start. The kernel rejects unknown waits, cycles including channel order, overlapping use of a channel, shared turret station conflicts and conflicting access to the two spindles. Logical station and spindle reservations include their start and exclude their end. Independent events may run concurrently. Overlapping cutting programs also require timed clearance, even if they use different stations. Effects are recorded in completion order.
 
 | Event     | Resources and effects                                                                                                                                                                                                    |
 | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -38,6 +38,7 @@ Open **Manufacturing → Simulation → Channels → Turret example** or import 
 1. Change the second turret's `y` from 7 to 5.9 and run again. The envelopes intersect between recorded positions. A value of 6 produces tangency. Both block the entire review.
 2. Leave `y` at 5.9. Set the start of event 6 to 20 and the start of event 7 to 50. The same paths now clear each other during the remaining overlap from 20 to 34 seconds.
 3. Set event 6 to station 1. The logical station reservation still blocks the schedule.
+4. Restore **Turret example**. Set the second turret’s `z` to 17, event 6’s start to 34 and event 7’s start to 64. The two program reservations meet at 34 seconds. Both tips reach X 14 and Z 13 at that instant. The 7 mm separation in Y gives a 1 mm gap between turrets. Setting Y to 6 causes tangency and blocks the report.
 
 ### Registration and timing
 
@@ -45,7 +46,7 @@ Each turret requires a unique `channel` of 1 or 2, spindle face coordinates `x`,
 
 - The spindle axes are parallel to Z. Channel 1 starts at the initial bar face. Advances move that face along +Z and cutoff subtracts the part length and kerf. Channel 2 locates the free face of the separated part and faces the opposite direction. Its local Y and Z axes reverse. Transfer between these postures is idealized.
 - Each registered program uses one outside turn, outside profile or through cross drill with zero local origin. Turning uses local XYZ. Cross drilling maps the mill coordinates to local (bar radius + Z, Y − bar radius, −X). Indexing rotates the work under the tool. The assembly extends toward +X on both channels.
-- The kernel regenerates each tip path from its program. It times each linear segment at the recorded feed or declared rapid speed. A short reservation fails. Any remaining time holds the final pose. Only positive-duration overlaps between programs are compared. The check includes both endpoints of each overlapping span.
+- The kernel regenerates each tip path from its program. It times each linear segment at the recorded feed or declared rapid speed. A short reservation fails. Any remaining time holds the final pose. Registered geometric checks include both endpoints. If one channel finishes exactly when the other starts, the kernel compares both poses at that instant. Disjoint times and serial schedules without registrations receive no geometric comparison.
 - Each program allows up to 2,048 path positions plus a final hold. Input frame and tip coordinates must stay within ±10,000 mm. Tool gauge, envelope cross-section radius and turret radius are limited to 500 mm. Speeds range from 0.001 to 12,000 mm/min. Motion segments shorter than one microsecond fail.
 
 ### Checking the closest pair

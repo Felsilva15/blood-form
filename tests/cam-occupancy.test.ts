@@ -170,3 +170,54 @@ test('reversed input order, numerical contact margin, unregistered origin and se
   assert.ok(serial.warnings.some((w) => w.includes('No concurrent cutting envelopes')))
   assert.equal(serial.qualified, false)
 })
+
+function boundarySchedule(y: number) {
+  const q = cell()
+  Object.assign(q.turrets[1], { y, z: 17 })
+  q.events[5].start = 34
+  q.events[6].start = 64
+  return q
+}
+
+test('opposing programs at a shared timestamp reject both penetration and exact tangency', () => {
+  // Both programs are at X=14. CH1 ends at Z=9+4 and CH2 starts at Z=17-4.
+  // Their only separation is Y. The two turret radii total 6 mm.
+  for (const y of [0, 6]) {
+    const q = boundarySchedule(y)
+    assert.throws(() => run(q), /5 and 6: turret \/ turret interference at 34/)
+    // Swap the earlier and later runs. Neither merge order can drop the instant.
+    q.events[4].start = 34
+    q.events[5].start = 4
+    assert.throws(() => run(q), /5 and 6: turret \/ turret interference at 34/)
+  }
+})
+
+test('logical station locks release at the boundary while registered geometry stays checked', () => {
+  const q = boundarySchedule(7)
+  q.events[5].station = 1
+  const report = run(q)
+  assert.deepEqual(report.clearances, [
+    {
+      first: 5,
+      second: 6,
+      start: 34,
+      end: 34,
+      at: 34,
+      gap: 1,
+      pair: 'turret / turret',
+    },
+  ])
+  q.events[5].start = 33.999
+  assert.throws(() => run(q), /occupied station/)
+})
+
+test('separated clocks do not compare positions reached at different times', () => {
+  const q = boundarySchedule(0)
+  q.events[5].start = 34.001
+  q.events[6].start = 65
+  const report = run(q)
+  assert.deepEqual(report.clearances, [])
+  assert.equal(report.runs[0].steps.at(-1)?.at, 34)
+  assert.equal(report.runs[1].steps[0].at, 34.001)
+  assert.equal(report.qualified, false)
+})

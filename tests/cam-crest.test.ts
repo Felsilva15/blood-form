@@ -158,3 +158,40 @@ test('a bounded refinement run discards partial witnesses and retains independen
   assert.ok(b.crest_max >= 0 && b.crest_max < 1e-6)
   assert.ok(plan.warnings.some((w) => w.includes('refinement budget')))
 })
+
+test('a window beginning at a decimal tile seam excludes the low terrace but retains real overlaps', () => {
+  const job = coupon()
+  Object.assign(job.stock, { width: 10, length: 2 })
+  const op = {
+    id: 1,
+    kind: 'parallel',
+    columns: 25,
+    rows: 1,
+    heights: [-4, -4, -4, ...Array(22).fill(-1)],
+    x: 1.2,
+    y: 0,
+    width: 8,
+    length: 2,
+    step_over: 0.5,
+    step_down: 2,
+    scallop: 0.05,
+  }
+  job.operations = [op]
+  // The first three 0.4 mm tiles lie entirely outside this window.
+  // Both floating point representations must agree on the flat crest.
+  for (const x of [1.2, (3 * 10) / 25, 3 * (10 / 25)]) {
+    op.x = x
+    const b = engine.planCam(job).surface!.bounds!
+    const flat = 1 - Math.sqrt(1 - 0.25 ** 2)
+    assert.ok(b.crest_min <= flat && b.crest_max >= flat && b.crest_max < 0.05)
+    assert.equal(b.tiles.slice(0, 3), '000')
+    assert.equal(b.above_max, 0)
+  }
+  // This strip is narrower than the general geometry tolerance, yet
+  // thousands of floating point increments wider than the seam error.
+  op.x = 1.2 - 5e-12
+  const strip = engine.planCam(job).surface!.bounds!
+  assert.equal(strip.tiles[2], '4')
+  assert.ok(strip.crest_min > 2.99)
+  assert.ok(strip.above_min > 0 && strip.above_max < 2e-11)
+})

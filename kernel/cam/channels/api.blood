@@ -99,7 +99,7 @@ priv fn cam_channel_request(raw:str) -> str {
     report.warnings.push("Simulation only. Durations supplied by the schedule. Feed time is a lower bound.")
     report.warnings.push("Ideal grip, transfer and cutoff. No physical synchronization, parked-axis, receiver or enclosure checks.")
     if report.clearances.is_empty() { report.warnings.push("No concurrent cutting envelopes checked.") }
-    else { report.warnings.push("Shared-frame clearance covers modeled cutters, holders and turrets only during concurrent program reservations.") }
+    else { report.warnings.push("Shared-frame clearance covers modeled cutters, holders and turrets at common program times, including shared endpoints.") }
     if plan.guide==0.0 { report.warnings.push("No guide support limit supplied.") }
     std.json.encode(report)
 }
