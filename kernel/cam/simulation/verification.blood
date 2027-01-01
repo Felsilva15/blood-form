@@ -37,7 +37,8 @@ priv fn cam_verify_move(job:CamJob,a:CamMove,b:CamMove,r:f64) -> str {
 }
 
 priv fn cam_simulate(job:CamJob,path:CamPath,mut result:CamResult) -> str {
-    if path.moves.len()<2 || path.moves.len()>CAM_MOVE_LIMIT { return "invalid mill path size" }
+    let issue=cam_sequence(job,path)
+    if !issue.is_empty() { return issue }
     let a:view CamMove=path.moves[0]
     if a.kind!="start" || a.x!=0.0 || a.y!=0.0 || a.z!=job.clearance || a.feed!=0.0 ||
         path.moves[path.moves.len()-1].z!=job.clearance { return "invalid mill start or end" }

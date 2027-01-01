@@ -8,6 +8,8 @@ priv fn cam_run(job:CamJob,mut report:CamResult) -> str {
     if lathe {
         let issue=cam_lathe(job,mut path,mut report)
         if !issue.is_empty() { return issue }
+        let order=cam_sequence(job,path)
+        if !order.is_empty() { return order }
         report.removed_min=report.removed
         report.removed_max=report.removed
     } else {
