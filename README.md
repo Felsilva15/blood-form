@@ -6,6 +6,8 @@
 
 BloodForm is an independent, experimental community project. Its CAD and CAM kernel, test gallery and [BloodUI](https://github.com/withden/blood-ui) interface are written in [Blood](https://blood-lang.org/) and compiled to WebAssembly. The [Manufacturing workspace](docs/manufacturing.md) lets you create and simulate toolpaths offline. Try the [linked job, stock and review walkthrough](docs/integrated-manufacturing.md).
 
+[Watch the 60-second fixture collision demo](docs/demo/BloodForm-Demo.mp4) · [Download subtitles](docs/demo/BloodForm-Demo.srt)
+
 [Quick start](#quick-start) · [Kernel gallery](#kernel-gallery) · [Modeling](#modeling) · [Files and exports](#files-and-exports) · [Controls](#controls) · [Limitations](#limitations) · [Development](#development)
 
 ![BloodForm displaying a bearing housing, its feature history, and the 3D viewport](docs/BloodForm.png)
