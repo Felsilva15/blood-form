@@ -81,6 +81,11 @@ priv fn setup_sheet_op(job:SetupJob,i:u64) -> str {
     if op.length>0.0 && job.machine!="lathe" { cuts.push("Length ${op.length} ") }
     if op.step_down>0.0 { cuts.push("Step down ${op.step_down} ") }
     if op.step_over>0.0 { cuts.push("Step over ${op.step_over} ") }
+    if op.cutting is .Some(data) {
+        if data.feed>0.0 { cuts.push("Feed ${data.feed} ") }
+        if data.plunge>0.0 { cuts.push("Plunge ${data.plunge} ") }
+        if !data.material.is_empty() { cuts.push("For ${escape(data.material)} ") }
+    }
     if op.lead is .Some(distance) { cuts.push("Lead $distance ") }
     if op.allowance>0.0 { cuts.push("Allowance ${op.allowance}") }
     if cuts.is_empty() { cuts="Through" }
@@ -104,6 +109,7 @@ priv fn setup_sheet_body(review:SetupReview,summary:CamSummary) -> str {
     }
     out.push("<p>${escape(sheet.frame)} ${escape(sheet.interpolation)}</p>")
     out.push("<p>${escape(sheet.checks)}</p>")
+    if !job.material.is_empty() { out.push("<p><b>Stock material</b> ${escape(job.material)}</p>") }
     out.push("<p><b>Units</b> ${escape(sheet.units)}</p>")
     if job.travel.is_some() || !job.fixtures.is_empty() {
         out.push("<table><thead><tr><th>Envelope</th><th>Lower XYZ</th><th>Size XYZ</th></tr></thead><tbody>")

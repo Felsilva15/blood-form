@@ -16,7 +16,13 @@ priv struct SetupBox { x:f64,y:f64,z:f64,width:f64,length:f64,height:f64 }
 @derive(Copy,std.Json)
 priv struct SetupBand { z:f64,length:f64,outer:f64,inner:f64 }
 @derive(std.Json)
+priv struct CuttingData {
+    @std.Json(omit_empty) material:str=""
+    feed:f64=0.0,plunge:f64=0.0
+}
+@derive(std.Json)
 priv struct SetupCut {
+    @std.Json(omit_empty) cutting:Option<CuttingData> = .None
     id:u64=0,kind:str,tool_id:u64=0,suppressed:bool=false
     x:f64=0.0,y:f64=0.0,z:f64=0.0,width:f64=0.0,length:f64=0.0,depth:f64=0.0
     step_down:f64=0.0,step_over:f64=0.0
@@ -29,6 +35,7 @@ priv struct SetupCut {
 }
 @derive(std.Json)
 priv struct SetupJob {
+    @std.Json(omit_empty) material:str=""
     version:u64=1,machine:str,stock:SetupStock,tool:SetupTool,clearance:f64
     origin:SetupOrigin=SetupOrigin {},tools:Vec<SetupTool> = []
     resolution:f64=0.0,fixtures:Vec<SetupBox> = []
@@ -154,6 +161,7 @@ priv fn setup_box(s:State,key:str,mut b:SetupBox) -> Option<bool> {
 }
 
 priv fn setup_collect(s:State,mut job:SetupJob,index:u64) -> Option<bool> {
+    if s.values.lookup("material") is .Some(label) { job.material=label.trim().clone() }
     job.stock.width=setup_read(s,"stock.width",job.stock.width)?
     job.stock.length=setup_read(s,"stock.length",job.stock.length)?
     job.stock.depth=setup_read(s,"stock.depth",job.stock.depth)?
@@ -177,6 +185,11 @@ priv fn setup_collect(s:State,mut job:SetupJob,index:u64) -> Option<bool> {
     }
     if index>=job.operations.len() { return .Some(true) }
     let op=job.operations[index].clone()
+    let data=op.cutting.clone() ?? CuttingData {}
+    data.feed=setup_read(s,"cutting.feed",data.feed)?
+    data.plunge=setup_read(s,"cutting.plunge",data.plunge)?
+    if s.values.lookup("cutting.material") is .Some(label) { data.material=label.trim().clone() }
+    op.cutting=if data.feed==0.0 && data.plunge==0.0 && data.material.is_empty() { .None } else { .Some(move data) }
     let t=setup_tool(job,op.tool_id)?
     t.diameter=setup_read(s,"tool.diameter",t.diameter)?
     t.flute=setup_read(s,"tool.flute",t.flute)?

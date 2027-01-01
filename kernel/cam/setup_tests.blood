@@ -70,3 +70,14 @@ test "CAM revisions track authored part history and the complete tool snapshot" 
     let tool=cam_input_revision(job,[part],true)
     assert tool.design==edit.design && tool.inputs!=edit.inputs
 }
+
+test "CAM setup applies a material-specific rate to a shared tool without mutating the default" {
+    let job=std.json.decode<CamJob>(setup_drills())?
+    job.operations[1].tool_id=0
+    job.operations[1].cutting=.Some(CuttingData {plunge:27.0,material:"6061-T6"})
+    assert cam_validate(job).contains("material")
+    job.material="6061-T6"
+    assert cam_validate(job).is_empty()
+    assert cam_tool(job,1).plunge==27.0 && cam_tool(job,1).feed==300.0
+    assert cam_tool(job,0).plunge==50.0 && job.tool.plunge==50.0
+}
