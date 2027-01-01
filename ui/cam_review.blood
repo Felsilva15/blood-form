@@ -87,6 +87,9 @@ priv fn setup_sheet_op(job:SetupJob,i:u64) -> str {
 }
 
 priv fn setup_sheet_box(title:str,b:SetupBox) -> str {
+    if b.shape is .Some(.cylinder) {
+        return "<tr><th scope=\"row\">$title</th><td>${b.x}, ${b.y}, ${b.z}</td><td>Ø ${b.width} × ${b.height} high</td></tr>"
+    }
     "<tr><th scope=\"row\">$title</th><td>${b.x}, ${b.y}, ${b.z}</td><td>${b.width} × ${b.length} × ${b.height}</td></tr>"
 }
 
@@ -106,8 +109,14 @@ priv fn setup_sheet_body(review:SetupReview,summary:CamSummary) -> str {
     if job.travel.is_some() || !job.fixtures.is_empty() {
         out.push("<table><thead><tr><th>Envelope</th><th>Lower XYZ</th><th>Size XYZ</th></tr></thead><tbody>")
         if job.travel is .Some(box) { out.push(setup_sheet_box("Travel",box)) }
-        for i in 0..job.fixtures.len() { out.push(setup_sheet_box("Fixture ${i+1}",job.fixtures[i])) }
+        for i in 0..job.fixtures.len() { out.push(setup_sheet_box(setup_fixture_title(i,job.fixtures[i]),job.fixtures[i])) }
         out.push("</tbody></table>")
+        for b in job.fixtures {
+            if b.shape is .Some(.cylinder) {
+                out.push("<p>For each vertical cylinder, lower XYZ marks the corner of its bounding square at the base.</p>")
+                break
+            }
+        }
     }
     out.push("<h3>Tool list</h3><table><thead><tr><th>Tool</th><th>Ø</th><th>Flute</th><th>Feed</th><th>Plunge</th><th>Holder</th></tr></thead><tbody>")
     out.push(setup_sheet_tool(job.tool))

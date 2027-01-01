@@ -17,8 +17,12 @@ priv fn setup_dims(prefix:str,b:SetupBox) -> str {
     let out=setup_number("$prefix.x","$prefix X",b.x)
     out.push(setup_number("$prefix.y","$prefix Y",b.y))
     out.push(setup_number("$prefix.z","$prefix Z",b.z))
-    out.push(setup_number("$prefix.width","Width",b.width))
-    out.push(setup_number("$prefix.length","Length",b.length))
+    if b.shape is .Some(.cylinder) {
+        out.push(setup_number("$prefix.width","Diameter",b.width))
+    } else {
+        out.push(setup_number("$prefix.width","Width",b.width))
+        out.push(setup_number("$prefix.length","Length",b.length))
+    }
     out.push(setup_number("$prefix.height","Height",b.height))
     out
 }
@@ -53,10 +57,13 @@ priv fn setup_stock(s:State,job:SetupJob) -> str {
     } else { out.push(setup_button("add-travel","Add travel limits",false)) }
     if job.machine=="mill" {
         for i in 0..job.fixtures.len() {
-            out.push("<fieldset class=\"cam-fields\"><legend>Fixture ${i+1}</legend>${setup_dims("fixture.$i",job.fixtures[i])}</fieldset>")
+            out.push(setup_fixture_fields(i,job.fixtures[i]))
             out.push(setup_button("remove-fixture:$i","Remove fixture ${i+1}",false))
         }
+        out.push("<div class=\"setup-line\">")
         out.push(setup_button("add-fixture","Add fixture",job.fixtures.len()>=64))
+        out.push(setup_button("add-fixture-cylinder","Add cylinder",job.fixtures.len()>=64))
+        out.push("</div>")
     }
     let choices=""
     for key in ["mill","lathe","laser","plasma"] { choices.push(option(key,key,job.machine==key)) }

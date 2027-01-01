@@ -17,6 +17,7 @@ priv fn cam_keys(value:std.json.Value,group:str) -> bool {
         "operations"=>" id tool_id suppressed kind target allowance x y z width length depth step_down step_over points islands columns rows heights "
         "points"=>" x y "
         "fixtures" | "travel"=>" x y z width length height "
+        "workholding"=>" x y z width length height id role shape "
         "bands"=>" z length outer inner "
         _=>{ return false }
     }
@@ -24,6 +25,8 @@ priv fn cam_keys(value:std.json.Value,group:str) -> bool {
     if keys.len()>24 { return false }
     for i in 0..keys.len() {
         let key=keys.get(i).clone()
+        if group=="workholding" && (key=="shape" || key=="role" || key=="id") &&
+            std.json.encode(values.get(i))=="null" { return false }
         if key.is_empty() || key.contains(" ") || !allowed.contains(" $key ") { return false }
         for j in 0..i { if keys.get(j)==key { return false } }
         if key=="path" || key=="checkpoint" || key=="origin" || key=="stock" || key=="tool" || key=="travel" {
@@ -38,8 +41,9 @@ priv fn cam_keys(value:std.json.Value,group:str) -> bool {
             }
         } else if key=="moves" || key=="tools" || key=="operations" || key=="points" || key=="fixtures" || key=="bands" {
             let .List {items}=values.get(i) else { return false }
+            let child=if key=="fixtures" && group=="job" { "workholding" } else { key.clone() }
             for k in 0..items.len() {
-                if !cam_keys(items.get(k),key) { return false }
+                if !cam_keys(items.get(k),child) { return false }
             }
         }
     }
@@ -53,6 +57,9 @@ priv fn cam_beam(job:CamJob) -> bool { job.machine=="laser" || job.machine=="pla
 priv fn cam_validate(job:CamJob) -> str {
     if !job.near.is_finite() || job.near<0.0 || job.near>100000.0 ||
         (job.near>0.0 && job.machine!="mill") { return "Near miss limit requires a mill and a distance in [0, 100000] mm" }
+    if job.travel is .Some(limits) && !cam_valid_box(limits) { return "Invalid travel limits" }
+    let workholding=cam_fixtures_valid(job.fixtures)
+    if !workholding.is_empty() { return workholding }
     let stock=job.stock
     let tool=job.tool
     if !cam_size(stock.depth) || !cam_size(job.clearance) ||

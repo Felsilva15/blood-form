@@ -12,7 +12,12 @@ priv struct SetupStock { width:f64=0.0,length:f64=0.0,radius:f64=0.0,depth:f64 }
 @derive(Copy,std.Json)
 priv struct SetupOrigin { x:f64=0.0,y:f64=0.0,z:f64=0.0 }
 @derive(Copy,std.Json)
-priv struct SetupBox { x:f64,y:f64,z:f64,width:f64,length:f64,height:f64 }
+priv struct SetupBox {
+    x:f64,y:f64,z:f64,width:f64,length:f64,height:f64
+    @std.Json(omit_empty) id:Option<u32> = .None
+    @std.Json(omit_empty) shape:Option<SetupFixtureShape> = .None
+    @std.Json(omit_empty) role:Option<SetupFixtureRole> = .None
+}
 @derive(Copy,std.Json)
 priv struct SetupBand { z:f64,length:f64,outer:f64,inner:f64 }
 @derive(std.Json)
@@ -169,7 +174,7 @@ priv fn setup_collect(s:State,mut job:SetupJob,index:u64) -> Option<bool> {
     }
     for i in 0..job.fixtures.len() {
         let b=job.fixtures[i]
-        let _=setup_box(s,"fixture.$i",mut b)?
+        let _=setup_fixture_read(s,"fixture.$i",mut b)?
         job.fixtures[i]=b
     }
     if index>=job.operations.len() { return .Some(true) }
@@ -279,10 +284,11 @@ priv fn setup_action(s:State,mut job:SetupJob,mut index:u64) -> str {
         let next=std.num.parse_u64(action[7..]) ?? n
         if next>=n { return "Choose an operation." }
         index=next
-    } else if action=="add-fixture" {
+    } else if action=="add-fixture" || action=="add-fixture-cylinder" {
         if job.machine!="mill" || job.fixtures.len()>=64 { return "Mill jobs support up to 64 fixtures." }
-        job.fixtures.push(SetupBox {x:59.0,y:14.0,z: -3.0,width:8.0,length:12.0,height:8.0})
+        setup_add_fixture(mut job,action=="add-fixture-cylinder")
     } else if action.starts_with("remove-fixture:") {
+        setup_number_fixtures(mut job)
         let i=std.num.parse_u64(action[15..]) ?? job.fixtures.len()
         let _=job.fixtures.remove(i) ?? { return "Choose a fixture." }
     } else if action=="add-travel" {

@@ -12,7 +12,7 @@ Use the [linked plate](../examples/cam/linked-plate.json) with [its CAD part](..
 
 | Report field | Meaning |
 | --- | --- |
-| `setup` | Portable record of the supplied job, process, tool definitions, fixture boxes, datum, interpreted units, time basis and limitations. The revision binds normalized input and part history. Regeneration of a linked job still requires the part. |
+| `setup` | Portable record of the supplied job, process, tool definitions, workholding, datum, interpreted units, time basis and limitations. The revision binds normalized input and part history. Regeneration of a linked job still requires the part. |
 | `path.moves`, `tooling` | Absolute endpoints in stock coordinates. Each segment starts at the previous endpoint. Indices are zero-based. Tool events identify the operation, selected tool ID, saved operation ID and boundary move. Time includes feed and plunge only. |
 | `checkpoints` | Milling and sheet stock at selected operation boundaries. Each checkpoint includes the final move index, operation, key, sampled removed volume and row-major Z grid. The first cell is at the lower-left of the blank. |
 | `changes` | Only samples lowered by a move. Each entry carries a move index, cell indices and new Z level. The kernel reconstructs any display frame from the nearest preceding checkpoint and the following updates. |
@@ -22,11 +22,19 @@ Use the [linked plate](../examples/cam/linked-plate.json) with [its CAD part](..
 | `unknown_cells` | Number of grid samples without an applicable comparison. A mixed job with an unsupported comparison reports the entire grid as unchecked. A lathe has no planar cells. |
 | `warnings` | Near misses, missing models, sparse checkpoints or unavailable comparisons. Always inspect these even if planning succeeded. |
 
+## Milling workholding
+
+In **Job setup → Setup**, add a box or choose **Add cylinder**. Set its role, dimensions and position in stock coordinates. A cylinder stands parallel to Z. X and Y locate the lower corner of its bounding square and Z locates its base. The diameter controls both `width` and `length` in the saved job. The kernel requires equal dimensions and a diameter and height of at least 0.001 mm.
+
+Each milling fixture can carry a `shape` (`box` or `cylinder`), a `role` (`clamp`, `locator` or `support`) and a unique integer `id` from 1 to 999999999. Older records default to box, clamp and their one-based position. The editor assigns IDs before removing a fixture to keep the remaining references stable. All roles receive the same contact checks. Travel remains a plain axis-aligned box. These checks assume fixed workholding and do not assess retention.
+
+Generate the [round locator example](../examples/cam/cylindrical-fixture.json). The slot ends at (11, 7) mm and locator 42 is centered at (12.5, 8.5) mm. Each radius is 1 mm, giving a minimum clearance of about 0.12132 mm. The near-miss warning identifies the locator. Changing its shape to `box` causes contact at the corner. The report includes `clearance_fixture` when a fixture is the nearest recorded pair. It gives the row number, ID, role, shape and tool component. The preview uses a 48-point display outline from `fixture_outlines`. The kernel checks the continuous circular boundary independently of that outline.
+
 ## Tool clearance
 
 Set all three dimensions of a mill assembly in millimeters. `stickout` is the distance from the tip to the bottom of the cylindrical holder and must be at least the flute length. `holder_diameter` and `holder_length` define its finite extent. Omitting an assembly uses an upward, unbounded cylinder of cutter diameter for fixture checks and reports the holder as unchecked.
 
-Every checked lateral motion stays at a fixed Z. Every checked vertical motion stays at fixed XY. For both classes, the kernel measures the complete swept cutter and holder against each fixture box, including tangency between endpoints. Clearance at or below 0.00000001 mm blocks the job. The diagnostic identifies the operation, move and fixture or stock cell. Travel checks cover the reference point translated by the stock origin.
+Every checked lateral motion stays at a fixed Z. Every checked vertical motion stays at fixed XY. For both classes, the kernel measures the complete swept cutter and holder against each declared fixture, including tangency between endpoints. Clearance at or below 0.00000001 mm blocks the job. The diagnostic identifies the operation, move and fixture or stock cell. Travel checks cover the reference point translated by the stock origin.
 
 Set `near` to a nonnegative mill warning distance. `clearance_min`, `clearance_move` and `clearance_pair` identify the nearest measured fixture pair or a closer holder-to-stock lower bound within the warning distance. A value of −1 means no measured gap was recorded. The holder check uses the guaranteed-cleared stock depth and expands cells by the half diagonal in `uncertainty`. Ambiguous stock contact blocks generation. Refine the sampling or revise the setup before trying again.
 
