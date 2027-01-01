@@ -1,0 +1,8 @@
+{
+  "mode": "wrap", "radius": 3, "reach": 16, "holder": 6, "length": 12,
+  "feed": 120, "tolerance": 0.01, "drum": 20, "fixtures": [],
+  "curve": [
+    {"x": 0, "y": 60, "z": 2.5},
+    {"x": 3, "y": 64, "z": 2.5}
+  ]
+}

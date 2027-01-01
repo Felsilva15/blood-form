@@ -1,0 +1,207 @@
+namespace bloodform
+
+// Reconstruct the actual active prefix through the verifier. Detailed
+// review output is unnecessary for planning and never supplied by a host.
+priv fn cam_prefix(job:CamJob,index:u64,path:CamPath,mut g:CamGrid) -> str {
+    let prefix=job.clone()
+    prefix.review=false
+    while prefix.operations.len()>index { let _=prefix.operations.pop() ?? { return CAM_XY_LIMIT } }
+    if path.moves.len()>1 {
+        let before=CamResult {}
+        let issue=cam_simulate(prefix,path,mut before)
+        if !issue.is_empty() { return issue }
+        let travel=cam_travel(prefix,path)
+        if !travel.is_empty() { return travel }
+        g.nx=before.columns
+        g.ny=before.rows
+        g.heights=move before.heights
+    } else {
+        if job.operations[index].kind=="rest" { return "Rest milling requires a previous cut" }
+        let pitch=if job.resolution==0.0 { std.num.max(job.stock.width,job.stock.length)/64.0 } else { job.resolution }
+        if !cam_size(pitch) && job.resolution!=0.0 { return "Invalid planning grid pitch" }
+        let nx=(job.stock.width/pitch).ceil()
+        let ny=(job.stock.length/pitch).ceil()
+        if nx<1.0 || ny<1.0 || nx>512.0 || ny>512.0 || nx*ny>65536.0 { return "Invalid planning grid size" }
+        g.nx=nx.to_u64()
+        g.ny=ny.to_u64()
+        g.heights=Vec.filled<f64>(g.nx*g.ny,0.0)
+    }
+    g.dx=job.stock.width/g.nx.to_f64()
+    g.dy=job.stock.length/g.ny.to_f64()
+    if g.dx>g.r || g.dy>g.r { return "Use a stock grid pitch no larger than the cleanup tool radius" }
+    g.inside=Vec.filled<f64>(g.nx*g.ny,0.0)
+    g.outside=Vec.filled<f64>(g.nx*g.ny,0.0)
+    ""
+}
+
+priv fn cam_clearance_region(job:CamJob,op:CamOp,r:f64) -> Vec<XY> {
+    if !op.points.is_empty() {
+        if op.x!=0.0 || op.y!=0.0 || op.width!=0.0 || op.length!=0.0 { return [] }
+        return cam_xy_pocket_inset(job.stock,op.points,r)
+    }
+    if op.x<0.0 || op.y<0.0 || op.x+op.width>job.stock.width || op.y+op.length>job.stock.length ||
+        op.width<=2.0*r+CAM_XY_EPS || op.length<=2.0*r+CAM_XY_EPS { return [] }
+    let l=op.x+r
+    let a=op.y+r
+    let h=op.x+op.width-r
+    let b=op.y+op.length-r
+    [XY {x:l,y:a},XY {x:h,y:a},XY {x:h,y:b},XY {x:l,y:b}]
+}
+
+priv fn cam_chord(loop_points:[XY],y:f64) -> Span {
+    let row=Span {low:1e30,high: -1e30}
+    for i in 0..loop_points.len() {
+        let a=loop_points[i]
+        let b=loop_points[(i+1)%loop_points.len()]
+        if y<std.num.min(a.y,b.y) || y>std.num.max(a.y,b.y) { continue }
+        if a.y==b.y {
+            row.low=std.num.min(row.low,std.num.min(a.x,b.x))
+            row.high=std.num.max(row.high,std.num.max(a.x,b.x))
+        } else {
+            let x=a.x+(b.x-a.x)*((y-a.y)/(b.y-a.y))
+            row.low=std.num.min(row.low,x)
+            row.high=std.num.max(row.high,x)
+        }
+    }
+    row
+}
+
+// Project each reachable material sample onto this compensated chord.
+// Merge nearby projections only when the interval stays in the convex
+// center region. A narrow sliver may need only one vertical plunge.
+priv fn cam_material(g:CamGrid,line:Span,y:f64,z:f64,mut spans:Vec<Span>,mut budget:u64) -> bool {
+    if line.low>line.high { return true }
+    let lo=cam_cell(y-g.r,g.dy,g.ny)
+    let hi=cam_cell(y+g.r,g.dy,g.ny-1)+1
+    let work=(hi-lo)*g.nx
+    if work>budget { return false }
+    budget-=work
+    for i in 0..g.nx {
+        let x=(i.to_f64()+0.5)*g.dx
+        let center=std.num.clamp(x,line.low,line.high)
+        let dx=x-center
+        if dx.abs()>g.r { continue }
+        for j in lo..hi {
+            if g.heights[j*g.nx+i]<=z { continue }
+            let dy=(j.to_f64()+0.5)*g.dy-y
+            if dx*dx+dy*dy>g.r*g.r { continue }
+            let n=spans.len()
+            if n==0 || center-spans[n-1].high>2.0*g.r {
+                spans.push(Span {low:center,high:center})
+            } else { spans[n-1].high=center }
+            break
+        }
+    }
+    true
+}
+
+priv fn cam_stock_pass(mut g:CamGrid,index:u64,job:CamJob,row:Span,y:f64,z:f64,fixed:bool,mut path:CamPath) -> bool {
+    if !fixed {
+        if !cam_emit(mut path,index,"rapid",row.low,y,job.clearance,0.0) ||
+            !cam_emit(mut path,index,"plunge",row.low,y,z,job.tool.plunge) ||
+            !cam_emit(mut path,index,"cut",row.high,y,z,job.tool.feed) ||
+            !cam_emit(mut path,index,"rapid",row.high,y,job.clearance,0.0) { return false }
+    }
+    let s=cam_wall(XY {x:row.low,y},XY {x:row.high,y})
+    s.z=z
+    cam_sample(s,mut g)
+}
+
+priv struct CamRoughScan {
+    fixed:bool=false,passes:u64=0,skipped:f64=0.0,load:CamCutMeasure=CamCutMeasure {}
+}
+
+// The control takes every accessible full chord at the programmed step.
+// It only updates its private grid and never appends motion to the job.
+priv fn cam_stock_rows(station:CamJob,index:u64,op:CamOp,shape:CamRoughProfile,
+    mut g:CamGrid,mut path:CamPath,mut scan:CamRoughScan) -> str {
+    let adaptive=op.kind=="adaptive"
+    let target=if !adaptive { 180.0 } else if op.engagement==0.0 { 90.0 } else { op.engagement }
+    let levels=(op.depth/op.step_down).ceil().to_u64()
+    let budget=16000000u64
+    let probes=16000000u64
+    let samples=32000000u64
+    let attempts=0u64
+    for k in 1..(levels+1) {
+        let z= -std.num.min(op.depth,k.to_f64()*op.step_down)
+        let y=shape.low
+        let step=0.0f64
+        while true {
+            attempts+=1
+            if attempts>50000 || attempts*shape.walls.len()>500000 { return CAM_XY_LIMIT }
+            let at=std.num.min(shape.high,y+step)
+            let lines:Vec<Span>=[]
+            if !cam_rough_chords(shape,op,at,mut lines) { return "Could not bound a roughing chord" }
+            let spans:Vec<Span>=[]
+            let skipped=0.0f64
+            for line in lines {
+                if scan.fixed { spans.push(line); continue }
+                skipped+=line.high-line.low
+                // Distinct chords never merge across a protected wall.
+                let fresh:Vec<Span>=[]
+                if !cam_material(g,line,at,z,mut fresh,mut budget) { return CAM_XY_LIMIT }
+                for span in fresh { spans.push(span) }
+            }
+            if adaptive && !scan.fixed && step>g.dy*1.01 {
+                let trial=CamCutMeasure {}
+                for span in spans {
+                    if !cam_scan_angles(g,span,at,z,target,shape.probes,mut probes,mut trial) { return CAM_XY_LIMIT }
+                    if trial.peak_degrees>target { break }
+                }
+                if trial.peak_degrees>target {
+                    step=std.num.max(g.dy,step*0.5)
+                    continue
+                }
+            }
+            for span in spans {
+                if !cam_scan_angles(g,span,at,z,target,shape.probes,mut probes,mut scan.load) ||
+                    !cam_cut_footprint(g,span,at,z,mut samples,mut scan.load) ||
+                    !cam_stock_pass(mut g,index,station,span,at,z,scan.fixed,mut path) { return CAM_XY_LIMIT }
+                skipped-=span.high-span.low
+            }
+            if !spans.is_empty() { scan.passes+=1 }
+            scan.skipped+=std.num.max(0.0,skipped)
+            if at>=shape.high { break }
+            y=at
+            step=std.num.min(op.step_over,shape.high-y)
+        }
+    }
+    // Exclude first contact. The angular integral spans lateral feeds only.
+    if scan.load.reentries>0 { scan.load.reentries-=1 }
+    if scan.load.cut_mm>0.0 { scan.load.mean_degrees/=scan.load.cut_mm }
+    ""
+}
+
+priv fn cam_stock_rough(job:CamJob,index:u64,mut path:CamPath,mut report:CamResult) -> str {
+    let op:view CamOp=job.operations[index]
+    let station=cam_station(job,index)
+    let tool=station.tool
+    if op.z!=0.0 || op.depth<=0.0 || op.depth>job.stock.depth || op.depth>tool.flute ||
+        op.step_down<=0.0 || op.step_over<=0.0 || op.step_over>tool.diameter {
+        return "Check roughing depth, flute length, stepdown and stepover"
+    }
+    let levels=(op.depth/op.step_down).ceil()
+    if levels>1024.0 || report.engagement.len()>=8 { return CAM_XY_LIMIT }
+    let shape=CamRoughProfile {}
+    let boundary=cam_rough_profile(job,op,tool.diameter*0.5,mut shape)
+    if !boundary.is_empty() { return boundary }
+    let g=CamGrid {nx:0,ny:0,dx:0.0,dy:0.0,r:tool.diameter*0.5,heights:[],inside:[],outside:[]}
+    let issue=cam_prefix(job,index,path,mut g)
+    if !issue.is_empty() { return issue }
+    let control=g.clone()
+    let measured=CamRoughScan {}
+    let fixed=CamRoughScan {fixed:true}
+    issue=cam_stock_rows(station,index,op,shape,mut g,mut path,mut measured)
+    if !issue.is_empty() { return issue }
+    if measured.load.entries==0 { return "No reachable stock remains at this resolution" }
+    issue=cam_stock_rows(station,index,op,shape,mut control,mut path,mut fixed)
+    if !issue.is_empty() { return issue }
+    let limited=measured.load.above_target_mm>0.0
+    if limited {
+        report.warnings.push("Operation ${index+1}: sampled engagement exceeds the target at entry or minimum row spacing.")
+    }
+    report.engagement.push(CamEngagement {op:index,passes:measured.passes,entries:measured.load.entries,
+        skipped_mm:measured.skipped,cut_mm:measured.load.cut_mm,peak_degrees:measured.load.peak_degrees,limited,
+        measured:measured.load,fixed:fixed.load})
+    ""
+}

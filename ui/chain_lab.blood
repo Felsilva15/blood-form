@@ -1,0 +1,159 @@
+namespace workbench
+
+priv fn chain_request(s:State) -> str {
+    if s.query=="open" || s.query=="reset" {
+        return r#"{
+  "mode": "region", "tolerance": 0.05,
+  "segments": [
+    { "kind": "line", "start": {"x":26,"y":22}, "end": {"x":6,"y":22} },
+    { "kind": "line", "start": {"x":6,"y":6}, "end": {"x":26,"y":6} },
+    { "kind": "line", "start": {"x":6,"y":22}, "end": {"x":6,"y":6} },
+    { "kind": "arc", "start": {"x":26,"y":6}, "end": {"x":26,"y":22},
+      "center": {"x":26,"y":14}, "clockwise": false }
+  ],
+  "stock": {"width":40,"length":28,"depth":8},
+  "tool": {"diameter":4,"flute":10,"feed":240,"plunge":70},
+  "clearance":5, "depth":3, "step_down":1.5, "step_over":1.5, "resolution":0.25
+}"#
+    }
+    if s.query=="job" {
+        let bad=r#"{"error":"Review the unchanged chain before saving its job."}"#
+        if s.laboratory_input!=value(s,"request") { return bad }
+        let result=std.json.decode<ChainDisplay>(s.laboratory_result) ?? { return bad }
+        if result.job.is_empty() { return bad }
+        return result.job
+    }
+    if s.query=="nested" {
+        return r#"{
+  "mode": "region", "tolerance": 0.05,
+  "segments": [
+    {"kind":"line","start":{"x":56,"y":56},"end":{"x":4,"y":56}},
+    {"kind":"line","start":{"x":56,"y":4},"end":{"x":56,"y":56}},
+    {"kind":"line","start":{"x":4,"y":56},"end":{"x":4,"y":4}},
+    {"kind":"line","start":{"x":4,"y":4},"end":{"x":56,"y":4}}
+  ],
+  "islands": [
+    [
+      {"kind":"line","start":{"x":24,"y":24},"end":{"x":36,"y":24}},
+      {"kind":"line","start":{"x":36,"y":36},"end":{"x":24,"y":36}},
+      {"kind":"line","start":{"x":36,"y":24},"end":{"x":36,"y":36}},
+      {"kind":"line","start":{"x":24,"y":36},"end":{"x":24,"y":24}}
+    ],
+    [
+      {"kind":"arc","start":{"x":45,"y":30},"end":{"x":15,"y":30},"center":{"x":30,"y":30},"clockwise":false},
+      {"kind":"arc","start":{"x":15,"y":30},"end":{"x":45,"y":30},"center":{"x":30,"y":30},"clockwise":false}
+    ]
+  ],
+  "stock":{"width":60,"length":60,"depth":10},
+  "tool":{"diameter":4,"flute":12,"feed":240,"plunge":75},
+  "clearance":6, "depth":3, "step_down":3, "step_over":1, "resolution":0.25
+}"#
+    }
+    if s.query=="bezier" {
+        return r#"{
+  "mode": "trace", "tolerance": 0.05,
+  "segments": [
+    { "kind": "bezier", "start": {"x":6,"y":6}, "end": {"x":30,"y":6},
+      "c1": {"x":6,"y":22}, "c2": {"x":30,"y":22} }
+  ],
+  "stock": {"width":40,"length":28,"depth":8},
+  "tool": {"diameter":4,"flute":10,"feed":240,"plunge":70},
+  "clearance":5, "depth":3, "step_down":1.5, "resolution":0.25
+}"#
+    }
+    guided_input(s,"mode tolerance segments stock tool clearance depth step_down")
+}
+
+@derive(Copy,std.Json)
+priv struct ChainBlank { stock:SetupStock }
+@derive(std.Json)
+priv struct ChainSummary { cut_mm:f64,feed_minutes:f64,removed:f64,warnings:Vec<str> }
+@derive(std.Json)
+priv struct ChainRing {
+    number:u64,parent:u64,level:u64,orientation:str,points:Vec<Corner>,length:f64,area:f64
+}
+@derive(std.Json)
+priv struct ChainDisplay {
+    job:str="",boundaries:Vec<ChainRing> = [],net_area:Option<f64> = .None,margin:Option<f64> = .None
+    points:Vec<Corner>,closed:bool,orientation:str,length:f64,area:f64,report:ChainSummary
+}
+
+// Draw only the ordered vertices returned by the kernel. The plan view
+// shows the prepared boundary before cutter compensation.
+priv fn chain_plot(r:ChainDisplay,stock:SetupStock) -> str {
+    if r.points.is_empty() || r.points.len()>4096 { return "" }
+    let coords=""
+    for p in r.points { coords.push("${p.x},${p.y} ") }
+    let start=r.points[0]
+    if r.closed { coords.push("${start.x},${start.y}") }
+    let w=stock.width
+    let h=stock.length
+    let html="<svg role=\"img\" aria-label=\"Ordered chain on stock\" style=\"width:100%;height:180px\" viewBox=\"0 0 $w $h\">"
+    html.push("<rect width=\"$w\" height=\"$h\" fill=\"var(--soft)\" stroke=\"var(--line)\" vector-effect=\"non-scaling-stroke\"/>")
+    html.push("<g transform=\"translate(0 $h) scale(1 -1)\"><polyline points=\"$coords\" fill=\"none\" stroke=\"var(--brand-ink)\" stroke-width=\"2\" vector-effect=\"non-scaling-stroke\"/>")
+    for ring in r.boundaries {
+        if ring.number==1 || ring.points.is_empty() { continue }
+        let path=""
+        for p in ring.points { path.push("${p.x},${p.y} ") }
+        let first=ring.points[0]
+        path.push("${first.x},${first.y}")
+        let color=if ring.level%2==0 { "var(--brand-ink)" } else { "var(--danger)" }
+        html.push("<polyline points=\"$path\" fill=\"none\" stroke=\"$color\" stroke-width=\"2\" vector-effect=\"non-scaling-stroke\"/>")
+    }
+    html.push("<circle cx=\"${start.x}\" cy=\"${start.y}\" r=\"1.3%\" fill=\"var(--brand-ink)\"/></g></svg>")
+    html.push("<p>Ordered boundary before compensation · Start at (${cam_measure(start.x)}, ${cam_measure(start.y)}) mm</p>")
+    html
+}
+
+priv fn chain_review(r:ChainDisplay,stock:SetupStock) -> str {
+    let orientation=match r.orientation {
+        "cw"=>"Clockwise"
+        "ccw"=>"Counterclockwise"
+        _=>"Open"
+    }
+    let html="<div class=\"lab-stats\">"
+    html.push(lab_metric("Direction",orientation))
+    html.push(lab_metric("Points","${r.points.len()}"))
+    html.push(lab_metric("Length","${cam_measure(r.length)} mm"))
+    if r.closed { html.push(lab_metric("Area","${cam_measure(r.area)} mm²")) }
+    html.push(lab_metric("Removed","${cam_measure(r.report.removed)} mm³"))
+    html.push("</div>")
+    html.push(chain_plot(r,stock))
+    if r.margin is .Some(margin) {
+        if margin>0.0 { html.push("<p>Radial allowance ${cam_measure(margin)} mm to protect the original curves.</p>") }
+    }
+    if r.net_area is .Some(area) {
+        html.push("<p>Net area ${cam_measure(area)} mm²</p>")
+        html.push("<div class=\"lab-table\"><table><thead><tr><th>Loop</th><th>Role</th><th>Parent</th><th>Level</th><th>Direction</th><th>Length (mm)</th><th>Area (mm²)</th></tr></thead><tbody>")
+        for ring in r.boundaries {
+            let role=if ring.level==0 { "Outer" } else if ring.level%2==0 { "Well" } else { "Island" }
+            let parent=if ring.parent==0 { "–" } else { "${ring.parent}" }
+            let direction=if ring.orientation=="cw" { "CW" } else { "CCW" }
+            html.push("<tr><td>${ring.number}</td><td>$role</td><td>$parent</td><td>${ring.level}</td><td>$direction</td><td>${cam_measure(ring.length)}</td><td>${cam_measure(ring.area)}</td></tr>")
+        }
+        html.push("</tbody></table></div>")
+    }
+    if !r.job.is_empty() { html.push(cell_button("job","Save job for Job setup")) }
+    html.push("<p>Cut ${cam_measure(r.report.cut_mm)} mm · Feed time ${cam_measure(r.report.feed_minutes)} min</p>")
+    html.push(lab_messages(r.report.warnings))
+    html
+}
+
+priv fn chain_dialog(s:State) -> str {
+    let help="Simulation only. Match directed endpoints exactly, even when segments are out of order. Tolerance controls chord error in mm. Use trace for open paths, inside or outside for closed contours, and region with step_over for pockets. Add islands to region or inside to preserve inner walls."
+    let caption=GuidedCaption {title:"Chain preparation",help,options:cell_button("bezier","Bézier trace example")}
+    caption.options.push(cell_button("nested","Nested example"))
+    let body=""
+    if !s.laboratory_result.is_empty() {
+        let result=std.json.decode<ChainDisplay>(s.laboratory_result) ?? {
+            caption.options.push("<p role=\"alert\">Unable to read the chain review.</p>")
+            return guided_frame(s,caption,"")
+        }
+        let input=std.json.decode<ChainBlank>(s.laboratory_input) ?? {
+            caption.options.push("<p role=\"alert\">Unable to read the stock.</p>")
+            return guided_frame(s,caption,"")
+        }
+        body=chain_review(result,input.stock)
+    }
+    guided_frame(s,caption,body)
+}

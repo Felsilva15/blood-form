@@ -11,13 +11,35 @@ priv struct SetupSheet {
 priv struct SetupEvent { op:u64,at:u64,end_at:u64=0,tool_id:u64,operation_id:u64 }
 @derive(Copy,std.Json)
 priv struct SetupCheckpoint { op:u64,at:u64,removed:f64 }
+@derive(Copy,std.Json)
+priv struct SetupCutMeasure {
+    entries:u64,reentries:u64,cut_mm:f64,peak_degrees:f64,mean_degrees:f64
+    above_target_mm:f64,recut_mm2:f64,removed_mm3:f64
+}
+@derive(std.Json)
+priv struct SetupEngagement {
+    measured:SetupCutMeasure,fixed:SetupCutMeasure
+    op:u64,passes:u64,skipped_mm:f64,limited:bool
+}
+@derive(Copy,std.Json)
+priv struct SetupHybrid { steep:u64,shallow:u64,minimum_pitch:f64 }
+@derive(std.Json)
+priv struct SetupSurface {
+    pitch:f64,cusp:f64,hybrid:Option<SetupHybrid> = .None
+    bounds:Option<SetupCrest> = .None
+}
+@derive(Copy,std.Json)
+priv struct SetupGrip { start_front:f64,front:f64,back:f64,bar_tail:f64,checked_cuts:u64 }
 @derive(std.Json)
 priv struct SetupReview {
+    surface:Option<SetupSurface> = .None
+    turning_grip:Option<SetupGrip> = .None
+    engagement:Vec<SetupEngagement> = []
     setup:SetupSheet
     tooling:Vec<SetupEvent> = []
     checkpoints:Vec<SetupCheckpoint> = []
     clearance_min:f64= -1.0,clearance_pair:str="",clearance_move:u64=0
-    uncertainty:f64=0.0,warnings:Vec<str> = []
+    uncertainty:f64=0.0,warnings:Vec<str> = [],turning_bound:f64=0.0
     comparison:str="unchecked"
     overcut_mm3:f64=0.0,max_overcut:f64=0.0,unknown_cells:u64=0
     removed_min:f64,removed_max:f64
@@ -55,10 +77,11 @@ priv fn setup_navigation(review:SetupReview) -> str {
 
 priv fn setup_sheet_tool(t:SetupTool) -> str {
     let title=if t.id==0 { "Default" } else { "Tool ${t.id}" }
+    let shape=if t.ball { " · Ball" } else if t.nose_radius>0.0 { " · Nose R ${t.nose_radius}" } else { "" }
     let holder=if t.holder_diameter==0.0 { "Unchecked" } else {
         "Ø${t.holder_diameter} × ${t.holder_length}<br>Stickout ${t.stickout}"
     }
-    "<tr><th scope=\"row\">$title</th><td>${t.diameter}</td><td>${t.flute}</td><td>${t.feed}</td><td>${t.plunge}</td><td>$holder</td></tr>"
+    "<tr><th scope=\"row\">$title$shape</th><td>${t.diameter}</td><td>${t.flute}</td><td>${t.feed}</td><td>${t.plunge}</td><td>$holder</td></tr>"
 }
 
 priv fn setup_sheet_op(job:SetupJob,i:u64) -> str {
@@ -68,8 +91,9 @@ priv fn setup_sheet_op(job:SetupJob,i:u64) -> str {
     let state=if op.suppressed { " · Suppressed" } else { "" }
     let tool=if op.tool_id==0 { "Default" } else { "Tool ${op.tool_id}" }
     let source=if !op.target.is_empty() { escape(op.target) }
-        else if op.kind=="relief" { "${op.columns} × ${op.rows} target" }
+        else if setup_surface(op.kind) { "${op.columns} × ${op.rows} target" }
         else if op.points.len()>0 { "${op.points.len()} points" }
+        else if op.kind=="turn-profile" { "${op.profile.len()} stations" }
         else if job.machine=="lathe" { "R ${op.x} · Z ${op.z}" }
         else if op.kind=="face" { "Top face" }
         else { "X ${op.x} · Y ${op.y}" }
@@ -81,13 +105,19 @@ priv fn setup_sheet_op(job:SetupJob,i:u64) -> str {
     if op.length>0.0 && job.machine!="lathe" { cuts.push("Length ${op.length} ") }
     if op.step_down>0.0 { cuts.push("Step down ${op.step_down} ") }
     if op.step_over>0.0 { cuts.push("Step over ${op.step_over} ") }
+    if op.allowance>0.0 { cuts.push("Allowance ${op.allowance} ") }
+    if op.engagement>0.0 { cuts.push("Target ${op.engagement}° ") }
+    if setup_surface(op.kind) && op.width>0.0 { source.push(" · Window X ${op.x} Y ${op.y}") }
+    if op.transition is .Some(angle) { cuts.push("Transition $angle° ") }
+    if op.scallop>0.0 { cuts.push("Scallop ${op.scallop} mm ") }
     if op.cutting is .Some(data) {
         if data.feed>0.0 { cuts.push("Feed ${data.feed} ") }
         if data.plunge>0.0 { cuts.push("Plunge ${data.plunge} ") }
         if !data.material.is_empty() { cuts.push("For ${escape(data.material)} ") }
     }
     if op.lead is .Some(distance) { cuts.push("Lead $distance ") }
-    if op.allowance>0.0 { cuts.push("Allowance ${op.allowance}") }
+    if op.section_limit>0.0 { cuts.push("Max section ${op.section_limit} mm² ") }
+    for row in op.profile { cuts.push("R ${row.x} × ${row.length} ") }
     if cuts.is_empty() { cuts="Through" }
     "<tr><th scope=\"row\">${i+1}$id</th><td>$name$state</td><td>$tool</td><td>$source</td><td>$cuts</td></tr>"
 }
@@ -97,6 +127,28 @@ priv fn setup_sheet_box(title:str,b:SetupBox) -> str {
         return "<tr><th scope=\"row\">$title</th><td>${b.x}, ${b.y}, ${b.z}</td><td>Ø ${b.width} × ${b.height} high</td></tr>"
     }
     "<tr><th scope=\"row\">$title</th><td>${b.x}, ${b.y}, ${b.z}</td><td>${b.width} × ${b.length} × ${b.height}</td></tr>"
+}
+
+priv fn setup_cut_metric(label:str,measured:f64,fixed:f64) -> str {
+    "<tr><th scope=\"row\">$label</th><td>${cam_measure(measured)}</td><td>${cam_measure(fixed)}</td></tr>"
+}
+
+priv fn setup_cut_comparison(e:SetupEngagement,adaptive:bool) -> str {
+    let a=e.measured
+    let b=e.fixed
+    let limit=if e.limited { " · Target exceeded" } else { "" }
+    let out="<p><strong>Operation ${e.op+1}</strong> · ${e.passes} rows · ${cam_measure(e.skipped_mm)} mm skipped$limit</p>"
+    out.push("<table><thead><tr><th>Measure</th><th>Planned</th><th>Fixed step</th></tr></thead><tbody>")
+    out.push("<tr><th scope=\"row\">Entries</th><td>${a.entries}</td><td>${b.entries}</td></tr>")
+    out.push("<tr><th scope=\"row\">Re-entries</th><td>${a.reentries}</td><td>${b.reentries}</td></tr>")
+    out.push(setup_cut_metric("Lateral cut (mm)",a.cut_mm,b.cut_mm))
+    out.push(setup_cut_metric("Peak (°)",a.peak_degrees,b.peak_degrees))
+    out.push(setup_cut_metric("Mean (°)",a.mean_degrees,b.mean_degrees))
+    if adaptive { out.push(setup_cut_metric("Over target (mm)",a.above_target_mm,b.above_target_mm)) }
+    out.push(setup_cut_metric("Recut (mm²)",a.recut_mm2,b.recut_mm2))
+    out.push(setup_cut_metric("Removed (mm³)",a.removed_mm3,b.removed_mm3))
+    out.push("</tbody></table>")
+    out
 }
 
 priv fn setup_sheet_body(review:SetupReview,summary:CamSummary) -> str {
@@ -114,6 +166,15 @@ priv fn setup_sheet_body(review:SetupReview,summary:CamSummary) -> str {
     out.push("<p>${escape(sheet.checks)}</p>")
     if !job.material.is_empty() { out.push("<p><b>Stock material</b> ${escape(job.material)}</p>") }
     out.push("<p><b>Units</b> ${escape(sheet.units)}</p>")
+    if job.chuck is .Some(c) {
+        out.push("<h3>Chuck and workholding</h3>")
+        out.push("<p>Jaw front Z ${c.front} · Grip ${c.grip} mm at R ${c.grip_radius} · Jaw R ${c.jaw_radius}</p>")
+        out.push("<p>Body R ${c.body_radius} × ${c.body_length} mm · Advance ${c.advance} mm</p>")
+        if review.turning_grip is .Some(g) {
+            out.push("<p><b>Active grip</b> Z ${g.front} to Z ${g.back} mm · Bar end Z ${g.bar_tail} mm</p>")
+            out.push("<p>Jaw contact checked from Z ${g.start_front} through the advance and after ${g.checked_cuts} cutting passes. Clamping forces and feeder motion are unchecked.</p>")
+        }
+    }
     if job.travel.is_some() || !job.fixtures.is_empty() {
         out.push("<table><thead><tr><th>Envelope</th><th>Lower XYZ</th><th>Size XYZ</th></tr></thead><tbody>")
         if job.travel is .Some(box) { out.push(setup_sheet_box("Travel",box)) }
@@ -150,11 +211,29 @@ priv fn setup_sheet_body(review:SetupReview,summary:CamSummary) -> str {
         }
         out.push("</tbody></table>")
     }
+    if review.surface is .Some(surface) {
+        out.push("<h3>Surface passes</h3><p>Maximum pitch ${surface.pitch} mm · Nominal cusp on flat interiors ${surface.cusp} mm</p>")
+        if surface.hybrid is .Some(bands) {
+            out.push("<p>Steep lanes ${bands.steep} · Shallow lanes ${bands.shallow} · Minimum pitch ${cam_measure(bands.minimum_pitch)} mm</p>")
+        }
+        if surface.bounds is .Some(b) { out.push(setup_crest(b)) }
+    }
+    if !review.engagement.is_empty() {
+        out.push("<h3>Stock-aware milling</h3>")
+        out.push("<p>Fixed step compares full rows on the same starting stock. The comparison omits clearance checks. Angles are sampled along lateral cuts.</p>")
+        for e in review.engagement {
+            let adaptive=e.op<job.operations.len() && job.operations[e.op].kind=="adaptive"
+            out.push(setup_cut_comparison(e,adaptive))
+        }
+    }
     out.push("<h3>Verification scope</h3><p>Comparison · ${escape(review.comparison)}</p>")
     if setup_compared(review) {
         out.push("<p>Excess ${cam_measure(summary.rest_mm3)} mm³ · Maximum ${cam_measure(summary.max_rest)} mm</p>")
         out.push("<p>Overcut ${cam_measure(review.overcut_mm3)} mm³ · Maximum ${cam_measure(review.max_overcut)} mm</p>")
         out.push("<p>Positive samples indicate excess. Negative samples indicate overcut. Comparison covers selected targets only.</p>")
+    }
+    if review.turning_bound>0.0 {
+        out.push("<p>Insert corner · radial uncertainty ≤ ${review.turning_bound} mm</p>")
     }
     if review.uncertainty>0.0 {
         out.push("<p>Half-cell diagonal ${cam_measure(review.uncertainty)} mm · ${review.unknown_cells} unverified cells</p>")

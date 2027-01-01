@@ -1,0 +1,144 @@
+namespace bloodform
+
+@derive(Copy,std.Json)
+priv struct ChannelTurret { channel:u64,x:f64,y:f64,z:f64,radius:f64,rapid:f64 }
+@derive(Copy,std.Json)
+priv struct ChannelTip { at:f64,x:f64,y:f64,z:f64 }
+@derive(std.Json)
+priv struct ChannelRun {
+    id:u64,channel:u64,station:u64,gauge:f64,turret:f64,assembly:f64
+    steps:Vec<ChannelTip> = []
+}
+@derive(std.Json)
+priv struct ChannelGap { first:u64,second:u64,start:f64,end:f64,at:f64=0.0,gap:f64=1e9,pair:str="" }
+
+priv fn channel_in_frame(p:Point) -> bool {
+    query_point(p) && p.x.abs()<=10000.0 && p.y.abs()<=10000.0 && p.z.abs()<=10000.0
+}
+
+// Parallel opposed spindles in a shared right-handed XYZ frame. CH1 moves
+// with the free end of the bar. CH2 registers the separated part at cutoff.
+// Indexing turns the work under a live tool fixed on the positive X side.
+priv fn channel_tip(frame:Point,sign:f64,r:f64,drill:bool,m:CamMove) -> Point {
+    if drill { return add(frame,vec(r+m.z,sign*(m.y-r),-sign*m.x)) }
+    add(frame,vec(m.x,sign*m.y,sign*m.z))
+}
+
+// Time the actual regenerated tip segments. No alternate trajectory comes
+// from the request. The assembly occupies its final pose through event end.
+priv fn channel_run(plan:ChannelPlan,e:ChannelEvent,body:ChannelBody,job:CamJob,path:CamPath,mut report:ChannelReport) -> str {
+    let t=if plan.turrets[0].channel==e.channel { plan.turrets[0] } else { plan.turrets[1] }
+    if job.operations.len()!=1 || norm(job.origin)!=0.0 ||
+        (e.kind=="turn" && job.operations[0].kind!="turn" && job.operations[0].kind!="turn-profile") {
+        return "Turret model requires one outside turn, profile or cross drill at a local zero origin"
+    }
+    let tool=cam_tool(job,0)
+    let gauge=tool.stickout+tool.holder_length
+    let radial=std.num.max(std.num.max(tool.diameter,tool.holder_diameter)*0.5,2.0*tool.nose_radius)
+    if !cam_size(tool.stickout) || !cam_size(tool.holder_length) || !cam_size(tool.holder_diameter) ||
+        t.radius<0.5*tool.holder_diameter || gauge>500.0 || radial>500.0 || 2.0*tool.nose_radius>tool.stickout {
+        return "Turret requires a bounded holder, stickout and compatible turret radius"
+    }
+    // A sphere centred at half gauge contains the finite radial cutter
+    // and holder cylinder. A second sphere covers the turret at full gauge.
+    let run=ChannelRun {id:e.id,channel:e.channel,station:e.station,gauge,turret:t.radius,
+        assembly:(0.25*gauge*gauge+radial*radial).sqrt()}
+    let frame=vec(t.x,t.y,t.z)
+    if e.channel==1 { frame.z+=body.exposed-plan.exposed }
+    let sign=if e.channel==1 { 1.0f64 } else { -1.0f64 }
+    if path.moves.len()<2 || path.moves.len()>2048 { return "Turret path exceeds position budget" }
+    let at=e.start
+    let end=e.start+e.duration
+    let previous=frame
+    for i in 0..path.moves.len() {
+        let m:view CamMove=path.moves[i]
+        let p=channel_tip(frame,sign,plan.radius,e.kind=="cross",m)
+        if !channel_in_frame(p) { return "Tool outside shared turret frame" }
+        if i>0 {
+            let rate=if m.kind=="rapid" { t.rapid } else { m.feed }
+            if !cam_size(rate) || rate>12000.0 { return "Invalid turret segment rate" }
+            let dt=60.0*norm(sub(p,previous))/rate
+            if !dt.is_finite() || dt<1e-6 || at+dt>end { return "Invalid duration for feed and rapid travel" }
+            at+=dt
+        }
+        run.steps.push(ChannelTip {at,x:p.x,y:p.y,z:p.z})
+        previous=p
+    }
+    if at<end { run.steps.push(ChannelTip {at:end,x:previous.x,y:previous.y,z:previous.z}) }
+    report.runs.push(move run)
+    ""
+}
+
+priv fn channel_interpolate(a:ChannelTip,b:ChannelTip,at:f64) -> Point {
+    let t=(at-a.at)/(b.at-a.at)
+    vec(a.x+t*(b.x-a.x),a.y+t*(b.y-a.y),a.z+t*(b.z-a.z))
+}
+
+// On a common time interval the relative centre vector is affine. Minimize
+// its squared norm on the closed interval, including stationary pairs.
+priv fn channel_closest(delta:Point,velocity:Point,start:f64,end:f64,
+    radii:f64,pair:str,mut best:ChannelGap) {
+    let speed=dot(velocity,velocity)
+    let u=0.0
+    if speed>0.0 { u=std.num.max(0.0,std.num.min(1.0,-dot(delta,velocity)/speed)) }
+    let gap=norm(add(delta,times(velocity,u)))-radii
+    if gap<best.gap {
+        best.at=start+(end-start)*u
+        best.gap=gap
+        best.pair=pair.clone()
+    }
+}
+
+// Merge the two segment clocks instead of comparing unrelated path spans.
+priv fn channel_check_pair(a:ChannelRun,b:ChannelRun,mut gaps:Vec<ChannelGap>) -> str {
+    let x=a.steps.len()
+    let y=b.steps.len()
+    let start=std.num.max(a.steps[0].at,b.steps[0].at)
+    let end=std.num.min(a.steps[x-1].at,b.steps[y-1].at)
+    // Station reservations release at the end. Both registered poses
+    // still exist at that instant, even for a zero-length intersection.
+    if start>end { return "" }
+    let best=ChannelGap {first:a.id,second:b.id,start,end}
+    let i=1u64
+    let j=1u64
+    while i<x && j<y {
+        let p=a.steps[i-1]
+        let q=a.steps[i]
+        let s=b.steps[j-1]
+        let t=b.steps[j]
+        let lo=std.num.max(p.at,s.at)
+        let hi=std.num.min(q.at,t.at)
+        if lo<=hi {
+            let d=sub(channel_interpolate(p,q,lo),channel_interpolate(s,t,lo))
+            let v=sub(sub(channel_interpolate(p,q,hi),channel_interpolate(s,t,hi)),d)
+            let one=vec(a.gauge,0.0,0.0)
+            let two=vec(b.gauge,0.0,0.0)
+            let left=times(one,0.5)
+            let right=times(two,0.5)
+            channel_closest(add(d,sub(one,two)),v,lo,hi,a.turret+b.turret,"turret / turret",mut best)
+            channel_closest(add(d,sub(left,two)),v,lo,hi,a.assembly+b.turret,"tool and holder / turret",mut best)
+            channel_closest(add(d,sub(one,right)),v,lo,hi,a.turret+b.assembly,"turret / tool and holder",mut best)
+            channel_closest(add(d,sub(left,right)),v,lo,hi,a.assembly+b.assembly,"tool and holder / tool and holder",mut best)
+        }
+        if q.at<=t.at { i+=1 }
+        if t.at<=q.at { j+=1 }
+    }
+    if best.pair.is_empty() || !best.gap.is_finite() { return "Unresolved timed occupancy" }
+    if best.gap<=1e-6 {
+        return "Events ${a.id} and ${b.id}: ${best.pair} interference at ${best.at} s, gap ${best.gap} mm"
+    }
+    gaps.push(move best)
+    ""
+}
+
+priv fn channel_occupancy(mut report:ChannelReport) -> str {
+    for a in report.runs {
+        if a.channel!=1 { continue }
+        for b in report.runs {
+            if b.channel!=2 { continue }
+            let why=channel_check_pair(a,b,mut report.clearances)
+            if !why.is_empty() { return why }
+        }
+    }
+    ""
+}

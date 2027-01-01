@@ -1,0 +1,68 @@
+namespace bloodform
+
+// Programmed Z is the lowest point of the cutter. For a ball, the center
+// is one nominal radius higher even when we shrink or grow the test sphere.
+// Restrict t to the portion of the line whose cutter disk covers (x,y).
+// A flat minimum lies at an endpoint. For a ball, minimize
+//   start + dz*t + R - sqrt(q - span2*(t - projection)^2)
+// over the same interval by clamping its stationary point.
+priv fn cam_line_contact(s:CamSweep,x:f64,y:f64,start:f64,dz:f64,r:f64,probe:f64,ball:bool) -> f64 {
+    if probe<=0.0 { return 0.0 }
+    let dx=x-s.x
+    let dy=y-s.y
+    if s.span2==0.0 {
+        let q=probe*probe-dx*dx-dy*dy
+        if q<0.0 { return 0.0 }
+        return if ball { s.z+r-q.sqrt() } else { s.z }
+    }
+    let cross=dx*s.v-dy*s.u
+    let q=probe*probe-cross*cross/s.span2
+    if q<0.0 { return 0.0 }
+    let projection=(dx*s.u+dy*s.v)/s.span2
+    let half=(q/s.span2).sqrt()
+    let lo=std.num.max(0.0,projection-half)
+    let hi=std.num.min(1.0,projection+half)
+    if lo>hi { return 0.0 }
+    if !ball { return start+dz*(if dz<0.0 { hi } else { lo }) }
+    let t=std.num.clamp(projection-dz*(q/(s.span2*(s.span2+dz*dz))).sqrt(),lo,hi)
+    let delta=t-projection
+    start+dz*t+r-std.num.max(0.0,q-s.span2*delta*delta).sqrt()
+}
+
+priv fn cam_motion_sample(a:CamMove,b:CamMove,tool:CamTool,mut g:CamGrid) -> bool {
+    let s=cam_sweep(a,b)
+    if !tool.ball && (s.span2==0.0 || a.z==b.z) { return cam_sample(s,mut g) }
+    // At any fixed interpolation time every cell point is within margin
+    // of its center. A smaller/larger disk or sphere at the same center
+    // bounds the entire cell by the triangle inequality. No cutter point
+    // can lie below the minimum programmed tip height.
+    let margin=0.5*(g.dx*g.dx+g.dy*g.dy).sqrt()+1e-8
+    let outer=g.r+margin
+    let col=cam_cell(s.x0-outer,g.dx,g.nx)
+    let row=cam_cell(s.y0-outer,g.dy,g.ny)
+    let end_col=cam_cell(s.x1+outer,g.dx,g.nx-1)+1
+    let end_row=cam_cell(s.y1+outer,g.dy,g.ny-1)+1
+    let work=(end_col-col)*(end_row-row)
+    if work>g.budget { return false }
+    g.budget-=work
+    let dz=b.z-a.z
+    for j in row..end_row {
+        let y=(j.to_f64()+0.5)*g.dy
+        for i in col..end_col {
+            let x=(i.to_f64()+0.5)*g.dx
+            let k=j*g.nx+i
+            if s.z>=g.inside[k] { continue }
+            let lo=cam_line_contact(s,x,y,a.z,dz,g.r,outer,tool.ball)
+            if lo>=0.0 { continue }
+            g.outside[k]=std.num.min(g.outside[k],std.num.max(s.z,lo))
+            let h=std.num.max(s.z,cam_line_contact(s,x,y,a.z,dz,g.r,g.r,tool.ball))
+            if h<g.heights[k] {
+                g.heights[k]=h
+                if g.review { g.changed.push(k) }
+            }
+            let hi=cam_line_contact(s,x,y,a.z,dz,g.r,g.r-margin,tool.ball)
+            g.inside[k]=std.num.min(g.inside[k],std.num.max(s.z,hi))
+        }
+    }
+    true
+}

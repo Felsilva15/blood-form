@@ -14,19 +14,27 @@ priv fn cam_run(job:CamJob,mut report:CamResult) -> str {
         if !replay.is_empty() { return replay }
         report.removed_min=report.removed
         report.removed_max=report.removed
+        if report.turning_bound>0.0 {
+            if !turn_prove_wall(job,mut report) {
+                return "Cannot establish a connected wall within the insert approximation bound"
+            }
+            report.warnings.push("Rounded insert. Retained stock encloses the nominal nose arc within ${report.turning_bound} mm radially.")
+        }
     } else {
         for i in 0..job.operations.len() {
             let op:view CamOp=job.operations[i]
             if op.suppressed { continue }
             let station=cam_station(job,i)
             let issue=if cam_beam(job) { cam_sheet(station,op,i,mut path) }
+                else if op.kind=="rest" || op.kind=="adaptive" { cam_stock_rough(job,i,mut path,mut report) }
                 else if op.kind=="relief" { cam_relief(station,op,i,mut path) }
+                else if cam_surface(op.kind) { cam_finish_surface(station,op,i,mut path,mut report) }
                 else { cam_mill(station,op,i,mut path) }
             if !issue.is_empty() { return "Operation ${i+1}: $issue" }
         }
         let issue=cam_simulate(job,path,mut report)
         if !issue.is_empty() { return issue }
-        if job.operations[0].kind=="relief" {
+        if cam_surface(job.operations[0].kind) {
             let rest=cam_relief_rest(job.stock,job.operations[0],mut report)
             if !rest.is_empty() { return rest }
         }

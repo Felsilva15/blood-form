@@ -1,0 +1,94 @@
+namespace bloodform
+
+// Each spindle uses its own local free-end datum. Body one always
+// denotes the main remnant. A shared ID means the part is still attached.
+priv struct ChannelBody {
+    id:u64=0, support:f64=0.0, length:f64=0.0, exposed:f64=0.0, rows:Vec<CamBand> = []
+}
+
+priv fn channel_advance(plan:ChannelPlan,e:ChannelEvent,mut bar:ChannelBody,sub:ChannelBody) -> str {
+    if sub.id==bar.id { return "Cannot advance while both spindles grip the bar" }
+    let next=bar.exposed+e.value
+    if next+plan.grip>bar.length { return "Insufficient grip after advance" }
+    if plan.guide>0.0 && bar.support+e.value>plan.guide { return "Advance exceeds guide support" }
+    bar.support+=e.value
+    bar.exposed=next
+    ""
+}
+
+priv fn channel_pickup(plan:ChannelPlan,bar:ChannelBody,mut sub:ChannelBody,holes:[ChannelHole]) -> str {
+    if sub.id!=0 { return "Pickup requires an empty second spindle" }
+    if bar.support<=plan.grip+plan.kerf || bar.rows[0].length<plan.grip || bar.rows[0].inner>0.0 {
+        return "Pickup requires a continuous solid front grip"
+    }
+    for hole in holes {
+        if hole.body==bar.id && hole.x-hole.radius<=plan.grip { return "Cross hole interrupts grip" }
+    }
+    sub.id=bar.id
+    ""
+}
+
+// At separation, partition every axial span into three disjoint pieces.
+// Reverse the pickup end so the cutoff face becomes its new Z zero.
+priv fn channel_separate(plan:ChannelPlan,e:ChannelEvent,mut bar:ChannelBody,mut sub:ChannelBody,
+    mut report:ChannelReport,mut record:ChannelRecord) -> str {
+    if bar.id!=sub.id { return "Cutoff requires confirmed pickup" }
+    let length=e.value
+    let end=length+plan.kerf
+    if length<plan.grip+LATHE_MIN || end+LATHE_MIN>bar.support {
+        return "Cutoff must clear the pickup grip and main support"
+    }
+    let held:Vec<CamBand>=[]
+    let remnant:Vec<CamBand>=[]
+    for i in 0..bar.rows.len() {
+        let row=bar.rows[i]
+        let start= -row.z
+        let back=start+row.length
+        let width=std.num.min(end,back)-std.num.max(length,start)
+        if width>0.0 { record.removed+=PI*width*(row.outer-row.inner)*(row.outer+row.inner) }
+        let a=std.num.max(end,start)
+        if back-a>LATHE_EPS && !lathe_join(mut remnant,CamBand {z:end-a,length:back-a,outer:row.outer,inner:row.inner}) {
+            return "Cutoff creates a degenerate remnant"
+        }
+        let part=bar.rows[bar.rows.len()-1-i]
+        let first= -part.z
+        let last=std.num.min(length,first+part.length)
+        if last-first>LATHE_EPS && !lathe_join(mut held,CamBand {z:last-length,length:last-first,outer:part.outer,inner:part.inner}) {
+            return "Cutoff creates a degenerate part"
+        }
+    }
+    if remnant.is_empty() || held.is_empty() || record.removed<=0.0 { return "Invalid cutoff kerf" }
+    let id=report.parts+2
+    for i in 0..report.holes.len() {
+        let h=report.holes[i]
+        if h.body!=bar.id { continue }
+        if h.x+h.radius<length {
+            report.holes[i].body=id
+            report.holes[i].x=length-h.x
+        } else if h.x-h.radius>end {
+            report.holes[i].x-=end
+        } else { return "Cross hole touches the cutoff kerf" }
+    }
+    record.removed_max=record.removed
+    bar.rows=move remnant
+    bar.support-=end
+    bar.exposed-=end
+    bar.length-=end
+    sub=ChannelBody {id,length,exposed:length-plan.grip,support:length-plan.grip,rows:move held}
+    record.body=id
+    ""
+}
+
+// Cross holes are not annuli. Carry their independent volume bounds with
+// the axial stock and retain a frozen record when a body leaves the cell.
+priv fn channel_inventory(body:ChannelBody,owner:str,mut report:ChannelReport) {
+    let volume=0.0
+    for row in body.rows { volume+=PI*row.length*(row.outer-row.inner)*(row.outer+row.inner) }
+    let lo=volume
+    let hi=volume
+    for hole in report.holes {
+        if hole.body==body.id { lo-=hole.removed_max; hi-=hole.removed }
+    }
+    report.bodies.push(ChannelStock {id:body.id,length:body.length,owner:owner.clone(),
+        bands:body.rows.clone(),volume_min:lo,volume_max:hi})
+}

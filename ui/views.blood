@@ -111,6 +111,7 @@ priv struct State {
     can_undo:bool=false
     can_redo:bool=false
     cam_box:Option<CamBounds> = .None
+    laboratory_part:str="",laboratory_input:str="",laboratory_result:str="",laboratory_error:str=""
     cam_last:str = ""
     cam_summary:Option<CamSummary> = .None
     cam_review:Option<SetupReview> = .None
@@ -263,9 +264,26 @@ priv fn panel(s:State) -> str {
         "cam-manager"=>setup_manager(s)
         "cam-job"=>cam_job(s)
         "cam-preview"=>cam_preview(s)
+        "cam-strategy"=>strategy_dialog(s)
+        "lab-strategy"=>strategy_request(s)
+        "cam-guide"=>guide_dialog(s)
+        "lab-guide"=>workcell_request(s)
+        "cam-probe"=>probe_dialog(s)
+        "lab-probe"=>workcell_request(s)
+        "cam-process"=>process_dialog(s)
+        "lab-process"=>workcell_request(s)
+        "cam-chain"=>chain_dialog(s)
+        "lab-chain"=>chain_request(s)
+        "cam-workcell"=>workcell_dialog(s)
+        "lab-workcell"=>workcell_request(s)
+        "pilot-feedback"=>pilot_feedback(s)
         "cam-sheet"=>setup_sheet(s)
         "cam-position"=>cam_position(s)
         "cam-play"=>cam_play(s)
+        "cam-channels" | "lab-channels"=>offline_lab(s,channel_lab())
+        "cam-router" | "lab-router"=>offline_lab(s,nest_lab())
+        "cam-wire" | "lab-wire"=>offline_lab(s,wire_lab())
+        "cam-mesh" | "lab-mesh"=>offline_lab(s,mesh_lab())
         "offset-key"=>offset_edge_key(s)
         "offset-gap"=>offset_edge_gap(s)
         "fill-mode"=>fill_mode(s)

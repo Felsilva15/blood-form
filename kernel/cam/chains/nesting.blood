@@ -1,0 +1,50 @@
+namespace bloodform
+
+// A cutter that clears every chord by its error bound also clears the
+// corresponding curve. Carry one common allowance into the replayable
+// operation so reloading the job cannot discard that margin.
+priv fn cam_chain_guard(stock:CamStock,pieces:[CamChainPiece],mut op:CamOp) -> bool {
+    for p in pieces {
+        if !cam_xy_fits(stock,p.a,p.error) || !cam_xy_fits(stock,p.b,p.error) { return false }
+        if p.error>0.0 { op.allowance=std.num.max(op.allowance,std.num.max(0.001,p.error)) }
+    }
+    true
+}
+
+priv fn cam_chain_nesting(input:CamChainInput,outer:[CamChainPiece],mut op:CamOp,mut result:CamChainResult) -> str {
+    let outside="Chain error bound extends beyond stock"
+    if !cam_chain_guard(input.stock,outer,mut op) { return outside }
+    result.boundaries.push(CamChainBoundary {number:1,points:result.points.clone(),
+        orientation:result.orientation.clone(),length:result.length,area:result.area})
+    let chords=outer.len()
+    for island in input.islands {
+        let inner=CamChainResult {}
+        let pieces:Vec<CamChainPiece>=[]
+        let error=cam_chain_order(island,input.tolerance,false,mut pieces,mut inner.closed)
+        if !error.is_empty() { return error }
+        chords+=pieces.len()
+        if chords>256 { return CAM_CHAIN_LIMIT }
+        let why=cam_chain_measure(pieces,input.tolerance,mut inner)
+        if !why.is_empty() { return why }
+        if !cam_chain_guard(input.stock,pieces,mut op) { return outside }
+        op.islands.push(inner.points.clone())
+        let number=op.islands.len()+1
+        result.boundaries.push(CamChainBoundary {number,points:move inner.points,
+            orientation:move inner.orientation,length:inner.length,area:inner.area})
+    }
+    let loops:Vec<RegionLoop>=[]
+    let walls:Vec<CamSweep>=[]
+    let issue=cam_region_loops(input.stock,op,input.tool.diameter+2.0*op.allowance,mut walls,mut loops)
+    if !issue.is_empty() { return issue }
+    let area=0.0f64
+    for ring in loops {
+        let i=ring.key-1
+        result.boundaries[i].parent=ring.parent
+        result.boundaries[i].level=ring.level
+        let size=result.boundaries[i].area
+        area+=if ring.level%2==0 { size } else { -size }
+    }
+    result.net_area=.Some(area)
+    result.margin=.Some(op.allowance)
+    ""
+}

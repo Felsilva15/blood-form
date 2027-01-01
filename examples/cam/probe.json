@@ -1,0 +1,11 @@
+{
+  "mode":"probe", "units":"mm",
+  "radius":1, "reach":10, "holder":4, "length":20,
+  "clearance":5, "feed":50, "tolerance":0.1, "limit":0.05,
+  "surfaces":[{"x":0,"y":0,"z":-5,"width":30,"length":10,"height":5.03}],
+  "fixtures":[],
+  "sites":[
+    {"surface":1,"x":3,"y":5,"expected":0,"stop":-0.2},
+    {"surface":1,"x":27,"y":5,"expected":0,"stop":-0.2}
+  ]
+}

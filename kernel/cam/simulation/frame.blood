@@ -58,9 +58,13 @@ priv fn cam_frame_json(raw:str) -> str {
         if event.at<=previous || event.z>0.0 || event.z< -job.stock.depth { return bad }
         previous=event.at
         if event.at<=start { continue }
-        for k in event.cells {
-            if k>=n { return bad }
-            frame.heights[k]=event.z
+        let varying= !event.depths.is_empty()
+        if varying && event.depths.len()!=event.cells.len() { return bad }
+        for i in 0..event.cells.len() {
+            let k=event.cells[i]
+            let z=if varying { event.depths[i] } else { event.z }
+            if k>=n || !z.is_finite() || z>0.0 || z< -job.stock.depth { return bad }
+            frame.heights[k]=z
         }
     }
     std.json.encode(frame)

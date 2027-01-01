@@ -1,0 +1,91 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct IndexCut {
+    x:f64,y:f64,z:f64,b:f64,c:f64,depth:f64
+    @std.Json(omit_empty) points:Vec<XY> = []
+}
+@derive(std.Json)
+priv struct IndexJob {
+    stock:CamStock,pitch:f64,radius:f64,reach:f64,holder:f64,length:f64
+    fixtures:Vec<CamBox> = [], cuts:Vec<IndexCut>
+}
+@derive(std.Json)
+priv struct IndexResult {
+    lower:f64=0.0,upper:f64=0.0,removed:f64=0.0,cuts:Vec<f64> = []
+    nx:u64=0,ny:u64=0,nz:u64=0,removed_hex:str=""
+    remaining:f64=0.0,feed_mm:f64=0.0
+    moves:Vec<AxisMove> = []
+}
+@derive(std.Json)
+priv struct AxisMove { kind:str,tip:Point,pivot:Point,b:f64,c:f64,cut:u64,removed:f64=0.0 }
+
+priv fn head_axis(b:f64,c:f64) -> Point {
+    let tilt=b*PI/180.0
+    let spin=c*PI/180.0
+    vec(tilt.sin()*spin.cos(),tilt.sin()*spin.sin(),tilt.cos())
+}
+
+priv fn axis_overlap(a:f64,b:f64,r:f64,low:f64,size:f64) -> bool {
+    std.num.min(a,b)-r<=low+size && std.num.max(a,b)+r>=low
+}
+
+// Conservative boxes enclose entire swept segments and include the ends.
+priv fn axis_block(a:Point,b:Point,r:f64,box:CamBox) -> bool {
+    axis_overlap(a.x,b.x,r,box.x,box.width) &&
+    axis_overlap(a.y,b.y,r,box.y,box.length) &&
+    axis_overlap(a.z,b.z,r,box.z,box.height)
+}
+
+priv fn axis_extent(d:f64,r:f64) -> f64 {
+    r*std.num.max(0.0,1.0-d*d).sqrt()
+}
+
+priv fn barrel_block(a:Point,b:Point,d:Point,r:f64,box:CamBox) -> bool {
+    axis_overlap(a.x,b.x,axis_extent(d.x,r),box.x,box.width) &&
+    axis_overlap(a.y,b.y,axis_extent(d.y,r),box.y,box.length) &&
+    axis_overlap(a.z,b.z,axis_extent(d.z,r),box.z,box.height)
+}
+
+priv fn index_simulate(job:IndexJob,mut report:IndexResult) -> str {
+    let s=job.stock
+    for size in [s.width,s.length,s.depth,job.radius,job.holder,job.reach,job.length] {
+        if !size.is_finite() || size<=0.0 || size>60.0 { return "Invalid dimensions" }
+    }
+    if job.cuts.is_empty() || job.cuts.len()>24 || job.fixtures.len()>32 || s.radius!=0.0 ||
+       job.holder<job.radius || job.holder>16.0 || job.reach+job.length>80.0 { return "Invalid indexed setup" }
+    for box in job.fixtures { if !cam_valid_box(box) { return "Invalid fixture" } }
+    if !job.pitch.is_finite() || job.pitch<0.05 || job.pitch>job.radius*0.5 { return "Unsupported grid pitch" }
+    let nx=(s.width/job.pitch).ceil()
+    let ny=(s.length/job.pitch).ceil()
+    let nz=(s.depth/job.pitch).ceil()
+    let segments=job.cuts.len()
+    for cut in job.cuts { segments+=cut.points.len() }
+    if segments>256 { return "Indexed segment budget exceeded" }
+    if nx*ny*nz*segments.to_f64()>6000000.0 { return "Refine a smaller grid" }
+    let result=IndexResult {nx:nx.to_u64(),ny:ny.to_u64(),nz:nz.to_u64()}
+    for i in 0..job.cuts.len() {
+        let error=index_plan_cut(job,i,mut result)
+        if !error.is_empty() { return error }
+    }
+    let sweeps:Vec<IndexSweep>=[]
+    let check=index_verify_path(job,result.moves,mut sweeps)
+    if !check.is_empty() { return check }
+    let issue=index_stock(job,sweeps,mut result)
+    if !issue.is_empty() { return issue }
+    report=move result
+    ""
+}
+
+@export("cad_cam_workcell")
+pub fn cam_workcell(data:[u8],mut out:[u8]) -> i32 {
+    if data.len()>1048576 { return -12 }
+    let raw=data.to_str() ?? { return -13 }
+    let tree=std.json.Value.parse(raw) ?? { return -13 }
+    if !cam_keys(tree,"index") { return -13 }
+    let job=std.json.decode<IndexJob>(raw) ?? { return -13 }
+    let report=IndexResult {}
+    let why=index_simulate(job,mut report)
+    if !why.is_empty() { return cam_write(std.json.encode(CamError {error:why}),mut out) }
+    cam_write(std.json.encode(report),mut out)
+}

@@ -1,0 +1,99 @@
+namespace bloodform
+
+@derive(Copy,std.Json)
+priv struct GuidePocketReport {
+    passes:u64,pitch:f64,width:f64,length:f64,inset:f64,margin:f64,low:f64,crest:f64
+}
+
+// A complete straight pass is required for the crest proof. Check the emitted
+// chords visit each endpoint in order, including after an avoidance rotation.
+// A cut cannot leave an axis-aligned span between checked endpoints.
+priv fn guide_pocket_spans(plan:GuideJob,report:GuideReport) -> bool {
+    if report.moves.len()<4 || report.moves[0].kind!="approach" || report.moves[report.moves.len()-1].kind!="retract" { return false }
+    let next=0u64
+    for i in 1..(report.moves.len()-1) {
+        if next>=plan.curve.len() { return false }
+        let m:view GuideMove=report.moves[i]
+        if (i==1 && m.kind!="plunge") || (i>1 && m.kind!="cut") { return false }
+        let b=plan.curve[next]
+        let a=if next==0 { b } else { plan.curve[next-1] }
+        let x=m.center.x
+        let y=m.center.y
+        if x<std.num.min(a.x,b.x)-1e-9 || x>std.num.max(a.x,b.x)+1e-9 ||
+            y<std.num.min(a.y,b.y)-1e-9 || y>std.num.max(a.y,b.y)+1e-9 ||
+            (m.center.z-b.z).abs()>1e-9 { return false }
+        if (x-b.x).abs()<1e-9 && (y-b.y).abs()<1e-9 { next+=1 }
+    }
+    next==plan.curve.len()
+}
+
+priv fn guide_pocket(job:GuideJob,mut result:GuideReport) -> str {
+    if job.rewind || job.drum!=0.0 { return "A pocket cannot use a drum or rewind" }
+    if job.curve.len()!=2 { return "Expected two opposite pocket corners" }
+    let spacing=job.pitch ?? { return "Missing pocket pitch" }
+    let scallop=job.scallop ?? { return "Missing pocket crest limit" }
+    let floor=job.floor ?? { return "Missing protected pocket floor" }
+    let a=job.curve[0]
+    let b=job.curve[1]
+    let r=job.radius
+    for v in [a.x,a.y,b.x,b.y,a.z,b.z] {
+        if !v.is_finite() || v.abs()>100.0 { return "Invalid pocket corners" }
+    }
+    if !cam_size(r) || r>20.0 || a.x>=b.x || a.y>=b.y || a.z!=b.z || a.z>=0.0 || a.z<= -r {
+        return "Expected lower-left and upper-right corners at equal shallow negative Z"
+    }
+    if norm(vec(b.i-a.i,b.j-a.j,b.k-a.k))<=1e-6 { return "Expected different tool directions" }
+    if !cam_size(spacing) || !job.tolerance.is_finite() || job.tolerance<0.0001 || job.tolerance>0.1 {
+        return "Invalid pocket pitch or tolerance"
+    }
+    // Stock fills Z <= 0. Keep the enclosing ball's largest disk in stock
+    // inside all four walls. The plunge and retract shrink that disk.
+    let e=job.tolerance+1e-8
+    let h=r+a.z
+    if !floor.is_finite() || floor>a.z-e { return "Pocket floor inside interpolation allowance" }
+    if !scallop.is_finite() || scallop<=e || scallop>= -a.z { return "Unattainable pocket crest limit" }
+    let inset=((r+e)*(r+e)-h*h).sqrt()
+    let width=b.x-a.x-2.0*inset
+    let length=b.y-a.y-2.0*inset
+    if !cam_size(width) || !cam_size(length) { return "Pocket too small for a bounded core" }
+
+    // Every point in the inset core lies within pitch/2 of a full row.
+    // The inscribed ball of radius r-e must cut there at the requested crest.
+    let limit=2.0*((scallop-e)*(2.0*r-e-scallop)).sqrt()
+    let count=(length/std.num.min(spacing,limit)).ceil()
+    if count>63.0 { return "Pocket exceeds row budget" }
+    let pitch=length/count
+    let plan=job.clone()
+    plan.mode="guide"
+    plan.curve=[]
+    let left=a
+    let right=b
+    left.x+=inset
+    right.x-=inset
+    left.z=h
+    right.z=h
+    let passes=count.to_u64()+1
+    for n in 0..passes {
+        left.y=a.y+inset+n.to_f64()*pitch
+        right.y=left.y
+        if n%2==0 {
+            plan.curve.push(left)
+            plan.curve.push(right)
+        } else {
+            plan.curve.push(right)
+            plan.curve.push(left)
+        }
+    }
+    let why=guide_follow(plan,mut result)
+    if !why.is_empty() { return why }
+    if !guide_pocket_spans(plan,result) { return "Incomplete pocket interpolation" }
+    // Report the tighter bound from the executed subdivisions. Include
+    // endpoint roundoff in both the inscribed and enclosing spheres.
+    let error=result.maximum+5e-9
+    let low=a.z-error
+    let crest=r-((r-error)*(r-error)-pitch*pitch*0.25).sqrt()
+    let margin=inset-((r+error)*(r+error)-h*h).sqrt()
+    if margin<=0.0 || low<floor || !crest.is_finite() || crest>scallop { return "Pocket protection failed" }
+    result.pocket=.Some(GuidePocketReport {passes,pitch,width,length,inset,margin,low,crest})
+    ""
+}

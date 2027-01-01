@@ -19,16 +19,28 @@ priv fn turn_frame_add(mut rows:Vec<CamBand>,front:f64,end:f64,outer:f64,inner:f
     rows.push(CamBand {z:front,length:front-end,outer,inner})
 }
 
-priv fn turn_replay_step(kind:str,a:CamMove,b:CamMove,width:f64,mut bands:Vec<CamBand>) -> bool {
+priv fn turn_replay_step(kind:str,a:CamMove,b:CamMove,tool:CamTool,mut bands:Vec<CamBand>) -> bool {
+    let width=tool.diameter
     if b.kind=="rapid" { return false }
     let slot=kind=="groove" && b.kind=="plunge" && a.z==b.z && a.x>b.x
     let face=kind=="face" && b.kind=="cut" && a.z==b.z && a.x>b.x && b.x==0.0
     let axial=a.x==b.x && a.z>b.z
     let hole=kind=="drill" && axial && b.kind=="plunge" && b.x==0.0
-    let feed=(kind=="turn" || kind=="bore") && axial && b.kind=="cut"
+    let feed=(kind=="turn" || kind=="turn-profile" || kind=="bore") && axial && b.kind=="cut"
     if !slot && !face && !hole && !feed { return false }
     let front=if slot { b.z } else if face { bands[0].z } else { a.z }
     let back=if slot { b.z-width } else { b.z }
+    let c=LatheCut {front,back,target:if hole { width*0.5 } else { b.x },initial:0.0}
+    let spans:Vec<LatheCut>=[]
+    let bound=0.0
+    if !turn_sections(c,tool.nose_radius,kind,mut spans,mut bound) { return false }
+    for span in spans { turn_remove_interval(span,face,hole || kind=="bore",mut bands) }
+    true
+}
+
+priv fn turn_remove_interval(span:LatheCut,face:bool,bore:bool,mut bands:Vec<CamBand>) {
+    let front=span.front
+    let back=span.back
     let out:Vec<CamBand>=[]
     for row in bands {
         let tail=row.z-row.length
@@ -40,26 +52,29 @@ priv fn turn_replay_step(kind:str,a:CamMove,b:CamMove,width:f64,mut bands:Vec<Ca
         }
         turn_frame_add(mut out,row.z,hi,row.outer,row.inner)
         if !face {
-            let bore=hole || kind=="bore"
-            let od=if bore { row.outer } else { std.num.min(row.outer,b.x) }
-            let id=if bore { std.num.max(row.inner,if hole { width*0.5 } else { b.x }) } else { row.inner }
+            let od=if bore { row.outer } else { std.num.min(row.outer,span.target) }
+            let id=if bore { std.num.max(row.inner,span.target) } else { row.inner }
             turn_frame_add(mut out,hi,lo,od,id)
         }
         turn_frame_add(mut out,lo,tail,row.outer,row.inner)
     }
     bands=move out
-    true
 }
 
 priv fn cam_turning_review(job:CamJob,path:CamPath,mut report:CamResult) -> str {
     let rows:Vec<CamBand>=[]
     if !lathe_stock(job,mut rows) { return "Turning replay requires valid starting stock" }
+    let start=turn_grip(job,rows,true)
+    if !start.is_empty() { return start }
+    let checked_cuts=0u64
     let stored=0u64
     if job.review {
         report.turning_changes.push(TurnFrame {at:0,bands:rows.clone()})
         stored=rows.len()
     }
     let safe=job.stock.radius+job.clearance
+    let budget=32000000u64
+    let incomplete=false
     for i in 1..path.moves.len() {
         let a:view CamMove=path.moves[i-1]
         let b:view CamMove=path.moves[i]
@@ -67,6 +82,12 @@ priv fn cam_turning_review(job:CamJob,path:CamPath,mut report:CamResult) -> str 
             b.z>job.clearance || b.z< -job.stock.depth-LATHE_EPS ||
             (a.x!=b.x && a.z!=b.z) { return "move $i: invalid turning motion" }
         let tool=cam_tool(job,b.op)
+        let cost=rows.len()*(if tool.nose_radius>0.0 { 34u64 } else { 1u64 })
+        if cost>budget { return "Turning replay work limit exceeded" }
+        budget-=cost
+        if tool.holder_diameter==0.0 { incomplete=true }
+        let contact=turn_clearance(job,a,b,tool,i,rows,mut report)
+        if !contact.is_empty() { return "Operation ${b.op+1}, $contact" }
         if b.kind=="rapid" {
             if b.feed!=0.0 || !((a.x==safe && b.x==safe) || (a.z==job.clearance && b.z==job.clearance)) {
                 return "move $i: unsafe turning rapid"
@@ -75,14 +96,29 @@ priv fn cam_turning_review(job:CamJob,path:CamPath,mut report:CamResult) -> str 
         }
         if (b.kind!="cut" && b.kind!="plunge") || (b.kind=="cut" && b.feed!=tool.feed) ||
             (b.kind=="plunge" && b.feed!=tool.plunge) { return "move $i: invalid turning feed" }
-        if turn_replay_step(job.operations[b.op].kind,a,b,tool.diameter,mut rows) {
+        if turn_replay_step(job.operations[b.op].kind,a,b,tool,mut rows) {
             if rows.is_empty() || rows.len()>2048 { return "move $i: invalid turning stock" }
+            if job.chuck.is_some() {
+                let grip=turn_grip(job,rows,false)
+                if !grip.is_empty() { return "move $i: $grip" }
+                checked_cuts+=1
+            }
             if job.review {
                 stored+=rows.len()
                 if stored>32768 { return "Turning history limit exceeded. Disable review." }
                 report.turning_changes.push(TurnFrame {at:i,bands:rows.clone()})
             }
         }
+    }
+    if job.chuck is .Some(chuck) {
+        let front=chuck.front-chuck.advance
+        let tail=rows[rows.len()-1]
+        report.turning_grip=.Some(TurnGrip {start_front:chuck.front,front,back:front-chuck.grip,
+            bar_tail:tail.z-tail.length,checked_cuts})
+    } else { report.warnings.push("No chuck or jaw grip defined.") }
+    if incomplete { report.warnings.push("Holder unchecked on turning tools without an assembly.") }
+    if report.clearance_min>=0.0 && report.clearance_min<=job.near {
+        report.warnings.push("near miss at move ${report.clearance_move}, ${report.clearance_pair}, gap ${report.clearance_min} mm, limit ${job.near} mm")
     }
     let mismatch="Motion replay differs from the requested turning stock"
     if rows.len()!=report.bands.len() { return mismatch }

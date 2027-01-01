@@ -1,0 +1,132 @@
+namespace bloodform
+
+// A drive window limits centerlines only. The complete stock and the
+// neighboring height tiles still govern cutter contact and verification.
+@derive(Copy)
+priv struct CamWindow { x:f64,y:f64,width:f64,length:f64 }
+
+priv fn cam_window(job:CamJob,op:CamOp) -> CamWindow {
+    if op.width==0.0 {
+        return CamWindow {x:0.0,y:0.0,width:job.stock.width,length:job.stock.length}
+    }
+    CamWindow {x:op.x,y:op.y,width:op.width,length:op.length}
+}
+
+priv fn cam_windowed(kind:str) -> bool {
+    kind=="parallel" || kind=="guided" || kind=="radial" || kind=="hybrid"
+}
+
+priv fn cam_drive_settings(stock:CamStock,op:CamOp) -> str {
+    if op.kind=="hybrid" {
+        let transition=op.transition ?? 0.0
+        if !transition.is_finite() || transition<1.0 || transition>89.0 {
+            return "Set the steep transition angle from 1 to 89 degrees"
+        }
+    } else if op.transition.is_some() { return "Only hybrid finishing takes a transition angle" }
+    if !cam_windowed(op.kind) || (op.x==0.0 && op.y==0.0 && op.width==0.0 && op.length==0.0) { return "" }
+    if op.x<0.0 || op.y<0.0 || !cam_size(op.width) || !cam_size(op.length) ||
+        op.x+op.width>stock.width || op.y+op.length>stock.length {
+        return "Set a positive drive window inside the stock or clear all four window fields"
+    }
+    ""
+}
+
+@derive(Copy)
+priv struct CamSlopeZone { steep:bool,vertical:bool,stretch:f64 }
+
+// Use the larger absolute one-sided slope along each axis. A central
+// difference would misclassify the crest of a narrow ridge as horizontal.
+// These are estimates between tile centers, never interpolated contact Z.
+priv fn cam_slope_zones(op:CamOp,dx:f64,dy:f64) -> Vec<CamSlopeZone> {
+    let angle=(op.transition ?? 0.0)*PI/180.0
+    let limit=angle.sin()/angle.cos()
+    let zones:Vec<CamSlopeZone>=[]
+    for j in 0..op.rows {
+        for i in 0..op.columns {
+            let k=j*op.columns+i
+            let z=op.heights[k]
+            let rise=0.0f64
+            let lift=0.0f64
+            if i>0 { rise=(z-op.heights[k-1]).abs() }
+            if j>0 { lift=(z-op.heights[k-op.columns]).abs() }
+            if i+1<op.columns { rise=std.num.max(rise,(z-op.heights[k+1]).abs()) }
+            if j+1<op.rows { lift=std.num.max(lift,(z-op.heights[k+op.columns]).abs()) }
+            let gx=rise/dx
+            let gy=lift/dy
+            let norm2=gx*gx+gy*gy
+            let steep=norm2>=limit*limit
+            let stretch=if steep { (1.0+norm2).sqrt() } else { 1.0 }
+            zones.push(CamSlopeZone {steep,vertical:steep && gx>=gy,stretch})
+        }
+    }
+    zones
+}
+
+// Intersect a band of like-oriented tiles with the drive window. Use
+// the largest secant over the run so the estimated surface spacing stays
+// within the specified pitch. Half a pitch at either edge covers a join
+// between differently spaced rows without driving across a rejected gap.
+priv fn cam_hybrid_rows(job:CamJob,op:CamOp,index:u64,step:f64,mut plan:CamDrive,mut path:CamPath,mut report:CamResult) -> str {
+    let window=cam_window(job,op)
+    let dx=job.stock.width/op.columns.to_f64()
+    let dy=job.stock.length/op.rows.to_f64()
+    let zones=cam_slope_zones(op,dx,dy)
+    let stats=CamHybridStats {minimum_pitch:step}
+    let maximum=0.0f64
+    let budget=4096u64
+    for vertical in [false,true] {
+        let rows=if vertical { op.columns } else { op.rows }
+        let cols=if vertical { op.rows } else { op.columns }
+        let across=if vertical { dx } else { dy }
+        let along=if vertical { dy } else { dx }
+        let first=if vertical { window.x } else { window.y }
+        let last=first+if vertical { window.width } else { window.length }
+        let begin=if vertical { window.y } else { window.x }
+        let end=begin+if vertical { window.length } else { window.width }
+        for j in 0..rows {
+            let lo=std.num.max(first,across*j.to_f64())
+            let hi=std.num.min(last,across*(j+1).to_f64())
+            if hi-lo<=CAM_XY_EPS { continue }
+            let i=0u64
+            while i<cols {
+                let k=if vertical { i*op.columns+j } else { j*op.columns+i }
+                let zone=zones[k]
+                let a=std.num.max(begin,along*i.to_f64())
+                i+=1
+                if zone.vertical!=vertical || a>=end || along*i.to_f64()<=begin { continue }
+                let stretch=zone.stretch
+                while i<cols && along*i.to_f64()<end {
+                    let at=if vertical { i*op.columns+j } else { j*op.columns+i }
+                    let next=zones[at]
+                    if next.vertical!=vertical || next.steep!=zone.steep { break }
+                    stretch=std.num.max(stretch,next.stretch)
+                    i+=1
+                }
+                let b=std.num.min(end,along*i.to_f64())
+                if b-a<=CAM_XY_EPS { continue }
+                let n=((hi-lo)*stretch/step).ceil()
+                if n>budget.to_f64() { return RELIEF_LIMIT }
+                budget-=n.to_u64()
+                let pitch=(hi-lo)/n
+                for lane in 0..n.to_u64() {
+                    let offset=lo+pitch*(lane.to_f64()+0.5)
+                    let p=if vertical { XY {x:offset,y:a} } else { XY {x:a,y:offset} }
+                    let q=if vertical { XY {x:offset,y:b} } else { XY {x:b,y:offset} }
+                    let curve=if lane%2==0 { [p,q] } else { [q,p] }
+                    let start=path.moves.len()
+                    let error=cam_drive_curve(job,op,index,curve,mut plan,mut path)
+                    if !error.is_empty() { return error }
+                    if path.moves.len()==start { continue }
+                    if zone.steep { stats.steep+=1 } else { stats.shallow+=1 }
+                    maximum=std.num.max(maximum,pitch)
+                    stats.minimum_pitch=std.num.min(stats.minimum_pitch,pitch)
+                }
+            }
+        }
+    }
+    let r=0.5*job.tool.diameter
+    let cusp=if job.tool.ball { r-std.num.max(0.0,r*r-0.25*maximum*maximum).sqrt() } else { 0.0 }
+    report.surface=.Some(CamSurfaceStats {pitch:maximum,cusp,hybrid:.Some(stats)})
+    report.warnings.push("Slope comes from adjacent tile heights. Inspect residuals at transitions. Nominal pitch and cusp describe flat interiors only.")
+    ""
+}

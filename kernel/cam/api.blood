@@ -8,7 +8,7 @@ priv fn cam_request_for(raw:str,features:[Feature]) -> str {
     let job=std.json.decode<CamJob>(raw) ?? { return invalid }
     let value=std.json.Value.parse(raw) ?? { return invalid }
     if !cam_keys(value,"job") { return invalid }
-    if !features.is_empty() && job.operations.len()==1 && job.operations[0].kind=="relief" {
+    if !features.is_empty() && job.operations.len()==1 && cam_surface(job.operations[0].kind) {
         if job.machine!="mill" || !job.operations[0].target.is_empty() ||
             !job.operations[0].heights.is_empty() {
             return r#"{"error":"A part requires one mill relief operation with no competing heights"}"#

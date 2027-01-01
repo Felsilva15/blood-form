@@ -74,6 +74,32 @@ priv fn cam_preview(s:State) -> str {
     } else {
         out.push("<div id=\"cam-empty\">${glyph("cad-sweep")}<strong>Toolpath preview</strong><p>Generate a toolpath to inspect each move and see how much stock remains.</p></div></div>")
     }
+    if s.cam_review is .Some(review) && s.query!="historical" && review.setup.job.machine=="mill" {
+        out.push(disclosure("class=\"review-details\"","Reference machine · BF-XYZ-1",false))
+        out.push("<p class=\"cam-note\">XYZ simulation only. Model all holders first. Files contain inert events and cannot control a machine.</p>")
+        out.push(push_button("type=\"button\" id=\"pilot-export\"","Export axis simulation"))
+        out.push(push_button("type=\"button\" id=\"pilot-verify\"","Verify saved file"))
+        out.push("<input hidden type=\"file\" id=\"pilot-file\" accept=\".bfsim,.txt\"><p role=\"status\" id=\"pilot-status\"></p></details>")
+    }
     out.push("<p class=\"cam-note\">Simulation only. JSON files contain no machine commands.</p>")
     out
+}
+
+priv fn pilot_feedback(s:State) -> str {
+    let loads=escape(value(s,"loads"))
+    let events=escape(value(s,"events"))
+    let drift=escape(value(s,"drift"))
+    let out="BF-XYZ-1 · $events events · $loads tool loads · maximum drift $drift mm. Physical use unqualified."
+    if s.query=="verified" {
+        out.push("<br>")
+        out.push(push_button("type=\"button\" id=\"pilot-receipt\"","Save verification record"))
+    }
+    out
+}
+
+test "Reference machine receipt is offered only after checking the saved file" {
+    let s=State {region_name:"pilot-feedback"}
+    assert !pilot_feedback(s).contains("pilot-receipt")
+    s.query="verified"
+    assert pilot_feedback(s).contains("pilot-receipt")
 }

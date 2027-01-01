@@ -79,6 +79,10 @@ export function camDialog(
         ? {
             setup,
             tooling,
+            engagement: report.engagement,
+            surface: report.surface,
+            turning_grip: report.turning_grip,
+            turning_bound: report.turning_bound,
             checkpoints: checkpoints.map(({ op, at, removed }) => ({ op, at, removed })),
             clearance_min,
             clearance_pair,
@@ -165,6 +169,45 @@ export function camDialog(
             }),
           )
       el('cam-review-sheet').onclick = () => download('-setup.html', render('cam-sheet', details))
+    }
+    const pilot = pane.querySelector<HTMLInputElement>('#pilot-file')
+    if (pilot) {
+      const note = el('pilot-status')
+      let selection = 0
+      const inspect = async (file?: File) => {
+        const current = ++selection
+        note.replaceChildren()
+        try {
+          if (file && file.size > 8000000) throw new Error('File exceeds 8 MB.')
+          const source = file
+            ? new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await file.arrayBuffer())
+            : undefined
+          if (current !== selection || !pilot.isConnected || !dialog.open) return
+          const result = engine.pilotCam(job, attached ? project.features : [], source)
+          note.innerHTML = render('pilot-feedback', {
+            query: file ? 'verified' : 'export',
+            values: {
+              loads: String(result.loads),
+              events: String(result.events),
+              drift: String(result.drift),
+            },
+          })
+          const receipt = note.querySelector<HTMLButtonElement>('#pilot-receipt')
+          if (receipt)
+            receipt.onclick = () =>
+              download('-axis-verification.json', JSON.stringify(result.receipt, null, 2))
+          if (!file) download('-axes.bfsim', result.file)
+        } catch (error) {
+          if (current === selection) note.textContent = error instanceof Error ? error.message : String(error)
+        } finally {
+          if (current === selection) pilot.value = ''
+        }
+      }
+      el('pilot-export').onclick = () => inspect()
+      el('pilot-verify').onclick = () => pilot.click()
+      pilot.onchange = () => {
+        if (pilot.files?.[0]) void inspect(pilot.files[0])
+      }
     }
     el('cam-download').onclick = () => saveReport(report)
     el('cam-job-download').onclick = () => saveJob(job)
