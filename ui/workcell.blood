@@ -1,10 +1,15 @@
 namespace workbench
 
 @derive(std.Json)
-priv struct IndexReview { lower:f64,upper:f64,removed:f64,cuts:Vec<f64> }
+priv struct IndexReview {
+    lower:f64,upper:f64,removed:f64,cuts:Vec<f64>
+    remaining:f64,feed_mm:f64,nx:u64,ny:u64,nz:u64,removed_hex:str
+    moves:Vec<IndexDisplayMove>
+}
 
 priv fn workcell_request(s:State) -> str {
     if s.query=="open" { return "{\n  \"stock\": {\"width\": 20, \"length\": 20, \"depth\": 20},\n  \"pitch\": 0.5, \"radius\": 2.5, \"reach\": 24, \"holder\": 4, \"length\": 12,\n  \"fixtures\": [],\n  \"cuts\": [\n    {\"x\": 0, \"y\": 0, \"z\": 10, \"b\": 0, \"c\": 0, \"depth\": 20},\n    {\"x\": 10, \"y\": 0, \"z\": 0, \"b\": 90, \"c\": 0, \"depth\": 20}\n  ]\n}\n" }
+    if s.query=="slot" { return "{\n  \"stock\": { \"width\": 20, \"length\": 20, \"depth\": 20 },\n  \"pitch\": 0.25,\n  \"radius\": 2,\n  \"reach\": 24,\n  \"holder\": 3,\n  \"length\": 12,\n  \"fixtures\": [],\n  \"cuts\": [\n    {\n      \"x\": 0, \"y\": -4, \"z\": 10,\n      \"b\": 30, \"c\": 0, \"depth\": 8,\n      \"points\": [ { \"x\": 0, \"y\": 8 }, { \"x\": 4, \"y\": 8 } ]\n    },\n    { \"x\": 10, \"y\": 0, \"z\": 0, \"b\": 90, \"c\": 0, \"depth\": 20 }\n  ]\n}\n" }
     let text=if s.query=="import" { s.laboratory_input.clone() } else { value(s,"request") }
     let check=std.json.Value.parse(text) ?? { return "{\"error\":\"Invalid request JSON\"}" }
     if !(check is .Object) { return "{\"error\":\"Expected a JSON object\"}" }
@@ -20,6 +25,7 @@ priv fn cell_frame(s:State,title:str,help:str,result:str) -> str {
     let html=heading(title)
     html.push("<form id=\"lab-form\" class=\"cell-editor\"><p>${escape(help)}</p>")
     html.push("<div class=\"cell-actions\">${cell_button("import","Open JSON")}${cell_button("export","Save inputs")}${cell_button("reset","Example")}</div>")
+    if s.region_name=="cam-workcell" { html.push(cell_button("slot","Angled slot example")) }
     html.push("<input hidden type=\"file\" id=\"lab-file\" accept=\".json\">")
     html.push(entry("Request in millimeters",Entry {attrs:"name=\"request\" rows=\"10\" spellcheck=\"false\"",multiline:true,value:request}))
     html.push("<p role=\"alert\">${escape(s.laboratory_error)}</p>")
@@ -38,6 +44,7 @@ priv fn workcell_dialog(s:State) -> str {
         result.push("<p>Shared stock · ${cam_measure(r.removed)} mm³ removed · bounded by ${cam_measure(r.lower)} to ${cam_measure(r.upper)} mm³</p><ol>")
         for volume in r.cuts { result.push("<li>${cam_measure(volume)} mm³ new material removed</li>") }
         result.push("</ol>")
+        result.push(index_display(r))
     }
-    cell_frame(s,"Indexed cuts","Simulation only. Enter bores on the faces of a centered block. B tilts from +Z and C rotates about Z in degrees. Radius and holder are radii. Reach is the exposed cutting length. Pitch controls 3D sampling.",result)
+    cell_frame(s,"Indexed cuts","Simulation only. Plunge from a face of the centered block. B tilts from +Z and C rotates about Z in degrees. Optional points give absolute XY offsets from the plunge tip in the locked tool plane. Radius and holder are radii. Reach is the exposed cutting length.",result)
 }

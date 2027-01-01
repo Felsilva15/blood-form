@@ -1574,7 +1574,15 @@ export async function startEngine(wasm: BufferSource) {
         upper: number
         removed: number
         cuts: number[]
+        remaining: number
+        feed_mm: number
+        nx: number
+        ny: number
+        nz: number
+        removed_hex: string
         moves: {
+          cut: number
+          removed: number
           kind: string
           tip: { x: number; y: number; z: number }
           pivot: { x: number; y: number; z: number }

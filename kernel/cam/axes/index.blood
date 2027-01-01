@@ -1,7 +1,10 @@
 namespace bloodform
 
-@derive(Copy,std.Json)
-priv struct IndexCut { x:f64,y:f64,z:f64,b:f64,c:f64,depth:f64 }
+@derive(std.Json)
+priv struct IndexCut {
+    x:f64,y:f64,z:f64,b:f64,c:f64,depth:f64
+    @std.Json(omit_empty) points:Vec<XY> = []
+}
 @derive(std.Json)
 priv struct IndexJob {
     stock:CamStock,pitch:f64,radius:f64,reach:f64,holder:f64,length:f64
@@ -10,12 +13,12 @@ priv struct IndexJob {
 @derive(std.Json)
 priv struct IndexResult {
     lower:f64=0.0,upper:f64=0.0,removed:f64=0.0,cuts:Vec<f64> = []
+    nx:u64=0,ny:u64=0,nz:u64=0,removed_hex:str=""
+    remaining:f64=0.0,feed_mm:f64=0.0
     moves:Vec<AxisMove> = []
 }
 @derive(std.Json)
-priv struct AxisMove { kind:str,tip:Point,pivot:Point,b:f64,c:f64 }
-@derive(Copy)
-priv struct Bore { start:Point,axis:Point,depth:f64 }
+priv struct AxisMove { kind:str,tip:Point,pivot:Point,b:f64,c:f64,cut:u64,removed:f64=0.0 }
 
 priv fn head_axis(b:f64,c:f64) -> Point {
     let tilt=b*PI/180.0
@@ -44,48 +47,6 @@ priv fn barrel_block(a:Point,b:Point,d:Point,r:f64,box:CamBox) -> bool {
     axis_overlap(a.z,b.z,axis_extent(d.z,r),box.z,box.height)
 }
 
-priv fn index_bore(job:IndexJob,cut:IndexCut,prev:f64,mut bores:Vec<Bore>,mut report:IndexResult) -> str {
-    for v in [cut.x,cut.y,cut.z,cut.b,cut.c,cut.depth] {
-        if !v.is_finite() { return "Invalid coordinate" }
-    }
-    if cut.b.abs()>90.0 || cut.c.abs()>360.0 || (cut.c-prev).abs()>180.0 { return "Rotary branch or travel limit" }
-    let d=head_axis(cut.b,cut.c)
-    let p=vec(cut.x,cut.y,cut.z)
-    let s=job.stock
-    let half=vec(s.width*0.5,s.length*0.5,s.depth*0.5)
-    let stock=CamBox {x: -half.x,y: -half.y,z: -half.z,width:s.width,length:s.length,height:s.depth}
-    if p.x.abs()>half.x || p.y.abs()>half.y || p.z.abs()>half.z ||
-        !((p.x.abs()==half.x && p.x*d.x>1e-6) || (p.y.abs()==half.y && p.y*d.y>1e-6) ||
-          (p.z.abs()==half.z && p.z*d.z>1e-6)) { return "Expected an outward stock face entry" }
-    if cut.depth<=0.0 || cut.depth>job.reach { return "Invalid cutting reach" }
-    let gauge=job.reach+job.length
-    let park=vec(0.0,0.0,200.0)
-    let retract=add(p,times(d,130.0))
-    let tip=sub(p,times(d,cut.depth))
-    let lower=add(tip,times(d,job.reach))
-    if barrel_block(lower,add(retract,times(d,gauge)),d,job.holder,stock) { return "Holder may intersect stock" }
-    let far=add(retract,times(d,gauge))
-    let transfer=vec(far.x,far.y,park.z)
-    for box in job.fixtures {
-        if axis_block(park,park,gauge+job.holder,box) { return "Index envelope meets fixture" }
-        if axis_block(park,transfer,gauge+job.holder,box) ||
-           axis_block(transfer,far,gauge+job.holder,box) ||
-           axis_block(tip,far,job.holder,box) { return "Approach or plunge meets fixture" }
-    }
-    // At the fixed pivot the entire index fits inside an enclosing sphere.
-    // A locked head then translates to the approach column and plunges.
-    let i=0u64
-    for pivot in [park,transfer,far,add(tip,times(d,gauge)),far,transfer,park] {
-        if pivot.x.abs()>250.0 || pivot.y.abs()>250.0 || pivot.z>250.0 || pivot.z< -100.0 { return "Linear travel limit" }
-        let kind=if i==0 { "index" } else if i==3 { "plunge" } else if i==4 { "retract" } else { "rapid" }
-        report.moves.push(AxisMove {kind:kind.clone(),pivot,tip:sub(pivot,times(d,gauge)),b:cut.b,c:cut.c})
-        i+=1
-    }
-    bores.push(Bore {start:p,axis:d,depth:cut.depth})
-    report.cuts.push(0.0)
-    ""
-}
-
 priv fn index_simulate(job:IndexJob,mut report:IndexResult) -> str {
     let s=job.stock
     for size in [s.width,s.length,s.depth,job.radius,job.holder,job.reach,job.length] {
@@ -98,41 +59,21 @@ priv fn index_simulate(job:IndexJob,mut report:IndexResult) -> str {
     let nx=(s.width/job.pitch).ceil()
     let ny=(s.length/job.pitch).ceil()
     let nz=(s.depth/job.pitch).ceil()
-    if nx*ny*nz*job.cuts.len().to_f64()>6000000.0 { return "Refine a smaller grid" }
-    let bores:Vec<Bore> = []
-    let prev=0.0f64
-    for cut in job.cuts {
-        let error=index_bore(job,cut,prev,mut bores,mut report)
+    let segments=job.cuts.len()
+    for cut in job.cuts { segments+=cut.points.len() }
+    if segments>256 { return "Indexed segment budget exceeded" }
+    if nx*ny*nz*segments.to_f64()>6000000.0 { return "Refine a smaller grid" }
+    let result=IndexResult {nx:nx.to_u64(),ny:ny.to_u64(),nz:nz.to_u64()}
+    for i in 0..job.cuts.len() {
+        let error=index_plan_cut(job,i,mut result)
         if !error.is_empty() { return error }
-        prev=cut.c
     }
-    let dx=s.width/nx
-    let dy=s.length/ny
-    let dz=s.depth/nz
-    let error=0.5*norm(vec(dx,dy,dz))
-    let volume=dx*dy*dz
-    // The same stock cell participates only once in the union. A ball
-    // enclosing each voxel bounds both radial and depth error.
-    for k in 0..nz.to_u64() {
-        for j in 0..ny.to_u64() {
-            for i in 0..nx.to_u64() {
-                let p=vec((i.to_f64()+0.5-nx*0.5)*dx,(j.to_f64()+0.5-ny*0.5)*dy,(k.to_f64()+0.5-nz*0.5)*dz)
-                let best=1e30f64
-                for n in 0..bores.len() {
-                    let b=bores[n]
-                    let q=sub(b.start,p)
-                    let depth=dot(q,b.axis)
-                    let gap=std.num.max(depth-b.depth,norm(sub(q,times(b.axis,depth)))-job.radius)
-                    if gap<=0.0 && best>0.0 { report.cuts[n]+=volume }
-                    best=std.num.min(best,gap)
-                }
-                if best<=0.0 { report.removed+=volume }
-                if best<= -error { report.lower+=volume }
-                if best<=error { report.upper+=volume }
-            }
-        }
-    }
-    for volume in report.cuts { if volume<=0.0 { return "Cut misses all remaining cell centers" } }
+    let sweeps:Vec<IndexSweep>=[]
+    let check=index_verify_path(job,result.moves,mut sweeps)
+    if !check.is_empty() { return check }
+    let issue=index_stock(job,sweeps,mut result)
+    if !issue.is_empty() { return issue }
+    report=move result
     ""
 }
 

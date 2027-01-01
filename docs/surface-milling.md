@@ -1,6 +1,6 @@
 # Review rest clearing and fixed-axis surface paths
 
-These examples run in simulation. Dimensions are millimetres, feeds are millimetres per minute and angles are degrees. Stock extends from its lower-left corner at Z = 0 down to negative Z. All cutters stay vertical. Material is represented by one remaining height per XY cell.
+These examples run in simulation. Dimensions are millimetres, feeds are millimetres per minute and angles are degrees. For vertical milling, stock extends from its lower-left corner at Z = 0 down to negative Z. Material is represented by one remaining height per XY cell. The [indexed study](#check-indexed-bores-in-shared-stock) uses a centered block and a full 3D grid.
 
 ## Inspect the sample jobs
 
@@ -10,11 +10,11 @@ These examples run in simulation. Dimensions are millimetres, feeds are millimet
 
 ## Remove reachable stock
 
-Use `rest` or `adaptive` with a flat tool, a rectangular or strictly convex pocket, `depth`, `step_down`, `step_over` and optional radial `allowance`. The [named pocket](linked-machining.md) workflow can supply the region and depth. The stock grid pitch must be at most the tool radius. Up to eight operations can request these strategies per job.
+Use `rest` or `adaptive` with a flat tool, `depth`, `step_down`, `step_over` and optional radial `allowance`. Both strategies accept rectangles and simple polygonal pockets, including concave profiles. The [named pocket](linked-machining.md) workflow can supply the region and depth. The stock grid pitch must be at most the tool radius. Up to eight operations can request these strategies per job.
 
 The kernel verifies and simulates the active prefix. It projects reachable remaining cell centers onto each compensated pass and retracts across disconnected spans. A rest pass requires earlier motion and errors when no reachable samples remain. Sub-cell slivers, thin necks and inaccessible corners can remain.
 
-For adaptive clearing, set `engagement` from 15° to 180° or omit it for 90°. The kernel probes the advancing semicircle in 24 angular bins along the proposed pass. It halves row spacing above the target until the stock resolution limits refinement. A full-width entry or tight transition can still exceed the target. The `engagement` report includes occupied rows, entries, lateral cut length, skipped chord length, sampled peak angle and a `limited` flag. The estimate excludes axial entry forces and passage between sample points. Check residuals and any limit warning.
+For adaptive clearing, set `engagement` from 15° to 180° or omit it for 90°. The kernel probes the advancing semicircle in 24 angular bins along the proposed pass. It halves row spacing above the target until the stock resolution limits refinement. A full-width entry or tight transition can still exceed the target. The `engagement` report includes occupied rows, entries, lateral cut length, skipped chord length, sampled peak angle and a `limited` flag. The estimate excludes axial entry forces and passage between sample points. Check residuals and any limit warning. [Compare stock-aware and fixed-step passes](adaptive-clearing.md).
 
 ## Program continuous motion
 
@@ -73,6 +73,27 @@ The report gives the maximum pitch and flat cusp estimate, plus `surface.hybrid`
 
 ## Check indexed bores in shared stock
 
-Select Manufacturing → Simulation → Indexed cuts. Load [the housing example](../examples/cam/indexed.json), simulate and save the review. The block is centered at the origin. Each cut specifies a face point and plunge depth in mm, with B tilt from +Z and C azimuth about Z in degrees. The model uses a flat cylindrical cutter, full exposed cutting reach and a cylindrical holder of the specified radius and length. The tool pivots at the back of the holder. Indexing is limited to ±90° B, ±360° C and 180° between C positions. Linear limits are ±250 mm in XY and −100 to 250 mm in Z.
+Select **Manufacturing → Simulation → Indexed cuts**. Load [the housing example](../examples/cam/indexed.json), simulate and save the review. The two perpendicular bores remove about 702 mm³, counting their intersection once. Then select **Angled slot example** to load [a tilted slot and side bore](../examples/cam/indexed-slot.json). Inspect the middle XY, XZ and YZ sections of the 80 × 80 × 80 grid. Dark cells are removed. Expand **Motion and material removal** to see where the cutter travels and how much material each segment removes.
 
-The pivot returns to (0, 0, 200) for every orientation change. The fixture checks reserve the full index envelope and enclose the locked transfer, approach and plunge. Close passes can be rejected. Material is evaluated in one voxel grid across all cuts. The lower and upper estimates use the half-diagonal of each cell. The two perpendicular through holes in the example remove roughly 702 mm³ including their intersection only once. A duplicate cut with no new sampled material is rejected. Keep the grid under six million cell/cut pairs. The dialog models indexed plunges only. It has no machine output, CAD association, general undercut milling or physical head model.
+### Program a locked plane
+
+The origin is the center of the stock. Each cut specifies a point on an outward-facing stock face, a positive plunge depth in mm, a B tilt from +Z and a C azimuth about Z in degrees. The cutter is a flat cylinder with the entire exposed reach available for cutting. It has a cylindrical holder. The pivot is at the back of the holder.
+
+Omit `points` for a bore. To mill a slot after plunging, give a sequence of local XY offsets in mm. Every offset is measured from the original plunge tip. The example tilts B by 30° with C at 0°, plunges 8 mm, feeds to (0, 8) and then to (4, 8). Total lateral feed is 12 mm. The tool retracts along its axis at the final point. Repeated coordinates on adjacent moves and feeds with tip centers outside the block are rejected.
+
+With B and C locked, the kernel maps each point to `plunge tip + x U + y V` using these local directions.
+
+- U = (cos B cos C, cos B sin C, −sin B)
+- V = (−sin C, cos C, 0)
+
+The pivot returns to (0, 0, 200) before any rotary change. Limits are ±90° B and ±360° C. Each change in C, including the first from 0°, must stay within 180°. Pivot travel is limited to ±250 mm in X and Y and −100 to 250 mm in Z. The kernel verifies the commanded branch, reconstructs the tip from the pivot and checks the programmed points. Simultaneous rotary and linear movement is unavailable.
+
+The fixture check reserves an envelope around the pivot for the full rotary transition. During translation the kernel encloses the swept cutter and holder separately in axis-aligned boxes. It checks the holder and rapid cutter travel against the original stock, and both bodies against every fixture on approach, feeds and retract. These boxes can reject close passes that would clear.
+
+### Read the stock report
+
+The kernel sweeps the plunge cylinder and each lateral segment through one shared volume. A lateral sweep has a capsule footprint in the locked plane and extends along the tool axis for the cutting reach. Each removed voxel center contributes to the first cutting move covering it. The report uses zero-based `moves[].cut` and gives `moves[].removed` in mm³. Every cut must remove at least one new sample. Thin features can disappear between samples. The `lower` and `upper` volume estimates use each voxel’s half-diagonal to account for unresolved boundaries.
+
+The saved report includes all `nx × ny × nz` centers. Starting at the negative stock limits, the linear index is `n = (k * ny + j) * nx + i` for X, Y and Z indices i, j and k. In `removed_hex`, hexadecimal digit `floor(n / 4)` uses bit `n % 4` to indicate removal, low bit first. Unused high bits in the last digit are zero. The section views show the upper of two central layers for even counts and support up to 160 cells per axis.
+
+Limit each setup to 24 cuts, 32 fixtures, 256 total plunges and lateral segments, and six million voxel–segment pairs. Pitch must be at least 0.05 mm and at most half the cutter radius. This study has no CAD association, physical machine model, simultaneous machining or machine output.

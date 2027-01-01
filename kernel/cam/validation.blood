@@ -6,7 +6,7 @@ priv fn cam_keys(value:std.json.Value,group:str) -> bool {
     let allowed=match group {
         "job"=>" version origin tools machine stock tool clearance operations fixtures resolution bands flip travel review near "
         "index"=>" stock pitch radius reach holder length fixtures cuts "
-        "cuts"=>" x y z b c depth "
+        "cuts"=>" x y z b c depth points "
         "pilot"=>" profile job features file "
         "replay"=>" job features path checkpoint revision "
         "batch"=>" entries "

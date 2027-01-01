@@ -1,0 +1,51 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct IndexDisplayMove {
+    cut:u64,kind:str,b:f64,c:f64,tip:SetupOrigin,removed:f64
+}
+
+// Read only the kernel's final voxel mask. Four increasing mask indices
+// occupy each hex digit from its low bit to its high bit.
+priv fn index_marked(mask:str,n:u64) -> bool {
+    let code=mask.byte(n/4)
+    let bits=if code>=97 { code.to_u64()-87 } else { code.to_u64()-48 }
+    let scale=match n%4 { 0=>1u64, 1=>2u64, 2=>4u64, _=>8u64 }
+    (bits/scale)%2==1
+}
+
+priv fn index_section(r:IndexReview,label:str,width:u64,height:u64,start:u64,right:u64,up:u64) -> str {
+    let path=""
+    for row in 0..height {
+        let base=start+row*up
+        let x=0u64
+        while x<width {
+            if !index_marked(r.removed_hex,base+x*right) { x+=1; continue }
+            let first=x
+            x+=1
+            while x<width && index_marked(r.removed_hex,base+x*right) { x+=1 }
+            path.push("M$first ${height-1-row}H$x v1H$first Z")
+        }
+    }
+    "<figure style=\"flex:1;min-width:90px;margin:0\"><svg role=\"img\" aria-label=\"$label removed cells\" viewBox=\"0 0 $width $height\" width=\"100%\" height=\"125\" shape-rendering=\"crispEdges\"><rect width=\"$width\" height=\"$height\" fill=\"#8a9aa9\"/><path fill=\"#18212b\" d=\"$path\"/></svg><figcaption>$label</figcaption></figure>"
+}
+
+priv fn index_display(r:IndexReview) -> str {
+    let out="<p>${r.nx} × ${r.ny} × ${r.nz} cells · ${cam_measure(r.remaining)} mm³ remaining · ${cam_measure(r.feed_mm)} mm planar feed</p>"
+    if r.nx>0 && r.ny>0 && r.nz>0 && r.nx<=160 && r.ny<=160 && r.nz<=160 &&
+        (r.nx*r.ny*r.nz+3)/4==r.removed_hex.len() {
+        out.push("<p>Middle grid sections · dark cells removed</p><div style=\"display:flex;gap:10px;flex-wrap:wrap\">")
+        let layer=r.nx*r.ny
+        out.push(index_section(r,"XY",r.nx,r.ny,(r.nz/2)*layer,1,r.nx))
+        out.push(index_section(r,"XZ",r.nx,r.nz,(r.ny/2)*r.nx,1,layer))
+        out.push(index_section(r,"YZ",r.ny,r.nz,r.nx/2,r.nx,layer))
+        out.push("</div>")
+    } else { out.push("<p>Download the report for the full voxel mask. Section views support up to 160 cells per axis.</p>") }
+    out.push(disclosure("class=\"setup-section\"","Motion and material removal",false))
+    out.push("<table><thead><tr><th>Cut</th><th>Motion</th><th>B / C (°)</th><th>Tip XYZ (mm)</th><th>Removed (mm³)</th></tr></thead><tbody>")
+    for m in r.moves {
+        out.push("<tr><td>${m.cut+1}</td><td>${escape(m.kind)}</td><td>${cam_measure(m.b)} / ${cam_measure(m.c)}</td><td>${cam_measure(m.tip.x)}, ${cam_measure(m.tip.y)}, ${cam_measure(m.tip.z)}</td><td>${cam_measure(m.removed)}</td></tr>")
+    }
+    out.push("</tbody></table></details>")
+    out
+}
