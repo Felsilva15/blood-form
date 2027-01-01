@@ -1,19 +1,36 @@
 namespace workbench
 
 @derive(std.Json)
-priv struct GuideReview { seconds:f64,maximum:f64,azimuth:f64,moves:Vec<std.json.Value>,sections:Vec<GuideSample> }
+priv struct GuideReview {
+    seconds:f64,maximum:f64,azimuth:f64,moves:Vec<std.json.Value>,sections:Vec<GuideSample>
+    pocket:Option<GuidePocketSummary> = .None
+}
 @derive(Copy,std.Json)
 priv struct GuideSample { x:f64,y:f64,low:f64,high:f64,height:f64 }
+@derive(Copy,std.Json)
+priv struct GuidePocketSummary {
+    passes:u64,pitch:f64,inset:f64,width:f64,length:f64,margin:f64,low:f64,crest:f64
+}
 
 priv fn guide_dialog(s:State) -> str {
+    let help="Simulation only. Guide mode uses ball centers and unit tool directions i, j, k. Rewind allows retraction at the C limit. For a pocket, enter lower-left and upper-right corners at the same negative target Z with directions for the left and right ends. Floor protects all stock. Scallop limits crest height in the inset core. Wrap mode uses drum radius and XYZ only, with Y as arc length and Z as radial height."
+    let caption=GuidedCaption {title:"Rotary motion",help,options:cell_button("pocket","Pocket example")}
     let body=""
     if !s.laboratory_result.is_empty() {
-        let r=std.json.decode<GuideReview>(s.laboratory_result) ?? { return "Invalid review" }
+        let r=std.json.decode<GuideReview>(s.laboratory_result) ?? {
+            return guided_frame(s,caption,"<p role=\"alert\">Invalid rotary report.</p>")
+        }
         body.push("<p>${r.moves.len()} positions · ${cam_measure(r.seconds)} s · maximum center error bound ${coordinate_number(r.maximum)} mm</p>")
         if r.azimuth!=0.0 { body.push("<p>Tool directions adjusted by ${r.azimuth}° in azimuth.</p>") }
+        if r.pocket is .Some(p) {
+            body.push("<div class=\"lab-stats\"><span><strong>${p.passes} passes</strong>${cam_measure(p.pitch)} mm pitch</span>")
+            body.push("<span><strong>Lowest Z</strong>${(p.low*1000000.0).floor()/1000000.0} mm</span>")
+            body.push("<span><strong>Maximum crest</strong>${(p.crest*1000000.0).ceil()/1000000.0} mm</span></div>")
+            body.push("<p>Protected perimeter · ${cam_measure(p.inset)} mm inset. Crest bound covers the ${cam_measure(p.width)} × ${cam_measure(p.length)} mm core only. The border slopes up to the stock surface.</p>")
+        }
         for q in r.sections {
             body.push("<p>At (${q.x}, ${q.y}) · Z ${cam_measure(q.height)} mm · ${cam_measure(q.low)} to ${cam_measure(q.high)} mm</p>")
         }
     }
-    cell_frame(s,"Rotary motion","Simulation only. Enter ball centers and unit directions i, j, k on a horizontal face. Enable rewind to retract at the C limit. In wrap mode provide drum radius and XYZ only. Y is developed arc length and Z is radial height above the drum.",body)
+    guided_frame(s,caption,body)
 }

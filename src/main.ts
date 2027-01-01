@@ -73,6 +73,10 @@ let featureClipboard: { tab: WeakRef<ProjectSession>; features: Feature[]; ids: 
 let projects: ProjectSession[] = []
 let activeProject = 0
 const active = () => projects[activeProject]
+// Keep the bytes that passed the Blood reader, scoped to the import tab.
+// The project, history, local recovery and component snapshots stay portable.
+const exchangeFiles = new WeakMap<ProjectSession, File>()
+let reopenExchange: (source: File) => void
 const snapshot = (): Snapshot => ({
   doc: v.project,
   index: v.selected,
@@ -2764,6 +2768,8 @@ function run(act: string, i = v.selected, add = false) {
         'manufacturing',
         'open',
         'import-model',
+        'save-source',
+        'reimport-source',
         'save',
         'new',
         'add-studio',
@@ -3333,6 +3339,15 @@ function run(act: string, i = v.selected, add = false) {
         return file.click()
       case 'import-model':
         return el('import-model').click()
+      case 'save-source':
+      case 'reimport-source': {
+        const source = exchangeFiles.get(active())
+        if (source) {
+          if (cmd === 'save-source') return download('', source, source.name)
+          reopenExchange(source)
+        }
+        return
+      }
       case 'pick-file':
         if (pending?.mode === 'Insert' && v.selected < 0) el('insert-model').click()
         return
@@ -3982,7 +3997,10 @@ function events() {
     const target = active()
     reading = true
     try {
-      const doc = await readModelFile(engine, input, picked)
+      let source: File | undefined
+      const doc = await readModelFile(engine, input, picked, (file) => {
+        source = file
+      })
       // A slow disk read must not land in a different tab or a canceled placement.
       if (
         active() !== target ||
@@ -4003,6 +4021,7 @@ function events() {
       if (input === modelFile) {
         checkFileSize(JSON.stringify(doc))
         openCopy(doc)
+        if (source && active() !== target) exchangeFiles.set(active(), source)
       } else openDocument(doc)
       remember(doc, v.assembly)
     } catch (e) {
@@ -4011,6 +4030,7 @@ function events() {
       reading = false
     }
   }
+  reopenExchange = (source) => void loadFile(modelFile, source)
   for (const input of [file, assemblyFile, modelFile, insertFile]) {
     input.onchange = () => {
       const picked = input.files?.[0]
@@ -4090,7 +4110,7 @@ function events() {
     if (act !== 'feature') lastIndex = -1
     if (t.closest('#menu,dialog')) return
     const btn = t.closest<HTMLElement>('[data-menu]')
-    if (btn) return menu(btn, v, run, tabs)
+    if (btn) return menu(btn, v, run, tabs, exchangeFiles.get(active())?.name.split('.').pop()?.toLowerCase())
     hideMenu()
     const category = t.closest<HTMLElement>('[data-ribbon]')?.dataset.ribbon
     if (category) {

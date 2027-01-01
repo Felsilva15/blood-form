@@ -1,0 +1,62 @@
+namespace bloodform
+
+priv struct CamRoughProfile {
+    low:f64=0.0,high:f64=0.0,r:f64=0.0
+    boundary:Vec<XY> = [],walls:Vec<CamSweep> = [],probes:Vec<XY> = []
+}
+
+priv fn cam_rough_profile(job:CamJob,op:CamOp,r:f64,mut shape:CamRoughProfile) -> str {
+    for j in 0..24u64 {
+        let (s,c)=((j.to_f64()+0.5)*PI/24.0).sin_cos()
+        shape.probes.push(XY {x:r*s,y:r*c})
+    }
+    shape.r=r+op.allowance
+    shape.boundary=cam_clearance_region(job,op,shape.r)
+    if !shape.boundary.is_empty() {
+        shape.low=shape.boundary[0].y
+        shape.high=shape.low
+        for p in shape.boundary {
+            shape.low=std.num.min(shape.low,p.y)
+            shape.high=std.num.max(shape.high,p.y)
+        }
+        return ""
+    }
+    if op.points.is_empty() || op.x!=0.0 || op.y!=0.0 || op.width!=0.0 || op.length!=0.0 {
+        return "Cleanup requires a reachable pocket or one polygon boundary"
+    }
+    // A reentrant wall can split a row. Use the same expanded-wall
+    // exclusion as region clearing, including allowance in the offset.
+    let issue=cam_region_walls(job.stock,op.points,shape.r*2.0,mut shape.walls)
+    if !issue.is_empty() { return issue }
+    shape.low=op.points[0].y
+    shape.high=shape.low
+    for p in op.points {
+        shape.low=std.num.min(shape.low,p.y)
+        shape.high=std.num.max(shape.high,p.y)
+    }
+    shape.low+=shape.r+2.0*CAM_XY_EPS
+    shape.high-=shape.r+2.0*CAM_XY_EPS
+    if shape.high<=shape.low { return "Cleanup region unreachable with this tool" }
+    ""
+}
+
+priv fn cam_rough_chords(shape:CamRoughProfile,op:CamOp,y:f64,mut lines:Vec<Span>) -> bool {
+    if shape.walls.is_empty() {
+        let chord=cam_chord(shape.boundary,y)
+        if chord.low<=chord.high { lines.push(chord) }
+        return true
+    }
+    let blocked:Vec<Span>=[]
+    for edge in shape.walls {
+        if !cam_blocked_span(edge,y,shape.r+CAM_XY_EPS,mut blocked) { return false }
+    }
+    blocked.sort_by_key { span => span.low.to_bits() }
+    let x=0.0f64
+    for stop in blocked {
+        if stop.low>x+CAM_XY_EPS && cam_in_region(op,XY {x:(x+stop.low)*0.5,y}) {
+            lines.push(Span {low:x,high:stop.low})
+        }
+        x=std.num.max(x,stop.high)
+    }
+    true
+}

@@ -4,6 +4,7 @@ namespace bloodform
 priv struct StrategyJob {
     kind:str,radius:f64,reach:f64,holder:f64,length:f64,feed:f64,clearance:f64,height:f64,tolerance:f64
     span:f64=0.0,tilt:f64=0.0,floor:f64=0.0,allowance:f64=0.0
+    tip:f64=0.0,half_angle:f64=0.0,width:f64=0.0
     bore:f64=0.0,neck:f64=0.0,orbit:f64=0.0,depth:f64=0.0,web:f64=0.0
     fixtures:Vec<CamBox> = []
 }
@@ -16,7 +17,7 @@ priv struct StrategyReport {
     sections:Vec<StrategySection> = [],warnings:Vec<str> = []
 }
 
-// Both strategies lock B and C for the entire path. Between emitted
+// Guided strategies lock B and C for the entire path. Between emitted
 // endpoints every piece translates linearly, including the holder.
 priv fn strategy_move(job:StrategyJob,p:Point,b:f64,c:f64,kind:str,error:f64,
     mut result:StrategyReport) -> str {
@@ -37,8 +38,11 @@ priv fn strategy_move(job:StrategyJob,p:Point,b:f64,c:f64,kind:str,error:f64,
         if axis_block(guide_extreme(from,to,true),add(guide_extreme(from,to,false),rear),job.holder,box) {
             return "Swept holder reaches fixture"
         }
-        if job.kind=="flank" {
-            if barrel_block(low,add(high,shift),d,job.radius,box) { return "Flank cutter reaches fixture" }
+        if job.kind=="flank" || job.kind=="edge" {
+            if barrel_block(low,add(high,shift),d,job.radius,box) {
+                if job.kind=="edge" { return "Edge cutter reaches fixture" }
+                return "Flank cutter reaches fixture"
+            }
         } else if axis_block(low,high,job.radius,box) || barrel_block(low,add(high,shift),d,job.neck,box) {
             return "Ball or neck reaches fixture"
         }
@@ -46,6 +50,20 @@ priv fn strategy_move(job:StrategyJob,p:Point,b:f64,c:f64,kind:str,error:f64,
     let seconds=norm(sub(p,prev))*60.0/job.feed
     result.seconds+=seconds
     result.moves.push(GuideMove {kind:kind.clone(),center:p,pivot,b,c,error,seconds})
+    ""
+}
+
+// Straight passes enter and leave beyond the workpiece. Clearance at
+// each end covers the widest part of the tool assembly.
+priv fn strategy_line(job:StrategyJob,base:Point,safe:f64,mut result:StrategyReport) -> str {
+    let end=job.span*0.5+job.holder+job.clearance
+    let index=0u64
+    for p in [vec(-end,base.y,safe),vec(-end,base.y,base.z),vec(end,base.y,base.z),vec(end,base.y,safe)] {
+        let kind=if index==0 { "approach" } else if index==1 { "lower" } else if index==2 { "cut" } else { "retract" }
+        let why=strategy_move(job,p,job.tilt,90.0,kind,0.0,mut result)
+        if !why.is_empty() { return why }
+        index+=1
+    }
     ""
 }
 
@@ -70,6 +88,7 @@ priv fn strategy_run(job:StrategyJob,mut result:StrategyReport) -> str {
     for box in job.fixtures { if !cam_valid_box(box) { return "Invalid strategy fixture" } }
     result.warnings.push("Fixed tool orientation. Fixture checks use conservative envelopes. No machine dynamics or physical qualification.")
     if job.kind=="flank" { return strategy_flank(job,mut result) }
+    if job.kind=="edge" { return strategy_edge(job,mut result) }
     if job.kind=="backbore" { return strategy_back(job,mut result) }
     "Unsupported cutting strategy"
 }
@@ -77,10 +96,11 @@ priv fn strategy_run(job:StrategyJob,mut result:StrategyReport) -> str {
 priv fn strategy_fields(v:std.json.Value,kind:str) -> bool {
     let allowed=" kind radius reach holder length feed clearance height tolerance fixtures "
     if kind=="flank" { allowed.push("span tilt floor allowance ") }
+    else if kind=="edge" { allowed.push("span tilt width tip half_angle web ") }
     else if kind=="backbore" { allowed.push("bore neck orbit depth web ") }
     else { return false }
     let .Object {keys,values}=v else { return false }
-    if keys.len()>15 { return false }
+    if keys.len()>16 { return false }
     for i in 0..keys.len() {
         let key=keys.get(i).clone()
         if key.is_empty() || key.contains(" ") || !allowed.contains(" $key ") { return false }

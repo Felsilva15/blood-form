@@ -1,0 +1,160 @@
+namespace bloodform
+
+priv fn index_inside(p:Point,half:Point) -> bool {
+    p.x.abs()<=half.x+TOL && p.y.abs()<=half.y+TOL && p.z.abs()<=half.z+TOL
+}
+
+priv fn index_emit(cut:IndexCut,number:u64,kind:str,pivot:Point,offset:Point,mut result:IndexResult) {
+    result.moves.push(AxisMove {kind:kind.clone(),pivot,tip:sub(pivot,offset),b:cut.b,c:cut.c,cut:number})
+}
+
+// A local point is an absolute offset from the plunge tip in the locked
+// cutter plane. The rotated +X and +Y vectors remain orthonormal even
+// when B is zero. C is an explicit physical axis position, never inferred.
+priv fn index_plan_cut(job:IndexJob,number:u64,mut result:IndexResult) -> str {
+    let cut:view IndexCut=job.cuts[number]
+    for v in [cut.x,cut.y,cut.z,cut.b,cut.c,cut.depth] {
+        if !v.is_finite() { return "Invalid coordinate" }
+    }
+    let previous=if number==0 { 0.0 } else { job.cuts[number-1].c }
+    if cut.b.abs()>90.0 || cut.c.abs()>360.0 || (cut.c-previous).abs()>180.0 { return "Rotary branch or travel limit" }
+    let d=head_axis(cut.b,cut.c)
+    let p=vec(cut.x,cut.y,cut.z)
+    let s=job.stock
+    let half=vec(s.width*0.5,s.length*0.5,s.depth*0.5)
+    if p.x.abs()>half.x || p.y.abs()>half.y || p.z.abs()>half.z ||
+        !((p.x.abs()==half.x && p.x*d.x>1e-6) || (p.y.abs()==half.y && p.y*d.y>1e-6) ||
+          (p.z.abs()==half.z && p.z*d.z>1e-6)) { return "Expected an outward stock face entry" }
+    if cut.depth<=0.0 || cut.depth>job.reach { return "Invalid cutting reach" }
+    let offset=times(d,job.reach+job.length)
+    let park=vec(0.0,0.0,200.0)
+    let far=add(add(p,times(d,130.0)),offset)
+    let tip=sub(p,times(d,cut.depth))
+    index_emit(cut,number,"index",park,offset,mut result)
+    index_emit(cut,number,"rapid",vec(far.x,far.y,park.z),offset,mut result)
+    index_emit(cut,number,"rapid",far,offset,mut result)
+    index_emit(cut,number,"plunge",add(tip,offset),offset,mut result)
+    let spin=cut.c*PI/180.0
+    let v=vec(-spin.sin(),spin.cos(),0.0)
+    let u=cross(v,d)
+    let end=tip
+    if !cut.points.is_empty() && !index_inside(tip,half) { return "Planar feed must start inside the stock" }
+    for point in cut.points {
+        if !point.x.is_finite() || !point.y.is_finite() || point.x.abs()>120.0 || point.y.abs()>120.0 {
+            return "Invalid feed coordinate"
+        }
+        let next=add(tip,add(times(u,point.x),times(v,point.y)))
+        if !index_inside(next,half) { return "Planar feed center leaves stock" }
+        let span=norm(sub(next,end))
+        if span<=CAM_XY_EPS { return "Collapsed feed segment" }
+        result.feed_mm+=span
+        index_emit(cut,number,"feed",add(next,offset),offset,mut result)
+        end=next
+    }
+    // Retract along the current axis at the last position. Moving back
+    // to the initial approach line here would cut a diagonal through stock.
+    let out=add(far,sub(end,tip))
+    index_emit(cut,number,"retract",out,offset,mut result)
+    index_emit(cut,number,"rapid",vec(out.x,out.y,park.z),offset,mut result)
+    index_emit(cut,number,"rapid",park,offset,mut result)
+    result.cuts.push(0.0)
+    ""
+}
+
+// Bound each Cartesian projection of the exact swept finite cylinder.
+// Tip translation, axial barrel length and projected disk extent add
+// independently. This can conservatively reject a clear diagonal path.
+priv fn index_barrel(a:Point,b:Point,d:Point,low:f64,high:f64,r:f64,box:CamBox) -> bool {
+    let half=0.5*(high-low)
+    let mid=times(d,0.5*(high+low))
+    let pad=vec(half*d.x.abs()+TOL,half*d.y.abs()+TOL,half*d.z.abs()+TOL)
+    let expanded=CamBox {
+        x:box.x-pad.x,y:box.y-pad.y,z:box.z-pad.z,
+        width:box.width+2.0*pad.x,length:box.length+2.0*pad.y,height:box.height+2.0*pad.z
+    }
+    barrel_block(add(a,mid),add(b,mid),d,r,expanded)
+}
+
+// Check the commanded B and C values even when another rotary branch
+// reconstructs the same tip. Recover each programmed XY from the emitted
+// tip, independent of the projection used to generate the path.
+priv fn index_sequence(job:IndexJob,moves:[AxisMove],park:Point) -> str {
+    let start=0u64
+    for i in 0..job.cuts.len() {
+        let cut:view IndexCut=job.cuts[i]
+        let n=cut.points.len()+7
+        if moves.len()<start+n { return "Incomplete indexed approach, feed or return" }
+        let d=head_axis(cut.b,cut.c)
+        let entry=vec(cut.x,cut.y,cut.z)
+        let u=head_axis(cut.b+90.0,cut.c)
+        let v=head_axis(90.0,cut.c+90.0)
+        for j in 0..n {
+            let m:view AxisMove=moves[start+j]
+            if m.cut!=i || m.b!=cut.b || m.c!=cut.c { return "Indexed branch differs from the locked command" }
+            let kind=if j==0 { "index" } else if j==3 { "plunge" }
+                else if j>3 && j<n-3 { "feed" } else if j==n-3 { "retract" } else { "rapid" }
+            if m.kind!=kind { return "Unexpected indexed motion sequence" }
+            if j>=3 && j<n-3 {
+                let q=sub(m.tip,entry)
+                let point=if j==3 { XY {x:0.0,y:0.0} } else { cut.points[j-4] }
+                if (dot(q,d)+cut.depth).abs()>TOL || (dot(q,u)-point.x).abs()>TOL ||
+                    (dot(q,v)-point.y).abs()>TOL { return "Wrong locked tool position" }
+            }
+        }
+        start+=n
+        if norm(sub(moves[start-1].pivot,park))>TOL { return "Incomplete return to park" }
+    }
+    if moves.len()!=start { return "Extra indexed motion" }
+    ""
+}
+
+priv fn index_verify_path(job:IndexJob,moves:[AxisMove],mut sweeps:Vec<IndexSweep>) -> str {
+    let s=job.stock
+    let stock=CamBox {x: -0.5*s.width,y: -0.5*s.length,z: -0.5*s.depth,width:s.width,length:s.length,height:s.depth}
+    let park=vec(0.0,0.0,200.0)
+    let gauge=job.reach+job.length
+    let sequence=index_sequence(job,moves,park)
+    if !sequence.is_empty() { return sequence }
+    for i in 0..moves.len() {
+        let m:view AxisMove=moves[i]
+        let pivot=m.pivot
+        if !query_point(pivot) || pivot.x.abs()>250.0 || pivot.y.abs()>250.0 || pivot.z>250.0 || pivot.z< -100.0 { return "Linear travel limit" }
+        let d=head_axis(m.b,m.c)
+        if norm(sub(m.tip,sub(pivot,times(d,gauge))))>TOL { return "Indexed tool offset mismatch" }
+        if m.kind=="index" {
+            if norm(sub(pivot,park))>TOL || (i>0 && norm(sub(moves[i-1].pivot,park))>TOL) { return "Index outside park" }
+            // All intermediate postures keep the same pivot and fit
+            // inside this enclosing sphere, even across signed tilt.
+            for box in job.fixtures {
+                if axis_block(park,park,gauge+job.holder,box) { return "Index envelope meets fixture" }
+            }
+            continue
+        }
+        if i==0 { return "Missing initial index" }
+        let prev:view AxisMove=moves[i-1]
+        if prev.b!=m.b || prev.c!=m.c || prev.cut!=m.cut { return "Rotary axes must stay locked during translation" }
+        let a=prev.tip
+        let b=m.tip
+        if index_barrel(a,b,d,job.reach,gauge,job.holder,stock) { return "Holder may intersect stock on move $i" }
+        if m.kind=="rapid" && index_barrel(a,b,d,0.0,job.reach,job.radius,stock) { return "Rapid may intersect stock on move $i" }
+        for f in 0..job.fixtures.len() {
+            let box=job.fixtures[f]
+            if index_barrel(a,b,d,job.reach,gauge,job.holder,box) { return "Holder on ${m.kind} meets fixture ${f+1} at move $i" }
+            if index_barrel(a,b,d,0.0,job.reach,job.radius,box) { return "Cutter on ${m.kind} meets fixture ${f+1} at move $i" }
+        }
+        let delta=sub(b,a)
+        let axial=dot(delta,d)
+        if m.kind=="feed" {
+            let span2=dot(delta,delta)
+            if axial.abs()>TOL || span2<=CAM_XY_EPS*CAM_XY_EPS { return "Invalid locked feed" }
+            sweeps.push(IndexSweep {origin:a,axis:d,delta,span2,extent:job.reach,cut:m.cut,at:i})
+        } else if m.kind=="plunge" || m.kind=="retract" {
+            if norm(sub(delta,times(d,axial)))>TOL { return "Expected axial approach or retract" }
+            if m.kind=="plunge" {
+                if axial>=0.0 { return "Reversed approach" }
+                sweeps.push(IndexSweep {origin:b,axis:d,delta:vec(0.0,0.0,0.0),span2:0.0,extent:job.reach-axial,cut:m.cut,at:i})
+            } else if axial<=0.0 { return "Reversed retract" }
+        } else if m.kind!="rapid" { return "Unsupported indexed motion" }
+    }
+    ""
+}

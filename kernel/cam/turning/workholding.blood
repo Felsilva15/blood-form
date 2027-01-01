@@ -16,8 +16,12 @@ priv fn turn_chuck_valid(chuck:CamChuck) -> bool {
         cam_size(chuck.body_length) && (chuck.advance==0.0 || cam_size(chuck.advance))
 }
 
-priv fn turn_grip_span(chuck:CamChuck,front:f64,rows:[CamBand]) -> bool {
-    let back=front-chuck.grip
+@derive(Copy,std.Json)
+priv struct TurnGrip {
+    start_front:f64,front:f64,back:f64,bar_tail:f64,checked_cuts:u64
+}
+
+priv fn turn_grip_span(chuck:CamChuck,front:f64,back:f64,rows:[CamBand]) -> bool {
     let engaged=0.0f64
     for row in rows {
         let width=std.num.min(row.z,front)-std.num.max(row.z-row.length,back)
@@ -27,16 +31,25 @@ priv fn turn_grip_span(chuck:CamChuck,front:f64,rows:[CamBand]) -> bool {
         }
         if row.z-row.length<back-LATHE_EPS && row.outer>chuck.grip_radius+LATHE_EPS { return false }
     }
-    (engaged-chuck.grip).abs()<=LATHE_EPS
+    (engaged-(front-back)).abs()<=LATHE_EPS
 }
 
 priv fn turn_grip(job:CamJob,rows:[CamBand],initial:bool) -> str {
     let .Some(chuck)=job.chuck else { return "" }
-    if !turn_chuck_valid(chuck) || !turn_grip_span(chuck,chuck.front-chuck.advance,rows) {
+    let active=chuck.front-chuck.advance
+    if !turn_chuck_valid(chuck) || !turn_grip_span(chuck,active,active-chuck.grip,rows) {
         return "Insufficient bar grip or mismatched jaw radius"
     }
-    if initial && chuck.advance>0.0 && !turn_grip_span(chuck,chuck.front,rows) {
-        return "Bar advance starts without full grip"
+    if initial && chuck.advance>0.0 {
+        if !turn_grip_span(chuck,chuck.front,chuck.front-chuck.grip,rows) {
+            return "Bar advance starts without full grip"
+        }
+        // The union of all axial jaw positions is a single interval.
+        // For long advances the two endpoint grips leave a gap between
+        // them. Even a short relief inside that gap breaks full contact.
+        if chuck.advance>chuck.grip && !turn_grip_span(chuck,chuck.front,active-chuck.grip,rows) {
+            return "Incomplete jaw grip during bar advance"
+        }
     }
     ""
 }

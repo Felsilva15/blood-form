@@ -1,0 +1,14 @@
+namespace workbench
+
+test "Rotary motion offers a bounded pocket and displays its protection" {
+    let s=State {region_name:"lab-guide",query:"pocket"}
+    let input=workcell_request(s)
+    assert input.contains("pocket") && input.contains("scallop") && input.contains("floor")
+    s.query="import"
+    s.laboratory_input=input.clone()
+    assert workcell_request(s)==input
+    s.laboratory_result=r#"{"moves":[],"seconds":20,"maximum":0.005,"azimuth":0,"sections":[],"pocket":{"passes":6,"pitch":1.33,"inset":1.67,"width":12.66,"length":6.66,"margin":0.0001,"low":-0.505,"crest":0.08}}"#
+    let html=guide_dialog(s)
+    assert html.contains("data-lab=\"pocket\"") && html.contains("6 passes")
+    assert html.contains("Protected perimeter") && html.contains("Maximum crest") && html.contains("Lowest Z")
+}

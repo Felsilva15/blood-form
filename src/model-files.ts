@@ -2,7 +2,12 @@ import { type Engine, stepAssemblyLimit, stepInputLimit } from './engine'
 import { igesInputLimit, mfInputLimit, objInputLimit, readProject, stlInputLimit } from './project'
 
 // The picker and drop target share the same byte limits and Blood readers.
-export async function readModelFile(engine: Engine, input: HTMLInputElement, file: File) {
+export async function readModelFile(
+  engine: Engine,
+  input: HTMLInputElement,
+  file: File,
+  retain?: (source: File) => void,
+) {
   const ext = file.name.match(/\.([^.]+)$/)?.[1].toLowerCase() ?? ''
   const assembly = input.id === 'open-step-assembly'
   const importing = input.id === 'import-model' || input.id === 'insert-model'
@@ -32,7 +37,10 @@ export async function readModelFile(engine: Engine, input: HTMLInputElement, fil
     )
   }
   if (!reader) return readProject(await file.text())
-  const doc = readProject(reader(new Uint8Array(await file.arrayBuffer())))
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  const doc = readProject(reader(bytes))
+  if (input.id === 'import-model' && ['step', 'stp', 'dxf'].includes(ext))
+    retain?.(new File([bytes], file.name, { type: 'application/octet-stream' }))
   if (importing) {
     const stem = file.name
       .slice(0, -ext.length - 1)

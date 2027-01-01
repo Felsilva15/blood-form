@@ -18,6 +18,7 @@ import {
   type JointDynamics,
   type Instance,
   type Project,
+  type SetupRevision,
 } from './project.ts'
 
 // STEP transport can exceed the native project size. The kernel checks
@@ -98,8 +99,11 @@ export type CamOperation = Partial<CamGrid> & {
   section_limit?: number
   profile?: { x: number; length: number }[]
   scallop?: number
+  transition?: number
   allowance?: number
+  lead?: number
   islands?: { x: number; y: number }[][]
+  cutting?: { material?: string; feed?: number; plunge?: number }
   kind: string
   x?: number
   y?: number
@@ -110,6 +114,17 @@ export type CamOperation = Partial<CamGrid> & {
   step_down?: number
   step_over?: number
   points?: { x: number; y: number }[]
+}
+export type CamFixture = {
+  x: number
+  y: number
+  z: number
+  width: number
+  length: number
+  height: number
+  id?: number
+  shape?: 'box' | 'cylinder'
+  role?: 'clamp' | 'locator' | 'support'
 }
 export type CamJob = {
   chuck?: {
@@ -123,6 +138,7 @@ export type CamJob = {
   }
   review?: boolean
   near?: number
+  material?: string
   machine: 'mill' | 'lathe' | 'laser' | 'plasma'
   stock: CamStock
   version?: number
@@ -132,13 +148,23 @@ export type CamJob = {
   clearance: number
   operations: CamOperation[]
   resolution?: number
-  fixtures?: { x: number; y: number; z: number; width: number; length: number; height: number }[]
+  fixtures?: CamFixture[]
   bands?: CamBand[]
   flip?: boolean
   travel?: { x: number; y: number; z: number; width: number; length: number; height: number }
 }
 export type CamCheckpoint = { op: number; at: number; removed: number; key: string; heights: number[] }
 export type CamFrame = { at: number; op: number; tool: CamTool; heights: number[]; bands: CamBand[] }
+export type CamCutMeasure = {
+  entries: number
+  reentries: number
+  cut_mm: number
+  peak_degrees: number
+  mean_degrees: number
+  above_target_mm: number
+  recut_mm2: number
+  removed_mm3: number
+}
 export type CamPlan = CamGrid & {
   setup?: {
     job: CamJob
@@ -146,6 +172,7 @@ export type CamPlan = CamGrid & {
     frame: string
     units: string
     interpolation: string
+    checks: string
     time_basis: string
     limits: string
     algorithm: string
@@ -153,6 +180,8 @@ export type CamPlan = CamGrid & {
   checkpoints: CamCheckpoint[]
   changes: { at: number; cells: number[]; z: number; depths?: number[] }[]
   engagement?: {
+    measured: CamCutMeasure
+    fixed: CamCutMeasure
     op: number
     passes: number
     entries: number
@@ -161,9 +190,28 @@ export type CamPlan = CamGrid & {
     peak_degrees: number
     limited: boolean
   }[]
-  surface?: { pitch: number; cusp: number }
+  surface?: {
+    pitch: number
+    cusp: number
+    hybrid?: { steep: number; shallow: number; minimum_pitch: number }
+  }
+  turning_grip?: {
+    start_front: number
+    front: number
+    back: number
+    bar_tail: number
+    checked_cuts: number
+  }
   turning_bound: number
   turning_changes: { at: number; bands: CamBand[] }[]
+  fixture_outlines?: { number: number; points: { x: number; y: number }[] }[]
+  clearance_fixture?: {
+    number: number
+    id: number
+    role: NonNullable<CamFixture['role']>
+    shape: NonNullable<CamFixture['shape']>
+    component: string
+  }
   clearance_min: number
   clearance_pair: string
   clearance_move: number
@@ -174,7 +222,7 @@ export type CamPlan = CamGrid & {
   overcut_mm3: number
   max_overcut: number
   unknown_cells: number
-  tooling: { op: number; at: number; operation_id: number; tool_id: number }[]
+  tooling: { op: number; at: number; end_at: number; operation_id: number; tool_id: number }[]
   path: {
     moves: {
       op: number
@@ -497,6 +545,7 @@ type Kernel = {
   cad_cam_frame: Kernel['cad_cam_plan']
   cad_cam_targets: Kernel['cad_cam_plan']
   cad_cam_setup: Kernel['cad_cam_plan']
+  cad_cam_revision: Kernel['cad_cam_plan']
   cad_cam_model: Kernel['cad_cam_plan']
   cad_cam_part: Kernel['cad_cam_plan']
   cad_draft_analysis(p: number, n: number, out: number, size: number): number
@@ -1611,6 +1660,16 @@ export async function startEngine(wasm: BufferSource) {
         seconds: number
         maximum: number
         azimuth: number
+        pocket?: {
+          passes: number
+          pitch: number
+          width: number
+          length: number
+          inset: number
+          margin: number
+          low: number
+          crest: number
+        }
         sections: { x: number; y: number; height: number; low: number; high: number }[]
         qualified: boolean
         moves: {
@@ -1771,7 +1830,15 @@ export async function startEngine(wasm: BufferSource) {
         upper: number
         removed: number
         cuts: number[]
+        remaining: number
+        feed_mm: number
+        nx: number
+        ny: number
+        nz: number
+        removed_hex: string
         moves: {
+          cut: number
+          removed: number
           kind: string
           tip: { x: number; y: number; z: number }
           pivot: { x: number; y: number; z: number }
@@ -1789,6 +1856,22 @@ export async function startEngine(wasm: BufferSource) {
         profile: string
         drift: number
         qualified: boolean
+        receipt: {
+          schema: number
+          profile: string
+          controller: string
+          writer: string
+          reader: string
+          qualified: boolean
+          revision: string
+          file_blake3: string
+          file_bytes: number
+          events: number
+          loads: number
+          drift_mm: number
+          drift_limit_mm: number
+          limits: string
+        }
         limits: string
       }>(
         { profile, job: typeof job === 'string' ? job : JSON.stringify(job), features, file },
@@ -1830,6 +1913,9 @@ export async function startEngine(wasm: BufferSource) {
     },
     camTargets(features: Feature[]): CamCatalog {
       return camOutput({ features }, e.cad_cam_targets)
+    },
+    camRevision(job: CamJob, features: Feature[], attached: boolean): SetupRevision {
+      return camOutput({ job: JSON.stringify(job), features, attached }, e.cad_cam_revision)
     },
     readCamJob(raw: string): CamJob {
       return camOutput(raw, e.cad_cam_setup)

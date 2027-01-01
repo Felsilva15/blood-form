@@ -13,11 +13,22 @@ priv struct SetupStock { width:f64=0.0,length:f64=0.0,radius:f64=0.0,depth:f64 }
 @derive(Copy,std.Json)
 priv struct SetupOrigin { x:f64=0.0,y:f64=0.0,z:f64=0.0 }
 @derive(Copy,std.Json)
-priv struct SetupBox { x:f64,y:f64,z:f64,width:f64,length:f64,height:f64 }
+priv struct SetupBox {
+    x:f64,y:f64,z:f64,width:f64,length:f64,height:f64
+    @std.Json(omit_empty) id:Option<u32> = .None
+    @std.Json(omit_empty) shape:Option<SetupFixtureShape> = .None
+    @std.Json(omit_empty) role:Option<SetupFixtureRole> = .None
+}
 @derive(Copy,std.Json)
 priv struct SetupBand { z:f64,length:f64,outer:f64,inner:f64 }
 @derive(std.Json)
+priv struct CuttingData {
+    @std.Json(omit_empty) material:str=""
+    feed:f64=0.0,plunge:f64=0.0
+}
+@derive(std.Json)
 priv struct SetupCut {
+    @std.Json(omit_empty) cutting:Option<CuttingData> = .None
     id:u64=0,kind:str,tool_id:u64=0,suppressed:bool=false
     x:f64=0.0,y:f64=0.0,z:f64=0.0,width:f64=0.0,length:f64=0.0,depth:f64=0.0
     step_down:f64=0.0,step_over:f64=0.0
@@ -28,10 +39,13 @@ priv struct SetupCut {
     engagement:f64=0.0,scallop:f64=0.0
     section_limit:f64=0.0
     @std.Json(omit_empty) profile:Vec<SetupStation> = []
+    @std.Json(omit_empty) transition:Option<f64> = .None
+    @std.Json(omit_empty) lead:Option<f64> = .None
     @std.Json(omit_empty) islands:Vec<Vec<Corner>> = []
 }
 @derive(std.Json)
 priv struct SetupJob {
+    @std.Json(omit_empty) material:str=""
     version:u64=1,machine:str,stock:SetupStock,tool:SetupTool,clearance:f64
     origin:SetupOrigin=SetupOrigin {},tools:Vec<SetupTool> = []
     resolution:f64=0.0,fixtures:Vec<SetupBox> = []
@@ -46,14 +60,14 @@ priv struct SetupDisplay { html:str,job:SetupJob,selected:u64,part:bool,error:st
 
 priv fn setup_surface(kind:str) -> bool {
     match kind {
-        "relief" | "parallel" | "guided" | "radial" | "waterline" | "flats" | "flowline" | "blend" | "pencil"=>true
+        "relief" | "parallel" | "guided" | "radial" | "waterline" | "flats" | "flowline" | "blend" | "pencil" | "hybrid" | "crossflow"=>true
         _=>false
     }
 }
 
 priv fn setup_kinds(machine:str) -> Vec<str> {
     match machine {
-        "mill"=>["pocket","drill","pattern","polygon","region","finish","adaptive","rest","face","bore","helix","profile","slot","trace","ramp","relief","parallel","waterline","flats","radial","guided","flowline","blend","pencil","deburr"]
+        "mill"=>["pocket","drill","pattern","polygon","region","finish","finish-region","adaptive","rest","face","bore","helix","profile","slot","trace","ramp","relief","parallel","waterline","flats","radial","guided","flowline","blend","crossflow","pencil","hybrid","deburr"]
         "lathe"=>["turn","turn-profile","face","groove","drill","bore"]
         _=>["cutout","profile","trace"]
     }
@@ -78,7 +92,10 @@ priv fn setup_label(machine:str,key:str) -> str {
         "deburr"=>"Deburr contour"
         "flowline"=>"Projected flowline"
         "blend"=>"Blend two guides"
+        "crossflow"=>"Transverse flowlines"
         "pencil"=>"Pencil cleanup"
+        "hybrid"=>"Steep and shallow"
+        "finish-region"=>"Finish region walls"
         "drill"=>if machine=="lathe" { "Center drill" } else { "Drill" }
         "face"=>"Face"
         "turn"=>"Turn"
@@ -96,12 +113,13 @@ priv fn setup_label(machine:str,key:str) -> str {
 priv fn setup_kind(op:SetupCut) -> str {
     if !op.points.is_empty() && op.kind=="drill" { return "pattern" }
     if !op.points.is_empty() && op.kind=="pocket" { return "polygon" }
+    if !op.points.is_empty() && op.kind=="finish" { return "finish-region" }
     op.kind.clone()
 }
 
 // Starting dimensions are examples, never inferred from viewport geometry.
 priv fn setup_example(machine:str,key:str,id:u64) -> SetupCut {
-    let kind=match key { "pattern"=>"drill", "polygon"=>"pocket", _=>key.clone() }
+    let kind=match key { "pattern"=>"drill", "polygon"=>"pocket", "finish-region"=>"finish", _=>key.clone() }
     let op=SetupCut {id,kind:move kind}
     if machine=="lathe" {
         op.step_down=2.0
@@ -124,7 +142,7 @@ priv fn setup_example(machine:str,key:str,id:u64) -> SetupCut {
         op.depth=5.0
         match key {
             "face" | "pocket" | "region" | "polygon" | "bore" | "relief" | "adaptive"=>{ op.step_over=2.0 }
-            "parallel" | "waterline" | "flats" | "radial" | "guided" | "flowline" | "blend" | "pencil" | "rest"=>{ op.step_over=0.5 }
+            "parallel" | "waterline" | "flats" | "radial" | "guided" | "flowline" | "blend" | "pencil" | "hybrid" | "crossflow" | "rest"=>{ op.step_over=0.5 }
             _=>{}
         }
         if key=="adaptive" { op.engagement=90.0 }
@@ -136,16 +154,21 @@ priv fn setup_example(machine:str,key:str,id:u64) -> SetupCut {
         "face"=>{ op.depth=1.0 }
         "drill"=>{ op.x=6.0; op.y=6.0; op.depth=10.0; op.step_down=4.0 }
         "bore" | "helix"=>{ op.x=30.0; op.y=20.0; op.width=12.0 }
-        "relief" | "parallel" | "waterline" | "flats" | "radial" | "guided" | "flowline" | "blend" | "pencil"=>{
+        "relief" | "parallel" | "waterline" | "flats" | "radial" | "guided" | "flowline" | "blend" | "pencil" | "hybrid" | "crossflow"=>{
             op.depth=0.0
             op.rows=24
             op.columns=32
+            if key=="hybrid" { op.transition=.Some(45.0) }
             if key=="flowline" { op.points=[Corner {x:6.0,y:10.0},Corner {x:30.0,y:10.0},Corner {x:30.0,y:32.0}] }
+            if key=="crossflow" {
+                op.points=[Corner {x:1.0,y:1.0},Corner {x:6.0,y:3.0},Corner {x:13.0,y:1.0},
+                    Corner {x:1.0,y:5.0},Corner {x:6.0,y:7.0},Corner {x:13.0,y:5.0}]
+            }
             if key=="blend" { op.points=[Corner {x:6.0,y:6.0},Corner {x:54.0,y:6.0},Corner {x:10.0,y:30.0},Corner {x:50.0,y:32.0}] }
             if key=="guided" { op.points=[Corner {x:0.0,y:0.0},Corner {x:10.0,y:10.0}] }
         }
         "slot" | "trace" | "ramp"=>{ op.points=[Corner {x:10.0,y:10.0},Corner {x:50.0,y:30.0}] }
-        "region"=>{
+        "region" | "finish-region"=>{
             op.points=[Corner {x:8.0,y:6.0},Corner {x:52.0,y:6.0},Corner {x:52.0,y:34.0},Corner {x:8.0,y:34.0}]
             op.islands=[[Corner {x:25.0,y:16.0},Corner {x:35.0,y:16.0},Corner {x:35.0,y:24.0},Corner {x:25.0,y:24.0}]]
         }
@@ -195,6 +218,7 @@ priv fn setup_box(s:State,key:str,mut b:SetupBox) -> Option<bool> {
 }
 
 priv fn setup_collect(s:State,mut job:SetupJob,index:u64) -> Option<bool> {
+    if s.values.lookup("material") is .Some(label) { job.material=label.trim().clone() }
     job.stock.width=setup_read(s,"stock.width",job.stock.width)?
     job.stock.length=setup_read(s,"stock.length",job.stock.length)?
     job.stock.depth=setup_read(s,"stock.depth",job.stock.depth)?
@@ -214,11 +238,16 @@ priv fn setup_collect(s:State,mut job:SetupJob,index:u64) -> Option<bool> {
     }
     for i in 0..job.fixtures.len() {
         let b=job.fixtures[i]
-        let _=setup_box(s,"fixture.$i",mut b)?
+        let _=setup_fixture_read(s,"fixture.$i",mut b)?
         job.fixtures[i]=b
     }
     if index>=job.operations.len() { return .Some(true) }
     let op=job.operations[index].clone()
+    let data=op.cutting.clone() ?? CuttingData {}
+    data.feed=setup_read(s,"cutting.feed",data.feed)?
+    data.plunge=setup_read(s,"cutting.plunge",data.plunge)?
+    if s.values.lookup("cutting.material") is .Some(label) { data.material=label.trim().clone() }
+    op.cutting=if data.feed==0.0 && data.plunge==0.0 && data.material.is_empty() { .None } else { .Some(move data) }
     let t=setup_tool(job,op.tool_id)?
     t.diameter=setup_read(s,"tool.diameter",t.diameter)?
     if s.values.lookup("tool.ball") is .Some(ball) { t.ball=ball=="true" }
@@ -247,6 +276,13 @@ priv fn setup_collect(s:State,mut job:SetupJob,index:u64) -> Option<bool> {
     op.scallop=setup_read(s,"scallop",op.scallop)?
     op.section_limit=setup_read(s,"section_limit",op.section_limit)?
     if s.values.lookup("profile") is .Some(stations) { op.profile=setup_stations(stations)? }
+    if op.kind=="hybrid" {
+        op.transition=.Some(setup_read(s,"transition",op.transition ?? 45.0)?)
+    }
+    if op.kind=="finish" {
+        let lead=setup_read(s,"lead",op.lead ?? 0.0)?
+        op.lead=if lead==0.0 { .None } else { .Some(lead) }
+    }
     op.step_over=setup_read(s,"step_over",op.step_over)?
     if s.values.contains("columns") || s.values.contains("rows") {
         let columns=setup_read(s,"columns",op.columns.to_f64())?
@@ -331,10 +367,11 @@ priv fn setup_action(s:State,mut job:SetupJob,mut index:u64) -> str {
         let next=std.num.parse_u64(action[7..]) ?? n
         if next>=n { return "Choose an operation." }
         index=next
-    } else if action=="add-fixture" {
+    } else if action=="add-fixture" || action=="add-fixture-cylinder" {
         if job.machine!="mill" || job.fixtures.len()>=64 { return "Mill jobs support up to 64 fixtures." }
-        job.fixtures.push(SetupBox {x:59.0,y:14.0,z: -3.0,width:8.0,length:12.0,height:8.0})
+        setup_add_fixture(mut job,action=="add-fixture-cylinder")
     } else if action.starts_with("remove-fixture:") {
+        setup_number_fixtures(mut job)
         let i=std.num.parse_u64(action[15..]) ?? job.fixtures.len()
         let _=job.fixtures.remove(i) ?? { return "Choose a fixture." }
     } else if action=="add-chuck" && job.machine=="lathe" {

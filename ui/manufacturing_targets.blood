@@ -25,6 +25,8 @@ priv fn setup_link(mut op:SetupCut,target:str) {
         manual.allowance=op.allowance
         manual.engagement=op.engagement
         manual.section_limit=op.section_limit
+        manual.lead=op.lead
+        manual.cutting=op.cutting.clone()
         op=move manual
         return
     }

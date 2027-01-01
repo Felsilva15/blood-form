@@ -58,7 +58,7 @@ priv fn cam_simulation_commands(s:State) -> str {
     let files=ribbon_action("cam-job-download","Job JSON",Caption {icon:"file",help:"Download the toolpath settings"},ready)
     files.push(ribbon_action("cam-download","Download report",Caption {icon:"download",help:"Download the moves and stock simulation"},ready))
     let index=ribbon_action("cam-workcell","Indexed cuts",Caption {icon:"cad-revolve",help:"Review a shared 3D stock across locked orientations"},true)
-    index.push(ribbon_action("cam-strategy","Guided cuts",Caption {icon:"cad-surface",help:"Review inclined wall contact and bore access"},!s.preview && s.final_view))
+    index.push(ribbon_action("cam-strategy","Guided cuts",Caption {icon:"cad-surface",help:"Review inclined walls, backbores and edge breaks"},!s.preview && s.final_view))
     index.push(ribbon_action("cam-guide","Rotary motion",Caption {icon:"cad-inspect",help:"Check simultaneous ball contact and wrapped guides"},!s.preview && s.final_view))
     let checks=ribbon_action("cam-probe","Probe",Caption {icon:"cad-inspect",help:"Simulate protected measurement and setter checks"},!s.preview && s.final_view)
     checks.push(ribbon_action("cam-process","Process",Caption {icon:"cad-inspect",help:"Review named tools and operations before acknowledgment"},!s.preview && s.final_view))

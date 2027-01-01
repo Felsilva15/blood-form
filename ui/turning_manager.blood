@@ -33,7 +33,7 @@ priv fn setup_chuck_editor(job:SetupJob) -> str {
     out.push(setup_number("chuck.body_radius","Body radius",c.body_radius))
     out.push(setup_number("chuck.body_length","Body length",c.body_length))
     out.push(setup_number("chuck.advance","Bar advance",c.advance))
-    out.push("</fieldset><p class=\"cam-note\">Jaw front is a negative Z station. Check full grip before and after advancing the bar.</p>")
+    out.push("</fieldset><p class=\"cam-note\">Set the initial jaw front at negative Z. The full grip must fit at every position during advance. The simulation checks geometry only.</p>")
     out.push(setup_button("remove-chuck","Remove chuck",false))
     out
 }

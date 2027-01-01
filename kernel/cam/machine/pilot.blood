@@ -6,6 +6,18 @@ priv struct PilotRequest {
     @std.Json(omit_empty) file:Option<str> = .None
 }
 
+// The receipt is an observation of an accepted simulation. It is never
+// read as an input to the interpreter or used as an authorization token.
+@derive(std.Json)
+priv struct PilotReceipt {
+    schema:u64=1,profile:str="BF-XYZ-1"
+    writer:str="BF-XYZ-1/writer/1",reader:str="BF-XYZ-1/reader/1"
+    controller:str="unassigned",qualified:bool=false
+    revision:str="",file_blake3:str="",file_bytes:u64=0
+    events:u64=0,loads:u64=0,drift_mm:f64=0.0,drift_limit_mm:f64=1e-7
+    limits:str=""
+}
+
 // Deliberately inert laboratory format for one simulated Cartesian machine.
 // The spindle face moves in XYZ. Tool tip + holder length + stickout is
 // the programmed gauge position. Exchange is vertical over the last point.
@@ -14,6 +26,7 @@ priv struct PilotResult {
     profile:str="BF-XYZ-1",revision:str,file:str=""
     events:u64=0,loads:u64=0,drift:f64=0.0
     qualified:bool=false
+    receipt:PilotReceipt=PilotReceipt {}
     limits:str="Simulation only. Fixed XYZ frame. No physical controller, spindle drive, retention, tool changer or machine dynamics."
 }
 
@@ -63,6 +76,10 @@ priv fn pilot_evaluate(req:PilotRequest) -> str {
     if req.file.is_some() && packet.file!=pilot_post(job,plan.path,sheet.revision) {
         return pilot_fail("Saved machine file differs from the reviewed serialization")
     }
+    let bytes=std.bytes.of_str(packet.file)
+    packet.receipt=PilotReceipt {profile:packet.profile.clone(),revision:packet.revision.clone(),
+        file_blake3:std.enc.hex_32(std.hash.blake3(bytes)),file_bytes:bytes.len(),
+        events:packet.events,loads:packet.loads,drift_mm:packet.drift,limits:packet.limits.clone()}
     std.json.encode(packet)
 }
 

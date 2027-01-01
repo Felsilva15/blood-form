@@ -33,7 +33,7 @@ priv fn turn_replay_step(kind:str,a:CamMove,b:CamMove,tool:CamTool,mut bands:Vec
     let c=LatheCut {front,back,target:if hole { width*0.5 } else { b.x },initial:0.0}
     let spans:Vec<LatheCut>=[]
     let bound=0.0
-    if !turn_sections(c,tool.nose_radius,slot,mut spans,mut bound) { return false }
+    if !turn_sections(c,tool.nose_radius,kind,mut spans,mut bound) { return false }
     for span in spans { turn_remove_interval(span,face,hole || kind=="bore",mut bands) }
     true
 }
@@ -64,6 +64,9 @@ priv fn turn_remove_interval(span:LatheCut,face:bool,bore:bool,mut bands:Vec<Cam
 priv fn cam_turning_review(job:CamJob,path:CamPath,mut report:CamResult) -> str {
     let rows:Vec<CamBand>=[]
     if !lathe_stock(job,mut rows) { return "Turning replay requires valid starting stock" }
+    let start=turn_grip(job,rows,true)
+    if !start.is_empty() { return start }
+    let checked_cuts=0u64
     let stored=0u64
     if job.review {
         report.turning_changes.push(TurnFrame {at:0,bands:rows.clone()})
@@ -95,6 +98,11 @@ priv fn cam_turning_review(job:CamJob,path:CamPath,mut report:CamResult) -> str 
             (b.kind=="plunge" && b.feed!=tool.plunge) { return "move $i: invalid turning feed" }
         if turn_replay_step(job.operations[b.op].kind,a,b,tool,mut rows) {
             if rows.is_empty() || rows.len()>2048 { return "move $i: invalid turning stock" }
+            if job.chuck.is_some() {
+                let grip=turn_grip(job,rows,false)
+                if !grip.is_empty() { return "move $i: $grip" }
+                checked_cuts+=1
+            }
             if job.review {
                 stored+=rows.len()
                 if stored>32768 { return "Turning history limit exceeded. Disable review." }
@@ -102,9 +110,12 @@ priv fn cam_turning_review(job:CamJob,path:CamPath,mut report:CamResult) -> str 
             }
         }
     }
-    let grip=turn_grip(job,rows,false)
-    if !grip.is_empty() { return grip }
-    if job.chuck is .None { report.warnings.push("No chuck or jaw grip defined.") }
+    if job.chuck is .Some(chuck) {
+        let front=chuck.front-chuck.advance
+        let tail=rows[rows.len()-1]
+        report.turning_grip=.Some(TurnGrip {start_front:chuck.front,front,back:front-chuck.grip,
+            bar_tail:tail.z-tail.length,checked_cuts})
+    } else { report.warnings.push("No chuck or jaw grip defined.") }
     if incomplete { report.warnings.push("Holder unchecked on turning tools without an assembly.") }
     if report.clearance_min>=0.0 && report.clearance_min<=job.near {
         report.warnings.push("near miss at move ${report.clearance_move}, ${report.clearance_pair}, gap ${report.clearance_min} mm, limit ${job.near} mm")

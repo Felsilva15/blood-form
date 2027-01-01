@@ -1,0 +1,76 @@
+namespace bloodform
+
+priv fn index_slot_request() -> str {
+    r#"{"stock":{"width":20,"length":20,"depth":20},"pitch":0.25,"radius":2,"reach":24,"holder":3,"length":12,"cuts":[{"x":0,"y":-4,"z":10,"b":30,"c":0,"depth":8,"points":[{"x":0,"y":8}]}]}"#
+}
+
+test "CAM indexed feed sweeps a tilted flat end mill through the full slot at locked angles" {
+    let job=std.json.decode<IndexJob>(index_slot_request())?
+    let report=IndexResult {}
+    assert index_simulate(job,mut report)==""
+    // Integrate along the tilted axis. Distance to the top varies
+    // linearly across a symmetric capsule, so its mean is 8 mm.
+    let exact=(PI*4.0+4.0*8.0)*8.0
+    assert report.lower<=exact && report.upper>=exact && (report.removed-exact).abs()<8.0
+    assert report.moves.len()==8 && report.moves[4].kind=="feed"
+    let a:view AxisMove=report.moves[3]
+    let b:view AxisMove=report.moves[4]
+    assert b.b==a.b && b.c==a.c
+    assert (b.tip.x-a.tip.x).abs()<1e-8 && (b.tip.z-a.tip.z).abs()<1e-8 && (b.tip.y-a.tip.y-8.0).abs()<1e-8
+    assert (report.moves[5].tip.y-b.tip.y).abs()<1e-8
+    let tree=std.json.Value.parse(index_slot_request())?
+    assert cam_keys(tree,"index")
+}
+
+test "CAM indexed feed checks midspan fixture interference and the displaced retract" {
+    let job=std.json.decode<IndexJob>(index_slot_request())?
+    job.cuts[0].b=0.0
+    job.cuts[0].x= -4.0
+    let report=IndexResult {}
+    // Keep the box off both end cylinders and above the workpiece.
+    job.fixtures=[CamBox {x: -4.0,y:0.0,z:11.0,width:0.1,length:0.1,height:1.0}]
+    assert index_simulate(job,mut report).contains("feed")
+    job.fixtures=[CamBox {x: -4.0,y:4.0,z:82.0,width:0.1,length:0.1,height:1.0}]
+    assert index_simulate(job,mut report).contains("retract")
+}
+
+test "CAM indexed feed checks the locked plane, cut extent and segment budget" {
+    let raw=r#"{"stock":{"width":20,"length":20,"depth":20},"pitch":0.25,"radius":2,"reach":24,"holder":3,"length":12,"cuts":[{"x":0,"y":-4,"z":10,"b":0,"c":0,"depth":8,"points":[{"x":0,"y":0}]}]}"#
+    let job=std.json.decode<IndexJob>(raw)?
+    let report=IndexResult {}
+    assert index_simulate(job,mut report).contains("Collapsed")
+    let malformed=std.json.Value.parse(r#"{"cuts":[{"points":[{"x":2,"y":0,"b":45}]}]}"#)?
+    assert !cam_keys(malformed,"index")
+}
+
+test "CAM indexed feed cannot change orientation or index away from park" {
+    let job=std.json.decode<IndexJob>(index_slot_request())?
+    let path=IndexResult {}
+    assert index_plan_cut(job,0,mut path)==""
+    let sweeps:Vec<IndexSweep>=[]
+    let rotated=path.moves.clone()
+    rotated[4].b=20.0
+    rotated[4].tip=sub(rotated[4].pivot,times(head_axis(20.0,0.0),36.0))
+    assert index_verify_path(job,rotated,mut sweeps).contains("locked")
+    path.moves[0].pivot.x+=1.0
+    path.moves[0].tip.x+=1.0
+    assert index_verify_path(job,path.moves,mut sweeps).contains("park")
+    job.cuts[0].points=[XY {x:0.0,y:20.0}]
+    let report=IndexResult {}
+    assert index_simulate(job,mut report).contains("leaves stock")
+    job.cuts[0].points=Vec.filled<XY>(256,XY {x:0.0,y:2.0})
+    assert index_simulate(job,mut report).contains("segment budget")
+    assert report.moves.is_empty() && report.removed_hex.is_empty()
+}
+
+test "CAM indexed feed verifies a commanded rotary branch even with identical reconstructed tips" {
+    let job=std.json.decode<IndexJob>(index_slot_request())?
+    let path=IndexResult {}
+    let sweeps:Vec<IndexSweep>=[]
+    assert index_plan_cut(job,0,mut path)==""
+    assert index_verify_path(job,path.moves,mut sweeps)==""
+    let drift=path.moves.clone()
+    for i in 0..drift.len() { drift[i].c=360.0 }
+    assert index_verify_path(job,drift,mut sweeps).contains("branch")
+    assert index_verify_path(job,path.moves[0..5],mut sweeps).contains("Incomplete")
+}

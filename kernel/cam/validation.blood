@@ -4,15 +4,15 @@ namespace bloodform
 // an unfamiliar setting (especially a fixture or a limit) is ambiguous.
 priv fn cam_keys(value:std.json.Value,group:str) -> bool {
     let allowed=match group {
-        "job"=>" version origin tools machine stock tool clearance operations fixtures resolution bands flip travel review near chuck "
-        "guide"=>" mode radius reach holder length feed tolerance rewind avoid samples drum curve fixtures "
+        "guide"=>" mode radius reach holder length feed tolerance rewind avoid samples drum curve fixtures pitch scallop floor "
         "samples"=>" x y floor "
         "curve"=>" x y z i j k "
         "probe"=>" mode units radius reach holder length clearance feed tolerance limit bias surfaces fixtures sites "
         "sites"=>" x y expected stop surface "
         "index"=>" stock pitch radius reach holder length fixtures cuts "
-        "cuts"=>" x y z b c depth "
+        "cuts"=>" x y z b c depth points "
         "pilot"=>" profile job features file "
+        "job"=>" material version origin tools machine stock tool clearance operations fixtures resolution bands flip travel review near chuck "
         "replay"=>" job features path checkpoint revision "
         "batch"=>" entries "
         "entries"=>" job features "
@@ -24,19 +24,23 @@ priv fn cam_keys(value:std.json.Value,group:str) -> bool {
         "stock"=>" width length depth radius "
         "tool" | "tools"=>" id ball diameter flute feed plunge stickout holder_diameter holder_length nose_radius "
         "origin"=>" x y z "
-        "operations"=>" id tool_id suppressed kind target allowance engagement scallop profile section_limit x y z width length depth step_down step_over points islands columns rows heights "
+        "operations"=>" cutting lead id tool_id suppressed kind target allowance engagement scallop profile section_limit x y z width length depth step_down step_over points islands columns rows heights transition "
+        "cutting"=>" material feed plunge "
         "points"=>" x y "
         "surfaces" | "fixtures" | "travel"=>" x y z width length height "
+        "workholding"=>" x y z width length height id role shape "
         "bands"=>" z length outer inner "
         _=>{ return false }
     }
     let .Object {keys,values}=value else { return false }
-    if keys.len()>24 { return false }
+    if keys.len()>24 && (group!="operations" || keys.len()>26) { return false }
     for i in 0..keys.len() {
         let key=keys.get(i).clone()
+        if group=="workholding" && (key=="shape" || key=="role" || key=="id") &&
+            std.json.encode(values.get(i))=="null" { return false }
         if key.is_empty() || key.contains(" ") || !allowed.contains(" $key ") { return false }
         for j in 0..i { if keys.get(j)==key { return false } }
-        if key=="chuck" || key=="path" || key=="checkpoint" || key=="origin" || key=="stock" || key=="tool" || key=="travel" {
+        if key=="chuck" || key=="cutting" || key=="path" || key=="checkpoint" || key=="origin" || key=="stock" || key=="tool" || key=="travel" {
             if !cam_keys(values.get(i),key) { return false }
         } else if key=="islands" {
             let .List {items}=values.get(i) else { return false }
@@ -48,8 +52,9 @@ priv fn cam_keys(value:std.json.Value,group:str) -> bool {
             }
         } else if (key=="profile" && group=="operations") || key=="surfaces" || key=="sites" || key=="samples" || key=="curve" || key=="cuts" || key=="moves" || key=="tools" || key=="operations" || key=="points" || key=="fixtures" || key=="bands" {
             let .List {items}=values.get(i) else { return false }
+            let child=if key=="fixtures" && group=="job" { "workholding" } else { key.clone() }
             for k in 0..items.len() {
-                if !cam_keys(items.get(k),key) { return false }
+                if !cam_keys(items.get(k),child) { return false }
             }
         }
     }
@@ -66,6 +71,9 @@ priv fn cam_validate(job:CamJob) -> str {
     if job.chuck is .Some(chuck) {
         if job.machine!="lathe" || !turn_chuck_valid(chuck) { return "Invalid lathe chuck or grip dimensions" }
     }
+    if job.travel is .Some(limits) && !cam_valid_box(limits) { return "Invalid travel limits" }
+    let workholding=cam_fixtures_valid(job.fixtures)
+    if !workholding.is_empty() { return workholding }
     let stock=job.stock
     let tool=job.tool
     if !cam_size(stock.depth) || !cam_size(job.clearance) ||
@@ -91,18 +99,20 @@ priv fn cam_validate(job:CamJob) -> str {
     let issue=cam_setup_check(job)
     if !issue.is_empty() { return issue }
     for op in job.operations {
+        let settings=cam_drive_settings(stock,op)
+        if !settings.is_empty() { return settings }
         if op.engagement!=0.0 && (job.machine!="mill" || op.kind!="adaptive" ||
             !op.engagement.is_finite() || op.engagement<15.0 || op.engagement>180.0) {
             return "Expected an adaptive engagement target from 15 to 180 degrees"
         }
         if op.scallop!=0.0 && (!cam_size(op.scallop) || job.machine!="mill" ||
-            (op.kind!="guided" && op.kind!="parallel" && op.kind!="radial")) {
-            return "Scallop control needs positive height and parallel, radial or guided passes"
+            (!cam_windowed(op.kind) && op.kind!="blend" && op.kind!="crossflow")) {
+            return "Scallop control needs positive height and projected rows or paired guides"
         }
         if op.allowance!=0.0 && (!cam_size(op.allowance) ||
-            !((job.machine=="mill" && (op.kind=="pocket" || op.kind=="finish" || op.kind=="adaptive" || op.kind=="rest" || (cam_surface(op.kind) && op.kind!="relief"))) ||
+            !((job.machine=="mill" && (op.kind=="region" || op.kind=="pocket" || op.kind=="finish" || op.kind=="adaptive" || op.kind=="rest" || (cam_surface(op.kind) && op.kind!="relief"))) ||
               (job.machine=="lathe" && op.kind=="turn-profile"))) {
-            return "Radial allowance requires a mill pocket, finishing surface or turning profile"
+            return "Radial allowance requires a mill pocket, region, finishing surface or turning profile"
         }
         if op.section_limit!=0.0 && (!cam_size(op.section_limit) || job.machine!="lathe" ||
             (op.kind!="turn" && op.kind!="turn-profile")) {
@@ -111,7 +121,12 @@ priv fn cam_validate(job:CamJob) -> str {
         if op.profile.len()>64 || (!op.profile.is_empty() && (job.machine!="lathe" || op.kind!="turn-profile")) {
             return "Use up to 64 stations on a turning profile"
         }
-        if !op.islands.is_empty() && (job.machine!="mill" || op.kind!="region") {
+        if op.lead is .Some(distance) {
+            if job.machine!="mill" || op.kind!="finish" || !cam_size(distance) {
+                return "A positive entry and exit lead requires a mill finish operation"
+            }
+        }
+        if !op.islands.is_empty() && (job.machine!="mill" || (op.kind!="region" && op.kind!="finish")) {
             return "Islands require a milling region"
         }
         if cam_surface(op.kind) && job.operations.len()!=1 { return "Relief requires a dedicated setup" }

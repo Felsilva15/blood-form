@@ -1,0 +1,17 @@
+{
+  "stock": { "width": 20, "length": 20, "depth": 20 },
+  "pitch": 0.25,
+  "radius": 2,
+  "reach": 24,
+  "holder": 3,
+  "length": 12,
+  "fixtures": [],
+  "cuts": [
+    {
+      "x": 0, "y": -4, "z": 10,
+      "b": 30, "c": 0, "depth": 8,
+      "points": [ { "x": 0, "y": 8 }, { "x": 4, "y": 8 } ]
+    },
+    { "x": 10, "y": 0, "z": 0, "b": 90, "c": 0, "depth": 20 }
+  ]
+}

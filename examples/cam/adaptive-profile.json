@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "machine": "mill",
+  "stock": { "width": 40, "length": 30, "depth": 10 },
+  "tool": { "diameter": 4, "flute": 10, "feed": 260, "plunge": 80 },
+  "clearance": 5,
+  "resolution": 0.25,
+  "review": true,
+  "operations": [
+    {
+      "id": 1,
+      "kind": "pocket",
+      "x": 8,
+      "y": 6,
+      "width": 24,
+      "length": 7,
+      "depth": 2.5,
+      "step_down": 2.5,
+      "step_over": 2
+    },
+    {
+      "id": 2,
+      "kind": "adaptive",
+      "points": [
+        { "x": 4, "y": 4 },
+        { "x": 36, "y": 4 },
+        { "x": 36, "y": 26 },
+        { "x": 24, "y": 26 },
+        { "x": 24, "y": 14 },
+        { "x": 16, "y": 14 },
+        { "x": 16, "y": 26 },
+        { "x": 4, "y": 26 }
+      ],
+      "allowance": 0.25,
+      "depth": 2.5,
+      "step_down": 2.5,
+      "step_over": 3.5,
+      "engagement": 90
+    }
+  ]
+}
