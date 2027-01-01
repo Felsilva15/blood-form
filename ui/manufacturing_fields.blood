@@ -81,6 +81,9 @@ priv fn setup_tools(job:SetupJob,op:SetupCut,opened:bool) -> str {
     out.push(setup_number("tool.feed","Feed · mm/min",t.feed))
     out.push(setup_number("tool.plunge",if beam { "Pierce · mm/min" } else { "Plunge · mm/min" },t.plunge))
     if job.machine=="mill" {
+        let ends=option("false","Flat",!t.ball)
+        ends.push(option("true","Ball",t.ball))
+        out.push("<label>Cutter end${setup_select("tool.ball","Cutter end",ends)}</label>")
         out.push(setup_number("tool.stickout","Stickout",t.stickout))
         out.push(setup_number("tool.holder_diameter","Holder diameter",t.holder_diameter))
         out.push(setup_number("tool.holder_length","Holder length",t.holder_length))
@@ -97,8 +100,11 @@ priv fn setup_tools(job:SetupJob,op:SetupCut,opened:bool) -> str {
 
 priv fn setup_parameters(job:SetupJob,op:SetupCut) -> str {
     let key=op.kind.clone()
-    let area=key=="pocket" || key=="bore" || key=="region"
-    let pocket=key=="pocket" || key=="finish"
+    let cleanup=key=="adaptive" || key=="rest"
+    let bore=key=="bore" || key=="helix"
+    let surface=setup_surface(key)
+    let pocket=key=="pocket" || key=="finish" || cleanup
+    let area=key=="pocket" || key=="bore" || key=="region" || cleanup
     let out="<fieldset class=\"cam-fields\"><legend>${setup_label(job.machine,setup_kind(op))} · ${op.id}</legend>"
     if job.machine=="lathe" {
         if key!="drill" && key!="face" { out.push(setup_number("x","Target radius",op.x)) }
@@ -106,24 +112,45 @@ priv fn setup_parameters(job:SetupJob,op:SetupCut) -> str {
         out.push(setup_number("length","Axial length",op.length))
         out.push(setup_number("step_down","Step down",op.step_down))
     } else if job.machine=="mill" {
-        if (pocket || key=="bore" || key=="drill") && op.points.is_empty() && op.target.is_empty() {
+        if (pocket || bore || key=="drill") && op.points.is_empty() && op.target.is_empty() {
             out.push(setup_number("x",if pocket { "Start X" } else { "Center X" },op.x))
             out.push(setup_number("y",if pocket { "Start Y" } else { "Center Y" },op.y))
-            if area || pocket { out.push(setup_number("width",if pocket { "Pocket width" } else { "Bore diameter" },op.width)) }
+            if bore || pocket { out.push(setup_number("width",if pocket { "Pocket width" } else { "Bore diameter" },op.width)) }
             if pocket { out.push(setup_number("length","Pocket length",op.length)) }
         }
         if pocket { out.push(setup_number("allowance","Wall allowance",op.allowance)) }
-        if key!="relief" {
-            if op.target.is_empty() { out.push(setup_number("depth","Cut depth",op.depth)) }
+        if key=="adaptive" { out.push(setup_number("engagement","Engagement · °",op.engagement)) }
+        if surface && key!="relief" { out.push(setup_number("allowance","Vertical allowance",op.allowance)) }
+        if key=="parallel" || key=="radial" || key=="guided" {
+            out.push(setup_number("scallop","Ball scallop · mm",op.scallop))
+        }
+        if !surface {
+            if op.target.is_empty() { out.push(setup_number("depth",if key=="deburr" { "Edge setback" } else { "Cut depth" },op.depth)) }
         }
         else if op.heights.is_empty() {
             out.push(setup_number("columns","Grid columns",op.columns.to_f64()))
             out.push(setup_number("rows","Grid rows",op.rows.to_f64()))
         } else { out.push("<span>${op.columns} × ${op.rows} imported heights</span>") }
-        out.push(setup_number("step_down","Step down",op.step_down))
-        if area || key=="face" || key=="relief" { out.push(setup_number("step_over","Step over",op.step_over)) }
+        out.push(setup_number("step_down",if key=="helix" { "Pitch" } else { "Step down" },op.step_down))
+        if area || key=="face" || surface { out.push(setup_number("step_over","Step over",op.step_over)) }
     }
     out.push("</fieldset>")
+    let note=match key {
+        "adaptive"=>"Set a target of 15–180°. Initial entry and the grid pitch can limit engagement control."
+        "rest"=>"Use a smaller tool after roughing. Choose a grid pitch no larger than its radius."
+        "helix"=>"Follow a helical wall. The center can remain uncut."
+        "ramp"=>"Enter the start and end in XY. The cutter descends along the segment."
+        "parallel" | "radial"=>"Use a dedicated height target. For a ball tool, a positive scallop limits nominal cusp on flats."
+        "guided"=>"Enter two XY points for the travel direction. Use a dedicated height target."
+        "flats"=>"Select a flat end mill and use a dedicated height target."
+        "flowline"=>"Enter an ordered XY chain to project onto the protected surface."
+        "blend"=>"Enter A, B, C and D as four XY pairs. AB and CD describe the two guide lines."
+        "pencil"=>"Select a ball tool to trace valleys next to raised areas."
+        "waterline"=>"Use a dedicated height target. Set the allowance above the protected surface."
+        "deburr"=>"Select a ball tool. Enter a convex outside contour without repeating its first point. Edge setback must be smaller than the ball radius."
+        _=>""
+    }
+    if !note.is_empty() { out.push("<p class=\"cam-note\">$note</p>") }
     if !op.points.is_empty() {
         let points=""
         for p in op.points { points.push("${p.x},${p.y}\n") }

@@ -40,8 +40,9 @@ priv fn cam_resume_stock(job:CamJob,input:CamReplayInput,canonical:CamResult) ->
         let a:view CamMove=input.path.moves[i-1]
         let b:view CamMove=input.path.moves[i]
         if b.kind=="rapid" { continue }
-        g.r=cam_tool(job,b.op).diameter*0.5
-        if !cam_sample(cam_sweep(a,b),mut g) { return "Replay work limit exceeded" }
+        let tool=cam_tool(job,b.op)
+        g.r=tool.diameter*0.5
+        if !cam_motion_sample(a,b,tool,mut g) { return "Replay work limit exceeded" }
     }
     if g.heights!=canonical.heights { return "Stock differs after motion replay" }
     ""

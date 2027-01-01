@@ -15,6 +15,7 @@ priv fn cam_station(job:CamJob,index:u64) -> CamJob {
 }
 
 priv fn cam_cutting_tool(tool:CamTool,machine:str) -> bool {
+    if tool.ball && (machine!="mill" || tool.flute<0.5*tool.diameter) { return false }
     if !cam_size(tool.diameter) || !cam_size(tool.feed) || !cam_size(tool.plunge) { return false }
     if machine=="laser" || machine=="plasma" {
         if tool.flute!=0.0 { return false }
@@ -51,6 +52,9 @@ priv fn cam_setup_check(job:CamJob) -> str {
             }
         }
         if cam_tool(job,i).id!=op.tool_id { return "Operation ${i+1}: missing tool ${op.tool_id}" }
+        if !op.suppressed && cam_tool(job,i).ball && !cam_variable_z(op.kind) && op.kind!="waterline" && op.kind!="deburr" {
+            return "Operation ${i+1}: ball end milling unavailable for this operation"
+        }
         if !op.suppressed { active=true }
     }
     if !active { return "Enable at least one operation" }

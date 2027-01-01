@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "machine": "mill",
+  "stock": { "width": 30, "length": 16, "depth": 8 },
+  "tool": { "diameter": 4, "flute": 10, "feed": 240, "plunge": 70, "ball": true },
+  "clearance": 4,
+  "resolution": 0.25,
+  "review": true,
+  "operations": [
+    {
+      "id": 1,
+      "kind": "ramp",
+      "points": [
+        { "x": 5, "y": 8 },
+        { "x": 25, "y": 8 }
+      ],
+      "depth": 5,
+      "step_down": 5
+    }
+  ]
+}

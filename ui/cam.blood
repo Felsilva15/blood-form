@@ -57,7 +57,8 @@ priv fn cam_simulation_commands(s:State) -> str {
     playback.push(ribbon_action("cam-play","Play",Caption {icon:"play",help:"Play the last generated toolpath"},ready))
     let files=ribbon_action("cam-job-download","Job JSON",Caption {icon:"file",help:"Download the toolpath settings"},ready)
     files.push(ribbon_action("cam-download","Download report",Caption {icon:"download",help:"Download the moves and stock simulation"},ready))
-    "${command_group("Playback",playback)}${command_group("Export",files)}<span class=\"cam-status\">$status</span>"
+    let index=ribbon_action("cam-workcell","Indexed cuts",Caption {icon:"cad-revolve",help:"Review a shared 3D stock across locked orientations"},true)
+    "${command_group("Playback",playback)}${command_group("Export",files)}<span class=\"cam-status\">$status</span>${command_group("Orientation",index)}"
 }
 
 priv fn cam_operation(s:State) -> str {

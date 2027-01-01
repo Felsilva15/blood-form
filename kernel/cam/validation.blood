@@ -5,6 +5,8 @@ namespace bloodform
 priv fn cam_keys(value:std.json.Value,group:str) -> bool {
     let allowed=match group {
         "job"=>" version origin tools machine stock tool clearance operations fixtures resolution bands flip travel review near "
+        "index"=>" stock pitch radius reach holder length fixtures cuts "
+        "cuts"=>" x y z b c depth "
         "pilot"=>" profile job features file "
         "replay"=>" job features path checkpoint revision "
         "batch"=>" entries "
@@ -13,9 +15,9 @@ priv fn cam_keys(value:std.json.Value,group:str) -> bool {
         "moves"=>" op kind x y z feed "
         "checkpoint"=>" at op key removed heights "
         "stock"=>" width length depth radius "
-        "tool" | "tools"=>" id diameter flute feed plunge stickout holder_diameter holder_length "
+        "tool" | "tools"=>" id ball diameter flute feed plunge stickout holder_diameter holder_length "
         "origin"=>" x y z "
-        "operations"=>" id tool_id suppressed kind target allowance x y z width length depth step_down step_over points islands columns rows heights "
+        "operations"=>" id tool_id suppressed kind target allowance engagement scallop x y z width length depth step_down step_over points islands columns rows heights "
         "points"=>" x y "
         "fixtures" | "travel"=>" x y z width length height "
         "bands"=>" z length outer inner "
@@ -37,7 +39,7 @@ priv fn cam_keys(value:std.json.Value,group:str) -> bool {
                     if !cam_keys(points.get(j),"points") { return false }
                 }
             }
-        } else if key=="moves" || key=="tools" || key=="operations" || key=="points" || key=="fixtures" || key=="bands" {
+        } else if key=="cuts" || key=="moves" || key=="tools" || key=="operations" || key=="points" || key=="fixtures" || key=="bands" {
             let .List {items}=values.get(i) else { return false }
             for k in 0..items.len() {
                 if !cam_keys(items.get(k),key) { return false }
@@ -79,16 +81,24 @@ priv fn cam_validate(job:CamJob) -> str {
     let issue=cam_setup_check(job)
     if !issue.is_empty() { return issue }
     for op in job.operations {
+        if op.engagement!=0.0 && (job.machine!="mill" || op.kind!="adaptive" ||
+            !op.engagement.is_finite() || op.engagement<15.0 || op.engagement>180.0) {
+            return "Expected an adaptive engagement target from 15 to 180 degrees"
+        }
+        if op.scallop!=0.0 && (!cam_size(op.scallop) || job.machine!="mill" ||
+            (op.kind!="guided" && op.kind!="parallel" && op.kind!="radial")) {
+            return "Scallop control needs positive height and parallel, radial or guided passes"
+        }
         if op.allowance!=0.0 && (!cam_size(op.allowance) || job.machine!="mill" ||
-            (op.kind!="pocket" && op.kind!="finish")) {
-            return "Radial allowance requires a mill pocket or boundary finish"
+            (op.kind!="pocket" && op.kind!="finish" && op.kind!="adaptive" && op.kind!="rest" && (!cam_surface(op.kind) || op.kind=="relief"))) {
+            return "Allowance requires a pocket or finishing surface"
         }
         if !op.islands.is_empty() && (job.machine!="mill" || op.kind!="region") {
             return "Islands require a milling region"
         }
-        if op.kind=="relief" && job.operations.len()!=1 { return "Relief requires a dedicated setup" }
-        if op.kind!="relief" && (op.rows!=0 || op.columns!=0 || !op.heights.is_empty()) {
-            return "A height map is valid only for relief machining"
+        if cam_surface(op.kind) && job.operations.len()!=1 { return "Relief requires a dedicated setup" }
+        if !cam_surface(op.kind) && (op.rows!=0 || op.columns!=0 || !op.heights.is_empty()) {
+            return "A height map is valid only for surface machining"
         }
         for x in [op.x,op.y,op.z,op.width,op.length,op.depth,op.step_down,op.step_over] {
             if !x.is_finite() || x.abs()>100000.0 { return "Operation dimension outside supported range" }

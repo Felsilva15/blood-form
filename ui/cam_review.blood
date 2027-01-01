@@ -11,8 +11,17 @@ priv struct SetupSheet {
 priv struct SetupEvent { op:u64,at:u64,tool_id:u64,operation_id:u64 }
 @derive(Copy,std.Json)
 priv struct SetupCheckpoint { op:u64,at:u64,removed:f64 }
+@derive(Copy,std.Json)
+priv struct SetupEngagement {
+    op:u64,passes:u64,entries:u64,skipped_mm:f64,cut_mm:f64
+    peak_degrees:f64,limited:bool
+}
+@derive(Copy,std.Json)
+priv struct SetupSurface { pitch:f64,cusp:f64 }
 @derive(std.Json)
 priv struct SetupReview {
+    surface:Option<SetupSurface> = .None
+    engagement:Vec<SetupEngagement> = []
     setup:SetupSheet
     tooling:Vec<SetupEvent> = []
     checkpoints:Vec<SetupCheckpoint> = []
@@ -55,10 +64,11 @@ priv fn setup_navigation(review:SetupReview) -> str {
 
 priv fn setup_sheet_tool(t:SetupTool) -> str {
     let title=if t.id==0 { "Default" } else { "Tool ${t.id}" }
+    let shape=if t.ball { " · Ball" } else { "" }
     let holder=if t.holder_diameter==0.0 { "Unchecked" } else {
         "Ø${t.holder_diameter} × ${t.holder_length}<br>Stickout ${t.stickout}"
     }
-    "<tr><th scope=\"row\">$title</th><td>${t.diameter}</td><td>${t.flute}</td><td>${t.feed}</td><td>${t.plunge}</td><td>$holder</td></tr>"
+    "<tr><th scope=\"row\">$title$shape</th><td>${t.diameter}</td><td>${t.flute}</td><td>${t.feed}</td><td>${t.plunge}</td><td>$holder</td></tr>"
 }
 
 priv fn setup_sheet_op(job:SetupJob,i:u64) -> str {
@@ -68,7 +78,7 @@ priv fn setup_sheet_op(job:SetupJob,i:u64) -> str {
     let state=if op.suppressed { " · Suppressed" } else { "" }
     let tool=if op.tool_id==0 { "Default" } else { "Tool ${op.tool_id}" }
     let source=if !op.target.is_empty() { escape(op.target) }
-        else if op.kind=="relief" { "${op.columns} × ${op.rows} target" }
+        else if setup_surface(op.kind) { "${op.columns} × ${op.rows} target" }
         else if op.points.len()>0 { "${op.points.len()} points" }
         else if job.machine=="lathe" { "R ${op.x} · Z ${op.z}" }
         else if op.kind=="face" { "Top face" }
@@ -81,7 +91,9 @@ priv fn setup_sheet_op(job:SetupJob,i:u64) -> str {
     if op.length>0.0 && job.machine!="lathe" { cuts.push("Length ${op.length} ") }
     if op.step_down>0.0 { cuts.push("Step down ${op.step_down} ") }
     if op.step_over>0.0 { cuts.push("Step over ${op.step_over} ") }
-    if op.allowance>0.0 { cuts.push("Allowance ${op.allowance}") }
+    if op.allowance>0.0 { cuts.push("Allowance ${op.allowance} ") }
+    if op.engagement>0.0 { cuts.push("Target ${op.engagement}°") }
+    if op.scallop>0.0 { cuts.push("Scallop ${op.scallop} mm") }
     if cuts.is_empty() { cuts="Through" }
     "<tr><th scope=\"row\">${i+1}$id</th><td>$name$state</td><td>$tool</td><td>$source</td><td>$cuts</td></tr>"
 }
@@ -122,6 +134,17 @@ priv fn setup_sheet_body(review:SetupReview,summary:CamSummary) -> str {
         out.push("<table><thead><tr><th>After operation</th><th>Move</th><th>Total removed (mm³)</th></tr></thead><tbody>")
         for cp in review.checkpoints {
             out.push("<tr><td>${cp.op+1}</td><td>${cp.at}</td><td>${cam_measure(cp.removed)}</td></tr>")
+        }
+        out.push("</tbody></table>")
+    }
+    if review.surface is .Some(surface) {
+        out.push("<h3>Surface passes</h3><p>Maximum pitch ${surface.pitch} mm · Nominal cusp on flat interiors ${surface.cusp} mm</p>")
+    }
+    if !review.engagement.is_empty() {
+        out.push("<h3>Stock-aware milling</h3><table><thead><tr><th>Operation</th><th>Passes</th><th>Entries</th><th>Cut (mm)</th><th>Skipped (mm)</th><th>Peak</th></tr></thead><tbody>")
+        for e in review.engagement {
+            let limit=if e.limited { " · Limited" } else { "" }
+            out.push("<tr><td>${e.op+1}</td><td>${e.passes}</td><td>${e.entries}</td><td>${cam_measure(e.cut_mm)}</td><td>${cam_measure(e.skipped_mm)}</td><td>${cam_measure(e.peak_degrees)}°$limit</td></tr>")
         }
         out.push("</tbody></table>")
     }

@@ -23,6 +23,7 @@ priv fn setup_link(mut op:SetupCut,target:str) {
         manual.step_down=op.step_down
         manual.step_over=op.step_over
         manual.allowance=op.allowance
+        manual.engagement=op.engagement
         op=move manual
         return
     }
@@ -102,14 +103,15 @@ priv fn setup_catalog(s:State,job:SetupJob) -> str {
 }
 
 priv fn setup_source(s:State,op:SetupCut) -> str {
-    if op.kind!="drill" && op.kind!="pocket" && op.kind!="bore" && op.kind!="finish" { return "" }
+    let pocket=op.kind=="pocket" || op.kind=="adaptive" || op.kind=="rest" || op.kind=="finish"
+    if op.kind!="drill" && !pocket && op.kind!="bore" { return "" }
     let items=option("","Manual geometry",op.target.is_empty())
     let explanation=""
     let resolved=false
     if s.cam_targets is .Some(catalog) {
         explanation=catalog.error.clone()
         for c in catalog.targets {
-            let matches=c.kind==op.kind || (op.kind=="bore" && c.kind=="drill" && c.count==1) || (op.kind=="finish" && c.kind=="pocket")
+            let matches=c.kind==op.kind || (op.kind=="bore" && c.kind=="drill" && c.count==1) || (pocket && c.kind=="pocket")
             if !matches || !c.error.is_empty() {
                 if c.target==op.target && !op.target.is_empty() { explanation=c.error.clone() }
                 continue

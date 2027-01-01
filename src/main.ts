@@ -40,6 +40,7 @@ import {
   type Feature,
 } from './project'
 import { drawingPlotDialog } from './drawing-plot'
+import { camLab } from './cam-lab'
 import { camDialog, lastCamOperation } from './cam-dialog'
 import { drawingDimensions, drawingSheetEditor } from './drawing-sheets'
 import { configurationEditor } from './configurations'
@@ -2937,6 +2938,8 @@ function run(act: string, i = v.selected, add = false) {
         }
         return
       }
+      case 'cam-workcell':
+        return camLab(dialog, cmd, engine.workcellCam, download)
       case 'cam-manager':
       case 'cam':
       case 'cam-relief':

@@ -1,0 +1,74 @@
+namespace workbench
+
+test "Manufacturing supports stock-aware roughing, ramps and surface finishing" {
+    let s=State {region_name:"cam-manager",query:"open"}
+    let a=std.json.decode<SetupDisplay>(panel(s))?
+    for key in ["adaptive","rest","ramp","helix","parallel"] {
+        assert a.html.contains("value=\"$key\"")
+    }
+}
+
+
+test "Manufacturing links cleanup to a pocket while preserving control parameters" {
+    let s=State {region_name:"cam-manager",query:"add"}
+    s.values.insert("kind","adaptive")
+    let opened=std.json.decode<SetupDisplay>(panel(s))?
+    assert opened.html.contains("name=\"engagement\"") && opened.job.operations[1].engagement==90.0
+    s.query="switch-target"
+    s.selected=1
+    s.cam_plan=.Some(opened.job.clone())
+    s.values.insert("target","Tray")
+    s.values.insert("engagement","72")
+    let linked=std.json.decode<SetupDisplay>(panel(s))?
+    let op:view SetupCut=linked.job.operations[1]
+    assert linked.part && op.target=="Tray" && op.engagement==72.0 && op.width==0.0 && op.step_over>0.0
+    s.cam_plan=.Some(linked.job.clone())
+    s.values.insert("target","")
+    let manual=std.json.decode<SetupDisplay>(panel(s))?
+    assert !manual.part && manual.job.operations[1].engagement==72.0 && manual.job.operations[1].width==30.0
+}
+
+test "Manufacturing parallel target and ball geometry persist in a dedicated setup" {
+    let job=setup_initial("mill")
+    job.operations=[setup_example("mill","parallel",7)]
+    let s=State {region_name:"cam-manager",query:"save",cam_plan:.Some(move job)}
+    s.values.insert("tool.ball","true")
+    s.values.insert("allowance","0.25")
+    let view=std.json.decode<SetupDisplay>(panel(s))?
+    assert view.part && view.job.tool.ball && view.job.operations[0].allowance==0.25
+    assert view.html.contains("name=\"columns\"") && view.html.contains("Vertical allowance")
+    assert view.html.contains("value=\"true\" selected")
+    let helix=setup_example("mill","helix",2)
+    assert helix.width>0.0 && helix.step_over==0.0 && setup_parameters(view.job,helix).contains("Pitch")
+    let ramp=setup_example("mill","ramp",1)
+    assert ramp.points.len()==2 && ramp.width==0.0 && ramp.step_over==0.0
+}
+
+test "Manufacturing surface picker includes guided patterns and edge breaks" {
+    let s=State {region_name:"cam-manager",query:"open"}
+    let view=std.json.decode<SetupDisplay>(panel(s))?
+    for key in ["waterline","flats","radial","guided","deburr","flowline","blend","pencil"] {
+        assert view.html.contains("value=\"$key\"")
+    }
+}
+
+test "Manufacturing surface settings keep guide direction and scallop separate from relief grids" {
+    for key in ["guided","radial","waterline","flats","flowline","blend","pencil"] {
+        let job=setup_initial("mill")
+        job.operations=[setup_example("mill",key,7)]
+        let s=State {region_name:"cam-manager",query:"generate",cam_plan:.Some(move job)}
+        s.values.insert("allowance","0.25")
+        if key=="guided" || key=="radial" {
+            s.values.insert("scallop","0.05")
+            s.values.insert("tool.ball","true")
+        }
+        let displayed=std.json.decode<SetupDisplay>(panel(s))?
+        let op:view SetupCut=displayed.job.operations[0]
+        assert displayed.part && op.depth==0.0 && op.step_over>0.0 && op.allowance==0.25
+        let expected=match key { "flowline"=>3u64, "guided"=>2u64, "blend"=>4u64, _=>0u64 }
+        assert op.points.len()==expected
+        assert (op.scallop==0.05)==(key=="guided" || key=="radial")
+    }
+    let deburr=setup_example("mill","deburr",8)
+    assert deburr.depth>0.0 && deburr.step_down>0.0 && deburr.points.len()==4
+}

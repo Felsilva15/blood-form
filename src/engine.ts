@@ -65,6 +65,7 @@ export type CamStock = { depth: number; width?: number; length?: number; radius?
 export type CamBand = { z: number; length: number; outer: number; inner: number }
 export type CamGrid = { columns: number; rows: number; heights: number[] }
 export type CamTool = {
+  ball?: boolean
   id?: number
   diameter: number
   flute?: number
@@ -92,6 +93,8 @@ export type CamOperation = Partial<CamGrid> & {
   tool_id?: number
   suppressed?: boolean
   target?: string
+  engagement?: number
+  scallop?: number
   allowance?: number
   islands?: { x: number; y: number }[][]
   kind: string
@@ -136,7 +139,17 @@ export type CamPlan = CamGrid & {
     algorithm: string
   }
   checkpoints: CamCheckpoint[]
-  changes: { at: number; cells: number[]; z: number }[]
+  changes: { at: number; cells: number[]; z: number; depths?: number[] }[]
+  engagement?: {
+    op: number
+    passes: number
+    entries: number
+    skipped_mm: number
+    cut_mm: number
+    peak_degrees: number
+    limited: boolean
+  }[]
+  surface?: { pitch: number; cusp: number }
   turning_changes: { at: number; bands: CamBand[] }[]
   clearance_min: number
   clearance_pair: string
@@ -455,6 +468,7 @@ type Kernel = {
   cad_clearance(p: number, n: number, first: number, second: number, out: number, size: number): number
   cad_accessibility(p: number, n: number, out: number, size: number): number
   cad_cam_plan(p: number, n: number, out: number, size: number): number
+  cad_cam_workcell: Kernel['cad_cam_plan']
   cad_cam_pilot: Kernel['cad_cam_plan']
   cad_cam_batch: Kernel['cad_cam_plan']
   cad_cam_replay: Kernel['cad_cam_plan']
@@ -1549,6 +1563,21 @@ export async function startEngine(wasm: BufferSource) {
   }
   return {
     build,
+    workcellCam(raw: string) {
+      return camOutput<{
+        lower: number
+        upper: number
+        removed: number
+        cuts: number[]
+        moves: {
+          kind: string
+          tip: { x: number; y: number; z: number }
+          pivot: { x: number; y: number; z: number }
+          b: number
+          c: number
+        }[]
+      }>(raw, e.cad_cam_workcell)
+    },
     pilotCam(job: CamJob | string, features: Feature[] = [], file?: string, profile = 'BF-XYZ-1') {
       return camOutput<{
         file: string

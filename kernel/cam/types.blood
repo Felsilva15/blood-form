@@ -6,7 +6,7 @@ namespace bloodform
 priv struct CamStock { width:f64=0.0,length:f64=0.0,depth:f64=0.0,radius:f64=0.0 }
 @derive(Copy,std.Json)
 priv struct CamTool {
-    id:u64=0,diameter:f64,flute:f64=0.0,feed:f64,plunge:f64
+    id:u64=0,ball:bool=false,diameter:f64,flute:f64=0.0,feed:f64,plunge:f64
     stickout:f64=0.0,holder_diameter:f64=0.0,holder_length:f64=0.0
 }
 @derive(Copy,std.Json)
@@ -16,7 +16,7 @@ priv struct CamOp {
     id:u64=0,tool_id:u64=0,suppressed:bool=false
     kind:str
     @std.Json(omit_empty) target:str=""
-    allowance:f64=0.0
+    allowance:f64=0.0,engagement:f64=0.0,scallop:f64=0.0
     // Derived when binding CAD. The job reader rejects this input field.
     @std.Json(omit_empty) target_radius:Option<f64> = .None
     x:f64=0.0,y:f64=0.0,z:f64=0.0
@@ -54,10 +54,24 @@ priv struct CamCheckpoint {
 }
 
 @derive(std.Json)
-priv struct CamChange { at:u64,cells:Vec<u64>,z:f64 }
+priv struct CamChange {
+    at:u64,cells:Vec<u64>,z:f64
+    @std.Json(omit_empty) depths:Vec<f64> = []
+}
+
+@derive(Copy,std.Json)
+priv struct CamEngagement {
+    op:u64,passes:u64=0,entries:u64=0,skipped_mm:f64=0.0,cut_mm:f64=0.0
+    peak_degrees:f64=0.0,limited:bool=false
+}
+
+@derive(Copy,std.Json)
+priv struct CamSurfaceStats { pitch:f64,cusp:f64 }
 
 @derive(std.Json)
 priv struct CamResult {
+    @std.Json(omit_empty) surface:Option<CamSurfaceStats> = .None
+    @std.Json(omit_empty) engagement:Vec<CamEngagement> = []
     @std.Json(omit_empty) setup:Option<CamSetupSheet> = .None
     tooling:Vec<CamToolEvent> = []
     turning_changes:Vec<TurnFrame> = []

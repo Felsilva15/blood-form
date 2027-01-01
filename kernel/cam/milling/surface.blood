@@ -1,0 +1,217 @@
+namespace bloodform
+
+// Protect the complete tool footprint over each chord. A height sample
+// stands for a closed horizontal tile, never a point to interpolate through.
+// Force both endpoints above the limiting height of the entire chord.
+priv fn cam_chord_floor(job:CamJob,op:CamOp,a:XY,b:XY,mut budget:u64) -> f64 {
+    let s=cam_wall(a,b)
+    let dx=job.stock.width/op.columns.to_f64()
+    let dy=job.stock.length/op.rows.to_f64()
+    let r=0.5*job.tool.diameter
+    let pad=r+CAM_XY_EPS
+    let left=cam_cell(s.x0-pad,dx,op.columns)
+    let bottom=cam_cell(s.y0-pad,dy,op.rows)
+    let right=cam_cell(s.x1+pad,dx,op.columns-1)+1
+    let top=cam_cell(s.y1+pad,dy,op.rows-1)+1
+    let work=(right-left)*(top-bottom)
+    if work>budget { return 1.0 }
+    budget-=work
+    let limit= -job.stock.depth
+    for j in bottom..top {
+        for i in left..right {
+            let z=std.num.min(0.0,op.heights[j*op.columns+i]+op.allowance)
+            if z<=limit { continue }
+            let tile=CamBox {x:i.to_f64()*dx,y:j.to_f64()*dy,z,width:dx,length:dy,height:1.0}
+            let d=std.num.max(0.0,cam_clamp_distance(s,tile)-CAM_XY_EPS)
+            if d>r { continue }
+            let lift=if job.tool.ball { r-std.num.max(0.0,r*r-d*d).sqrt() } else { 0.0 }
+            limit=std.num.max(limit,z-lift)
+        }
+    }
+    limit
+}
+
+@derive(Copy)
+priv struct CamDrive {
+    depth:f64,step:f64
+    budget:u64=16000000,nodes:u64=50000
+}
+
+priv fn cam_mix_xy(a:XY,b:XY,t:f64) -> XY {
+    if t>=1.0 { return b }
+    XY {x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t}
+}
+
+priv fn cam_length_xy(a:XY,b:XY) -> f64 {
+    let x=a.x-b.x
+    let y=a.y-b.y
+    (x*x+y*y).sqrt()
+}
+
+priv fn cam_drive_curve(job:CamJob,op:CamOp,index:u64,curve:[XY],mut plan:CamDrive,mut path:CamPath) -> str {
+    let points:Vec<XY>=[curve[0]]
+    for k in 1..curve.len() {
+        let a=curve[k-1]
+        let b=curve[k]
+        let segments=(cam_length_xy(a,b)/plan.step).ceil()
+        if segments<1.0 { return "Drive curve contains a collapsed segment" }
+        if segments>plan.nodes.to_f64() { return RELIEF_LIMIT }
+        plan.nodes-=segments.to_u64()
+        for i in 1..(segments.to_u64()+1) { points.push(cam_mix_xy(a,b,i.to_f64()/segments)) }
+    }
+    let heights:Vec<f64>=[]
+    let previous= -job.stock.depth
+    let lowest=0.0f64
+    for i in 1..points.len() {
+        let z=cam_chord_floor(job,op,points[i-1],points[i],mut plan.budget)
+        if z>0.0 { return RELIEF_LIMIT }
+        let h=std.num.max(previous,z)
+        heights.push(h)
+        lowest=std.num.min(lowest,h)
+        previous=z
+    }
+    heights.push(previous)
+    lowest=std.num.min(lowest,previous)
+    let levels=(plan.depth/op.step_down).ceil().to_u64()
+    for pass in 0..levels {
+        if lowest>= -op.step_down*pass.to_f64() { break }
+        let floor=if pass+1==levels { -plan.depth } else { -op.step_down*(pass+1).to_f64() }
+        for k in 0..points.len() {
+            let i=if pass%2==0 { k } else { points.len()-1-k }
+            let p=points[i]
+            let z=std.num.max(floor,heights[i])
+            if k==0 {
+                if !cam_emit(mut path,index,"rapid",p.x,p.y,job.clearance,0.0) ||
+                    !cam_emit(mut path,index,"plunge",p.x,p.y,z,job.tool.plunge) { return RELIEF_LIMIT }
+            } else if !cam_emit(mut path,index,"cut",p.x,p.y,z,job.tool.feed) { return RELIEF_LIMIT }
+            if k+1==points.len() && !cam_emit(mut path,index,"rapid",p.x,p.y,job.clearance,0.0) { return RELIEF_LIMIT }
+        }
+    }
+    ""
+}
+
+// Clip an infinite line to the rectangular drive surface. Empty and
+// point-only contacts contribute no centerline.
+priv fn cam_drive_line(job:CamJob,op:CamOp,index:u64,center:XY,dir:XY,reverse:bool,mut plan:CamDrive,mut path:CamPath) -> str {
+    let lo= -1e30f64
+    let hi=1e30f64
+    for vertical in [false,true] {
+        let extent=if vertical { job.stock.length } else { job.stock.width }
+        let p=if vertical { center.y } else { center.x }
+        let slope=if vertical { dir.y } else { dir.x }
+        if slope.abs()<1e-12 {
+            if p<0.0 || p>extent { return "" }
+            continue
+        }
+        let a= -p/slope
+        let b=(extent-p)/slope
+        lo=std.num.max(lo,std.num.min(a,b))
+        hi=std.num.min(hi,std.num.max(a,b))
+    }
+    if hi-lo<=CAM_XY_EPS { return "" }
+    let a=XY {x:center.x+lo*dir.x,y:center.y+lo*dir.y}
+    let b=XY {x:center.x+hi*dir.x,y:center.y+hi*dir.y}
+    let curve=if reverse { [b,a] } else { [a,b] }
+    cam_drive_curve(job,op,index,curve,mut plan,mut path)
+}
+
+priv fn cam_drive_rows(job:CamJob,op:CamOp,index:u64,mut plan:CamDrive,mut path:CamPath,mut report:CamResult) -> str {
+    let r=0.5*job.tool.diameter
+    let step=op.step_over
+    if op.scallop>0.0 {
+        if !job.tool.ball || op.scallop>=r { return "Scallop control requires a height below the ball radius" }
+        // Sagitta of two equal ball traces on an interior horizontal plane.
+        step=std.num.min(step,2.0*(op.scallop*(2.0*r-op.scallop)).sqrt())
+    }
+    let width=job.stock.width
+    let length=job.stock.length
+    let center=XY {x:0.5*width,y:0.5*length}
+    let dir=XY {x:1.0,y:0.0}
+    if op.kind=="guided" {
+        if op.points.len()!=2 || !cam_xy_distinct(op.points[0],op.points[1]) { return "Supply two points for the guide direction" }
+        let span=cam_length_xy(op.points[0],op.points[1])
+        dir=XY {x:(op.points[1].x-op.points[0].x)/span,y:(op.points[1].y-op.points[0].y)/span}
+    }
+    let radial=op.kind=="radial"
+    let span=if radial { PI*(center.x*center.x+center.y*center.y).sqrt() }
+        else { width*dir.y.abs()+length*dir.x.abs() }
+    let intervals=(span/step).ceil()
+    if intervals>4096.0 || intervals<1.0 { return RELIEF_LIMIT }
+    let pitch=span/intervals
+    let cusp=if job.tool.ball { r-std.num.max(0.0,r*r-0.25*pitch*pitch).sqrt() } else { 0.0 }
+    report.surface=.Some(CamSurfaceStats {pitch,cusp})
+    if job.tool.ball {
+        report.warnings.push("Cusp is theoretical for adjacent passes on an interior flat. Review the residual map at walls, boundaries and slopes.")
+    }
+    for j in 0..(intervals.to_u64()+1) {
+        if radial && j==intervals.to_u64() { break }
+        let t=j.to_f64()/intervals
+        let distance=span*(t-0.5)
+        let p=if radial { center } else { XY {x:center.x-distance*dir.y,y:center.y+distance*dir.x} }
+        let d=if radial { XY {x:(PI*t).cos(),y:(PI*t).sin()} } else { dir }
+        let error=cam_drive_line(job,op,index,p,d,j%2==1,mut plan,mut path)
+        if !error.is_empty() { return error }
+    }
+    ""
+}
+
+priv fn cam_blend_rows(job:CamJob,op:CamOp,index:u64,mut plan:CamDrive,mut path:CamPath) -> str {
+    if op.points.len()!=4 { return "Blend requires two ordered line segments" }
+    let a=op.points[0]
+    let b=op.points[1]
+    let c=op.points[2]
+    let d=op.points[3]
+    let normals:Vec<XY>=[]
+    if !cam_xy_normals([a,b,d,c],mut normals) { return "Blend boundaries cross, fold or collapse" }
+    let n=(std.num.max(cam_length_xy(a,c),cam_length_xy(b,d))/op.step_over).ceil()
+    if n>4096.0 { return RELIEF_LIMIT }
+    for j in 0..(n.to_u64()+1) {
+        let t=j.to_f64()/n
+        let p=cam_mix_xy(a,c,t)
+        let q=cam_mix_xy(b,d,t)
+        let row=if j%2==0 { [p,q] } else { [q,p] }
+        let error=cam_drive_curve(job,op,index,row,mut plan,mut path)
+        if !error.is_empty() { return error }
+    }
+    ""
+}
+
+priv fn cam_finish_surface(job:CamJob,op:CamOp,index:u64,mut path:CamPath,mut report:CamResult) -> str {
+    if op.columns==0 || op.columns>64 || op.rows==0 || op.rows>64 ||
+        op.heights.len()!=op.columns*op.rows { return "Surface requires 1..64 columns and rows of Z heights" }
+    if op.x!=0.0 || op.y!=0.0 || op.z!=0.0 || op.width!=0.0 || op.length!=0.0 || op.depth!=0.0 ||
+        (!op.points.is_empty() && op.kind!="guided" && op.kind!="flowline" && op.kind!="blend") {
+        return "Use only a full stock height grid and the guides for the selected strategy"
+    }
+    if op.step_down<=0.0 || op.step_over<=0.0 || op.step_over>job.tool.diameter {
+        return "Surface requires positive steps and step_over at most the cutter diameter"
+    }
+    let deepest=0.0f64
+    for z in op.heights {
+        if !z.is_finite() || z>0.0 || z< -job.stock.depth || z< -job.tool.flute {
+            return "Surface Z exceeds stock or cutting length"
+        }
+        deepest=std.num.max(deepest,-z-op.allowance)
+    }
+    if deepest<=0.0 { return "No reachable material below allowance" }
+    if (deepest/op.step_down).ceil()>1024.0 { return RELIEF_LIMIT }
+    for i in 0..op.points.len() {
+        if !cam_xy_fits(job.stock,op.points[i],0.0) { return "Guide point exceeds stock" }
+        if i>0 && !cam_xy_distinct(op.points[i-1],op.points[i]) { return "Collapsed guide direction" }
+    }
+    let tile=std.num.min(job.stock.width/op.columns.to_f64(),job.stock.length/op.rows.to_f64())
+    let step=std.num.min(op.step_over,std.num.min(tile,job.tool.diameter)*0.5)
+    let plan=CamDrive {depth:deepest,step}
+    let start=path.moves.len()
+    let issue=if op.kind=="waterline" { cam_waterline(job,op,index,mut plan,mut path) }
+        else if op.kind=="flats" { cam_flats(job,op,index,mut path) }
+        else if op.kind=="pencil" { cam_pencil(job,op,index,mut plan,mut path) }
+        else if op.kind=="blend" { cam_blend_rows(job,op,index,mut plan,mut path) }
+        else if op.kind=="flowline" {
+            if op.points.len()<2 || op.points.len()>256 { return "Flowline needs 2 to 256 drive points" }
+            cam_drive_curve(job,op,index,op.points,mut plan,mut path)
+        } else { cam_drive_rows(job,op,index,mut plan,mut path,mut report) }
+    if !issue.is_empty() { return issue }
+    if start==path.moves.len() { return "Surface inaccessible with this cutter" }
+    ""
+}

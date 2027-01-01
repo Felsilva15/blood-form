@@ -20,6 +20,9 @@ priv fn cam_mill(job:CamJob,op:CamOp,index:u64,mut path:CamPath) -> str {
     let levels=(op.depth/op.step_down).ceil()
     if levels>1.0 && (levels-1.0)*op.step_down>=op.depth { levels-=1.0 }
     if levels<1.0 || levels>25000.0 { return CAM_XY_LIMIT }
+    if op.kind=="deburr" { return cam_deburr(job,op,index,mut path) }
+    if op.kind=="ramp" { return cam_ramp(job,op,index,levels.to_u64(),mut path) }
+    if op.kind=="helix" { return cam_helix(job,op,index,levels.to_u64(),mut path) }
     if op.kind=="region" { return cam_region(job,op,index,levels.to_u64(),mut path) }
     if op.kind=="drill" {
         if op.width!=0.0 || op.length!=0.0 || op.step_over!=0.0 { return "Drill uses the tool diameter" }

@@ -144,7 +144,7 @@ priv fn cam_bind_cut(fs:[Feature],h:History,i:u64,c:CamCandidate,origin:Point,to
     if !c.error.is_empty() { return c.error.clone() }
     if op.x!=0.0 || op.y!=0.0 || op.z!=0.0 || op.depth!=0.0 || op.width!=0.0 ||
         op.length!=0.0 || !op.points.is_empty() || !op.islands.is_empty() { return "Remove explicit geometry from a linked operation" }
-    if op.kind!=c.kind && !(op.kind=="finish" && c.kind=="pocket") &&
+    if op.kind!=c.kind && !((op.kind=="finish" || op.kind=="adaptive" || op.kind=="rest") && c.kind=="pocket") &&
         !(op.kind=="bore" && c.kind=="drill" && c.count==1) {
         return "Selected feature no longer matches this operation"
     }
@@ -172,7 +172,7 @@ priv fn cam_bind_cut(fs:[Feature],h:History,i:u64,c:CamCandidate,origin:Point,to
         return ""
     }
     if grouped_sketch(s) {
-        if op.kind=="finish" { return "Island finishing unavailable" }
+        if op.kind!="pocket" { return "Use a standard pocket for island clearing" }
         let loops:Vec<RegionLoop>=[]
         if region_loops(s.profiles,fs,h.frames,mut loops)!=0 {
             return "Could not recover the sketch boundaries"
@@ -217,7 +217,7 @@ priv fn cam_bind_cut(fs:[Feature],h:History,i:u64,c:CamCandidate,origin:Point,to
         }
         let normals:Vec<XY>=[]
         if !cam_xy_normals(op.points,mut normals) {
-            if op.kind=="finish" { return "Concave finishing unavailable" }
+            if op.kind!="pocket" { return "Use a standard pocket for concave clearing" }
             op.kind="region"
         }
     }

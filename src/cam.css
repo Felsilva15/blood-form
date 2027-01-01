@@ -222,3 +222,34 @@ dialog:has(.cam-layout) {
     gap: 2px;
   }
 }
+
+dialog:has(.cell-editor) {
+  width: min(680px, 95vw);
+  max-height: 92dvh;
+  overflow: auto;
+}
+.cell-editor {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.cell-editor textarea {
+  width: 100%;
+  min-height: 11rem;
+  font:
+    12px/1.5 ui-monospace,
+    monospace;
+  resize: vertical;
+}
+.cell-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.cell-editor p {
+  line-height: 1.5;
+  margin: 0;
+}
+.cell-editor [role='alert']:empty {
+  display: none;
+}

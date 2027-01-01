@@ -2,10 +2,11 @@ namespace workbench
 
 // The manager transports editable inputs only. Validation, tool selection for
 // motion, work offsets and all material calculations belong to the kernel.
-@derive(Copy,std.Json)
+@derive(std.Json)
 priv struct SetupTool {
     id:u64=0,diameter:f64=4.0,flute:f64=12.0,feed:f64=320.0,plunge:f64=80.0
     stickout:f64=0.0,holder_diameter:f64=0.0,holder_length:f64=0.0
+    ball:bool=false
 }
 @derive(Copy,std.Json)
 priv struct SetupStock { width:f64=0.0,length:f64=0.0,radius:f64=0.0,depth:f64 }
@@ -24,6 +25,7 @@ priv struct SetupCut {
     points:Vec<Corner> = []
     @std.Json(omit_empty) target:str=""
     allowance:f64=0.0
+    engagement:f64=0.0,scallop:f64=0.0
     @std.Json(omit_empty) islands:Vec<Vec<Corner>> = []
 }
 @derive(std.Json)
@@ -39,9 +41,16 @@ priv struct SetupJob {
 @derive(std.Json)
 priv struct SetupDisplay { html:str,job:SetupJob,selected:u64,part:bool,error:str,recipe:str="" }
 
+priv fn setup_surface(kind:str) -> bool {
+    match kind {
+        "relief" | "parallel" | "guided" | "radial" | "waterline" | "flats" | "flowline" | "blend" | "pencil"=>true
+        _=>false
+    }
+}
+
 priv fn setup_kinds(machine:str) -> Vec<str> {
     match machine {
-        "mill"=>["pocket","drill","pattern","polygon","region","finish","face","bore","profile","slot","trace","relief"]
+        "mill"=>["pocket","drill","pattern","polygon","region","finish","adaptive","rest","face","bore","helix","profile","slot","trace","ramp","relief","parallel","waterline","flats","radial","guided","flowline","blend","pencil","deburr"]
         "lathe"=>["turn","face","groove","drill","bore"]
         _=>["cutout","profile","trace"]
     }
@@ -54,6 +63,19 @@ priv fn setup_label(machine:str,key:str) -> str {
         "region"=>"Pocket with islands"
         "pocket"=>"Pocket"
         "finish"=>"Finish pocket"
+        "rest"=>"Rest milling"
+        "adaptive"=>"Adaptive pocket"
+        "helix"=>"Helical wall"
+        "ramp"=>"Ramp"
+        "parallel"=>"Parallel finishing"
+        "waterline"=>"Waterline"
+        "flats"=>"Flat areas"
+        "radial"=>"Radial finishing"
+        "guided"=>"Guided finishing"
+        "deburr"=>"Deburr contour"
+        "flowline"=>"Projected flowline"
+        "blend"=>"Blend two guides"
+        "pencil"=>"Pencil cleanup"
         "drill"=>if machine=="lathe" { "Center drill" } else { "Drill" }
         "face"=>"Face"
         "turn"=>"Turn"
@@ -92,15 +114,29 @@ priv fn setup_example(machine:str,key:str,id:u64) -> SetupCut {
     if machine=="mill" {
         op.step_down=2.0
         op.depth=5.0
-        if key=="face" || key=="pocket" || key=="region" || key=="polygon" || key=="bore" || key=="relief" { op.step_over=2.0 }
+        match key {
+            "face" | "pocket" | "region" | "polygon" | "bore" | "relief" | "adaptive"=>{ op.step_over=2.0 }
+            "parallel" | "waterline" | "flats" | "radial" | "guided" | "flowline" | "blend" | "pencil" | "rest"=>{ op.step_over=0.5 }
+            _=>{}
+        }
+        if key=="adaptive" { op.engagement=90.0 }
+        if key=="ramp" { op.step_down=5.0 }
+        if key=="deburr" { op.depth=0.3; op.step_down=0.15 }
     }
     match key {
-        "pocket" | "finish"=>{ op.x=15.0; op.y=10.0; op.width=30.0; op.length=20.0 }
+        "pocket" | "finish" | "rest" | "adaptive"=>{ op.x=15.0; op.y=10.0; op.width=30.0; op.length=20.0 }
         "face"=>{ op.depth=1.0 }
         "drill"=>{ op.x=6.0; op.y=6.0; op.depth=10.0; op.step_down=4.0 }
-        "bore"=>{ op.x=30.0; op.y=20.0; op.width=12.0 }
-        "relief"=>{ op.depth=0.0; op.rows=24; op.columns=32 }
-        "slot" | "trace"=>{ op.points=[Corner {x:10.0,y:10.0},Corner {x:50.0,y:30.0}] }
+        "bore" | "helix"=>{ op.x=30.0; op.y=20.0; op.width=12.0 }
+        "relief" | "parallel" | "waterline" | "flats" | "radial" | "guided" | "flowline" | "blend" | "pencil"=>{
+            op.depth=0.0
+            op.rows=24
+            op.columns=32
+            if key=="flowline" { op.points=[Corner {x:6.0,y:10.0},Corner {x:30.0,y:10.0},Corner {x:30.0,y:32.0}] }
+            if key=="blend" { op.points=[Corner {x:6.0,y:6.0},Corner {x:54.0,y:6.0},Corner {x:10.0,y:30.0},Corner {x:50.0,y:32.0}] }
+            if key=="guided" { op.points=[Corner {x:0.0,y:0.0},Corner {x:10.0,y:10.0}] }
+        }
+        "slot" | "trace" | "ramp"=>{ op.points=[Corner {x:10.0,y:10.0},Corner {x:50.0,y:30.0}] }
         "region"=>{
             op.points=[Corner {x:8.0,y:6.0},Corner {x:52.0,y:6.0},Corner {x:52.0,y:34.0},Corner {x:8.0,y:34.0}]
             op.islands=[[Corner {x:25.0,y:16.0},Corner {x:35.0,y:16.0},Corner {x:35.0,y:24.0},Corner {x:25.0,y:24.0}]]
@@ -129,8 +165,8 @@ priv fn setup_initial(machine:str) -> SetupJob {
 }
 
 priv fn setup_tool(job:SetupJob,id:u64) -> Option<SetupTool> {
-    if id==0 { return .Some(job.tool) }
-    for t in job.tools { if t.id==id { return .Some(t) } }
+    if id==0 { return .Some(job.tool.clone()) }
+    for t in job.tools { if t.id==id { return .Some(t.clone()) } }
     .None
 }
 
@@ -176,14 +212,15 @@ priv fn setup_collect(s:State,mut job:SetupJob,index:u64) -> Option<bool> {
     let op=job.operations[index].clone()
     let t=setup_tool(job,op.tool_id)?
     t.diameter=setup_read(s,"tool.diameter",t.diameter)?
+    if s.values.lookup("tool.ball") is .Some(ball) { t.ball=ball=="true" }
     t.flute=setup_read(s,"tool.flute",t.flute)?
     t.feed=setup_read(s,"tool.feed",t.feed)?
     t.plunge=setup_read(s,"tool.plunge",t.plunge)?
     t.stickout=setup_read(s,"tool.stickout",t.stickout)?
     t.holder_diameter=setup_read(s,"tool.holder_diameter",t.holder_diameter)?
     t.holder_length=setup_read(s,"tool.holder_length",t.holder_length)?
-    if op.tool_id==0 { job.tool=t }
-    else { for i in 0..job.tools.len() { if job.tools[i].id==op.tool_id { job.tools[i]=t } } }
+    if op.tool_id==0 { job.tool=move t }
+    else { for i in 0..job.tools.len() { if job.tools[i].id==op.tool_id { job.tools[i]=t.clone(); break } } }
     if s.values.lookup("tool_id") is .Some(tool_id) {
         op.tool_id=std.num.parse_u64(tool_id) ?? { return .None }
         if !setup_tool(job,op.tool_id).is_some() { return .None }
@@ -196,6 +233,8 @@ priv fn setup_collect(s:State,mut job:SetupJob,index:u64) -> Option<bool> {
     op.depth=setup_read(s,"depth",op.depth)?
     op.step_down=setup_read(s,"step_down",op.step_down)?
     op.allowance=setup_read(s,"allowance",op.allowance)?
+    op.engagement=setup_read(s,"engagement",op.engagement)?
+    op.scallop=setup_read(s,"scallop",op.scallop)?
     op.step_over=setup_read(s,"step_over",op.step_over)?
     if s.values.contains("columns") || s.values.contains("rows") {
         let columns=setup_read(s,"columns",op.columns.to_f64())?
@@ -312,8 +351,8 @@ priv fn setup_action(s:State,mut job:SetupJob,mut index:u64) -> str {
                     t.id=tool.id+1
                 }
             }
-            job.tools.push(t)
             job.operations[index].tool_id=t.id
+            job.tools.push(move t)
         }
     }
     ""
@@ -328,7 +367,7 @@ priv fn setup_manager(s:State) -> str {
     if s.query=="save" || s.query=="generate" || s.query=="export" { job.review=true }
     let part=false
     for op in job.operations {
-        if !op.target.is_empty() || (op.kind=="relief" && op.heights.is_empty()) { part=true }
+        if !op.target.is_empty() || (setup_surface(op.kind) && op.heights.is_empty()) { part=true }
     }
     let html=setup_dialog(s,job,index)
     std.json.encode(SetupDisplay {html:move html,job:move job,selected:index,part,error:move error,recipe:move recipe})

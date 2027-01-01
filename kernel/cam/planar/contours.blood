@@ -37,18 +37,18 @@ priv fn cam_xy_normals(vertices:[XY],mut normals:Vec<XY>) -> bool {
 
 // The two displaced support lines meet at the vertex plus a scaled sum
 // of adjacent normals. Refuse near-parallel reversals and off-stock miters.
-priv fn cam_xy_profile(job:CamJob,vertices:[XY],mut points:Vec<XY>) -> str {
+priv fn cam_xy_profile(job:CamJob,vertices:[XY],offset:f64,mut points:Vec<XY>) -> str {
     let n=vertices.len()
     let normals:Vec<XY>=[]
     if n<3 || n>256 || !cam_xy_normals(vertices,mut normals) { return "Profile requires 3 to 256 strictly convex vertices without repeating the start" }
-    let r=job.tool.diameter*0.5
+    let r=offset
     for i in 0..n {
         let a=normals[(i+n-1)%n]
         let b=normals[i]
         let denominator=1.0+a.x*b.x+a.y*b.y
         if denominator<1e-8 { return "Profile corner is too acute" }
         let p=XY {x:vertices[i].x+r*(a.x+b.x)/denominator,y:vertices[i].y+r*(a.y+b.y)/denominator}
-        if !cam_xy_fits(job.stock,p,r) { return "Outside cutter compensation exceeds stock" }
+        if !cam_xy_fits(job.stock,p,job.tool.diameter*0.5) { return "Outside cutter compensation exceeds stock" }
         points.push(p)
     }
     let first=points[0]
@@ -61,7 +61,7 @@ priv fn cam_xy_contour(job:CamJob,op:CamOp,mut points:Vec<XY>) -> str {
     if op.width!=0.0 || op.length!=0.0 || op.step_over!=0.0 || op.x!=0.0 || op.y!=0.0 {
         return "This operation uses points and depth only"
     }
-    if op.kind=="profile" { return cam_xy_profile(job,op.points,mut points) }
+    if op.kind=="profile" { return cam_xy_profile(job,op.points,job.tool.diameter*0.5,mut points) }
     if op.points.len()<2 || (op.kind=="slot" && op.points.len()!=2) {
         return "Slot needs two points and trace needs at least two"
     }
