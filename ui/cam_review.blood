@@ -23,8 +23,11 @@ priv struct SetupEngagement {
 }
 @derive(Copy,std.Json)
 priv struct SetupHybrid { steep:u64,shallow:u64,minimum_pitch:f64 }
-@derive(Copy,std.Json)
-priv struct SetupSurface { pitch:f64,cusp:f64,hybrid:Option<SetupHybrid> = .None }
+@derive(std.Json)
+priv struct SetupSurface {
+    pitch:f64,cusp:f64,hybrid:Option<SetupHybrid> = .None
+    bounds:Option<SetupCrest> = .None
+}
 @derive(std.Json)
 priv struct SetupReview {
     surface:Option<SetupSurface> = .None
@@ -198,6 +201,7 @@ priv fn setup_sheet_body(review:SetupReview,summary:CamSummary) -> str {
         if surface.hybrid is .Some(bands) {
             out.push("<p>Steep lanes ${bands.steep} · Shallow lanes ${bands.shallow} · Minimum pitch ${cam_measure(bands.minimum_pitch)} mm</p>")
         }
+        if surface.bounds is .Some(b) { out.push(setup_crest(b)) }
     }
     if !review.engagement.is_empty() {
         out.push("<h3>Stock-aware milling</h3>")

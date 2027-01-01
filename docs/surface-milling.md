@@ -71,6 +71,29 @@ For each tile, the kernel takes the larger absolute one-sided height difference 
 
 The report gives the maximum pitch and flat cusp estimate, plus `surface.hybrid` with the minimum pitch and counts of steep and shallow lanes. Each lane counts once regardless of depth passes. The gradient guides spacing only. Protected tile geometry governs cutter height over every chord. Inspect corners, abrupt changes in lane direction and uncut regions independently. The estimates cannot certify a cusp bound across a slope transition.
 
+### Bound the crest on the generated passes
+
+Import the [stepped coupon](../examples/cam/crest.json) in **Manufacturing → Job setup**, generate and expand **Setup and verification**. The same **Surface coverage** section appears in the downloaded setup sheet. The two terraces meet at X = 6 mm. The 2 mm ball cutter changes from a shallow raster to tighter lanes near the wall. The nominal flat cusp is about 0.1223 mm with a 0.135 mm scallop setting.
+
+In the 61.8125 mm² drive window, all requested stock sees some removal. Yet the maximum excess approaches 3 mm at the low side of the wall. The lower terrace asks for Z = −4 mm. The adjoining protected tile at Z = −1 mm constrains the tool up to the join. At 0.125 mm stock resolution the review bounds peak excess between 3.0000 and 3.0009 mm, and places the highest upper bound in the strip X = 5.875 to 6 mm. Increase the stock cell size to 0.25 mm and compare the wider interval.
+
+The `surface.bounds` record is available with `review: true` for parallel, guided, radial, hybrid, blend and transverse flowline passes. It uses the selected drive window, or the full stock rectangle if no window was set. For a paired strip this includes stock outside the guides. Each tile is compared against its protected Z plus vertical allowance, capped at the stock top. The existing residual samples still include that allowance and cover the whole stock.
+
+| Fields | Interpretation |
+| --- | --- |
+| `area`, `crest_min`, `crest_max` | Reviewed XY area in mm² and lower and upper bounds on peak vertical excess in mm. On an interior flat this includes the crest between adjacent passes. At transitions it includes the stock left to avoid gouging the next tile. |
+| `x`, `y`, `width`, `length` | One clipped stock cell fragment attaining the highest upper bound. The actual peak may lie elsewhere. |
+| `volume_min`, `volume_max` | Bounds on excess material in mm³ within the window. |
+| `missed_min`, `missed_max` | Bounds in mm² on stock still at its original height where the target requests removal. Shallow cuts count as touched even if they leave excess. |
+| `above_min`, `above_max` | Bounds in mm² on the area with more excess than the requested `scallop`. With this setting omitted or zero the comparison is disabled and both values are zero. |
+| `tiles`, `columns`, `rows` | One digit per target tile starting at the lower left, X changing fastest. The highest applicable code within the selected part of each tile determines its color. |
+
+The tile codes are 0 for outside the window, 1 for no removal requested, 2 for all requested areas touched, 3 or 4 for possible or definite excess above the setting and 5 or 6 for possible or definite untouched stock. A definite finding needs a whole cell fragment. A tile can contain both excess and untouched stock. Use the numerical intervals to assess both.
+
+The kernel starts from the inner and outer stock envelopes of all verified plunges and cutting segments. It intersects stock cells with the target tiles and the exact rectangular window. A single straight sweep of the ideal cutter is convex. When that sweep cuts all four corners of a cell, its highest corner contact bounds the stock left across the cell. Combining four unrelated corner cuts could hide a ridge. The kernel also uses the nearest distance from the axis segment to each cell, the lowest tip Z and the ball lift to bound removal. Grid vertices provide independent locations for lower estimates of the peak. If eight million vertex checks are exhausted, `refined` is false, incomplete lower estimates are discarded and whole-cell envelopes remain available.
+
+These bounds cover the projected tile model. They exclude the error of projecting the original CAD surface, tool deflection, runout and physical surface finish. Positive excess can come from a wall, a transition or an inaccessible area. Inspect the location and coverage map before treating a flat scallop setting as a useful estimate.
+
 ## Check indexed bores in shared stock
 
 Select **Manufacturing → Simulation → Indexed cuts**. Load [the housing example](../examples/cam/indexed.json), simulate and save the review. The two perpendicular bores remove about 702 mm³, counting their intersection once. Then select **Angled slot example** to load [a tilted slot and side bore](../examples/cam/indexed-slot.json). Inspect the middle XY, XZ and YZ sections of the 80 × 80 × 80 grid. Dark cells are removed. Expand **Motion and material removal** to see where the cutter travels and how much material each segment removes.
