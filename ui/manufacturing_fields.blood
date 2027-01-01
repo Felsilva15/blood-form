@@ -1,0 +1,125 @@
+namespace workbench
+
+priv fn setup_button(action:str,title:str,disabled:bool) -> str {
+    control("data-manager=\"$action\" type=\"button\"",title,Control {disabled})
+}
+
+priv fn setup_select(key:str,title:str,options:str) -> str {
+    select_control(key,options,SelectInput {label:title.clone(),attrs:" name=\"$key\""})
+}
+
+priv fn setup_number(key:str,title:str,n:f64) -> str {
+    let field=entry(title,Entry {attrs:"name=\"$key\" type=\"number\" step=\"any\" required",value:"$n"})
+    "<label><span>${label_text(title)}</span>$field</label>"
+}
+
+priv fn setup_dims(prefix:str,b:SetupBox) -> str {
+    let out=setup_number("$prefix.x","$prefix X",b.x)
+    out.push(setup_number("$prefix.y","$prefix Y",b.y))
+    out.push(setup_number("$prefix.z","$prefix Z",b.z))
+    out.push(setup_number("$prefix.width","Width",b.width))
+    out.push(setup_number("$prefix.length","Length",b.length))
+    out.push(setup_number("$prefix.height","Height",b.height))
+    out
+}
+
+priv fn setup_stock(s:State,job:SetupJob) -> str {
+    let turn=job.machine=="lathe"
+    let out=disclosure("class=\"setup-section\"","Setup · ${job.machine} · mm",s.query=="new" || s.query.contains("fixture") || s.query.contains("travel"))
+    out.push("<fieldset class=\"cam-fields\"><legend>Stock</legend>")
+    if turn {
+        out.push(setup_number("stock.radius","Bar radius",job.stock.radius))
+    } else {
+        out.push(setup_number("stock.width","Stock width",job.stock.width))
+        out.push(setup_number("stock.length","Stock length",job.stock.length))
+        out.push(setup_number("resolution","Grid pitch · 0 auto",job.resolution))
+    }
+    out.push(setup_number("stock.depth",if turn { "Bar length" } else { "Stock depth" },job.stock.depth))
+    out.push(setup_number("clearance","Clearance",job.clearance))
+    if !job.bands.is_empty() {
+        let options=option("false","As supplied",!job.flip)
+        options.push(option("true","Flip stock",job.flip))
+        out.push("<label>${job.bands.len()} stock bands${setup_select("flip","Bar orientation",options)}</label>")
+    }
+    out.push("</fieldset><fieldset class=\"cam-fields\"><legend>Stock origin in machine coordinates</legend>")
+    out.push(setup_number("origin.x","Origin X",job.origin.x))
+    out.push(setup_number("origin.y","Origin Y",job.origin.y))
+    out.push(setup_number("origin.z","Origin Z",job.origin.z))
+    out.push("</fieldset><p class=\"cam-note\">Travel limits use the machine origin. Cuts and fixtures use stock coordinates.</p>")
+    if job.travel is .Some(box) {
+        out.push("<fieldset class=\"cam-fields\"><legend>Travel limits</legend>${setup_dims("travel",box)}</fieldset>")
+        out.push(setup_button("remove-travel","Remove limits",false))
+    } else { out.push(setup_button("add-travel","Add travel limits",false)) }
+    if job.machine=="mill" {
+        for i in 0..job.fixtures.len() {
+            out.push("<fieldset class=\"cam-fields\"><legend>Fixture ${i+1}</legend>${setup_dims("fixture.$i",job.fixtures[i])}</fieldset>")
+            out.push(setup_button("remove-fixture:$i","Remove fixture ${i+1}",false))
+        }
+        out.push(setup_button("add-fixture","Add fixture",job.fixtures.len()>=64))
+    }
+    let choices=""
+    for key in ["mill","lathe","laser","plasma"] { choices.push(option(key,key,job.machine==key)) }
+    out.push("<div class=\"setup-line\">${setup_select("machine","New setup process",choices)}${setup_button("new","Reset setup",false)}</div>")
+    out.push("<p class=\"cam-note\">Reset replaces the draft with one sample operation.</p></details>")
+    out
+}
+
+priv fn setup_tools(job:SetupJob,op:SetupCut,opened:bool) -> str {
+    let .Some(t)=setup_tool(job,op.tool_id) else { return "Unavailable tool" }
+    let beam=job.machine=="laser" || job.machine=="plasma"
+    let out=disclosure("class=\"setup-section\"","Tool · ${cam_measure(t.diameter)} mm · ${cam_measure(t.feed)} mm/min",opened)
+    let choices=option("0","Default · ${cam_measure(job.tool.diameter)} mm",op.tool_id==0)
+    for tool in job.tools {
+        choices.push(option("${tool.id}","Tool ${tool.id} · ${cam_measure(tool.diameter)} mm",tool.id==op.tool_id))
+    }
+    out.push("<div class=\"setup-line\">${setup_select("tool_id","Assigned tool",choices)}${setup_button("new-tool","Copy tool",job.tools.len()>=64)}</div>")
+    out.push("<p class=\"cam-note\">Copy to edit independently. Shared tool edits affect every assigned operation.</p>")
+    out.push("<fieldset class=\"cam-fields\"><legend>Geometry and feeds</legend>")
+    out.push(setup_number("tool.diameter",if beam { "Kerf width" } else { "Tool diameter" },t.diameter))
+    if !beam { out.push(setup_number("tool.flute","Flute length",t.flute)) }
+    out.push(setup_number("tool.feed","Feed · mm/min",t.feed))
+    out.push(setup_number("tool.plunge",if beam { "Pierce · mm/min" } else { "Plunge · mm/min" },t.plunge))
+    if job.machine=="mill" {
+        out.push(setup_number("tool.stickout","Stickout",t.stickout))
+        out.push(setup_number("tool.holder_diameter","Holder diameter",t.holder_diameter))
+        out.push(setup_number("tool.holder_length","Holder length",t.holder_length))
+    }
+    out.push("</fieldset>")
+    if job.machine=="mill" { out.push("<p class=\"cam-note\">Holder contact is unchecked.</p>") }
+    out.push("</details>")
+    out
+}
+
+priv fn setup_parameters(job:SetupJob,op:SetupCut) -> str {
+    let key=op.kind.clone()
+    let area=key=="pocket" || key=="bore"
+    let out="<fieldset class=\"cam-fields\"><legend>${setup_label(job.machine,setup_kind(op))} · ${op.id}</legend>"
+    if job.machine=="lathe" {
+        if key!="drill" && key!="face" { out.push(setup_number("x","Target radius",op.x)) }
+        if key!="face" { out.push(setup_number("z","Front Z",op.z)) }
+        out.push(setup_number("length","Axial length",op.length))
+        out.push(setup_number("step_down","Step down",op.step_down))
+    } else if job.machine=="mill" {
+        if (area || key=="drill") && op.points.is_empty() {
+            out.push(setup_number("x",if key=="pocket" { "Start X" } else { "Center X" },op.x))
+            out.push(setup_number("y",if key=="pocket" { "Start Y" } else { "Center Y" },op.y))
+            if area { out.push(setup_number("width",if key=="pocket" { "Pocket width" } else { "Bore diameter" },op.width)) }
+            if key=="pocket" { out.push(setup_number("length","Pocket length",op.length)) }
+        }
+        if key!="relief" { out.push(setup_number("depth","Cut depth",op.depth)) }
+        else if op.heights.is_empty() {
+            out.push(setup_number("columns","Grid columns",op.columns.to_f64()))
+            out.push(setup_number("rows","Grid rows",op.rows.to_f64()))
+        } else { out.push("<span>${op.columns} × ${op.rows} imported heights</span>") }
+        out.push(setup_number("step_down","Step down",op.step_down))
+        if area || key=="face" || key=="relief" { out.push(setup_number("step_over","Step over",op.step_over)) }
+    }
+    out.push("</fieldset>")
+    if !op.points.is_empty() {
+        let points=""
+        for p in op.points { points.push("${p.x},${p.y}\n") }
+        let input=entry("XY points",Entry {attrs:"name=\"points\" rows=\"4\" spellcheck=\"false\"",multiline:true,value:move points})
+        out.push("<label class=\"cam-points\">X,Y per line (mm)$input</label>")
+    }
+    out
+}

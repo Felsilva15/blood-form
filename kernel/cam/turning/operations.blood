@@ -46,8 +46,9 @@ priv fn cam_lathe(job:CamJob,mut path:CamPath,mut result:CamResult) -> str {
     let removed=0.0
     for i in 0..job.operations.len() {
         let op:view CamOp=job.operations[i]
+        if op.suppressed { continue }
         let cut=LatheCut {front:0.0,back:0.0,initial:0.0,target:0.0}
-        let reason=lathe_limits(job,op,bands,mut cut)
+        let reason=lathe_limits(cam_station(job,i),op,bands,mut cut)
         if reason!="" { return "Operation ${i+1}: $reason" }
         let next:Vec<CamBand>=[]
         if !lathe_apply(op,cut,bands,mut next,mut removed) { return "Operation ${i+1}: stock would be degenerate or disconnected" }

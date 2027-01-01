@@ -1,0 +1,134 @@
+import type { CamJob, CamPlan, Engine } from './engine'
+import type { Manufacturing, Project } from './project'
+import { initIcons } from './icons'
+import { el, render } from './panels'
+
+type Snapshot = { job: CamJob; selected: number }
+type FormView = Snapshot & { html: string; part: boolean; error: string }
+
+// BloodUI owns the form and edits. This adapter transports form events,
+// snapshots for undo/redo and the selected project's document and files.
+export function connectSetup(
+  dialog: HTMLDialogElement,
+  engine: Engine,
+  project: Project,
+  ribbon_tab: string,
+  persist: (setup: Manufacturing) => void,
+  download: (job: CamJob) => void,
+  stop: () => void,
+  preview: (job: CamJob, report: CamPlan) => void,
+) {
+  const undo: Snapshot[] = []
+  const redo: Snapshot[] = []
+  function display(
+    query: string,
+    snapshot?: Snapshot,
+    values?: Record<string, FormDataEntryValue>,
+  ): FormView {
+    return JSON.parse(
+      render('cam-manager', {
+        query,
+        ribbon_tab,
+        cam_plan: snapshot?.job,
+        selected: snapshot?.selected ?? 0,
+        can_undo: undo.length > 0,
+        can_redo: redo.length > 0,
+        values,
+      }),
+    )
+  }
+  const message = (error: unknown) => {
+    el('cam-manager-error').textContent = error instanceof Error ? error.message : String(error)
+  }
+  function mount(view: FormView) {
+    stop()
+    const { job, selected, html } = view
+    const snapshot = { job, selected }
+    const previous = dialog.querySelector('.setup-editor')?.scrollTop ?? 0
+    dialog.innerHTML = html
+    initIcons()
+    const form = el('cam-manager-form') as HTMLFormElement
+    const picker = el('cam-import') as HTMLInputElement
+    const editor = form.querySelector('.setup-editor')!
+    editor.scrollTop = previous
+    function clear() {
+      stop()
+      dialog.querySelector('.cam-preview')!.innerHTML = render('cam-preview')
+      el('cam-manager-error').textContent = ''
+      initIcons()
+    }
+    function remember() {
+      undo.push(snapshot)
+      if (undo.length > 32) undo.shift()
+      redo.length = 0
+    }
+    picker.onchange = async () => {
+      const file = picker.files?.[0]
+      if (!file) return
+      try {
+        if (file.size > 1048576) throw new Error('CAM data limit exceeded.')
+        const imported = engine.readCamJob(await file.text())
+        if (!dialog.open || !form.isConnected) return
+        remember()
+        mount(display('open', { job: imported, selected: 0 }))
+      } catch (error) {
+        if (form.isConnected) message(error)
+        picker.value = ''
+      }
+    }
+    function dispatch(action: string) {
+      try {
+        if (action === 'close') return dialog.close()
+        if (action === 'import') return picker.click()
+        clear()
+        if (action === 'undo' || action === 'redo') {
+          const prev = (action === 'undo' ? undo : redo).pop()
+          if (prev) {
+            ;(action === 'undo' ? redo : undo).push(snapshot)
+            mount(display('open', prev))
+          }
+          return
+        }
+        const fields = Object.fromEntries(new FormData(form))
+        delete fields['']
+        const next = display(action, snapshot, fields)
+        if (next.error) return message(next.error)
+        if (action === 'save' || action === 'generate' || action === 'export') {
+          const raw = JSON.stringify(next.job)
+          const checked = engine.readCamJob(raw)
+          if (action === 'export') return download(checked)
+          const result = engine.planCam(checked, next.part ? project.features : undefined)
+          if (action === 'save') {
+            persist({ version: 1, job: raw, part: next.part })
+            dialog.close()
+          } else preview(checked, result)
+          return
+        }
+        if (JSON.stringify(next.job) !== JSON.stringify(job)) {
+          remember()
+          // Render again with the updated availability of undo and redo.
+          mount(display(action, snapshot, fields))
+        } else mount(next)
+      } catch (error) {
+        message(error)
+      }
+    }
+    form.onclick = (event) => {
+      const action = (event.target as Element).closest<HTMLElement>('[data-manager]')?.dataset.manager
+      if (action) dispatch(action)
+    }
+    form.onsubmit = (event) => {
+      event.preventDefault()
+      dispatch('generate')
+    }
+    form.oninput = clear
+    form.onchange = (event) => {
+      if ((event.target as HTMLInputElement).name === 'tool_id') dispatch('switch-tool')
+    }
+  }
+  const saved = project.manufacturing
+  const setup = saved ? { job: engine.readCamJob(saved.job), selected: 0 } : undefined
+  mount(display('open', setup))
+  dialog.showModal()
+  dialog.scrollTop = 0
+}

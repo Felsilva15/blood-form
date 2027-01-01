@@ -15,9 +15,11 @@ priv fn cam_run(job:CamJob,mut report:CamResult) -> str {
     } else {
         for i in 0..job.operations.len() {
             let op:view CamOp=job.operations[i]
-            let issue=if cam_beam(job) { cam_sheet(job,op,i,mut path) }
-                else if op.kind=="relief" { cam_relief(job,op,i,mut path) }
-                else { cam_mill(job,op,i,mut path) }
+            if op.suppressed { continue }
+            let station=cam_station(job,i)
+            let issue=if cam_beam(job) { cam_sheet(station,op,i,mut path) }
+                else if op.kind=="relief" { cam_relief(station,op,i,mut path) }
+                else { cam_mill(station,op,i,mut path) }
             if !issue.is_empty() { return "Operation ${i+1}: $issue" }
         }
         let issue=cam_simulate(job,path,mut report)
@@ -25,6 +27,13 @@ priv fn cam_run(job:CamJob,mut report:CamResult) -> str {
         if job.operations[0].kind=="relief" {
             let rest=cam_relief_rest(job.stock,job.operations[0],mut report)
             if !rest.is_empty() { return rest }
+        }
+    }
+    for i in 1..path.moves.len() {
+        let index=path.moves[i].op
+        if i==1 || index!=path.moves[i-1].op {
+            let op:view CamOp=job.operations[index]
+            report.tooling.push(CamToolEvent {op:index,at:i-1,tool_id:op.tool_id,operation_id:op.id})
         }
     }
     let travel=cam_travel(job,path)

@@ -3,7 +3,8 @@ import { drawCamPreview } from './cam-preview'
 import type { CamJob, CamPlan, Engine, Part } from './engine'
 import { initIcons } from './icons'
 import { el, render } from './panels'
-import type { Project } from './project'
+import type { Manufacturing, Project } from './project'
+import { connectSetup } from './cam-setup'
 
 type Settings = Record<string, string>
 type Request = { job: CamJob; part: boolean }
@@ -25,6 +26,7 @@ export function camDialog(
   ribbon_tab: string,
   download: (suffix: string, content: string) => void,
   refreshRibbon: () => void,
+  persist: (setup: Manufacturing) => void,
 ) {
   const plan = ({ job, part }: Request) => engine.planCam(job, part ? project.features : undefined)
   const saveReport = (report: CamPlan) => download('-simulation.json', JSON.stringify(report))
@@ -109,6 +111,11 @@ export function camDialog(
     if (pane.getBoundingClientRect().bottom > dialog.getBoundingClientRect().bottom) {
       pane.scrollIntoView({ block: 'nearest' })
     }
+  }
+
+  if (operation === 'manager') {
+    dialog.addEventListener('close', stop, { once: true })
+    return connectSetup(dialog, engine, project, ribbon_tab, persist, saveJob, stop, preview)
   }
 
   function show(values: Settings) {

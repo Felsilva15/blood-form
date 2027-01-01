@@ -1,0 +1,58 @@
+namespace bloodform
+
+priv fn setup_drills() -> str {
+    r#"{"version":1,"machine":"mill","origin":{"x":100,"y":0,"z":0},"stock":{"width":20,"length":12,"depth":5},"clearance":3,"tool":{"diameter":2,"flute":6,"feed":300,"plunge":50},"tools":[{"id":8,"diameter":4,"flute":5,"feed":200,"plunge":30,"stickout":8,"holder_diameter":12,"holder_length":15}],"travel":{"x":100,"y":0,"z":-5,"width":20,"length":12,"height":8},"operations":[{"id":1,"kind":"drill","x":4,"y":7,"step_down":2,"depth":3},{"id":2,"kind":"drill","x":12,"y":7,"tool_id":8,"step_down":2,"depth":3}]}"#
+}
+
+test "CAM setup changes tool radius and feed only at clearance" {
+    let response=cam_request(setup_drills())
+    assert !response.contains("error")
+    let r=std.json.decode<CamResult>(response)?
+    assert r.removed_min<=15.0*PI && r.removed_max>=15.0*PI
+    assert r.path.moves[2].feed==50.0 && r.path.moves[7].feed==30.0
+}
+
+test "CAM setup imports legacy jobs with stable IDs and no generated data" {
+    let old=cam_example()
+    let upgraded=cam_import(old)
+    let job=std.json.decode<CamJob>(upgraded)?
+    assert job.version==1 && job.operations[0].id==1 && job.operations[0].tool_id==0
+    assert upgraded==cam_import(upgraded)
+    let before=std.json.decode<CamResult>(cam_request(old))?
+    let after=std.json.decode<CamResult>(cam_request(upgraded))?
+    assert std.json.encode(before.path)==std.json.encode(after.path)
+    assert before.removed==after.removed && before.preview==after.preview
+    assert !upgraded.contains("moves") && !upgraded.contains("removed")
+}
+
+test "CAM setup binds by ID, validates suppression, and translates travel only" {
+    let job=std.json.decode<CamJob>(setup_drills())?
+    job.operations[0].suppressed=true
+    let result=CamResult {}
+    assert cam_run(job,mut result)==""
+    assert result.tooling.len()==1 && result.tooling[0].tool_id==8
+    assert result.tooling[0].operation_id==2 && result.tooling[0].at==0
+    assert result.path.moves[1].x==12.0
+    assert result.removed_min<=12.0*PI && result.removed_max>=12.0*PI
+    job.origin.x=99.0
+    assert cam_request(std.json.encode(job)).contains("travel")
+    job.operations[1].suppressed=true
+    assert !cam_validate(job).is_empty()
+}
+
+test "CAM setup refuses missing or duplicate IDs, partial holders and future versions" {
+    for i in 0..9u64 {
+        let job=std.json.decode<CamJob>(setup_drills())?
+        if i==0 { job.operations[1].id=1 }
+        if i==1 { job.operations[0].tool_id=9 }
+        if i==2 { let t=job.tools[0]; job.tools.push(t) }
+        if i==3 { job.version=2 }
+        if i==4 { job.tools[0].holder_length=0.0 }
+        if i==5 { job.tools[0].stickout=2.0 }
+        if i==6 { job.tools[0].id=0 }
+        if i==7 { job.origin.x=100001.0 }
+        if i==8 { job.operations[1].id=0 }
+        assert cam_import(std.json.encode(job)).contains("error")
+        assert cam_request(std.json.encode(job)).contains("error")
+    }
+}

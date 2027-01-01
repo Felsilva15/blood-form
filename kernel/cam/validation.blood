@@ -4,24 +4,25 @@ namespace bloodform
 // an unfamiliar setting (especially a fixture or a limit) is ambiguous.
 priv fn cam_keys(value:std.json.Value,group:str) -> bool {
     let allowed=match group {
-        "job"=>" machine stock tool clearance operations fixtures resolution bands flip travel "
+        "job"=>" version origin tools machine stock tool clearance operations fixtures resolution bands flip travel "
         "stock"=>" width length depth radius "
-        "tool"=>" diameter flute feed plunge "
-        "operations"=>" kind x y z width length depth step_down step_over points columns rows heights "
+        "tool" | "tools"=>" id diameter flute feed plunge stickout holder_diameter holder_length "
+        "origin"=>" x y z "
+        "operations"=>" id tool_id suppressed kind x y z width length depth step_down step_over points columns rows heights "
         "points"=>" x y "
         "fixtures" | "travel"=>" x y z width length height "
         "bands"=>" z length outer inner "
         _=>{ return false }
     }
     let .Object {keys,values}=value else { return false }
-    if keys.len()>16 { return false }
+    if keys.len()>24 { return false }
     for i in 0..keys.len() {
         let key=keys.get(i).clone()
         if key.is_empty() || key.contains(" ") || !allowed.contains(" $key ") { return false }
         for j in 0..i { if keys.get(j)==key { return false } }
-        if key=="stock" || key=="tool" || key=="travel" {
+        if key=="origin" || key=="stock" || key=="tool" || key=="travel" {
             if !cam_keys(values.get(i),key) { return false }
-        } else if key=="operations" || key=="points" || key=="fixtures" || key=="bands" {
+        } else if key=="tools" || key=="operations" || key=="points" || key=="fixtures" || key=="bands" {
             let .List {items}=values.get(i) else { return false }
             for k in 0..items.len() {
                 if !cam_keys(items.get(k),key) { return false }
@@ -58,6 +59,8 @@ priv fn cam_validate(job:CamJob) -> str {
         if !job.fixtures.is_empty() || job.resolution!=0.0 { return "Lathe fixtures and grid resolution unavailable" }
     } else { return "Machine unavailable" }
     if job.operations.is_empty() || job.operations.len()>128 { return "Supply 1 to 128 operations" }
+    let issue=cam_setup_check(job)
+    if !issue.is_empty() { return issue }
     for op in job.operations {
         if op.kind=="relief" && job.operations.len()!=1 { return "Relief requires a dedicated setup" }
         if op.kind!="relief" && (op.rows!=0 || op.columns!=0 || !op.heights.is_empty()) {

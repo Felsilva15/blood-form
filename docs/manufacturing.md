@@ -4,6 +4,33 @@ Plan a machining job, inspect the motion and estimate the remaining material. Th
 
 **Simulation only.** The preview contains inert comments. No hardware driver, spindle command or machine-ready post is provided. The checks apply to the ideal geometry and motion described below. They do not certify a physical setup.
 
+## Save a manufacturing setup
+
+In **Manufacturing** select **Job setup**. Start with a sample or use **Import job**
+to open a JSON file such as [plate.json](../examples/cam/plate.json). Imported legacy
+jobs receive version 1 and stable operation IDs in the Blood kernel.
+
+1. Expand **Setup** to edit the blank, grid pitch, stock origin, workholding and limits.
+   Origin translates stock coordinates into machine coordinates for travel checks only.
+   Keep cuts and fixtures in stock coordinates. Axes stay aligned.
+2. Add, select, duplicate, move or suppress operations. Expand **Tool** to change feeds
+   and cutter dimensions. Use **Copy tool** for an independent numbered tool.
+   Editing a shared definition updates every reference. The default tool has ID zero.
+3. **Generate job** validates and previews all enabled operations. **Export job** writes
+   an editable definition. **Save setup** validates the plan and stores inputs in this
+   part as an undoable document change. A later save replaces the embedded setup.
+4. Reopen **Job setup** after editing or reloading a part. Generate again to evaluate
+   the current inputs. Results and playback positions stay out of project history.
+
+The project stores a versioned manufacturing record with the job JSON text and the
+part attachment flag. Save the project to keep the setup with it. Use
+`pnpm --silent cam --project part.bloodform` to evaluate this same setup offline.
+The 1 MB project limit includes the definition. The setup can reference up to 64
+numbered tools. A mill holder requires stickout at least equal to the flute length,
+a positive diameter and length. A tool event records the preceding clearance index,
+operation ID and tool ID. The model does not simulate the physical tool change.
+Use the same kerf for the entire sheet. See [regression contracts](cam-contracts.md).
+
 ## Create a toolpath in the workbench
 
 1. Finish any active feature edit. Open the **Design** picker at the top left and choose **Manufacturing**. Model and Manufacturing share the active part and camera.
@@ -15,7 +42,7 @@ Plan a machining job, inspect the motion and estimate the remaining material. Th
 4. Use **Play** or drag the slider to inspect individual moves and coordinates. Dashed lines show rapid travel. Playback advances by move index. Feed time excludes rapid travel. For part relief, **Excess stock** and **Max excess** estimate how much material remains above the target and its largest sampled height.
 5. Choose **Job JSON** to save the operation settings or **Download report** for the complete motion list, stock result and comment-only preview. A relief job also needs the original part when run from the command line.
 
-The **Simulation** tab lets you reopen, play or download the last successful toolpath for the current document revision. Its settings stay in memory for this session and are separate from the saved CAD history. The dialog plans one operation at a time. Use the command line for jobs with multiple operations, fixtures or travel limits.
+The **Simulation** tab lets you reopen, play or download the last successful toolpath for the current document revision. Its settings stay in memory for this session and are separate from the saved CAD history. The quick dialog plans one operation at a time. Use **Job setup** for a saved sequence, fixtures and travel limits.
 
 ## Run a job
 
@@ -50,13 +77,15 @@ The [API](../kernel/cam/api.blood) accepts a job and optional part history. The 
 
 ## Specify the setup
 
-Use millimetres, minutes and mm/min. Stock runs from Z zero down to `-stock.depth`. Each job has one set of tool dimensions and feeds. The `operations` array sets machining order. Every operation ends at clearance. The feed-time estimate excludes rapid time, acceleration, tool changes and dwell.
+Use millimetres, minutes and mm/min. Stock runs from Z zero down to `-stock.depth`. Each job has a default tool and may include numbered tool snapshots. The `operations` array sets machining order. Every operation ends at clearance. The feed-time estimate excludes rapid time, acceleration, tool changes and dwell.
 
 | Field | Meaning |
 | --- | --- |
 | `machine` | `mill`, `lathe`, `laser` or `plasma` |
 | `stock` | `width`, `length` and `depth` for a block or sheet. Use `radius` and `depth` for a bar. |
 | `tool` | `diameter`, `feed` and `plunge`. Supply `flute` for a mill or lathe. |
+| `version`, `origin` | Version 1 jobs use positive unique operation IDs. Origin contains machine X, Y and Z for stock zero. |
+| `tools` | Optional array of numbered tool snapshots. Set `tool_id` per operation and `suppressed` to omit a cut. |
 | `clearance` | Positive distance above Z zero. Also sets the lathe's radial clearance. |
 | `travel` | Optional box bounding the programmed reference point, including the initial position. Specify minimum `x`, `y`, `z` and positive `width`, `length`, `height`. |
 | `fixtures` | Up to 64 boxes in the same format for milling only. Contact with any fixture rejects the plan. |

@@ -35,6 +35,7 @@ priv fn cam_commands(s:State,capability:str) -> str {
     let ready=!s.preview && s.final_view
     let title=if searching { "Create toolpath · Manufacturing (CAM)" } else { "Create toolpath" }
     let start=ribbon_action("cam",title,Caption {icon:"cad-sweep",help:"Create and simulate a CAM toolpath"},ready)
+    start.push(ribbon_action("cam-manager","Job setup",Caption {icon:"list",help:"Manage saved tools, fixtures and operations"},ready && !s.assembly))
     let tools=""
     for item in cam_choices() {
         let group=cam_capability(item.key)

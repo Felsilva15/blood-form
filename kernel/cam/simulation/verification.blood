@@ -7,8 +7,9 @@ priv fn cam_travel(job:CamJob,path:CamPath) -> str {
     if !cam_valid_box(box) { return "Invalid travel limits" }
     for i in 0..path.moves.len() {
         let m:view CamMove=path.moves[i]
-        if m.x<box.x || m.x>box.x+box.width || m.y<box.y || m.y>box.y+box.length ||
-            m.z<box.z || m.z>box.z+box.height { return "Move $i exceeds travel limits" }
+        let p=add(job.origin,vec(m.x,m.y,m.z))
+        if p.x<box.x || p.x>box.x+box.width || p.y<box.y || p.y>box.y+box.length ||
+            p.z<box.z || p.z>box.z+box.height { return "Move $i exceeds travel limits" }
     }
     ""
 }
@@ -16,7 +17,8 @@ priv fn cam_travel(job:CamJob,path:CamPath) -> str {
 priv fn cam_verify_move(job:CamJob,a:CamMove,b:CamMove,r:f64) -> str {
     if !b.x.is_finite() || !b.y.is_finite() || !b.z.is_finite() || !b.feed.is_finite() ||
         b.op>=job.operations.len() { return "invalid mill move" }
-    if b.z< -job.stock.depth || (!cam_beam(job) && b.z< -job.tool.flute) || b.z>job.clearance {
+    let tool=cam_tool(job,b.op)
+    if b.z< -job.stock.depth || (!cam_beam(job) && b.z< -tool.flute) || b.z>job.clearance {
         return "Z exceeds stock, cutting length or clearance"
     }
     if b.x< -r || b.x>job.stock.width+r || b.y< -r || b.y>job.stock.length+r {
@@ -29,9 +31,9 @@ priv fn cam_verify_move(job:CamJob,a:CamMove,b:CamMove,r:f64) -> str {
         if b.feed!=0.0 || (axial && b.z<0.0 && b.z<a.z) ||
             (!axial && (a.z!=job.clearance || b.z!=job.clearance)) { return "unsafe mill rapid" }
     } else if b.kind=="cut" {
-        if b.feed<=0.0 || b.feed!=job.tool.feed || a.z!=b.z || axial { return "invalid mill cut" }
+        if b.feed<=0.0 || b.feed!=tool.feed || a.z!=b.z || axial { return "invalid mill cut" }
     } else if b.kind=="plunge" {
-        if b.feed<=0.0 || b.feed!=job.tool.plunge || !axial || b.z>=a.z { return "invalid mill plunge" }
+        if b.feed<=0.0 || b.feed!=tool.plunge || !axial || b.z>=a.z { return "invalid mill plunge" }
     } else { return "unsupported mill move" }
     ""
 }
@@ -61,11 +63,12 @@ priv fn cam_simulate(job:CamJob,path:CamPath,mut result:CamResult) -> str {
     for i in 1..path.moves.len() {
         let from:view CamMove=path.moves[i-1]
         let to:view CamMove=path.moves[i]
-        let problem=cam_verify_move(job,from,to,r)
+        g.r=cam_tool(job,to.op).diameter*0.5
+        let problem=cam_verify_move(job,from,to,g.r)
         if !problem.is_empty() { return "move $i: $problem" }
         let s=cam_sweep(from,to)
         for f in 0..job.fixtures.len() {
-            if cam_clamp_hit(s,job.fixtures[f],r) { return "move $i: contact with fixture ${f+1}" }
+            if cam_clamp_hit(s,job.fixtures[f],g.r) { return "move $i: contact with fixture ${f+1}" }
         }
         if to.kind!="rapid" && s.z<0.0 && !cam_sample(s,mut g) {
             return "simulation limit reached, increase resolution in mm"

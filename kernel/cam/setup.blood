@@ -1,0 +1,87 @@
+namespace bloodform
+
+// Tool zero is the original single-tool definition. References are IDs,
+// independent of the position of the tool or operation in either list.
+priv fn cam_tool(job:CamJob,index:u64) -> CamTool {
+    let id=job.operations[index].tool_id
+    if id!=0 {
+        for tool in job.tools { if tool.id==id { return tool } }
+    }
+    return job.tool
+}
+
+priv fn cam_station(job:CamJob,index:u64) -> CamJob {
+    CamJob {machine:job.machine.clone(),stock:job.stock,clearance:job.clearance,tool:cam_tool(job,index)}
+}
+
+priv fn cam_cutting_tool(tool:CamTool,machine:str) -> bool {
+    if !cam_size(tool.diameter) || !cam_size(tool.feed) || !cam_size(tool.plunge) { return false }
+    if machine=="laser" || machine=="plasma" {
+        if tool.flute!=0.0 { return false }
+    } else if !cam_size(tool.flute) { return false }
+    if tool.stickout==0.0 && tool.holder_diameter==0.0 && tool.holder_length==0.0 { return true }
+    machine=="mill" && cam_size(tool.stickout) && tool.stickout>=tool.flute &&
+        cam_size(tool.holder_length) && cam_size(tool.holder_diameter)
+}
+
+priv fn cam_setup_check(job:CamJob) -> str {
+    if job.version>1 { return "Unsupported manufacturing version" }
+    if job.tool.id!=0 || !cam_cutting_tool(job.tool,job.machine) { return "Invalid default tool or holder" }
+    for d in [job.origin.x,job.origin.y,job.origin.z] {
+        if !d.is_finite() || d.abs()>100000.0 { return "Invalid stock origin" }
+    }
+    if job.tools.len()>64 { return "Use up to 64 numbered tools" }
+    for i in 0..job.tools.len() {
+        let t=job.tools[i]
+        if t.id==0 || t.id>999999 || !cam_cutting_tool(t,job.machine) { return "Invalid tool or holder at position ${i+1}" }
+        if cam_beam(job) && t.diameter!=job.tool.diameter {
+            return "Use one kerf width per sheet setup"
+        }
+        for j in 0..i {
+            if t.id==job.tools[j].id { return "Duplicate tool ${t.id}" }
+        }
+    }
+    let active=false
+    for i in 0..job.operations.len() {
+        let op:view CamOp=job.operations[i]
+        if op.id>999999999 || (job.version==1 && op.id==0) { return "Operation ${i+1}: invalid ID" }
+        if op.id!=0 {
+            for j in 0..i {
+                if job.operations[j].id==op.id { return "Duplicate operation ${op.id}" }
+            }
+        }
+        if cam_tool(job,i).id!=op.tool_id { return "Operation ${i+1}: missing tool ${op.tool_id}" }
+        if !op.suppressed { active=true }
+    }
+    if !active { return "Enable at least one operation" }
+    ""
+}
+
+// Upgrade only a validated legacy definition. Keep authored data free
+// of sampled stock, expanded moves and results from a previous revision.
+priv fn cam_import(raw:str) -> str {
+    let bad=r#"{"error":"Malformed setup, duplicate key or unsupported field"}"#
+    let job=std.json.decode<CamJob>(raw) ?? { return bad }
+    let v=std.json.Value.parse(raw) ?? { return bad }
+    if !cam_keys(v,"job") { return bad }
+    let issue=cam_validate(job)
+    if !issue.is_empty() { return std.json.encode(CamError {error:issue}) }
+    if job.version==0 {
+        job.version=1
+        let id=1u64
+        for i in 0..job.operations.len() {
+            if job.operations[i].id!=0 { continue }
+            while (for op in job.operations { if op.id==id { break true } } else { false }) { id+=1 }
+            job.operations[i].id=id
+            id+=1
+        }
+    }
+    std.json.encode(job)
+}
+
+@export("cad_cam_setup")
+pub fn cam_setup(data:[u8],mut out:[u8]) -> i32 {
+    if data.len()>1048576 { return -12 }
+    let raw=data.to_str() ?? { return -13 }
+    cam_write(cam_import(raw),mut out)
+}

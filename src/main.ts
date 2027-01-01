@@ -2937,6 +2937,7 @@ function run(act: string, i = v.selected, add = false) {
         }
         return
       }
+      case 'cam-manager':
       case 'cam':
       case 'cam-relief':
       case 'cam-face':
@@ -2962,6 +2963,11 @@ function run(act: string, i = v.selected, add = false) {
           ribbonTab,
           download,
           drawRibbon,
+          (manufacturing) => {
+            const doc = { ...v.project, manufacturing }
+            checkFileSize(JSON.stringify(doc))
+            commit(doc, v.selected)
+          },
         )
       case 'access-analysis':
         return accessibilityDialog()

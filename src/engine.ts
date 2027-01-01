@@ -64,7 +64,20 @@ type AccessHit = { owner: number; blocker: number; point: Vector; gap: number }
 export type CamStock = { depth: number; width?: number; length?: number; radius?: number }
 export type CamBand = { z: number; length: number; outer: number; inner: number }
 export type CamGrid = { columns: number; rows: number; heights: number[] }
+export type CamTool = {
+  id?: number
+  diameter: number
+  flute?: number
+  feed: number
+  plunge: number
+  stickout?: number
+  holder_diameter?: number
+  holder_length?: number
+}
 export type CamOperation = Partial<CamGrid> & {
+  id?: number
+  tool_id?: number
+  suppressed?: boolean
   kind: string
   x?: number
   y?: number
@@ -79,7 +92,10 @@ export type CamOperation = Partial<CamGrid> & {
 export type CamJob = {
   machine: 'mill' | 'lathe' | 'laser' | 'plasma'
   stock: CamStock
-  tool: { diameter: number; flute?: number; feed: number; plunge: number }
+  version?: number
+  origin?: { x: number; y: number; z: number }
+  tool: CamTool
+  tools?: CamTool[]
   clearance: number
   operations: CamOperation[]
   resolution?: number
@@ -89,6 +105,7 @@ export type CamJob = {
   travel?: { x: number; y: number; z: number; width: number; length: number; height: number }
 }
 export type CamPlan = CamGrid & {
+  tooling: { op: number; at: number; operation_id: number; tool_id: number }[]
   path: {
     moves: {
       op: number
@@ -395,6 +412,7 @@ type Kernel = {
   cad_clearance(p: number, n: number, first: number, second: number, out: number, size: number): number
   cad_accessibility(p: number, n: number, out: number, size: number): number
   cad_cam_plan(p: number, n: number, out: number, size: number): number
+  cad_cam_setup: Kernel['cad_cam_plan']
   cad_cam_model: Kernel['cad_cam_plan']
   cad_cam_part: Kernel['cad_cam_plan']
   cad_draft_analysis(p: number, n: number, out: number, size: number): number
@@ -1483,6 +1501,9 @@ export async function startEngine(wasm: BufferSource) {
   }
   return {
     build,
+    readCamJob(raw: string): CamJob {
+      return camOutput(raw, e.cad_cam_setup)
+    },
     planCam(job: CamJob | string, features?: Feature[]): CamPlan {
       if (features) {
         const text = typeof job === 'string' ? job : JSON.stringify(job)

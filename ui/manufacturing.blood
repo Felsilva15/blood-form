@@ -1,0 +1,293 @@
+namespace workbench
+
+// The manager transports editable inputs only. Validation, tool selection for
+// motion, work offsets and all material calculations belong to the kernel.
+@derive(Copy,std.Json)
+priv struct SetupTool {
+    id:u64=0,diameter:f64=4.0,flute:f64=12.0,feed:f64=320.0,plunge:f64=80.0
+    stickout:f64=0.0,holder_diameter:f64=0.0,holder_length:f64=0.0
+}
+@derive(Copy,std.Json)
+priv struct SetupStock { width:f64=0.0,length:f64=0.0,radius:f64=0.0,depth:f64 }
+@derive(Copy,std.Json)
+priv struct SetupOrigin { x:f64=0.0,y:f64=0.0,z:f64=0.0 }
+@derive(Copy,std.Json)
+priv struct SetupBox { x:f64,y:f64,z:f64,width:f64,length:f64,height:f64 }
+@derive(Copy,std.Json)
+priv struct SetupBand { z:f64,length:f64,outer:f64,inner:f64 }
+@derive(std.Json)
+priv struct SetupCut {
+    id:u64=0,kind:str,tool_id:u64=0,suppressed:bool=false
+    x:f64=0.0,y:f64=0.0,z:f64=0.0,width:f64=0.0,length:f64=0.0,depth:f64=0.0
+    step_down:f64=0.0,step_over:f64=0.0
+    columns:u64=0,rows:u64=0,heights:Vec<f64> = []
+    points:Vec<Corner> = []
+}
+@derive(std.Json)
+priv struct SetupJob {
+    version:u64=1,machine:str,stock:SetupStock,tool:SetupTool,clearance:f64
+    origin:SetupOrigin=SetupOrigin {},tools:Vec<SetupTool> = []
+    resolution:f64=0.0,fixtures:Vec<SetupBox> = []
+    @std.Json(omit_empty) travel:Option<SetupBox> = .None
+    operations:Vec<SetupCut> = []
+    bands:Vec<SetupBand> = [],flip:bool=false
+}
+@derive(std.Json)
+priv struct SetupDisplay { html:str,job:SetupJob,selected:u64,part:bool,error:str }
+
+priv fn setup_kinds(machine:str) -> Vec<str> {
+    match machine {
+        "mill"=>["pocket","drill","pattern","polygon","face","bore","profile","slot","trace","relief"]
+        "lathe"=>["turn","face","groove","drill","bore"]
+        _=>["cutout","profile","trace"]
+    }
+}
+
+priv fn setup_label(machine:str,key:str) -> str {
+    match key {
+        "pattern"=>"Drill pattern"
+        "polygon"=>"Polygon pocket"
+        "pocket"=>"Pocket"
+        "drill"=>if machine=="lathe" { "Center drill" } else { "Drill" }
+        "face"=>"Face"
+        "turn"=>"Turn"
+        "groove"=>"Groove"
+        "bore"=>"Bore"
+        "profile"=>"Outside profile"
+        "cutout"=>"Cutout"
+        "slot"=>"Slot"
+        "trace"=>"Trace"
+        "relief"=>"Part relief"
+        _=>"Unavailable"
+    }
+}
+priv fn setup_kind(op:SetupCut) -> str {
+    if !op.points.is_empty() && op.kind=="drill" { return "pattern" }
+    if !op.points.is_empty() && op.kind=="pocket" { return "polygon" }
+    op.kind.clone()
+}
+
+// Starting dimensions are examples, never inferred from viewport geometry.
+priv fn setup_example(machine:str,key:str,id:u64) -> SetupCut {
+    let kind=match key { "pattern"=>"drill", "polygon"=>"pocket", _=>key.clone() }
+    let op=SetupCut {id,kind:move kind}
+    if machine=="lathe" {
+        op.step_down=2.0
+        op.length=30.0
+        match key {
+            "face"=>{ op.length=3.0 }
+            "turn"=>{ op.x=12.0 }
+            "groove"=>{ op.x=10.0; op.z= -18.0; op.length=6.0 }
+            "bore"=>{ op.x=4.0; op.length=16.0; op.step_down=1.0 }
+            _=>{ op.length=24.0; op.step_down=6.0 }
+        }
+        return op
+    }
+    if machine=="mill" {
+        op.step_down=2.0
+        op.depth=5.0
+        if key=="face" || key=="pocket" || key=="polygon" || key=="bore" || key=="relief" { op.step_over=2.0 }
+    }
+    match key {
+        "pocket"=>{ op.x=15.0; op.y=10.0; op.width=30.0; op.length=20.0 }
+        "face"=>{ op.depth=1.0 }
+        "drill"=>{ op.x=6.0; op.y=6.0; op.depth=10.0; op.step_down=4.0 }
+        "bore"=>{ op.x=30.0; op.y=20.0; op.width=12.0 }
+        "relief"=>{ op.depth=0.0; op.rows=24; op.columns=32 }
+        "slot" | "trace"=>{ op.points=[Corner {x:10.0,y:10.0},Corner {x:50.0,y:30.0}] }
+        "pattern"=>{
+            op.points=[Corner {x:6.0,y:6.0},Corner {x:54.0,y:6.0},Corner {x:54.0,y:34.0},Corner {x:6.0,y:34.0}]
+            op.depth=10.0
+            op.step_down=4.0
+        }
+        _=>{ op.points=[Corner {x:15.0,y:10.0},Corner {x:45.0,y:10.0},Corner {x:45.0,y:30.0},Corner {x:15.0,y:30.0}] }
+    }
+    op
+}
+
+priv fn setup_initial(machine:str) -> SetupJob {
+    let job=SetupJob {machine:machine.clone(),stock:SetupStock {width:60.0,length:40.0,depth:10.0},tool:SetupTool {},clearance:6.0}
+    if machine=="lathe" {
+        job.tool=SetupTool {flute:35.0,feed:180.0,plunge:60.0}
+        job.stock=SetupStock {radius:16.0,depth:60.0}
+    } else if machine!="mill" {
+        job.tool=SetupTool {diameter:1.0,flute:0.0,feed:1200.0,plunge:50.0}
+        job.stock.depth=2.0
+    }
+    job.operations.push(setup_example(machine,setup_kinds(machine)[0],1))
+    job
+}
+
+priv fn setup_tool(job:SetupJob,id:u64) -> Option<SetupTool> {
+    if id==0 { return .Some(job.tool) }
+    for t in job.tools { if t.id==id { return .Some(t) } }
+    .None
+}
+
+priv fn setup_read(s:State,key:str,current:f64) -> Option<f64> {
+    let .Some(text)=s.values.lookup(key) else { return .Some(current) }
+    let n=std.num.parse_f64(text.trim()) ?? { return .None }
+    if !n.is_finite() { return .None }
+    .Some(n)
+}
+priv fn setup_box(s:State,key:str,mut b:SetupBox) -> Option<bool> {
+    b.x=setup_read(s,"$key.x",b.x)?
+    b.y=setup_read(s,"$key.y",b.y)?
+    b.z=setup_read(s,"$key.z",b.z)?
+    b.width=setup_read(s,"$key.width",b.width)?
+    b.length=setup_read(s,"$key.length",b.length)?
+    b.height=setup_read(s,"$key.height",b.height)?
+    .Some(true)
+}
+
+priv fn setup_collect(s:State,mut job:SetupJob,index:u64) -> Option<bool> {
+    job.stock.width=setup_read(s,"stock.width",job.stock.width)?
+    job.stock.length=setup_read(s,"stock.length",job.stock.length)?
+    job.stock.depth=setup_read(s,"stock.depth",job.stock.depth)?
+    job.stock.radius=setup_read(s,"stock.radius",job.stock.radius)?
+    job.clearance=setup_read(s,"clearance",job.clearance)?
+    job.resolution=setup_read(s,"resolution",job.resolution)?
+    job.origin.x=setup_read(s,"origin.x",job.origin.x)?
+    job.origin.y=setup_read(s,"origin.y",job.origin.y)?
+    job.origin.z=setup_read(s,"origin.z",job.origin.z)?
+    if s.values.lookup("flip") is .Some(flag) { job.flip=flag=="true" }
+    if job.travel is .Some(box) {
+        let b=box
+        let _=setup_box(s,"travel",mut b)?
+        job.travel=.Some(b)
+    }
+    for i in 0..job.fixtures.len() {
+        let b=job.fixtures[i]
+        let _=setup_box(s,"fixture.$i",mut b)?
+        job.fixtures[i]=b
+    }
+    if index>=job.operations.len() { return .Some(true) }
+    let op=job.operations[index].clone()
+    let t=setup_tool(job,op.tool_id)?
+    t.diameter=setup_read(s,"tool.diameter",t.diameter)?
+    t.flute=setup_read(s,"tool.flute",t.flute)?
+    t.feed=setup_read(s,"tool.feed",t.feed)?
+    t.plunge=setup_read(s,"tool.plunge",t.plunge)?
+    t.stickout=setup_read(s,"tool.stickout",t.stickout)?
+    t.holder_diameter=setup_read(s,"tool.holder_diameter",t.holder_diameter)?
+    t.holder_length=setup_read(s,"tool.holder_length",t.holder_length)?
+    if op.tool_id==0 { job.tool=t }
+    else { for i in 0..job.tools.len() { if job.tools[i].id==op.tool_id { job.tools[i]=t } } }
+    if s.values.lookup("tool_id") is .Some(tool_id) {
+        op.tool_id=std.num.parse_u64(tool_id) ?? { return .None }
+        if !setup_tool(job,op.tool_id).is_some() { return .None }
+    }
+    op.x=setup_read(s,"x",op.x)?
+    op.y=setup_read(s,"y",op.y)?
+    op.z=setup_read(s,"z",op.z)?
+    op.length=setup_read(s,"length",op.length)?
+    op.width=setup_read(s,"width",op.width)?
+    op.depth=setup_read(s,"depth",op.depth)?
+    op.step_down=setup_read(s,"step_down",op.step_down)?
+    op.step_over=setup_read(s,"step_over",op.step_over)?
+    if s.values.lookup("columns") is .Some(columns) { op.columns=std.num.parse_u64(columns) ?? { return .None } }
+    if s.values.lookup("rows") is .Some(rows) { op.rows=std.num.parse_u64(rows) ?? { return .None } }
+    if s.values.lookup("points") is .Some(text) {
+        op.points=[]
+        for line in text.split("\n") {
+            if line.trim().is_empty() { continue }
+            let pair=line.split(",")
+            if pair.len()!=2 || op.points.len()>=1024 { return .None }
+            let x=std.num.parse_f64(pair[0].trim()) ?? { return .None }
+            let y=std.num.parse_f64(pair[1].trim()) ?? { return .None }
+            if !x.is_finite() || !y.is_finite() { return .None }
+            op.points.push(Corner {x,y})
+        }
+        if op.points.is_empty() { return .None }
+    }
+    job.operations[index]=move op
+    .Some(true)
+}
+
+priv fn setup_action(s:State,mut job:SetupJob,mut index:u64) -> str {
+    let action=s.query.clone()
+    if action=="open" { return "" }
+    if action=="new" {
+        let machine=value(s,"machine")
+        if machine!="mill" && machine!="lathe" && machine!="laser" && machine!="plasma" { return "Choose a process." }
+        job=setup_initial(machine)
+        index=0
+        return ""
+    }
+    if !setup_collect(s,mut job,index).is_some() {
+        return "Complete all numeric fields and enter one X,Y pair per line for point lists."
+    }
+    let n=job.operations.len()
+    if action=="add" || action=="duplicate" {
+        if n>=128 { return "A job can contain at most 128 operations." }
+        let kind=value(s,"kind")
+        if action=="add" && !setup_kinds(job.machine).contains(kind) { return "Choose an operation for this process." }
+        let id=1u64
+        for prev in job.operations {
+            if prev.id>=id {
+                if prev.id>=999999999 { return "Operation ID limit reached." }
+                id=prev.id+1
+            }
+        }
+        let op=if action=="duplicate" && index<n { job.operations[index].clone() }
+            else { setup_example(job.machine,kind,id) }
+        op.id=id
+        if index<n { op.tool_id=job.operations[index].tool_id }
+        job.operations.push(move op)
+        index=n
+    } else if action.starts_with("select:") {
+        let next=std.num.parse_u64(action[7..]) ?? n
+        if next>=n { return "Choose an operation." }
+        index=next
+    } else if action=="add-fixture" {
+        if job.machine!="mill" || job.fixtures.len()>=64 { return "Mill jobs support up to 64 fixtures." }
+        job.fixtures.push(SetupBox {x:59.0,y:14.0,z: -3.0,width:8.0,length:12.0,height:8.0})
+    } else if action.starts_with("remove-fixture:") {
+        let i=std.num.parse_u64(action[15..]) ?? job.fixtures.len()
+        let _=job.fixtures.remove(i) ?? { return "Choose a fixture." }
+    } else if action=="add-travel" {
+        job.travel=.Some(SetupBox {x: -100.0,y: -100.0,z: -100.0,width:200.0,length:200.0,height:200.0})
+    } else if action=="remove-travel" {
+        job.travel=.None
+    } else if index<n {
+        let op=job.operations[index].clone()
+        if action=="delete" {
+            let _=job.operations.remove(index) ?? { return "Choose an operation." }
+            if index>0 && index+1==n { index-=1 }
+        } else if action=="suppress" {
+            job.operations[index].suppressed=!op.suppressed
+        } else if (action=="up" && index>0) || (action=="down" && index+1<n) {
+            let next=if action=="up" { index-1 } else { index+1 }
+            let other=job.operations[next].clone()
+            job.operations[index]=move other
+            job.operations[next]=move op
+            index=next
+        } else if action=="new-tool" {
+            if job.tools.len()>=64 { return "The setup tool list is full." }
+            let t=setup_tool(job,op.tool_id) ?? { return "Choose a tool to copy." }
+            t.id=1
+            for tool in job.tools {
+                if tool.id>=t.id {
+                    if tool.id>=999999 { return "Tool ID limit reached." }
+                    t.id=tool.id+1
+                }
+            }
+            job.tools.push(t)
+            job.operations[index].tool_id=t.id
+        }
+    }
+    ""
+}
+
+priv fn setup_manager(s:State) -> str {
+    let machine=match s.ribbon_tab { "Turning"=>"lathe", "Sheet Cutting"=>"laser", _=>"mill" }
+    let job=s.cam_plan.clone() ?? setup_initial(machine)
+    let index=if s.selected>=0 && s.selected.to_u64()<job.operations.len() { s.selected.to_u64() } else { 0u64 }
+    let error=setup_action(s,mut job,mut index)
+    let part=false
+    for op in job.operations {
+        if op.kind=="relief" && op.heights.is_empty() { part=true }
+    }
+    let html=setup_dialog(s,job,index)
+    std.json.encode(SetupDisplay {html:move html,job:move job,selected:index,part,error:move error})
+}

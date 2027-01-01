@@ -1,0 +1,79 @@
+namespace workbench
+
+test "Manufacturing manager opens a versioned editable job" {
+    let html=panel(State {region_name:"cam-manager",query:"open"})
+    assert html.contains("cam-manager-form") && html.contains("Setup") && html.contains("Add operation")
+}
+
+test "Manufacturing manager preserves stable identities across editing and ordering" {
+    let s=State {region_name:"cam-manager",query:"add",selected:0}
+    s.values.insert("kind","pattern")
+    s.values.insert("resolution","0.25")
+    let a=std.json.decode<SetupDisplay>(panel(s))?
+    assert a.error=="" && a.selected==1 && !a.part && a.job.resolution==0.25
+    assert a.job.operations[0].kind=="pocket" && a.job.operations[1].points.len()==4
+    let job=a.job
+    let i=1u64
+    s.query="new-tool"
+    assert setup_action(s,mut job,mut i)==""
+    assert job.tools.len()==1 && job.tools[0].id==1 && job.operations[1].tool_id==1
+    s.values.insert("tool.feed","185")
+    s.query="up"
+    assert setup_action(s,mut job,mut i)=="" && i==0
+    assert job.operations[0].id==2 && job.operations[0].tool_id==1 && job.tools[0].feed==185.0 && job.tool.feed==320.0
+    s.query="duplicate"
+    assert setup_action(s,mut job,mut i)=="" && i==2
+    assert job.operations[2].id==3 && job.operations[2].tool_id==1 && job.operations[2].points.len()==4
+    s.query="suppress"
+    assert setup_action(s,mut job,mut i)=="" && job.operations[i].suppressed && !job.operations[0].suppressed
+    s.query="delete"
+    assert setup_action(s,mut job,mut i)=="" && i==1 && job.operations.len()==2
+    s=State {region_name:"cam-manager",query:"select:0"}
+    assert setup_action(s,mut job,mut i)=="" && i==0
+    s.query="switch-tool"
+    s.values.insert("tool_id","0")
+    assert setup_action(s,mut job,mut i)=="" && job.operations[0].tool_id==0 && job.tools[0].feed==185.0
+}
+
+test "Manufacturing manager edits and removes fixtures and travels, rejecting incomplete coordinates" {
+    let s=State {region_name:"cam-manager",query:"add-fixture"}
+    let job=setup_initial("mill")
+    let i=0u64
+    assert setup_action(s,mut job,mut i)=="" && job.fixtures.len()==1
+    s.query="add-travel"
+    s.values.insert("fixture.0.x","36")
+    s.values.insert("origin.y","-7")
+    assert setup_action(s,mut job,mut i)=="" && job.travel.is_some() && job.origin.y== -7.0 && job.fixtures[0].x==36.0
+    s.query="remove-fixture:0"
+    assert setup_action(s,mut job,mut i)=="" && job.fixtures.is_empty()
+    s.query="remove-travel"
+    assert setup_action(s,mut job,mut i)=="" && !job.travel.is_some()
+    s.values.insert("stock.depth","")
+    assert !setup_action(s,mut job,mut i).is_empty()
+    s.values.insert("stock.depth","12")
+    s.values.insert("points","1,2,3")
+    assert !setup_action(s,mut job,mut i).is_empty()
+}
+
+test "Manufacturing manager covers all process choices and preserves imported bands and grids" {
+    for machine in ["mill","laser","plasma","lathe"] {
+        let job=setup_initial(machine)
+        for key in setup_kinds(machine) {
+            let op=setup_example(machine,key,1)
+            assert setup_kind(op)==key
+            assert !setup_parameters(job,op).is_empty()
+        }
+    }
+    let bar=setup_initial("lathe")
+    bar.bands=[SetupBand {z:0.0,length:60.0,outer:16.0,inner:0.0}]
+    bar.flip=true
+    let a=std.json.decode<SetupDisplay>(panel(State {region_name:"cam-manager",query:"open",cam_plan:.Some(move bar)}))?
+    assert a.job.bands.len()==1 && a.job.flip
+    let job=setup_initial("mill")
+    job.operations=[setup_example("mill","relief",1)]
+    let b=std.json.decode<SetupDisplay>(panel(State {region_name:"cam-manager",query:"open",cam_plan:.Some(job.clone())}))?
+    assert b.part
+    job.operations[0].heights=[0.0,1.0]
+    let c=std.json.decode<SetupDisplay>(panel(State {region_name:"cam-manager",query:"open",cam_plan:.Some(move job)}))?
+    assert !c.part && c.job.operations[0].heights.len()==2
+}

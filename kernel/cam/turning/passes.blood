@@ -12,7 +12,7 @@ priv fn lathe_rapid(job:CamJob,i:u64,mut p:CamPath,x:f64,z:f64) -> bool {
 priv fn lathe_axial(job:CamJob,i:u64,mut p:CamPath,x:f64,z:f64,inside:bool) -> bool {
     let safe=job.stock.radius+job.clearance
     let r=if inside { 0.0 } else { safe }
-    let feed=job.tool.feed
+    let feed=cam_tool(job,i).feed
     if !lathe_rapid(job,i,mut p,x,job.clearance) ||
         !cam_emit(mut p,i,"cut",x,0.0,z,feed) ||
         !cam_emit(mut p,i,"cut",r,0.0,z,feed) { return false }
@@ -25,12 +25,12 @@ priv fn lathe_peck(job:CamJob,i:u64,mut p:CamPath,z:f64,drill:bool) -> bool {
     let safe=job.stock.radius+job.clearance
     if drill {
         if !lathe_rapid(job,i,mut p,0.0,job.clearance) ||
-            !cam_emit(mut p,i,"plunge",0.0,0.0,z,job.tool.plunge) { return false }
+            !cam_emit(mut p,i,"plunge",0.0,0.0,z,cam_tool(job,i).plunge) { return false }
     } else {
         if !lathe_rapid(job,i,mut p,safe,z) ||
-            !cam_emit(mut p,i,"cut",0.0,0.0,z,job.tool.feed) { return false }
+            !cam_emit(mut p,i,"cut",0.0,0.0,z,cam_tool(job,i).feed) { return false }
     }
-    cam_emit(mut p,i,"cut",0.0,0.0,job.clearance,job.tool.feed) &&
+    cam_emit(mut p,i,"cut",0.0,0.0,job.clearance,cam_tool(job,i).feed) &&
         lathe_rapid(job,i,mut p,safe,job.clearance)
 }
 
@@ -38,12 +38,12 @@ priv fn lathe_peck(job:CamJob,i:u64,mut p:CamPath,z:f64,drill:bool) -> bool {
 // overlap the final slot so neither side of the groove is overcut.
 priv fn lathe_groove(job:CamJob,i:u64,mut p:CamPath,c:LatheCut,x:f64) -> bool {
     let safe=job.stock.radius+job.clearance
-    let width=job.tool.diameter
+    let width=cam_tool(job,i).diameter
     let z=c.front
     while true {
         if !lathe_rapid(job,i,mut p,safe,z) ||
-            !cam_emit(mut p,i,"plunge",x,0.0,z,job.tool.plunge) ||
-            !cam_emit(mut p,i,"cut",safe,0.0,z,job.tool.feed) { return false }
+            !cam_emit(mut p,i,"plunge",x,0.0,z,cam_tool(job,i).plunge) ||
+            !cam_emit(mut p,i,"cut",safe,0.0,z,cam_tool(job,i).feed) { return false }
         if z-width<=c.back+LATHE_EPS { break }
         z=std.num.max(c.back+width,z-width)
     }

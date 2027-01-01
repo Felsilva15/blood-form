@@ -5,11 +5,15 @@ namespace bloodform
 @derive(Copy,std.Json)
 priv struct CamStock { width:f64=0.0,length:f64=0.0,depth:f64=0.0,radius:f64=0.0 }
 @derive(Copy,std.Json)
-priv struct CamTool { diameter:f64,flute:f64=0.0,feed:f64,plunge:f64 }
+priv struct CamTool {
+    id:u64=0,diameter:f64,flute:f64=0.0,feed:f64,plunge:f64
+    stickout:f64=0.0,holder_diameter:f64=0.0,holder_length:f64=0.0
+}
 @derive(Copy,std.Json)
 priv struct CamBox { x:f64,y:f64,z:f64,width:f64,length:f64,height:f64 }
 @derive(std.Json)
 priv struct CamOp {
+    id:u64=0,tool_id:u64=0,suppressed:bool=false
     kind:str
     x:f64=0.0,y:f64=0.0,z:f64=0.0
     width:f64=0.0,length:f64=0.0,depth:f64=0.0
@@ -19,6 +23,7 @@ priv struct CamOp {
 }
 @derive(std.Json)
 priv struct CamJob {
+    version:u64=0,origin:Point=Point {x:0.0,y:0.0,z:0.0},tools:Vec<CamTool> = []
     machine:str, stock:CamStock, tool:CamTool, clearance:f64
     operations:Vec<CamOp> = []
     fixtures:Vec<CamBox> = []
@@ -34,8 +39,11 @@ priv struct CamMove { op:u64,kind:str,x:f64,y:f64,z:f64,feed:f64 }
 priv struct CamPath { moves:Vec<CamMove> = [] }
 @derive(Copy,std.Json)
 priv struct CamBand { z:f64,length:f64,outer:f64,inner:f64 }
+@derive(Copy,std.Json)
+priv struct CamToolEvent { op:u64, at:u64, tool_id:u64, operation_id:u64 }
 @derive(std.Json)
 priv struct CamResult {
+    tooling:Vec<CamToolEvent> = []
     path:CamPath=CamPath {}
     columns:u64=0,rows:u64=0,heights:Vec<f64> = []
     bands:Vec<CamBand> = []

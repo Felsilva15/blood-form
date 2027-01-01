@@ -98,7 +98,11 @@ export type AsBuiltOptions = Pick<Instance, (typeof jointFields)[number]> & {
   mate: number
   space?: number
 }
+// Preserve the job text verbatim for duplicate-key and version checks in Blood.
+// Keep only the definition and its attachment, never a cached simulation.
+export type Manufacturing = { version: 1; part: boolean; job: string }
 export type Project = {
+  manufacturing?: Manufacturing
   version: 1
   extrusion_unit?: 'mm' | 'in'
   start_in_assembly?: boolean
@@ -1986,6 +1990,10 @@ export function readProject(text: string): Project {
   const raw = JSON.parse(text)
   if (
     raw?.version !== 1 ||
+    (raw.manufacturing !== undefined &&
+      (raw.manufacturing?.version !== 1 ||
+        typeof raw.manufacturing.job !== 'string' ||
+        typeof raw.manufacturing.part !== 'boolean')) ||
     (raw.start_in_assembly !== undefined && typeof raw.start_in_assembly !== 'boolean') ||
     (raw.components !== undefined && (!Array.isArray(raw.components) || raw.components.length > 32))
   )
@@ -2014,6 +2022,9 @@ export function readProject(text: string): Project {
     ...(components ? { components } : {}),
     ...(configurations.length ? { configurations } : {}),
     ...(sheets.length ? { drawing_sheets: sheets } : {}),
+    ...(raw.manufacturing
+      ? { manufacturing: { version: 1 as const, job: raw.manufacturing.job, part: raw.manufacturing.part } }
+      : {}),
     ...(assemblyConfigs.length ? { assembly_configurations: assemblyConfigs } : {}),
     instances,
   }
