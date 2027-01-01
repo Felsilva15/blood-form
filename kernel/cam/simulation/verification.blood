@@ -111,6 +111,7 @@ priv fn cam_simulate(job:CamJob,path:CamPath,mut result:CamResult) -> str {
         if missing_holder { result.warnings.push("Holder unchecked on tools without an assembly. Fixture checks assume a full-diameter infinite shank.") }
         if job.fixtures.is_empty() { result.warnings.push("No fixtures declared.") }
     }
+    cam_crest_review(job,path,g,mut result)
     cam_grid_report(move g,stock,mut result)
     ""
 }

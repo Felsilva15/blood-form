@@ -194,6 +194,26 @@ export type CamPlan = CamGrid & {
     pitch: number
     cusp: number
     hybrid?: { steep: number; shallow: number; minimum_pitch: number }
+    bounds?: {
+      area: number
+      scallop: number
+      columns: number
+      rows: number
+      refined: boolean
+      crest_min: number
+      crest_max: number
+      volume_min: number
+      volume_max: number
+      missed_min: number
+      missed_max: number
+      above_min: number
+      above_max: number
+      x: number
+      y: number
+      width: number
+      length: number
+      tiles: string
+    }
   }
   turning_grip?: {
     start_front: number
