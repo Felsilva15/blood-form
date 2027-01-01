@@ -47,7 +47,7 @@ priv struct CamPath { moves:Vec<CamMove> = [] }
 @derive(Copy,std.Json)
 priv struct CamBand { z:f64,length:f64,outer:f64,inner:f64 }
 @derive(Copy,std.Json)
-priv struct CamToolEvent { op:u64, at:u64, tool_id:u64, operation_id:u64 }
+priv struct CamToolEvent { op:u64, at:u64, end_at:u64, tool_id:u64, operation_id:u64 }
 @derive(std.Json)
 priv struct CamCheckpoint {
     op:u64,at:u64,removed:f64,key:str=""

@@ -133,6 +133,7 @@ export type CamPlan = CamGrid & {
     frame: string
     units: string
     interpolation: string
+    checks: string
     time_basis: string
     limits: string
     algorithm: string
@@ -150,7 +151,7 @@ export type CamPlan = CamGrid & {
   overcut_mm3: number
   max_overcut: number
   unknown_cells: number
-  tooling: { op: number; at: number; operation_id: number; tool_id: number }[]
+  tooling: { op: number; at: number; end_at: number; operation_id: number; tool_id: number }[]
   path: {
     moves: {
       op: number

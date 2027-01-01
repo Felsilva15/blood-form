@@ -116,3 +116,33 @@ test('concave finish wraps the protected corner without entering the missing qua
     }
   }
 })
+
+test('review maps every move to its checked setup, tool and CAD revision without treating islands as rest stock', () => {
+  const input = { ...job(), review: true }
+  const plan = engine.planCam(input, project.features)
+  const saved = engine.camRevision(input, project.features, true)
+  assert.equal(plan.setup?.revision, [saved.algorithm, saved.inputs, saved.design].join('-'))
+  assert.equal(plan.residuals[120 * 240 + 72], 0)
+  assert.ok(plan.rest_mm3 > 0 && plan.rest_mm3 < 30)
+  assert.equal(plan.unknown_cells, 0)
+  assert.equal(plan.max_overcut, 0)
+  let position = 0
+  for (const event of plan.tooling) {
+    assert.equal(event.at, position)
+    assert.equal(event.tool_id, input.operations[event.op].tool_id)
+    assert.equal(event.operation_id, input.operations[event.op].id)
+    assert.equal(plan.path.moves[event.at].z, input.clearance)
+    assert.equal(plan.path.moves[event.end_at].z, input.clearance)
+    assert.ok(event.end_at > event.at)
+    while (position < event.end_at) assert.equal(plan.path.moves[++position].op, event.op)
+  }
+  assert.equal(position, plan.path.moves.length - 1)
+  const resume = engine.replayCam(input, plan.path, project.features, plan.checkpoints[0])
+  assert.deepEqual(resume.heights, plan.heights)
+  input.operations[1].lead = 2
+  const next = engine.planCam(input, project.features)
+  assert.throws(
+    () => engine.replayCam(input, next.path, project.features, plan.checkpoints[0]),
+    /checkpoint/i,
+  )
+})

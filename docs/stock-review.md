@@ -22,6 +22,8 @@ Use the [linked plate](../examples/cam/linked-plate.json) with [its CAD part](..
 | `unknown_cells` | Number of grid samples without an applicable comparison. A mixed job with an unsupported comparison reports the entire grid as unchecked. A lathe has no planar cells. |
 | `warnings` | Near misses, missing models, sparse checkpoints or unavailable comparisons. Always inspect these even if planning succeeded. |
 
+Each tooling record binds one active operation to the inclusive range of positions from `at` to `end_at`. Its first motion goes from position `at` to position `at + 1`. The next operation starts at the previous final position. All positions share the frame, units, linear interpolation and verification limits in the setup sheet. The job carries the original cut names and tool definitions. A nested wall finish preserves intermediate islands in the nominal comparison. The [nested plate](../examples/cam/nested-plate.bloodform) demonstrates residual stock in the corners of both recesses.
+
 ## Tool clearance
 
 Set all three dimensions of a mill assembly in millimeters. `stickout` is the distance from the tip to the bottom of the cylindrical holder and must be at least the flute length. `holder_diameter` and `holder_length` define its finite extent. Omitting an assembly uses an upward, unbounded cylinder of cutter diameter for fixture checks and reports the holder as unchecked.
