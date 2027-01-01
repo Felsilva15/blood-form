@@ -1,0 +1,97 @@
+namespace bloodform
+
+priv fn cam_process_demo() -> str {
+    r#"{"units":"mm","stock":{"width":60,"length":40,"depth":10},"clearance":6,"resolution":0.5,
+    "features":[{"name":"Blank","width":60,"length":40,"depth":10},
+        {"name":"Tray","cut":true,"width":30,"length":20,"depth":5,"radius":2,"reference":1},
+        {"name":"Mounts","shape":1,"cut":true,"through":true,"width":4,"reference":1,"nx":2,"ny":2,"dx":48,"dy":28}],
+    "tools":[{"name":"Drill","tool":{"id":9,"diameter":4,"flute":14,"feed":240,"plunge":60}},
+        {"name":"Mill","tool":{"id":5,"diameter":4,"flute":12,"feed":320,"plunge":80}}],
+    "operations":[{"name":"Rough","tool":"Mill","operation":{"id":11,"kind":"pocket","target":"Tray","step_down":2,"step_over":2}},
+        {"name":"Pattern","tool":"Drill","operation":{"id":17,"kind":"drill","target":"Mounts","step_down":4}}]}"#
+}
+
+test "CAM process resolves names independently of catalog order and regenerates a changed plate" {
+    let raw=cam_process_demo()
+    let response=cam_process_request(raw)
+    assert !response.contains("error")
+    let p=std.json.decode<CamProcessReport>(response)?
+    assert !p.approved && !p.revision.is_empty() && p.operations.len()==2
+    assert p.operations[0].id==11 && p.operations[0].tool_id==5 && p.operations[0].kind=="pocket"
+    assert p.operations[1].target=="Mounts" && p.operations[1].tool_id==9
+    assert p.report.tooling[1].tool_id==9 && p.report.checkpoints.len()==2
+    assert p.report.heights[40*120+60]== -5.0 && p.report.heights[12*120+12]== -10.0
+    let request=std.json.decode<CamProcess>(raw)?
+    assert std.json.encode(p.report)==cam_request_for(p.job,request.features)
+    request.features[1].depth=3.0
+    request.features[2].dx=44.0
+    let revised=std.json.decode<CamProcessReport>(cam_process_request(std.json.encode(request)))?
+    assert revised.revision!=p.revision && !revised.approved
+    assert revised.report.heights[40*120+60]== -3.0
+    assert revised.report.heights[12*120+17]== -10.0 && revised.report.heights[12*120+11]==0.0
+}
+
+test "CAM process approval applies only to the fully reviewed CAD tool and settings" {
+    let raw=cam_process_demo()
+    let preview=std.json.decode<CamProcessReport>(cam_process_request(raw))?
+    let q=std.json.decode<CamProcess>(raw)?
+    q.approval=preview.revision.clone()
+    let accepted=std.json.decode<CamProcessReport>(cam_process_request(std.json.encode(q)))?
+    assert accepted.approved && accepted.revision==preview.revision && accepted.job==preview.job
+    q.tools[0].tool.plunge+=1.0
+    assert cam_process_request(std.json.encode(q)).contains("stale")
+    q.tools[0].tool.plunge-=1.0
+    q.features[1].depth=4.0
+    assert cam_process_request(std.json.encode(q)).contains("stale")
+    q.features[1].depth=5.0
+    q.operations[0].name="Changed"
+    assert cam_process_request(std.json.encode(q)).contains("stale")
+    q.operations[0].name="Rough"
+    q.clearance+=1.0
+    assert cam_process_request(std.json.encode(q)).contains("stale")
+}
+
+test "CAM process refuses ambiguous tools targets explicit overrides and wrong units" {
+    let raw=cam_process_demo()
+    let q=std.json.decode<CamProcess>(raw)?
+    q.units="inch"
+    assert cam_process_request(std.json.encode(q)).contains("mm")
+    q.units="mm"
+    q.tools[0].name="Mill"
+    assert cam_process_request(std.json.encode(q)).contains("tool name")
+    q.tools[0].name="Drill"
+    q.tools[1].tool.id=9
+    assert cam_process_request(std.json.encode(q)).contains("tool")
+    q.tools[1].tool.id=5
+    q.operations[0].tool="Missing"
+    assert cam_process_request(std.json.encode(q)).contains("Missing")
+    q.operations[0].tool="Mill"
+    q.operations[0].operation.tool_id=9
+    assert cam_process_request(std.json.encode(q)).contains("tool_id")
+    q.operations[0].operation.tool_id=0
+    q.operations[0].operation.depth=4.0
+    assert cam_process_request(std.json.encode(q)).contains("explicit")
+    q.operations[0].operation.depth=0.0
+    q.features[0].name="Tray"
+    assert cam_process_request(std.json.encode(q)).contains("Ambiguous")
+    q.features[0].name="Blank"
+    q.features[2].hidden=true
+    assert cam_process_request(std.json.encode(q)).contains("suppressed")
+}
+
+test "CAM process blocks duplicate or ignored keys in saved references" {
+    let raw=cam_process_demo()
+    assert cam_process_request(raw.replace("\"Drill\",\"tool\"","\"Drill\",\"extra\":true,\"tool\"")).contains("error")
+    assert cam_process_request(raw.replace("\"feed\":240","\"feed\":120,\"feed\":240")).contains("error")
+    assert cam_process_request(raw.replace("\"target\":\"Tray\"","\"target\":\"Tray\",\"unmodeled\":true")).contains("error")
+    assert cam_process_request(raw.replace("\"radius\":2","\"radius\":4,\"radius\":2")).contains("error")
+}
+
+test "CAM process accepts normalized millimetre features without dropping unknown geometry" {
+    let raw=cam_process_demo()
+    let normalized=raw.replace(r#""Blank""#,r#""Blank","folder":"Stock","inch":false"#)
+    assert !cam_process_request(normalized).contains("error")
+    assert cam_process_request(raw)==cam_process_request(normalized)
+    assert cam_process_request(normalized.replace(r#""inch":false"#,r#""inch":true"#)).contains("error")
+    assert cam_process_request(normalized.replace(r#""folder""#,r#""feature_radius""#)).contains("error")
+}

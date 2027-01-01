@@ -1,0 +1,80 @@
+namespace workbench
+
+@derive(Copy,std.Json)
+priv enum SetupFixtureShape { box, cylinder }
+@derive(Copy,std.Json)
+priv enum SetupFixtureRole { clamp, locator, support }
+
+priv fn setup_fixture_title(i:u64,b:SetupBox) -> str {
+    let shape=if b.shape is .Some(.cylinder) { "Cylinder" } else { "Box" }
+    let role=match b.role { .Some(.support)=>"Support", .Some(.locator)=>"Locator", _=>"Clamp" }
+    let id=b.id ?? (i+1).to_u32()
+    "Fixture ${i+1} · $shape · $role · ID $id"
+}
+
+priv fn setup_fixture_fields(i:u64,b:SetupBox) -> str {
+    let key="fixture.$i"
+    let selected=match b.role { .Some(.support)=>"support", .Some(.locator)=>"locator", _=>"clamp" }
+    let options=option("clamp","Clamp",selected=="clamp")
+    options.push(option("locator","Locator",selected=="locator"))
+    options.push(option("support","Support",selected=="support"))
+    let shape=if b.shape is .Some(.cylinder) { "Cylinder" } else { "Box" }
+    let id=b.id ?? (i+1).to_u32()
+    let out="<fieldset class=\"cam-fields\"><legend>Fixture ${i+1} · $shape · ID $id</legend>"
+    out.push("<label>Role${setup_select("$key.role","Fixture role",options)}</label>")
+    out.push(setup_dims(key,b))
+    out.push("</fieldset>")
+    if b.shape is .Some(.cylinder) {
+        out.push("<p class=\"cam-note\">Vertical cylinder. X and Y locate the lower corner of its bounding square. Z is the base.</p>")
+    }
+    out
+}
+
+priv fn setup_fixture_read(s:State,key:str,mut b:SetupBox) -> Option<bool> {
+    let _=setup_box(s,key,mut b)?
+    if b.shape is .Some(.cylinder) { b.length=b.width }
+    if s.values.lookup("$key.role") is .Some(role) {
+        if role=="support" { b.role=.Some(.support) }
+        else if role=="locator" { b.role=.Some(.locator) }
+        else if role=="clamp" {
+            if b.role.is_some() { b.role=.Some(.clamp) }
+        } else { return .None }
+    }
+    .Some(true)
+}
+
+// An old, unnumbered fixture is identified by its one-based slot. Preserve
+// this identity before any deletion could change its slot.
+priv fn setup_number_fixtures(mut job:SetupJob) {
+    for i in 0..job.fixtures.len() {
+        if !job.fixtures[i].id.is_some() { job.fixtures[i].id=.Some((i+1).to_u32()) }
+    }
+}
+
+priv fn setup_add_fixture(mut job:SetupJob,cylinder:bool) {
+    setup_number_fixtures(mut job)
+    let next=1u32
+    while (for b in job.fixtures { if (b.id ?? 0u32)==next { break true } } else { false }) { next+=1 }
+    let b=SetupBox {id:.Some(next),role:.Some(.clamp),shape:.Some(.box),x:59.0,y:14.0,z: -3.0,width:8.0,length:12.0,height:8.0}
+    if cylinder { b.shape=.Some(.cylinder); b.length=b.width }
+    job.fixtures.push(b)
+}
+
+test "Circular workholding round trips the selected role, diameter and fixture identity" {
+    let s=State {region_name:"cam-manager",query:"add-fixture-cylinder"}
+    let job=setup_initial("mill")
+    job.fixtures=[SetupBox {x:1.0,y:2.0,z:0.0,width:4.0,length:3.0,height:1.0}]
+    let index=0u64
+    assert setup_action(s,mut job,mut index)==""
+    assert job.fixtures[1].shape is .Some(.cylinder)
+    s.query="remove-fixture:0"
+    s.values.insert("fixture.1.role","locator")
+    s.values.insert("fixture.1.width","5.5")
+    assert setup_action(s,mut job,mut index)=="" && job.fixtures.len()==1
+    let b=job.fixtures[0]
+    assert b.id is .Some(2) && b.role is .Some(.locator)
+    assert b.width==5.5 && b.length==5.5
+    let fields=setup_fixture_fields(0,b)
+    assert fields.contains("Diameter") && !fields.contains("fixture.0.length")
+    assert setup_fixture_title(0,b)=="Fixture 1 · Cylinder · Locator · ID 2"
+}

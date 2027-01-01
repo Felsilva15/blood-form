@@ -1,0 +1,53 @@
+{
+  "machine": "lathe",
+  "review": true,
+  "stock": { "radius": 16, "depth": 60 },
+  "clearance": 4,
+  "tool": {
+    "diameter": 6,
+    "flute": 25,
+    "feed": 140,
+    "plunge": 60,
+    "stickout": 28,
+    "holder_diameter": 12,
+    "holder_length": 9
+  },
+  "tools": [
+    {
+      "id": 2,
+      "diameter": 4,
+      "flute": 18,
+      "feed": 100,
+      "plunge": 40,
+      "nose_radius": 0.5,
+      "stickout": 18,
+      "holder_diameter": 10,
+      "holder_length": 10
+    },
+    {
+      "id": 3,
+      "diameter": 2,
+      "flute": 6,
+      "feed": 100,
+      "plunge": 40,
+      "nose_radius": 0.4,
+      "stickout": 10,
+      "holder_diameter": 6,
+      "holder_length": 10
+    }
+  ],
+  "chuck": {
+    "front": -24,
+    "grip": 8,
+    "grip_radius": 16,
+    "jaw_radius": 24,
+    "body_radius": 28,
+    "body_length": 14,
+    "advance": 16
+  },
+  "operations": [
+    { "kind": "drill", "length": 22, "step_down": 11 },
+    { "kind": "bore", "x": 5, "length": 12, "step_down": 1, "tool_id": 2 },
+    { "kind": "groove", "x": 12, "z": -27, "length": 3.5, "step_down": 2, "tool_id": 3 }
+  ]
+}

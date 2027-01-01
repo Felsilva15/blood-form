@@ -1,0 +1,77 @@
+namespace bloodform
+
+priv fn cam_driven(kind:str) -> bool {
+    kind=="parallel" || kind=="guided" || kind=="radial" || kind=="flowline" ||
+        kind=="blend" || kind=="crossflow" || kind=="pencil" || kind=="hybrid"
+}
+priv fn cam_surface(kind:str) -> bool {
+    kind=="relief" || kind=="flats" || kind=="waterline" || cam_driven(kind)
+}
+priv fn cam_variable_z(kind:str) -> bool { cam_driven(kind) || kind=="ramp" || kind=="helix" }
+
+priv fn cam_ramp(job:CamJob,op:CamOp,index:u64,levels:u64,mut path:CamPath) -> str {
+    if op.width!=0.0 || op.length!=0.0 || op.x!=0.0 || op.y!=0.0 || op.step_over!=0.0 ||
+        op.points.len()!=2 || !cam_xy_distinct(op.points[0],op.points[1]) {
+        return "Specify two distinct centerline points for a ramp"
+    }
+    for p in op.points {
+        if !cam_xy_fits(job.stock,p,0.5*job.tool.diameter) { return "Ramp breaks out of stock" }
+    }
+    let a=op.points[0]
+    if !cam_emit(mut path,index,"rapid",a.x,a.y,job.clearance,0.0) ||
+        !cam_emit(mut path,index,"plunge",a.x,a.y,0.0,job.tool.plunge) { return CAM_XY_LIMIT }
+    for i in 1..(levels+1) {
+        let p=op.points[i%2]
+        let z=if i==levels { -op.depth } else { -op.depth*(i.to_f64()/levels.to_f64()) }
+        if !cam_emit(mut path,index,"cut",p.x,p.y,z,job.tool.feed) { return CAM_XY_LIMIT }
+    }
+    let b=op.points[levels%2]
+    if !cam_emit(mut path,index,"rapid",b.x,b.y,job.clearance,0.0) { return CAM_XY_LIMIT }
+    ""
+}
+
+// A helical wall pass can leave an uncut central core. Each revolution
+// descends by at most step_down. The final ring levels the wall footprint.
+// Same sagitta bound as the planar bore. Close each seam exactly.
+priv fn cam_helix(job:CamJob,op:CamOp,index:u64,levels:u64,mut path:CamPath) -> str {
+    let radius=0.5*(op.width-job.tool.diameter)
+    if radius<=CAM_XY_EPS || op.step_over!=0.0 || op.length!=0.0 || !op.points.is_empty() ||
+        !cam_xy_fits(job.stock,XY {x:op.x,y:op.y},0.5*op.width) {
+        return "Helix requires a center and an in-stock diameter larger than the tool"
+    }
+    let n=4*std.num.max(8u64,(0.25*PI*(radius/0.02).sqrt()).ceil().to_u64())
+    if (levels+1)*n+3>CAM_MOVE_LIMIT { return CAM_XY_LIMIT }
+    let x0=op.x+radius
+    if !cam_emit(mut path,index,"rapid",x0,op.y,job.clearance,0.0) ||
+        !cam_emit(mut path,index,"plunge",x0,op.y,0.0,job.tool.plunge) { return CAM_XY_LIMIT }
+    for turn in 0..(levels+1) {
+        for k in 1..(n+1) {
+            let a=2.0*PI*k.to_f64()/n.to_f64()
+            let x=if k==n { x0 } else { op.x+radius*a.cos() }
+            let y=if k==n { op.y } else { op.y+radius*a.sin() }
+            let t=std.num.min(1.0,(turn*n+k).to_f64()/(levels*n).to_f64())
+            if !cam_emit(mut path,index,"cut",x,y,-op.depth*t,job.tool.feed) { return CAM_XY_LIMIT }
+        }
+    }
+    if !cam_emit(mut path,index,"rapid",x0,op.y,job.clearance,0.0) { return CAM_XY_LIMIT }
+    ""
+}
+
+// Equal edge setbacks on a right-angle external wall. The ball center is
+// c above the top and c outside the wall, satisfying c² + (c+d)² = R².
+priv fn cam_deburr(job:CamJob,op:CamOp,index:u64,mut path:CamPath) -> str {
+    if !job.tool.ball { return "Deburr requires a ball end mill" }
+    let r=job.tool.diameter*0.5
+    let d=op.depth
+    if d>=r || op.x!=0.0 || op.y!=0.0 || op.width!=0.0 || op.length!=0.0 || op.step_over!=0.0 {
+        return "Use an outside polygon and an edge setback smaller than the ball radius"
+    }
+    let offset=0.5*((2.0*r*r-d*d).sqrt()-d)
+    let points:Vec<XY>=[]
+    let issue=cam_xy_profile(job,op.points,offset,mut points)
+    if !issue.is_empty() { return issue }
+    let pass=CamOp {kind:"trace",depth:r-offset,step_down:op.step_down}
+    let n=(pass.depth/pass.step_down).ceil()
+    if n>25000.0 { return CAM_XY_LIMIT }
+    cam_xy_repeat(job,pass,index,points,n.to_u64(),mut path)
+}

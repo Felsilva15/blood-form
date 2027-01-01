@@ -9,6 +9,7 @@ priv struct CamSummary {
 @derive(std.Json)
 priv struct CamPosition {
     index:u64,total:u64,kind:str,x:f64,y:f64,z:f64
+    op:Option<u64> = .None,tool_id:Option<u64> = .None
 }
 
 priv fn cam_measure(n:f64) -> str {
@@ -19,7 +20,10 @@ priv fn cam_measure(n:f64) -> str {
 priv fn cam_position(s:State) -> str {
     let .Some(m)=s.cam_move else { return "" }
     let kind=match m.kind { "rapid"=>"Rapid", "plunge"=>"Plunge", "cut"=>"Cut", _=>"Start" }
-    "${m.index} / ${m.total} · $kind · X ${cam_measure(m.x)}  Y ${cam_measure(m.y)}  Z ${cam_measure(m.z)}"
+    let details=""
+    if m.op is .Some(op) { details.push(" · Operation ${op+1}") }
+    if m.tool_id is .Some(id) { details.push(if id==0 { " · Default tool" } else { " · Tool $id" }) }
+    "${m.index} / ${m.total} · $kind · X ${cam_measure(m.x)}  Y ${cam_measure(m.y)}  Z ${cam_measure(m.z)}$details"
 }
 
 priv fn cam_play(s:State) -> str {
@@ -29,7 +33,9 @@ priv fn cam_play(s:State) -> str {
 priv fn cam_controls(s:State,count:u64) -> str {
     let out="<div class=\"cam-controls\">"
     out.push(push_button("type=\"button\" id=\"cam-play\"",cam_play(s)))
+    if s.cam_review.is_some() { out.push(push_button("type=\"button\" id=\"cam-prev\" aria-label=\"Previous move\"","−1")) }
     out.push(range_input("cam-step","Toolpath move",1,count,count))
+    if s.cam_review.is_some() { out.push(push_button("type=\"button\" id=\"cam-next\" aria-label=\"Next move\"","+1")) }
     out.push("</div>")
     out.push("<output id=\"cam-position\" aria-live=\"off\">${cam_position(s)}</output>")
     out
@@ -41,6 +47,7 @@ priv fn cam_preview(s:State) -> str {
         out.push("<canvas id=\"cam-canvas\" aria-label=\"Simulated toolpath\"></canvas>")
         out.push("<div class=\"cam-key\"><span class=\"rapid\">Rapid</span><span class=\"cut\">Cut</span><span class=\"plunge\">Plunge</span></div></div>")
         out.push(cam_controls(s,summary.moves-1))
+        if s.cam_review is .Some(review) { out.push(setup_navigation(review)) }
         out.push("<div id=\"cam-results\" role=\"status\">")
         out.push("<div class=\"stat\">Moves<b>${summary.moves-1}</b></div>")
         out.push("<div class=\"stat\">Feed time<b>${cam_measure(summary.feed_minutes)} min</b></div>")
@@ -53,13 +60,46 @@ priv fn cam_preview(s:State) -> str {
             out.push("<div class=\"stat\">Max excess<b>${cam_measure(summary.max_rest)} mm</b></div>")
         }
         out.push("</div>")
+        if s.cam_review is .Some(review) { out.push(setup_review_panel(s,review,summary)) }
         out.push("<div class=\"cam-downloads\">")
+        if s.cam_review.is_some() {
+            out.push(push_button("type=\"button\" id=\"cam-review-sheet\"","Setup sheet"))
+            if s.query!="historical" {
+                out.push(push_button("type=\"button\" id=\"cam-review-export\"","Export review with CAD inputs"))
+            }
+        }
         out.push(push_button("type=\"button\" id=\"cam-job-download\"","Job JSON"))
         out.push(control("type=\"button\" id=\"cam-download\"","Download report",Control {lead:glyph("download")}))
         out.push("</div>")
     } else {
         out.push("<div id=\"cam-empty\">${glyph("cad-sweep")}<strong>Toolpath preview</strong><p>Generate a toolpath to inspect each move and see how much stock remains.</p></div></div>")
     }
+    if s.cam_review is .Some(review) && s.query!="historical" && review.setup.job.machine=="mill" {
+        out.push(disclosure("class=\"review-details\"","Reference machine · BF-XYZ-1",false))
+        out.push("<p class=\"cam-note\">XYZ simulation only. Model all holders first. Files contain inert events and cannot control a machine.</p>")
+        out.push(push_button("type=\"button\" id=\"pilot-export\"","Export axis simulation"))
+        out.push(push_button("type=\"button\" id=\"pilot-verify\"","Verify saved file"))
+        out.push("<input hidden type=\"file\" id=\"pilot-file\" accept=\".bfsim,.txt\"><p role=\"status\" id=\"pilot-status\"></p></details>")
+    }
     out.push("<p class=\"cam-note\">Simulation only. JSON files contain no machine commands.</p>")
     out
+}
+
+priv fn pilot_feedback(s:State) -> str {
+    let loads=escape(value(s,"loads"))
+    let events=escape(value(s,"events"))
+    let drift=escape(value(s,"drift"))
+    let out="BF-XYZ-1 · $events events · $loads tool loads · maximum drift $drift mm. Physical use unqualified."
+    if s.query=="verified" {
+        out.push("<br>")
+        out.push(push_button("type=\"button\" id=\"pilot-receipt\"","Save verification record"))
+    }
+    out
+}
+
+test "Reference machine receipt is offered only after checking the saved file" {
+    let s=State {region_name:"pilot-feedback"}
+    assert !pilot_feedback(s).contains("pilot-receipt")
+    s.query="verified"
+    assert pilot_feedback(s).contains("pilot-receipt")
 }

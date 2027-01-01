@@ -40,6 +40,7 @@ import {
   type Feature,
 } from './project'
 import { drawingPlotDialog } from './drawing-plot'
+import { camLab } from './cam-lab'
 import { camDialog, lastCamOperation } from './cam-dialog'
 import { drawingDimensions, drawingSheetEditor } from './drawing-sheets'
 import { configurationEditor } from './configurations'
@@ -2943,6 +2944,32 @@ function run(act: string, i = v.selected, add = false) {
         }
         return
       }
+      case 'cam-strategy':
+        return camLab(dialog, cmd, engine.strategyCam, download)
+      case 'cam-guide':
+        return camLab(dialog, cmd, engine.guideCam, download)
+      case 'cam-channels':
+        return camLab(dialog, cmd, engine.camChannels, download)
+      case 'cam-router':
+        return camLab(dialog, cmd, engine.nestCam, download)
+      case 'cam-wire':
+        return camLab(dialog, cmd, engine.wireCam, download)
+      case 'cam-probe':
+        return camLab(dialog, cmd, engine.probeCam, download)
+      case 'cam-mesh':
+        return camLab(dialog, cmd, engine.meshCam, download)
+      case 'cam-process':
+        return camLab(
+          dialog,
+          cmd,
+          engine.processCam,
+          download,
+          JSON.stringify({ features: v.project.features, assembly: v.assembly }),
+        )
+      case 'cam-chain':
+        return camLab(dialog, cmd, engine.chainCam, download)
+      case 'cam-workcell':
+        return camLab(dialog, cmd, engine.workcellCam, download)
       case 'cam-manager':
       case 'cam':
       case 'cam-relief':

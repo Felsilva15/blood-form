@@ -1,0 +1,58 @@
+namespace bloodform
+
+@derive(Copy,std.Json)
+priv struct PanelSheet { id:u64,width:f64,length:f64,thickness:f64 }
+@derive(Copy,std.Json)
+priv struct PanelHole { x:f64,y:f64,diameter:f64 }
+@derive(std.Json)
+priv struct PanelPart {
+    id:u64,width:f64,length:f64,thickness:f64
+    quantity:u64=1,grain:bool=false,sheet:u64=0,holes:Vec<PanelHole> = [],points:Vec<XY> = []
+}
+@derive(Copy,std.Json)
+priv struct PanelRect { sheet:u64,x:f64,y:f64,width:f64,length:f64 }
+@derive(std.Json)
+priv struct PanelJob {
+    process:str,sheets:Vec<PanelSheet>,parts:Vec<PanelPart>
+    @std.Json(omit_empty) units:str=""
+    @std.Json(omit_empty) fixtures:Vec<PanelFixture> = []
+    spacing:f64,margin:f64,tab:f64,feed:f64=0.0,head:f64=0.0
+    cutter:f64=0.0,flute:f64=0.0,step_down:f64=0.0,kerf:f64=0.0
+    clearance:f64=5.0,zones:Vec<PanelRect> = []
+}
+@derive(Copy,std.Json)
+priv struct PanelPlaced {
+    sheet:u64,part:u64,copy:u64,x:f64,y:f64,width:f64,length:f64,rotated:bool
+}
+@derive(std.Json)
+priv struct PanelMove { sheet:u64,part:u64,copy:u64,kind:str,x:f64,y:f64,z:f64 }
+@derive(std.Json)
+priv struct PanelStock {
+    sheet:u64,columns:u64,rows:u64,heights:Vec<f64>
+    removed:f64,removed_min:f64,removed_max:f64
+}
+@derive(std.Json)
+priv struct PanelReport {
+    @std.Json(omit_empty) snapshot:Option<PanelSnapshot> = .None
+    placements:Vec<PanelPlaced> = [],moves:Vec<PanelMove> = []
+    remnants:Vec<PanelRect> = [],stock:Vec<PanelStock> = []
+    utilization:f64=0.0,cut_mm:f64=0.0,feed_minutes:f64=0.0,warnings:Vec<str> = []
+}
+
+@derive(Copy,std.Json)
+priv struct WireTravel { x:f64,y:f64,width:f64,length:f64 }
+@derive(std.Json)
+priv struct WireJob {
+    stock:CamStock,wire:f64,gap:f64,feed:f64,lower:f64,upper:f64
+    travel:WireTravel,thread:XY,bottom:Vec<XY>,top:Vec<XY> = []
+    allowances:Vec<f64>,tab:f64,max_taper:f64=45.0
+}
+@derive(std.Json)
+priv struct WireMove { pass:u64,kind:str,x:f64,y:f64,u:f64,v:f64 }
+@derive(Copy,std.Json)
+priv struct WirePass { allowance:f64,offset:f64,cut_mm:f64 }
+@derive(std.Json)
+priv struct WireReport {
+    moves:Vec<WireMove> = [],passes:Vec<WirePass> = []
+    cut_mm:f64=0.0,feed_minutes:f64=0.0,taper:f64=0.0,warnings:Vec<str> = []
+}

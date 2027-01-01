@@ -1,0 +1,71 @@
+namespace bloodform
+
+// Ball-centred tool through a pre-existing cylindrical opening. The
+// spherical head stays below the back face during lateral cutting.
+// At that face it removes a disk of radius sqrt(r² - (r - depth)²).
+priv fn strategy_back(job:StrategyJob,mut result:StrategyReport) -> str {
+    if !cam_size(job.bore) || job.bore>100.0 || job.bore-job.radius<=TOL {
+        return "Ball cannot clear bore entry"
+    }
+    if !cam_size(job.neck) || job.neck>=job.radius || !cam_size(job.orbit) ||
+        job.bore-job.orbit-job.neck<=TOL { return "Reduced neck reaches the bore" }
+    if !cam_size(job.depth) || job.depth>=job.radius || !cam_size(job.web) ||
+        job.web>=job.height || job.reach<=job.radius { return "Invalid ball depth, web or reach" }
+    let r=job.radius
+    let offset=r-job.depth
+    let z= -job.height-offset
+    let holder=z+job.reach
+    if holder<=TOL { return "Backbore holder reaches top face" }
+    let disk=(job.depth*(2.0*r-job.depth)).sqrt()
+    let width=job.orbit+disk-job.bore
+    if width<=TOL { return "No backside coverage" }
+    // At maximum displacement the highest cut on the material side is
+    // at the existing bore lip. The remaining web must exceed its limit.
+    let side=job.bore-job.orbit
+    let web=job.height+offset-(r*r-side*side).sqrt()-job.web
+    if web<=TOL { return "Protected top web would be cut" }
+    result.minimum=std.num.min(std.num.min(job.bore-r,side-job.neck),std.num.min(holder,web))
+    result.width=width
+    let target=std.num.min(job.tolerance,width*0.5)
+    let count=8u64
+    // For every circular chord, radial loss <= orbit*(1-cos(pi/n)).
+    while job.orbit*(1.0-(PI/count.to_f64()).cos())>target {
+        count+=1
+        if count>2048 { return "Backbore chord budget exceeded" }
+    }
+    let error=job.orbit*(1.0-(PI/count.to_f64()).cos())
+    let safe=vec(0.0,0.0,r+job.clearance)
+    let inside=vec(0.0,0.0,z)
+    let entry=vec(job.orbit,0.0,z)
+    let why=strategy_move(job,safe,0.0,0.0,"approach",0.0,mut result)
+    if !why.is_empty() { return why }
+    why=strategy_move(job,inside,0.0,0.0,"lower",0.0,mut result)
+    if !why.is_empty() { return why }
+    why=strategy_move(job,entry,0.0,0.0,"engage",0.0,mut result)
+    if !why.is_empty() { return why }
+    for i in 1..(count+1) {
+        let angle=2.0*PI*i.to_f64()/count.to_f64()
+        let p=if i==count { entry } else { vec(job.orbit*angle.cos(),job.orbit*angle.sin(),z) }
+        why=strategy_move(job,p,0.0,0.0,"cut",error,mut result)
+        if !why.is_empty() { return why }
+    }
+    why=strategy_move(job,inside,0.0,0.0,"disengage",0.0,mut result)
+    if !why.is_empty() { return why }
+    why=strategy_move(job,safe,0.0,0.0,"retract",0.0,mut result)
+    if !why.is_empty() { return why }
+    // Recover each worst radial section at the midpoint of a straight
+    // chord. The projected disk is tangent there to the swept outer edge.
+    for i in 0..count {
+        let a=strategy_center(job,result.moves[2+i])
+        let b=strategy_center(job,result.moves[3+i])
+        let p=times(add(a,b),0.5)
+        let gap= -p.z-job.height
+        if gap<=0.0 || gap>=r { return "Backbore lost the protected face" }
+        let actual=(p.x*p.x+p.y*p.y).sqrt()+(r*r-gap*gap).sqrt()-job.bore
+        if actual<=TOL || (actual-width).abs()>job.tolerance+TOL { return "Incomplete radial coverage" }
+        let at=360.0*(i.to_f64()+0.5)/count.to_f64()
+        strategy_sample(at,actual,width,mut result)
+    }
+    result.warnings.push("Through bore already open. Width is radial stock removed at the underside. Stations are chord midpoints in degrees.")
+    ""
+}

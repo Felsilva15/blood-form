@@ -1,0 +1,10 @@
+namespace bloodform
+
+test "CAM batch returns all reports or only the first failure" {
+    let batch=CamBatch {entries:[CamBatchEntry {job:cam_example()},CamBatchEntry {job:cam_example()}]}
+    let response=cam_batch_json(std.json.encode(batch))
+    assert response.starts_with(r#"{"reports":["#) && response.contains("moves")
+    batch.entries[1].job="{}"
+    let failure=cam_batch_json(std.json.encode(batch))
+    assert failure.contains("Job 2") && !failure.contains("moves")
+}

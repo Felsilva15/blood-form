@@ -1,0 +1,166 @@
+namespace bloodform
+
+priv fn cam_strategy_case(kind:str) -> CamJob {
+    let job=CamJob {machine:"mill",stock:CamStock {width:16.0,length:12.0,depth:6.0},
+        tool:CamTool {diameter:2.0,ball:true,flute:8.0,feed:340.0,plunge:70.0},clearance:4.0,
+        review:true,resolution:0.25}
+    job.operations=[CamOp {kind:kind.clone(),columns:4,rows:3,step_down:2.0,step_over:0.75,
+        heights:[-4.0,-4.0,-4.0,-4.0,-4.0,-1.0,-1.0,-4.0,-4.0,-4.0,-4.0,-4.0]}]
+    job
+}
+
+test "CAM finishing cusp limits nominal flat height and refines the row pitch" {
+    let raw=r#"{"machine":"mill","stock":{"width":16,"length":12,"depth":6},"tool":{"diameter":2,"ball":true,"flute":8,"feed":340,"plunge":70},"clearance":4,"review":true,"resolution":0.25,"operations":[{"kind":"parallel","columns":1,"rows":1,"heights":[-2],"step_down":2,"step_over":1.5,"scallop":0.025}]}"#
+    let result=std.json.decode<CamResult>(cam_request(raw))?
+    assert result.rows>0 && result.max_rest<=0.025 && result.max_overcut<1e-8
+    let y=0.0f64
+    let rows=0u64
+    for m in result.path.moves {
+        if m.kind!="plunge" { continue }
+        let width=0.5*(m.y-y)
+        assert 1.0-(1.0-width*width).sqrt()<=0.025
+        y=m.y
+        rows+=1
+    }
+    assert rows>=28 && y==12.0
+}
+
+test "CAM finishing guided rows follow oblique vectors and clear the protected mold" {
+    let job=cam_strategy_case("guided")
+    job.operations[0].points=[XY {x:4.0,y:5.0},XY {x:8.0,y:8.0}]
+    job.operations[0].allowance=0.2
+    let r=std.json.decode<CamResult>(cam_request(std.json.encode(job)))?
+    assert r.removed>200.0 && r.max_overcut<1e-8 && r.unknown_cells==0
+    for delta in r.residuals { assert delta>0.199999 }
+    for i in 1..r.path.moves.len() {
+        let a:view CamMove=r.path.moves[i-1]
+        let b:view CamMove=r.path.moves[i]
+        if b.kind=="cut" { assert (3.0*(b.x-a.x)-4.0*(b.y-a.y)).abs()<1e-8 }
+    }
+    job.operations[0].points[1]=job.operations[0].points[0]
+    assert cam_request(std.json.encode(job)).contains("direction")
+}
+
+test "CAM finishing radial chords meet at the center and protect the same mold" {
+    let job=cam_strategy_case("radial")
+    let r=std.json.decode<CamResult>(cam_request(std.json.encode(job)))?
+    assert r.removed>200.0 && r.max_overcut<1e-8
+    for i in 1..r.path.moves.len() {
+        let a:view CamMove=r.path.moves[i-1]
+        let b:view CamMove=r.path.moves[i]
+        if b.kind=="cut" { assert ((a.x-8.0)*(b.y-6.0)-(a.y-6.0)*(b.x-8.0)).abs()<1e-7 }
+    }
+}
+
+test "CAM finishing waterline shells are closed constant Z paths around protected tiles" {
+    let job=cam_strategy_case("waterline")
+    let r=std.json.decode<CamResult>(cam_request(std.json.encode(job)))?
+    assert r.removed>0.0 && r.max_overcut<1e-8 && r.max_rest>0.5
+    let start=XY {x:0.0,y:0.0}
+    let loops=0u64
+    for i in 1..r.path.moves.len() {
+        let a:view CamMove=r.path.moves[i-1]
+        let b:view CamMove=r.path.moves[i]
+        if b.kind=="plunge" { start=XY {x:b.x,y:b.y} }
+        if b.kind=="cut" { assert b.z==a.z }
+        if b.kind=="rapid" && a.kind=="cut" {
+            assert start.x==a.x && start.y==a.y
+            loops+=1
+        }
+    }
+    assert loops>=3
+}
+
+test "CAM finishing flats reach both critical floor heights with a flat cutter" {
+    let job=cam_strategy_case("flats")
+    job.tool.ball=false
+    let r=std.json.decode<CamResult>(cam_request(std.json.encode(job)))?
+    assert r.removed>400.0 && r.max_overcut<1e-8
+    assert r.heights[24*64+32]== -1.0 && r.heights[8*64+8]== -4.0
+    job.tool.ball=true
+    assert cam_request(std.json.encode(job)).contains("ball")
+}
+
+test "CAM finishing deburr ball center is equidistant from both setback contacts" {
+    let job=cam_strategy_case("deburr")
+    job.operations=[CamOp {kind:"deburr",depth:0.3,step_down:1.0,points:[
+        XY {x:4.0,y:3.0},XY {x:12.0,y:3.0},XY {x:12.0,y:9.0},XY {x:4.0,y:9.0}]}]
+    let r=std.json.decode<CamResult>(cam_request(std.json.encode(job)))?
+    assert r.removed>0.0
+    let m:view CamMove=r.path.moves[3]
+    let gap=3.0-m.y
+    let h=m.z+1.0
+    assert (gap-h).abs()<1e-9
+    assert ((gap+0.3)*(gap+0.3)+h*h-1.0).abs()<1e-9
+    job.operations[0].depth=1.01
+    assert cam_request(std.json.encode(job)).contains("setback")
+    job.tool.ball=false
+    assert cam_request(std.json.encode(job)).contains("ball")
+}
+
+test "CAM finishing flowline follows a bent projected drive curve" {
+    let job=cam_strategy_case("flowline")
+    job.operations[0].points=[XY {x:2.0,y:6.0},XY {x:8.0,y:6.0},XY {x:8.0,y:11.0}]
+    let r=std.json.decode<CamResult>(cam_request(std.json.encode(job)))?
+    assert r.removed>10.0 && r.max_overcut<1e-8
+    for m in r.path.moves {
+        if m.kind=="cut" { assert m.x==8.0 || m.y==6.0 }
+    }
+}
+
+test "CAM finishing blend interpolates two ordered drive lines" {
+    let job=cam_strategy_case("blend")
+    job.operations[0].points=[XY {x:1.0,y:1.0},XY {x:15.0,y:1.0},XY {x:3.0,y:10.0},XY {x:12.0,y:11.0}]
+    let r=std.json.decode<CamResult>(cam_request(std.json.encode(job)))?
+    assert r.removed>100.0 && r.max_overcut<1e-8
+    for m in r.path.moves {
+        if m.kind=="cut" { assert m.x>=1.0 && m.x<=15.0 && m.y>=1.0 && m.y<=11.0 }
+    }
+    job.operations[0].points[2]=XY {x:15.0,y:11.0}
+    job.operations[0].points[3]=XY {x:1.0,y:11.0}
+    assert cam_request(std.json.encode(job)).contains("cross")
+}
+
+test "CAM finishing pencil localizes ball passes next to raised tile walls" {
+    let job=cam_strategy_case("pencil")
+    let r=std.json.decode<CamResult>(cam_request(std.json.encode(job)))?
+    assert r.removed>20.0 && r.max_overcut<1e-8
+    assert r.heights[24*64+32]==0.0 && r.heights[2*64+2]==0.0
+    job.operations[0].heights=Vec.filled<f64>(12,-1.0)
+    assert cam_request(std.json.encode(job)).contains("valley")
+}
+
+test "CAM hybrid wall and ridge zones use both sides of each selected tile" {
+    let job=cam_strategy_case("hybrid")
+    job.operations[0].transition=.Some(30.0)
+    let r=std.json.decode<CamResult>(cam_request(std.json.encode(job)))?
+    let surface=r.surface ?? CamSurfaceStats {pitch:0.0,cusp:0.0}
+    let stats=surface.hybrid ?? CamHybridStats {minimum_pitch:0.0}
+    assert r.max_overcut<1e-8 && stats.steep>0 && stats.shallow>0
+    assert stats.minimum_pitch<surface.pitch
+    job.operations[0].width=4.0
+    assert cam_request(std.json.encode(job)).contains("window")
+    job.operations[0].length=4.0
+    let clipped=std.json.decode<CamResult>(cam_request(std.json.encode(job)))?
+    for m in clipped.path.moves {
+        assert m.x>=0.0 && m.x<=4.0 && m.y>=0.0 && m.y<=4.0
+    }
+    job.operations[0].transition=.Some(90.0)
+    assert cam_request(std.json.encode(job)).contains("transition")
+}
+
+test "CAM finishing paired guides bound both flow directions and reject folds" {
+    for kind in ["blend","crossflow"] {
+        let job=cam_strategy_case(kind)
+        job.operations[0].points=[
+            XY {x:1.0,y:1.0},XY {x:6.0,y:3.0},XY {x:13.0,y:1.0},
+            XY {x:1.0,y:5.0},XY {x:6.0,y:7.0},XY {x:13.0,y:5.0}]
+        job.operations[0].scallop=0.04
+        let result=std.json.decode<CamResult>(cam_request(std.json.encode(job)))?
+        assert result.max_overcut<1e-7 && result.removed>0.0
+        let surface=result.surface ?? CamSurfaceStats {pitch:0.0,cusp:1.0}
+        assert surface.pitch>0.0 && surface.cusp<=0.04
+        job.operations[0].points[5]=XY {x:1.0,y:5.0}
+        assert cam_request(std.json.encode(job)).contains("fold")
+    }
+}

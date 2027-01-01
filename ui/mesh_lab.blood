@@ -1,0 +1,143 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct LabPort {
+    rings:Vec<Vec<u32>>,diameter:f64,reach_a:f64,reach_b:f64,overlap:f64
+}
+@derive(std.Json)
+priv struct MeshInputView {
+    vertices:Vec<f64>,indices:Vec<u32>,repair:bool=false,preserve:Vec<Vec<u32>>=[]
+    port:Option<LabPort> = .None
+}
+@derive(Copy,std.Json)
+priv struct LabStation { at:f64,clearance:f64,a:bool,b:bool }
+@derive(std.Json)
+priv struct LabReach {
+    length:f64,from_a:f64,from_b:f64,overlap:f64,uncut:f64,complete:bool
+    uncut_start:f64=0.0,uncut_end:f64=0.0,sections:Vec<LabStation>
+}
+@derive(std.Json)
+priv struct MeshResultView {
+    vertices:Vec<f64>,indices:Vec<u32>,boundaries:Vec<Vec<u32>>
+    closed:bool,volume:f64,welded:u64,dropped:u64,flipped:u64,filled:u64
+    port:Option<LabReach> = .None,warnings:Vec<str>
+}
+
+priv fn mesh_repair_example() -> str {
+    r#"{
+  "vertices": [
+    0,0,0, 8,0,0, 0,6,0, 0,0,5, 0,0,5
+  ],
+  "indices": [
+    0,1,2, 0,1,3, 1,2,4, 1,4,2, 0,2,0
+  ],
+  "repair": true
+}"#
+}
+
+priv fn mesh_lab() -> OfflineLab {
+    let example=r#"{
+  "vertices": [
+    -2,-2,0, 2,-2,0, 2,2,0, -2,2,0,
+    -2,-2,10, 2,-2,10, 2,2,10, -2,2,10
+  ],
+  "indices": [
+    0,1,5, 0,5,4, 1,2,6, 1,6,5,
+    2,3,7, 2,7,6, 3,0,4, 3,4,7, 0,1,5
+  ],
+  "repair": true,
+  "preserve": [[0,1,2,3], [4,5,6,7]],
+  "port": {
+    "rings": [[0,1,2,3], [4,5,6,7]],
+    "diameter": 2,
+    "reach_a": 6, "reach_b": 6, "overlap": 1
+  }
+}"#
+    let guide=r#"<ul>
+<li>Enter XYZ triples in the flat <code>vertices</code> array. Each group of three <code>indices</code> names one triangle. Number vertices from zero.</li>
+<li>Set <code>repair</code> to true for a repaired copy. List openings to keep in <code>preserve</code>, in boundary order without repeating the first vertex.</li>
+<li>Use optional <code>port</code> for a straight-axis duct. Give its <code>rings</code> in order from end A to end B, matching corners between stations.</li>
+<li>Set the tool <code>diameter</code>, available reach from each end and required <code>overlap</code>. This check evaluates access only. The source part stays unchanged.</li>
+</ul>"#
+    OfflineLab {family:"mesh",title:"Mesh inspection",example,guide,options:lab_button("repair","Repair example"),note:"Check a triangulated mesh and review access from both ends."}
+}
+
+// Display projection only. Draw the reported triangles and boundary loops
+// verbatim without joining, culling or repairing any edges in the workbench.
+priv fn mesh_plot(r:MeshResultView) -> str {
+    if r.indices.len()>6144 { return "<p>Download the mesh to review more than 2,048 triangles.</p>" }
+    if r.vertices.is_empty() || r.vertices.len()%3!=0 || r.indices.len()%3!=0 { return "" }
+    let points:Vec<str>=[]
+    let xmin=0.0f64
+    let xmax=0.0f64
+    let ymin=0.0f64
+    let ymax=0.0f64
+    for i in 0..r.vertices.len()/3 {
+        let x=r.vertices[i*3]-r.vertices[i*3+1]*0.55
+        let y=(r.vertices[i*3]+r.vertices[i*3+1])*0.32-r.vertices[i*3+2]
+        points.push("$x,$y")
+        if i==0 { xmin=x; xmax=x; ymin=y; ymax=y }
+        xmin=std.num.min(xmin,x)
+        xmax=std.num.max(xmax,x)
+        ymin=std.num.min(ymin,y)
+        ymax=std.num.max(ymax,y)
+    }
+    let pad=std.num.max(xmax-xmin,ymax-ymin)*0.06
+    if pad<=0.0 { return "" }
+    let frame="${xmin-pad} ${ymin-pad} ${xmax-xmin+2.0*pad} ${ymax-ymin+2.0*pad}"
+    let html="<svg role=\"img\" aria-label=\"Reviewed triangle mesh\" class=\"lab-plot\" viewBox=\"$frame\">"
+    for i in 0..r.indices.len()/3 {
+        let text=""
+        for k in 0..4u64 {
+            let index=r.indices[i*3+k%3].to_u64()
+            if index>=points.len() { return "" }
+            text.push("${points[index]} ")
+        }
+        html.push("<polyline class=\"lab-edge\" points=\"$text\"/>")
+    }
+    for indices in r.boundaries {
+        if indices.is_empty() { continue }
+        let text=""
+        for i in 0..indices.len()+1 {
+            let index=indices[i%indices.len()].to_u64()
+            if index>=points.len() { return "" }
+            text.push("${points[index]} ")
+        }
+        html.push("<polyline class=\"lab-loop\" points=\"$text\"/>")
+    }
+    html.push("</svg><p>Oblique view of the result · Bold lines mark openings.</p>")
+    html
+}
+
+priv fn reach_report(port:LabReach) -> str {
+    let status=if port.complete { "Required overlap reached" } else { "Insufficient reach or overlap" }
+    let html="<strong>$status</strong><p>Length ${cam_measure(port.length)} mm · From A ${cam_measure(port.from_a)} mm · From B ${cam_measure(port.from_b)} mm</p>"
+    html.push("<p>Overlap ${cam_measure(port.overlap)} mm · Uncut length ${cam_measure(port.uncut)} mm</p>")
+    if port.uncut>0.0 && port.uncut_end>port.uncut_start {
+        html.push("<p>Uncut interval from A · ${cam_measure(port.uncut_start)}–${cam_measure(port.uncut_end)} mm</p>")
+    }
+    html.push("<div class=\"lab-table\"><table><thead><tr><th>Station mm</th><th>Clearance mm</th><th>From A</th><th>From B</th></tr></thead><tbody>")
+    for section in port.sections {
+        let a=if section.a { "Yes" } else { "No" }
+        let b=if section.b { "Yes" } else { "No" }
+        html.push("<tr><td>${cam_measure(section.at)}</td><td>${cam_measure(section.clearance)}</td><td>$a</td><td>$b</td></tr>")
+    }
+    html.push("</tbody></table></div>")
+    html
+}
+
+priv fn mesh_report(raw:str) -> str {
+    let r=std.json.decode<MeshResultView>(raw) ?? { return "<div role=\"alert\">Cannot read the mesh review.</div>" }
+    let html="<div class=\"lab-stats\">"
+    html.push(lab_metric("Vertices","${r.vertices.len()/3}"))
+    html.push(lab_metric("Triangles","${r.indices.len()/3}"))
+    html.push(lab_metric("Openings","${r.boundaries.len()}"))
+    let volume=if r.closed { "${cam_measure(r.volume)} mm³" } else { "Open mesh" }
+    html.push(lab_metric("Volume",volume))
+    html.push("</div>")
+    html.push("<p>Welded ${r.welded} · Dropped ${r.dropped} · Flipped ${r.flipped} · Filled ${r.filled}</p>")
+    html.push(lab_messages(r.warnings))
+    html.push(mesh_plot(r))
+    if r.port is .Some(port) { html.push(reach_report(port)) }
+    html
+}
