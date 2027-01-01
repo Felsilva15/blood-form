@@ -6,7 +6,7 @@ namespace bloodform
 priv fn cam_nominal_contains(op:CamOp,p:XY,r:f64) -> bool {
     if op.kind=="face" { return true }
     if op.kind=="region" || (op.kind=="finish" && !op.islands.is_empty()) { return cam_in_region(op,p) }
-    if op.kind=="pocket" || op.kind=="finish" {
+    if op.kind=="pocket" || op.kind=="rest" || op.kind=="adaptive" || op.kind=="finish" {
         if op.points.is_empty() {
             let corner=if op.target_radius is .Some(value) { value } else { 0.0 }
             let x=p.x-std.num.clamp(p.x,op.x+corner,op.x+op.width-corner)
@@ -41,7 +41,7 @@ priv fn cam_compare_stock(job:CamJob,mut report:CamResult) {
     let effort=0u64
     for op in job.operations {
         if op.suppressed { continue }
-        if op.kind!="face" && op.kind!="finish" && op.kind!="pocket" && op.kind!="drill" && op.kind!="bore" && op.kind!="relief" && op.kind!="region" {
+        if op.kind!="face" && op.kind!="finish" && op.kind!="pocket" && op.kind!="rest" && op.kind!="adaptive" && op.kind!="drill" && op.kind!="bore" && !cam_surface(op.kind) && op.kind!="region" {
             report.warnings.push("Target comparison unavailable for ${op.kind}. Material removal is still simulated.")
             return
         }
@@ -55,7 +55,7 @@ priv fn cam_compare_stock(job:CamJob,mut report:CamResult) {
     let dx=job.stock.width/report.columns.to_f64()
     let dy=job.stock.length/report.rows.to_f64()
     let nominal=Vec.filled<f64>(n,0.0)
-    let relief=job.operations[0].kind=="relief"
+    let relief=cam_surface(job.operations[0].kind)
     for a in 0..job.operations.len() {
         let op:view CamOp=job.operations[a]
         if op.suppressed { continue }

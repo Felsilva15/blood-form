@@ -31,7 +31,8 @@ priv fn cam_verify_move(job:CamJob,a:CamMove,b:CamMove,tool:CamTool) -> str {
         if b.feed!=0.0 || (axial && b.z<0.0 && b.z<a.z) ||
             (!axial && (a.z!=job.clearance || b.z!=job.clearance)) { return "unsafe mill rapid" }
     } else if b.kind=="cut" {
-        if b.feed<=0.0 || b.feed!=tool.feed || a.z!=b.z || axial { return "invalid mill cut" }
+        let slope=job.machine=="mill" && cam_variable_z(job.operations[b.op].kind)
+        if b.feed<=0.0 || b.feed!=tool.feed || (!slope && a.z!=b.z) || axial { return "invalid mill cut" }
     } else if b.kind=="plunge" {
         if b.feed<=0.0 || b.feed!=tool.plunge || !axial || b.z>=a.z { return "invalid mill plunge" }
     } else { return "unsupported mill move" }
@@ -78,7 +79,7 @@ priv fn cam_simulate(job:CamJob,path:CamPath,mut result:CamResult) -> str {
         let collision=cam_holder_stock(s,tool,job.near,i,mut g,mut result)
         if !collision.is_empty() { return "Operation ${to.op+1}, move $i: $collision" }
         g.r=tool.diameter*0.5
-        if to.kind!="rapid" && s.z<0.0 && !cam_sample(s,mut g) {
+        if to.kind!="rapid" && s.z<0.0 && !cam_motion_sample(from,to,tool,mut g) {
             return "simulation limit reached, increase resolution in mm"
         }
         if !job.review { continue }
@@ -86,7 +87,11 @@ priv fn cam_simulate(job:CamJob,path:CamPath,mut result:CamResult) -> str {
             cells+=g.changed.len()
             if cells>500000 { return "Review change limit exceeded. Use a coarser grid or disable review." }
             let changed=std.mem.take(mut g.changed)
-            result.changes.push(CamChange {at:i,cells:move changed,z:s.z})
+            let depths:Vec<f64>=[]
+            if tool.ball || (s.span2>0.0 && from.z!=to.z) {
+                for k in changed { depths.push(g.heights[k]) }
+            }
+            result.changes.push(CamChange {at:i,cells:move changed,z:s.z,depths:move depths})
         }
         if i+1==path.moves.len() || path.moves[i+1].op!=to.op {
             // Always keep the first checkpoint. Bound all full-grid copies
@@ -106,6 +111,7 @@ priv fn cam_simulate(job:CamJob,path:CamPath,mut result:CamResult) -> str {
         if missing_holder { result.warnings.push("Holder unchecked on tools without an assembly. Fixture checks assume a full-diameter infinite shank.") }
         if job.fixtures.is_empty() { result.warnings.push("No fixtures declared.") }
     }
+    cam_crest_review(job,path,g,mut result)
     cam_grid_report(move g,stock,mut result)
     ""
 }

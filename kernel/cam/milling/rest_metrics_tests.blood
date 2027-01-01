@@ -1,0 +1,23 @@
+namespace bloodform
+
+test "CAM adaptive clearance splits both sides of a reentrant wall" {
+    let raw=r#"{"machine":"mill","stock":{"width":40,"length":30,"depth":10},"tool":{"diameter":4,"flute":10,"feed":260,"plunge":80},"clearance":5,"resolution":0.25,"review":true,"operations":[{"kind":"adaptive","points":[{"x":4,"y":4},{"x":36,"y":4},{"x":36,"y":26},{"x":24,"y":26},{"x":24,"y":14},{"x":16,"y":14},{"x":16,"y":26},{"x":4,"y":26}],"depth":2.5,"step_down":2.5,"step_over":3.5,"engagement":80}]}"#
+    let result=cam_request(raw)
+    assert !result.contains("error")
+    let p=std.json.decode<CamResult>(result)?
+    assert p.engagement.len()==1 && p.engagement[0].entries>p.engagement[0].passes
+    assert p.heights[80*160+80]==0.0 && p.heights[80*160+40]== -2.5
+    assert p.max_overcut==0.0
+    for m in p.path.moves {
+        if m.z<0.0 && m.y>=14.0 { assert m.x<=14.0 || m.x>=26.0 }
+    }
+}
+
+test "CAM adaptive fixed control measures cleanup cost on the same stock" {
+    let p=std.json.decode<CamResult>(cam_request(cam_cleanup_sample()))?
+    let e:view CamEngagement=p.engagement[0]
+    assert e.measured.removed_mm3==81.0 && e.measured.removed_mm3==e.fixed.removed_mm3
+    assert e.measured.recut_mm2<e.fixed.recut_mm2*0.1 && e.measured.cut_mm<e.fixed.cut_mm
+    assert e.measured.peak_degrees==e.peak_degrees && e.measured.entries==e.entries
+    assert e.measured.reentries>0 && e.measured.above_target_mm==0.0 && !e.limited
+}

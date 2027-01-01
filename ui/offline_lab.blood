@@ -1,0 +1,180 @@
+namespace workbench
+
+// Keep the original job text across imports, failed runs and downloads. Only
+// the kernel may interpret dimensions, check resources or generate motion.
+priv struct OfflineLab {
+    family:str,title:str,example:str,note:str,guide:str
+    options:str=""
+}
+
+priv fn lab_button(action:str,title:str) -> str {
+    push_button("data-lab=\"$action\" type=\"button\"",title)
+}
+
+priv fn lab_rules(group:str) -> str {
+    match group {
+        "channels"=>" radius length grip exposed guide kerf bushing programs events turrets "
+        "turrets"=>" channel x y z radius rapid "
+        "bushing"=>" front length radius outer "
+        "programs"=>" id job features "
+        "events"=>" id channel kind start duration wait program value station "
+        "router"=>" process sheets parts zones spacing margin tab feed head cutter flute step_down kerf clearance units tool tools fixtures "
+        "tools"=>" id name process head feed cutter flute step_down kerf "
+        "fixtures"=>" id sheet x y width length "
+        "sheets"=>" id width length thickness "
+        "parts"=>" id width length thickness quantity grain sheet holes points "
+        "holes"=>" x y diameter "
+        "zones"=>" sheet x y width length "
+        "mesh"=>" vertices indices repair preserve port "
+        "port"=>" rings diameter reach_a reach_b overlap "
+        "wire"=>" stock wire gap feed lower upper travel thread bottom top allowances tab max_taper "
+        "stock"=>" width length depth "
+        "travel"=>" x y width length "
+        "bottom" | "top" | "thread" | "points"=>" x y "
+        _=>""
+    }
+}
+
+priv fn lab_invalid(value:std.json.Value,group:str) -> str {
+    let allowed=lab_rules(group)
+    let .Object {keys,values}=value else { return "Expected an object for $group." }
+    if keys.len()>32 { return "Too many fields in $group." }
+    for i in 0..keys.len() {
+        let key=keys.get(i).clone()
+        if key.is_empty() || key.contains(" ") || !allowed.contains(" $key ") { return "Unknown field in $group. Check $key." }
+        for j in 0..i { if keys.get(j)==key { return "Duplicate field in $group. Check $key." } }
+        if key=="wire" || lab_rules(key).is_empty() { continue }
+        if key=="port" || key=="bushing" || key=="stock" || key=="thread" || key=="travel" {
+            let problem=lab_invalid(values.get(i),key)
+            if !problem.is_empty() { return problem }
+            continue
+        }
+        let .List {items}=values.get(i) else { return "Use an array for $key." }
+        for j in 0..items.len() {
+            let problem=lab_invalid(items.get(j),key)
+            if !problem.is_empty() { return "Item ${j+1} · $problem" }
+        }
+    }
+    ""
+}
+
+priv fn lab_request(raw:str,family:str) -> str {
+    if raw.len()>262144 { return r#"{"error":"Use a request up to 256 KiB."}"# }
+    let value=std.json.Value.parse(raw) ?? { return r#"{"error":"Check the request for invalid JSON."}"# }
+    let invalid=lab_invalid(value,family)
+    if !invalid.is_empty() { return "{\"error\":${std.json.encode(invalid)}}" }
+    let bad=r#"{"error":"Check required fields and data types against the example."}"#
+    match family {
+        "channels"=>{ let _=std.json.decode<ChannelRequest>(raw) ?? { return bad.clone() } }
+        "router"=>{ let _=std.json.decode<NestRequest>(raw) ?? { return bad.clone() } }
+        "wire"=>{ let _=std.json.decode<WireRequest>(raw) ?? { return bad.clone() } }
+        "mesh"=>{ let _=std.json.decode<MeshInputView>(raw) ?? { return bad.clone() } }
+        _=>{ return bad.clone() }
+    }
+    raw.clone()
+}
+
+priv fn lab_styles() -> str {
+    r#"<style>
+dialog:has(#lab-form){width:min(1080px,96vw);max-width:96vw;max-height:94dvh;overflow:auto;padding:20px}
+#lab-form{font-size:12px;line-height:1.5;min-width:0}
+#lab-form .lab-body{display:grid;grid-template-columns:minmax(300px,41%) minmax(0,1fr);gap:20px}
+#lab-form .lab-input{display:grid;gap:8px;align-content:start;min-width:0}
+#lab-form textarea{display:block;width:100%;height:45dvh;min-height:170px;resize:vertical;font:12px/1.6 ui-monospace,monospace;color:inherit;border:1px solid var(--line);border-radius:6px;background:var(--soft);padding:12px;tab-size:2}
+#lab-form .lab-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+#lab-form button{padding:6px 10px;font-size:12px}
+#lab-form button:not(.primary){background:var(--soft)}
+#lab-form button:not(.primary):hover{background:var(--hover)}
+#lab-form .lab-footer{border-top:1px solid var(--line);padding-top:12px;margin-top:12px}
+#lab-form .lab-footer button:first-of-type{margin-inline-start:auto}
+#lab-form .lab-side{min-width:0;max-height:calc(94dvh - 182px);overflow:auto;overscroll-behavior:contain}
+#lab-form p,#lab-form ul{margin:8px 0;color:var(--muted)}
+#lab-form ul{padding-inline-start:18px}
+#lab-form li{margin-bottom:8px}
+#lab-form code{color:var(--brand-ink)}
+#lab-form [role=alert]{color:var(--danger);overflow-wrap:anywhere}
+#lab-form summary{cursor:pointer;display:flex;align-items:center;justify-content:space-between;font-weight:600;padding-block:8px}
+#lab-form details[open] summary svg{transform:rotate(180deg)}
+#lab-form .lab-stats{display:flex;gap:14px;flex-wrap:wrap;background:var(--brand-wash);padding:12px;border-radius:8px;margin-bottom:12px}
+#lab-form .lab-stats strong{display:block;font-size:16px;color:var(--brand-ink);font-variant-numeric:tabular-nums}
+#lab-form .lab-table{overflow:auto;max-height:34dvh;margin:6px 0 12px}
+#lab-form table{border-collapse:collapse;white-space:nowrap;font-variant-numeric:tabular-nums;width:100%}
+#lab-form th,#lab-form td{padding:6px 8px;text-align:left;border-bottom:1px solid var(--line)}
+#lab-form th{position:sticky;top:0;background:var(--soft);font-weight:600}
+#lab-form .lab-plot{display:block;width:100%;height:clamp(140px,25dvh,270px);margin:10px auto;color:var(--brand-ink);stroke-width:1.2;fill:none}
+#lab-form .lab-plot rect,#lab-form .lab-plot polyline{vector-effect:non-scaling-stroke}
+#lab-form .lab-plot .lab-piece{stroke:currentColor;fill:var(--brand-wash)}
+#lab-form .lab-plot .lab-waste{stroke:var(--muted);stroke-dasharray:3 4}
+#lab-form .lab-plot .lab-lower{stroke:currentColor;stroke-width:2}
+#lab-form .lab-plot .lab-upper{stroke:var(--ink);stroke-dasharray:5 4}
+#lab-form .lab-plot .lab-edge{stroke:var(--muted);stroke-width:1}
+#lab-form .lab-plot .lab-loop{stroke:currentColor;stroke-width:2.5}
+#lab-form .lab-plot .lab-envelope{fill:var(--soft);stroke:var(--line)}
+#lab-form .lab-lane{display:flex;gap:10px;align-items:center;margin-block:8px}
+#lab-form .lab-track{position:relative;flex:1;height:24px;background:var(--soft);border-radius:4px;overflow:hidden}
+#lab-form .lab-block{position:absolute;height:100%;display:block;background:var(--brand-wash);border-left:2px solid var(--brand-ink);color:var(--brand-ink);padding:3px;overflow:hidden;white-space:nowrap}
+@media(max-width:780px){#lab-form .lab-body{grid-template-columns:minmax(0,1fr);gap:8px}#lab-form .lab-side{max-height:none;overflow:visible}#lab-form textarea{height:30dvh}}
+</style>"#
+}
+
+priv fn lab_metric(label:str,value:str) -> str { "<span>${escape(label)}<strong>${escape(value)}</strong></span>" }
+
+priv fn lab_messages(warnings:[str]) -> str {
+    let html=""
+    for warning in warnings { html.push("<p>${escape(warning)}</p>") }
+    html
+}
+
+priv fn lab_report(s:State,spec:OfflineLab) -> str {
+    if !s.laboratory_error.is_empty() { return "<div role=\"alert\">${escape(s.laboratory_error)}</div>" }
+    let raw=s.laboratory_result
+    if raw.is_empty() { return "<strong>${escape(spec.note)}</strong><p>Run the example, edit the request or import a JSON file. The simulation runs locally.</p>" }
+    let reported=std.json.decode<Map<str,str>>(raw) ?? Map.new()
+    if reported.lookup("error") is .Some(reason) { return "<div role=\"alert\">${escape(reason)}</div>" }
+    match spec.family {
+        "channels"=>channel_report(raw)
+        "router"=>nest_report(s.laboratory_input,raw)
+        "wire"=>wire_report(s.laboratory_input,raw)
+        "mesh"=>mesh_report(raw)
+        _=>"<div role=\"alert\">No review for this request.</div>"
+    }
+}
+
+priv fn offline_lab(s:State,spec:OfflineLab) -> str {
+    let input=if s.values.lookup("request") is .Some(text) { text.clone() }
+        else if !s.laboratory_input.is_empty() || s.query=="import" { s.laboratory_input.clone() } else { spec.example.clone() }
+    if s.region_name=="lab-${spec.family}" {
+        if s.query=="open" || s.query=="reset" { return spec.example.clone() }
+        if spec.family=="router" && (s.query=="laser" || s.query=="plasma") { return nest_example(s.query) }
+        if spec.family=="router" && s.query=="library" { return nest_library_example() }
+        if spec.family=="router" { return nest_edit(s,input) }
+        if spec.family=="wire" && s.query=="vertical" { return wire_example(false) }
+        if spec.family=="mesh" && s.query=="repair" { return mesh_repair_example() }
+        if spec.family=="channels" && s.query=="turrets" { return channel_turret_example() }
+        return lab_request(input,spec.family)
+    }
+    let result=lab_report(s,spec)
+    let complete=!s.laboratory_result.is_empty() && !result.contains("role=\"alert\"")
+    let html=heading(spec.title)
+    html.push(lab_styles())
+    html.push("<form id=\"lab-form\"><div class=\"lab-body\"><section class=\"lab-input\"><div class=\"lab-bar\">")
+    html.push(lab_button("import","Import"))
+    html.push("<input hidden type=\"file\" id=\"lab-file\" accept=\".json,application/json\">")
+    html.push(lab_button("export","Export request"))
+    html.push(lab_button("reset","Load example"))
+    html.push(spec.options)
+    html.push("</div>")
+    if spec.family=="router" { html.push(nest_picker(s,input)) }
+    html.push("<label>${label_text("Request · JSON, mm")}")
+    html.push(entry("Request JSON",Entry {multiline:true,value:input.clone(),attrs:"name=\"request\" spellcheck=\"false\" maxlength=\"262144\""}))
+    html.push("</label></section><section class=\"lab-side\" aria-label=\"Simulation review\">")
+    html.push("<div id=\"lab-result\" aria-live=\"polite\">$result</div>")
+    html.push(disclosure("class=\"lab-guide\"","Input guide",!complete))
+    html.push(spec.guide)
+    html.push("</details></section></div><div class=\"lab-bar lab-footer\"><span>Simulation only · 256 KiB request limit</span>")
+    html.push(lab_button("close","Close"))
+    html.push(control("data-lab=\"download\" type=\"button\"","Download review",Control {disabled:!complete}))
+    html.push(control("data-lab=\"run\" class=\"primary\" type=\"submit\"","Run simulation",Control {variant:.Default}))
+    html.push("</div></form>")
+    html
+}

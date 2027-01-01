@@ -1,0 +1,97 @@
+namespace bloodform
+
+priv fn strategy_wall_example() -> StrategyJob {
+    StrategyJob {kind:"flank",radius:3.0,reach:30.0,holder:6.0,length:12.0,feed:120.0,
+        clearance:5.0,height:12.0,tolerance:0.01,span:40.0,tilt:20.0,floor: -5.0,allowance:0.2}
+}
+
+priv fn strategy_back_example() -> StrategyJob {
+    StrategyJob {kind:"backbore",radius:3.0,reach:30.0,holder:6.0,length:12.0,feed:120.0,
+        clearance:5.0,height:12.0,tolerance:0.01,bore:6.0,neck:1.0,orbit:4.5,depth:1.0,web:8.0}
+}
+
+test "CAM strategy flank at fixed inclination preserves wall allowance and protected floor" {
+    let job=strategy_wall_example()
+    let r=StrategyReport {}
+    assert strategy_run(job,mut r)==""
+    assert !r.qualified && r.moves.len()>=4 && r.seconds>0.0 && r.width==40.0
+    assert r.sections.len()>=3 && r.sections[0].at==0.0 && r.sections[r.sections.len()-1].at==12.0
+    for s in r.sections { assert (s.actual-0.2).abs()<1e-8 && s.target==0.2 }
+    for m in r.moves {
+        assert m.b==20.0 && m.c==90.0
+        assert (norm(sub(m.pivot,m.center))-42.0).abs()<1e-8
+    }
+    let gap=5.0-6.2*(20.0*PI/180.0).sin()
+    assert (r.minimum-gap).abs()<1e-8
+    job.floor= -2.0
+    assert strategy_run(job,mut r).contains("floor")
+    job.floor= -5.0
+    job.reach=14.0
+    assert strategy_run(job,mut r).contains("holder")
+    job.reach=8.0
+    assert strategy_run(job,mut r).contains("reach")
+}
+
+test "CAM strategy reduced neck backbore checks continuous radial coverage and web" {
+    let job=strategy_back_example()
+    let r=StrategyReport {}
+    assert strategy_run(job,mut r)==""
+    assert !r.qualified && r.moves.len()>40 && r.sections.len()>30 && r.seconds>0.0
+    assert (r.width-(5.0f64.sqrt()-1.5)).abs()<1e-8
+    assert r.maximum>0.0 && r.maximum<=0.01 && (r.minimum-0.5).abs()<1e-8
+    assert r.moves[0].center.z==8.0 && r.moves[r.moves.len()-1].center.z==8.0
+    for s in r.sections {
+        assert (s.target-r.width).abs()<1e-8 && s.actual>0.0 && s.error<=0.01
+    }
+    job.web=11.5
+    assert strategy_run(job,mut r).contains("web")
+    job.web=8.0
+    job.neck=1.5
+    assert strategy_run(job,mut r).contains("neck")
+    job.neck=1.0
+    job.reach=14.0
+    assert strategy_run(job,mut r).contains("holder")
+    job.reach=30.0
+    job.orbit=3.0
+    assert strategy_run(job,mut r).contains("coverage")
+    job.bore=3.0
+    assert strategy_run(job,mut r).contains("entry")
+}
+
+test "CAM strategy rejects clamps on the swept tool and malformed poses" {
+    let q=strategy_wall_example()
+    let r=StrategyReport {}
+    q.fixtures=[CamBox {x: -1.0,y:3.0,z:0.0,width:2.0,length:1.0,height:2.0}]
+    assert strategy_run(q,mut r).contains("fixture")
+    q.fixtures=[]
+    q.tilt=0.0
+    assert strategy_run(q,mut r).contains("tilt")
+    q=strategy_back_example()
+    q.fixtures=[CamBox {x: -7.5,y: -0.1,z: -14.0,width:1.0,length:0.2,height:1.0}]
+    assert strategy_run(q,mut r).contains("fixture")
+    q.fixtures=[]
+    q.feed=0.0
+    assert !strategy_run(q,mut r).is_empty()
+}
+
+test "CAM strategy edge cuts the full projected bevel and keeps stock below it" {
+    let raw=r#"{"kind":"edge","radius":4,"tip":0.5,"half_angle":45,"tilt":15,"reach":22,"holder":7,"length":12,"feed":120,"clearance":5,"height":12,"tolerance":0.01,"span":40,"width":1,"web":8}"#
+    let job=std.json.decode<StrategyJob>(raw)?
+    let r=StrategyReport {}
+    assert strategy_run(job,mut r)==""
+    assert !r.qualified && r.moves.len()==4 && r.width==1.0 && r.minimum>0.0
+    assert r.moves[1].center.x< -20.0 && r.moves[2].center.x>20.0
+    assert (r.sections[r.sections.len()-1].at-3.0f64.sqrt()).abs()<1e-8
+    for s in r.sections {
+        assert (s.actual+s.at/3.0f64.sqrt()-1.0).abs()<1e-8
+    }
+    job.web=10.5
+    assert strategy_run(job,mut r).contains("web")
+    job.web=8.0
+    job.tilt=0.0
+    assert strategy_run(job,mut r)==""
+    assert (r.moves[2].center.y-1.75).abs()<1e-8
+    assert (r.moves[2].center.z+2.25).abs()<1e-8
+    job.fixtures=[CamBox {x:0.0,y: -0.5,z: -0.5,width:1.0,length:1.0,height:1.0}]
+    assert strategy_run(job,mut r).contains("fixture")
+}

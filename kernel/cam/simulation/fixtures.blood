@@ -48,8 +48,9 @@ priv fn cam_clearance(gap:f64,pair:str,at:u64,mut report:CamResult) {
     }
 }
 
-// Motion is either XY at a fixed Z or axial. The swept cylinder is a
-// product of a capsule with a vertical interval for both kinds of move.
+// The capsule times the vertical interval is exact for axial or planar
+// cylindrical sweeps. It encloses every sloping move and ball tip, so a
+// positive gap remains conservative there and can reject close passes.
 priv fn cam_section_gap(axis:f64,radius:f64,bottom:f64,top:f64,box:CamBox) -> f64 {
     let horizontal=std.num.max(0.0,axis-radius)
     let vertical=std.num.max(0.0,std.num.max(box.z-top,bottom-(box.z+box.height)))

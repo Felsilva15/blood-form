@@ -1,0 +1,70 @@
+namespace bloodform
+
+priv fn cam_cleanup_sample() -> str {
+    r#"{"machine":"mill","stock":{"width":40,"length":30,"depth":10},"tool":{"diameter":10,"flute":12,"feed":320,"plunge":80},"tools":[{"id":2,"diameter":2,"flute":10,"feed":180,"plunge":60}],"clearance":6,"resolution":0.25,"review":true,"operations":[{"kind":"pocket","x":5,"y":5,"width":30,"length":20,"depth":4,"step_down":2,"step_over":2},{"kind":"rest","x":5,"y":5,"width":30,"length":20,"depth":4,"step_down":2,"step_over":0.5,"tool_id":2}]}"#
+}
+
+test "CAM adaptive cleanup reaches residual corners without repeating the center paths" {
+    let raw=cam_cleanup_sample()
+    let response=cam_request(raw)
+    assert !response.contains("error")
+    let result=std.json.decode<CamResult>(response)?
+    assert result.checkpoints.len()==2
+    let corner=24*160+24
+    assert result.checkpoints[0].heights[corner]==0.0
+    assert result.checkpoints[1].heights[corner]== -4.0
+    assert result.max_overcut==0.0
+    for m in result.path.moves {
+        if m.op==1 && m.z<0.0 {
+            assert (m.x<12.0 || m.x>28.0) && (m.y<12.0 || m.y>18.0)
+        }
+    }
+    let fixed=std.json.decode<CamJob>(raw)?
+    fixed.operations[1].kind="pocket"
+    let baseline=std.json.decode<CamResult>(cam_request(std.json.encode(fixed)))?
+    assert result.cut_mm<baseline.cut_mm*0.5
+    assert result.removed<=baseline.removed+1e-6
+    assert result.removed>=baseline.removed-1.0
+}
+
+test "CAM adaptive passes refine engagement along a partially opened pocket" {
+    let raw=r#"{"machine":"mill","stock":{"width":40,"length":30,"depth":10},"tool":{"diameter":4,"flute":12,"feed":320,"plunge":80},"clearance":6,"resolution":0.25,"review":true,"operations":[{"kind":"pocket","x":5,"y":5,"width":18,"length":20,"depth":4,"step_down":4,"step_over":2},{"kind":"adaptive","x":5,"y":5,"width":30,"length":20,"depth":4,"step_down":4,"step_over":3,"engagement":70}]}"#
+    let response=cam_request(raw)
+    assert !response.contains("error")
+    let result=std.json.decode<CamResult>(response)?
+    assert result.max_overcut==0.0 && result.removed>2320.0
+    assert result.checkpoints.len()==2
+    let traverse=0u64
+    for m in result.path.moves {
+        if m.op==1 && m.kind=="cut" {
+            assert m.x>=7.0 && m.x<=33.0 && m.y>=7.0 && m.y<=23.0
+            traverse+=1
+        }
+    }
+    assert traverse>6
+}
+
+test "CAM adaptive metrics report engagement and unreachable stock instead of a successful empty path" {
+    let request=std.json.decode<CamJob>(cam_cleanup_sample())?
+    let planned=std.json.decode<CamResult>(cam_request(std.json.encode(request)))?
+    assert planned.engagement.len()==1 && planned.engagement[0].op==1
+    let clean=planned.engagement[0]
+    assert clean.passes>0 && clean.entries>clean.passes && clean.cut_mm>0.0 && clean.skipped_mm>clean.cut_mm
+    assert clean.peak_degrees>=0.0 && clean.peak_degrees<=180.0
+    request.operations[0].suppressed=true
+    assert cam_request(std.json.encode(request)).contains("previous cut")
+    request.operations[1].kind="adaptive"
+    request.operations[1].engagement=10.0
+    assert cam_request(std.json.encode(request)).contains("engagement")
+    request.operations[1].engagement=120.0
+    let initial=std.json.decode<CamResult>(cam_request(std.json.encode(request)))?
+    assert initial.engagement[0].limited && initial.engagement[0].peak_degrees==180.0
+    request.resolution=2.0
+    assert cam_request(std.json.encode(request)).contains("grid pitch")
+    request.resolution=0.25
+    request.operations[0].suppressed=false
+    request.operations[1].engagement=0.0
+    request.operations[1].kind="rest"
+    request.operations[1].tool_id=0
+    assert cam_request(std.json.encode(request)).contains("No reachable stock")
+}

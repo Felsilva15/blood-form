@@ -1,0 +1,66 @@
+namespace bloodform
+
+priv fn inspection_fields(v:std.json.Value,port:bool) -> bool {
+    let allowed=if port { " rings diameter reach_a reach_b overlap " }
+        else { " vertices indices repair preserve port " }
+    let .Object {keys,values}=v else { return false }
+    if keys.len()>5 { return false }
+    for i in 0..keys.len() {
+        let key=keys.get(i).clone()
+        if key.is_empty() || key.contains(" ") || !allowed.contains(" $key ") { return false }
+        for j in 0..i { if keys.get(j)==key { return false } }
+        if key=="port" && !inspection_fields(values.get(i),true) { return false }
+    }
+    true
+}
+
+priv fn inspection_run(q:InspectionInput,mut report:InspectionReport) -> str {
+    let out=Output {box:empty_box()}
+    let remap:Vec<u32>=[]
+    let clean=inspection_clean(q,mut out.mesh,mut remap,mut report)
+    if !clean.is_empty() { return clean }
+    let original=out.mesh.indices.clone()
+    let orient=inspection_orient(mut out.mesh)
+    if !orient.is_empty() { return orient }
+    let borders=inspection_boundaries(q,remap,mut out.mesh,mut report)
+    if !borders.is_empty() { return borders }
+    if report.closed {
+        if !orient_seams(mut out.mesh) { return "Invalid closed mesh winding or zero volume" }
+        let incidence=Incidence {}
+        let shells:Vec<Shell>=[]
+        if !boundary_shells(out.mesh.vertices,out.mesh.indices,[],mut incidence,mut shells) ||
+            shells.len()!=1 || shells[0].volume<=0.0 { return "Invalid closed mesh topology" }
+        report.volume=shells[0].volume
+    } else { report.warnings.push("Protected openings retained. Open sheets have no solid volume.") }
+    for i in 0..original.len()/3 {
+        if original[i*3]!=out.mesh.indices[i*3] { report.flipped+=1 }
+    }
+    if !q.repair && report.flipped>0 { return "Reversed triangle winding. Enable repair to orient the mesh." }
+    for i in 0..out.mesh.indices.len()/3 { out.owners.push(i.to_u32()+1) }
+    if !sewn_clear(out) { return "Intersecting or overlapping triangles" }
+    if q.port is .Some(port) {
+        let issue=inspection_port(port,remap,out.mesh,mut report)
+        if !issue.is_empty() { return issue }
+    }
+    report.vertices=out.mesh.vertices.clone()
+    report.indices=out.mesh.indices.clone()
+    ""
+}
+
+priv fn inspection_request(raw:str) -> str {
+    let bad=r#"{"error":"Invalid mesh record, duplicate key or unknown field"}"#
+    let value=std.json.Value.parse(raw) ?? { return bad }
+    if !inspection_fields(value,false) { return bad }
+    let q=std.json.decode<InspectionInput>(raw) ?? { return bad }
+    let report=InspectionReport {}
+    let why=inspection_run(q,mut report)
+    if !why.is_empty() { return std.json.encode(CamError {error:why}) }
+    std.json.encode(report)
+}
+
+@export("cad_cam_mesh")
+pub fn cam_mesh(data:[u8],mut out:[u8]) -> i32 {
+    if data.len()>1048576 { return -12 }
+    let raw=data.to_str() ?? { return -13 }
+    cam_write(inspection_request(raw),mut out)
+}

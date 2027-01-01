@@ -1,0 +1,70 @@
+namespace bloodform
+
+// Break the straight outer edge at Y=Z=0, with stock below Z=0 on
+// the negative Y side. The left generator of the rotating cone lies
+// in the required plane along the entire pass. Its opening from +Z
+// is half_angle minus tilt because the axis inclines toward +Y.
+priv fn strategy_edge(job:StrategyJob,mut result:StrategyReport) -> str {
+    if !cam_size(job.span) || job.span>200.0 { return "Invalid edge span" }
+    if !cam_size(job.width) { return "Invalid top width" }
+    if !job.tip.is_finite() || job.tip<0.0 || job.tip>=job.radius {
+        return "Invalid flat tip radius"
+    }
+    if !job.half_angle.is_finite() || job.half_angle<15.0 || job.half_angle>75.0 ||
+        !job.tilt.is_finite() || job.tilt<0.0 || job.tilt>60.0 || job.half_angle-job.tilt<5.0 {
+        return "Invalid cone half angle or tilt"
+    }
+    let alpha=job.tilt*PI/180.0
+    let beta=job.half_angle*PI/180.0
+    let gamma=beta-alpha
+    let slope=beta.sin()/beta.cos()
+    let length=job.width/gamma.sin()
+    let depth=length*gamma.cos()
+    let flute=(job.radius-job.tip)/slope
+    if job.reach<flute-TOL { return "Cone exceeds tool reach" }
+    // Centre the contact on the usable straight portion of the cone.
+    // Keep both ends clear of the flat and the cylindrical shank.
+    let spare=(job.radius-job.tip-length*beta.sin())*0.5
+    if spare<=TOL { return "Edge width exceeds usable flute" }
+    let wall=job.height-depth-job.web
+    if !cam_size(job.web) || wall<=TOL { return "Edge reaches protected side web" }
+    let radial=vec(0.0,-alpha.cos(),alpha.sin())
+    let line=vec(0.0,-gamma.sin(),gamma.cos())
+    let base=sub(sub(vec(0.0,0.0,-depth),times(line,spare/beta.sin())),times(radial,job.tip))
+
+    // The lowest Z varies linearly along the cone. Check both ends,
+    // then the holder separately. The lower support extends past the edge.
+    let lower=base.z-job.tip*alpha.sin()
+    let upper=base.z+flute*alpha.cos()-job.radius*alpha.sin()
+    let support=job.height+std.num.min(lower,upper)
+    if support<=TOL { return "Edge cutter reaches support plane" }
+    let holder=base.z+job.reach*alpha.cos()-job.holder*alpha.sin()
+    if holder<=TOL { return "Edge holder reaches top face" }
+    result.minimum=std.num.min(std.num.min(wall,support),std.num.min(holder,spare))
+    result.width=job.width
+    let safe=job.clearance+job.radius*alpha.sin()
+    let why=strategy_line(job,base,safe,mut result)
+    if !why.is_empty() { return why }
+
+    // Reconstruct the cone from the programmed pivots. At axial
+    // coordinate t its radius is tip + t*slope. Intersect the stock-side
+    // generator with each horizontal plane to recover the cut setback.
+    let from=strategy_center(job,result.moves[1])
+    let to=strategy_center(job,result.moves[2])
+    let axis=head_axis(result.moves[2].b,result.moves[2].c)
+    if from.x> -job.span*0.5 || to.x<job.span*0.5 || axis.x.abs()>TOL {
+        return "Edge pass misses the coupon"
+    }
+    for i in 0..9u64 {
+        let f=i.to_f64()/8.0
+        let at=depth*f
+        let p=add(from,times(sub(to,from),f))
+        let t=(-at-p.z-job.tip*axis.y)/(axis.z+slope*axis.y)
+        if t<=0.0 || t>=flute { return "Edge contact outside the cutting flute" }
+        let actual=(job.tip+t*slope)*axis.z-p.y-t*axis.y
+        strategy_sample(at,actual,job.width*(1.0-f),mut result)
+    }
+    if result.maximum>job.tolerance { return "Edge section outside tolerance" }
+    result.warnings.push("Open straight edge only. Width is top setback. Sections measure horizontal setback at depths below the top face.")
+    ""
+}

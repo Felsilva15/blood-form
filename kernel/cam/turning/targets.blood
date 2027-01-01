@@ -1,0 +1,101 @@
+namespace bloodform
+
+// A complete stepped meridian can also be supplied as one closed
+// straight-edged polygon spun about an axis-touching edge. Read the
+// solved sketch ring in its own coordinates, never the viewport mesh.
+priv fn turn_profile_ring(revolution:Feature,fs:[Feature],mut bands:Vec<Band>) -> bool {
+    if revolution.form!=1 || revolution.turn_degrees!=360.0 || revolution.profile==0 ||
+        revolution.profile>fs.len() { return false }
+    let f:view Feature=fs[revolution.profile-1]
+    if f.hidden || f.shape!=4 || f.angle!=0.0 ||
+        !f.corner_radii.is_empty() || f.arc_height!=0.0 || f.radius!=0.0 { return false }
+    let m=Mesh {}
+    ring(mut m,f,placement(f,0),0.0,0.0)
+    let n=m.vertices.len()/3
+    let axis=0u64
+    for i in 0..n {
+        let a=at3(m.vertices,i.to_u32())
+        let b=at3(m.vertices,((i+1)%n).to_u32())
+        if (a.y-b.y).abs()<=TOL { continue }
+        if (a.x-b.x).abs()>TOL || a.x<revolution.axis_x-TOL { return false }
+        if (a.x-revolution.axis_x).abs()<=TOL { axis+=1; continue }
+        bands.push(interval(std.num.min(a.y,b.y),std.num.max(a.y,b.y),0.0,a.x-revolution.axis_x))
+    }
+    bands.sort_by_key { row => (row.low/TOL).round().to_i64() }
+    axis==1 && !bands.is_empty()
+}
+
+// Normalize the high end of the solved spindle axis to the exposed
+// stock face. Unsupported inner, tapered or reverse shoulders must be
+// reselected rather than reduced to an envelope of the part.
+priv fn turn_discover(features:[Feature],mut profile:Vec<TurnStation>,mut catalog:CamCatalog) -> str {
+    let dims:Vec<Feature>=[]
+    let links:Vec<BoundDimension>=[]
+    let fs:Vec<Feature>=[]
+    let h=History {}
+    if features.is_empty() || features.len()>128 || resolve_dimensions(features,mut dims,mut links)!=0 ||
+        resolve_profiles(dims,mut fs,mut h)!=0 || replay_solved(fs,mut h)!=0 ||
+        h.model.faces.is_empty() || !h.inactive.is_empty() { return "Expected a valid turned solid" }
+    let last=0u64
+    let count=0u64
+    for i in 0..fs.len() {
+        let f:view Feature=fs[i]
+        if f.hidden || f.sketch || f.datum!=0 { continue }
+        if f.transform!=0 || f.dress!=0 || f.body_id!=0 || f.target_body!=0 || f.cut ||
+            f.shell_kind!=0 || f.intersect { return "Use an unmodified cylinder stack or a full revolution" }
+        last=i
+        count+=1
+    }
+    if count==0 || fs[last].name.trim().is_empty() { return "Name the final turned solid before selecting it" }
+    let name=fs[last].name.clone()
+    for i in 0..fs.len() {
+        if i!=last && fs[i].name==name { return "Ambiguous turned target" }
+    }
+    let rows:Vec<Band>=[]
+    if h.turned.available && !h.turned.cavity && h.turned.reliefs.is_empty() &&
+        h.turned.ball==0.0 && h.turned.torus_major==0.0 && !h.turned.bands.is_empty() {
+        rows=h.turned.bands.clone()
+    } else if count!=1 || !turn_profile_ring(fs[last],fs,mut rows) {
+        return "Expected coaxial cylindrical steps or a full stepped revolution"
+    }
+    if rows.len()>64 { return "Use at most 64 OD stations" }
+    let depth=0.0f64
+    let radius=0.0f64
+    for i in 0..rows.len() {
+        let k=rows.len()-i-1
+        let row=rows[k]
+        let length=row.high-row.low
+        if row.inner!=0.0 || row.outer!=row.end || row.outer<radius+LATHE_MIN-LATHE_EPS ||
+            length<LATHE_MIN || (k>0 && (row.low-rows[k-1].high).abs()>TOL) {
+            return "Use solid, increasing, axis-aligned OD steps from the front"
+        }
+        profile.push(TurnStation {x:row.outer,length})
+        radius=row.outer
+        depth+=length
+    }
+    let body=tessellate(h.model.faces)
+    let mesh=Incidence {}
+    let shells:Vec<Shell>=[]
+    if !boundary_shells(body.mesh.vertices,body.mesh.indices,[],mut mesh,mut shells) ||
+        shells.len()!=1 || volume_of(h.model.faces)<=0.0 { return "Expected a single closed turned part" }
+    catalog.stock=CamStock {radius,depth}
+    catalog.targets.push(CamCandidate {target:move name,kind:"turn-profile",depth,diameter:2.0*radius,count:rows.len()})
+    ""
+}
+
+priv fn turn_bind(mut job:CamJob,features:[Feature]) -> str {
+    if features.is_empty() || job.operations.len()>128 { return "A linked turning profile requires a part history" }
+    let profile:Vec<TurnStation>=[]
+    let catalog=CamCatalog {}
+    let issue=turn_discover(features,mut profile,mut catalog)
+    if !issue.is_empty() { return issue }
+    for i in 0..job.operations.len() {
+        if job.operations[i].target.is_empty() || job.operations[i].suppressed { continue }
+        if job.operations[i].kind!="turn-profile" || !job.operations[i].profile.is_empty() ||
+            job.operations[i].target!=catalog.targets[0].target {
+            return "Operation ${i+1}: reselect one named turning profile without manual stations"
+        }
+        job.operations[i].profile=profile.clone()
+    }
+    ""
+}

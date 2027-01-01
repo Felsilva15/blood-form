@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "machine": "lathe",
+  "review": true,
+  "stock": {
+    "radius": 16,
+    "depth": 60
+  },
+  "clearance": 4,
+  "near": 1,
+  "tool": {
+    "diameter": 2,
+    "flute": 36,
+    "feed": 180,
+    "plunge": 75,
+    "stickout": 12,
+    "holder_diameter": 6,
+    "holder_length": 10
+  },
+  "tools": [
+    {
+      "diameter": 2,
+      "flute": 36,
+      "feed": 110,
+      "plunge": 45,
+      "stickout": 12,
+      "holder_diameter": 6,
+      "holder_length": 10,
+      "id": 2,
+      "nose_radius": 0.4
+    }
+  ],
+  "chuck": {
+    "front": -40,
+    "grip": 10,
+    "grip_radius": 16,
+    "jaw_radius": 24,
+    "body_radius": 30,
+    "body_length": 15,
+    "advance": 3
+  },
+  "operations": [
+    {
+      "id": 1,
+      "kind": "turn-profile",
+      "target": "Shaft",
+      "allowance": 0.8,
+      "step_down": 2,
+      "section_limit": 120
+    },
+    {
+      "id": 2,
+      "kind": "turn-profile",
+      "tool_id": 2,
+      "target": "Shaft",
+      "step_down": 1
+    }
+  ]
+}

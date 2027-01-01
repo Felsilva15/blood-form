@@ -1,0 +1,198 @@
+namespace bloodform
+
+priv fn panel_width(job:PanelJob) -> f64 {
+    if job.process=="router" { job.cutter } else { job.kerf }
+}
+
+priv fn panel_validate(job:PanelJob) -> str {
+    let router=job.process=="router"
+    if router {
+        if job.kerf!=0.0 || !cam_size(job.cutter) || !cam_size(job.flute) || !cam_size(job.step_down) {
+            return "Router requires cutter, flute and step_down without beam kerf"
+        }
+    } else if job.process=="laser" || job.process=="plasma" {
+        if job.cutter!=0.0 || job.flute!=0.0 || job.step_down!=0.0 || !cam_size(job.kerf) || !job.zones.is_empty() {
+            return "Laser and plasma require kerf without router parameters or vacuum zones"
+        }
+    } else { return "Choose router, plasma or laser" }
+    let diameter=panel_width(job)
+    if !cam_size(job.feed) || !cam_size(job.clearance) { return "Invalid feed or retract clearance" }
+    if !cam_size(job.head) || job.head<diameter || !cam_size(job.spacing) || !cam_size(job.margin) ||
+        job.spacing<diameter+job.head || 2.0*job.margin<diameter+job.head {
+        return "Margin or spacing cannot contain the head and cutter envelope"
+    }
+    if !cam_size(job.tab) { return "A positive tab width must retain every panel" }
+    if job.sheets.is_empty() || job.sheets.len()>16 || job.parts.is_empty() || job.parts.len()>128 ||
+        job.zones.len()>64 { return "Expected 1..16 sheets, 1..128 parts and at most 64 zones" }
+    for i in 0..job.sheets.len() {
+        let s=job.sheets[i]
+        if s.id==0 || s.id>999999 || !cam_size(s.width) || !cam_size(s.length) || !cam_size(s.thickness) ||
+            s.width<=2.0*job.margin || s.length<=2.0*job.margin { return "Invalid sheet or margin" }
+        for j in 0..i { if job.sheets[j].id==s.id { return "Duplicate sheet ID" } }
+    }
+    for zone in job.zones {
+        let found=false
+        for sheet in job.sheets {
+            if zone.sheet!=sheet.id { continue }
+            found=zone.x>=0.0 && zone.y>=0.0 && cam_size(zone.width) && cam_size(zone.length) &&
+                zone.x+zone.width<=sheet.width && zone.y+zone.length<=sheet.length
+        }
+        if !found { return "Vacuum zone outside the selected sheet" }
+    }
+    let copies=0u64
+    for i in 0..job.parts.len() {
+        let part:view PanelPart=job.parts[i]
+        if part.id==0 || part.id>999999 || part.quantity<1 || part.quantity>128 || part.holes.len()>64 ||
+            !cam_size(part.width) || !cam_size(part.length) || !cam_size(part.thickness) {
+            return "Invalid part dimensions, ID, quantity or hole count"
+        }
+        for j in 0..i { if job.parts[j].id==part.id { return "Duplicate part ID" } }
+        if router && (job.flute<part.thickness || part.thickness/job.step_down>1024.0) {
+            return "Check cutter flute and layer count"
+        }
+        copies+=part.quantity
+        if copies>128 { return "Expected at most 128 copies across all parts" }
+        if std.num.min(part.width,part.length)<=job.tab+diameter {
+            return "Panel too small for compensated tab and corners"
+        }
+        let normals:Vec<XY>=[]
+        if !part.points.is_empty() {
+            if part.points.len()<3 || part.points.len()>128 || !cam_xy_normals(part.points,mut normals) {
+                return "Panel outline must have 3 to 128 strictly convex vertices"
+            }
+            for k in 0..part.points.len() {
+                let p=part.points[k]
+                let q=part.points[(k+1)%part.points.len()]
+                if !(p.x>=0.0 && p.x<=part.width && p.y>=0.0 && p.y<=part.length) ||
+                    cam_length_xy(p,q)<=job.tab+diameter {
+                    return "Panel wall outside nominal bounds or too short to retain a tab"
+                }
+            }
+        }
+        for k in 0..part.holes.len() {
+            let h=part.holes[k]
+            let gap=h.diameter*0.5
+            if !cam_size(h.diameter) || h.diameter<=diameter+CAM_XY_EPS ||
+                !(h.x>gap && h.y>gap && h.x<part.width-gap && h.y<part.length-gap) {
+                return "Hole must exceed cutter or kerf and stay inside the part"
+            }
+            for n in 0..normals.len() {
+                if cam_xy_side(XY {x:h.x,y:h.y},part.points[n],normals[n],gap)>= -CAM_XY_EPS {
+                    return "Panel bore reaches an outline wall"
+                }
+            }
+            for j in 0..k {
+                let q=part.holes[j]
+                let x=q.x-h.x
+                let y=q.y-h.y
+                let sum=0.5*(h.diameter+q.diameter)
+                if x*x+y*y<=sum*sum { return "Panel holes overlap or touch" }
+            }
+        }
+    }
+    ""
+}
+
+priv fn panel_piece(sheet:u64,x:f64,y:f64,right:f64,top:f64,mut free:Vec<PanelRect>) {
+    if right-x>=0.001 && top-y>=0.001 {
+        free.push(PanelRect {sheet,x,y,width:right-x,length:top-y})
+    }
+}
+
+// Split a single free rectangle around the reserved footprint. Left and
+// right strips own the full height. Top and bottom own only the middle.
+// All saved remnants are disjoint and already include spacing setbacks.
+priv fn panel_split(index:u64,p:PanelPlaced,gap:f64,mut free:Vec<PanelRect>) {
+    let a=free[index]
+    let old=free.pop() ?? { return }
+    if index<free.len() { free[index]=old }
+    let right=a.x+a.width
+    let top=a.y+a.length
+    let lo=std.num.max(a.x,p.x-gap)
+    let hi=std.num.min(right,p.x+p.width+gap)
+    panel_piece(a.sheet,a.x,a.y,lo,top,mut free)
+    panel_piece(a.sheet,hi,a.y,right,top,mut free)
+    panel_piece(a.sheet,lo,a.y,hi,p.y-gap,mut free)
+    panel_piece(a.sheet,lo,p.y+p.length+gap,hi,top,mut free)
+}
+
+priv fn panel_place(job:PanelJob,part:PanelPart,copy:u64,mut result:PanelReport) -> bool {
+    for sheet in job.sheets {
+        if part.sheet!=0 && sheet.id!=part.sheet { continue }
+        if sheet.thickness!=part.thickness { continue }
+        let best=PanelPlaced {sheet:sheet.id,part:part.id,copy,x:1e30,y:1e30,width:0.0,length:0.0,rotated:false}
+        let index=0u64
+        for i in 0..result.remnants.len() {
+            let a=result.remnants[i]
+            if a.sheet!=sheet.id { continue }
+            for k in 0..std.num.max(1u64,job.zones.len()) {
+                let z=if job.zones.is_empty() { a } else { job.zones[k] }
+                if z.sheet!=a.sheet { continue }
+                let x=std.num.max(a.x,z.x)
+                let y=std.num.max(a.y,z.y)
+                let right=std.num.min(a.x+a.width,z.x+z.width)
+                let top=std.num.min(a.y+a.length,z.y+z.length)
+                if y>best.y || (y==best.y && x>=best.x) { continue }
+                for rotated in [false,true] {
+                    if rotated && part.grain { continue }
+                    let width=if rotated { part.length } else { part.width }
+                    let length=if rotated { part.width } else { part.length }
+                    if x+width>right || y+length>top { continue }
+                    index=i
+                    best=PanelPlaced {sheet:sheet.id,part:part.id,copy,x,y,width,length,rotated}
+                    break
+                }
+            }
+        }
+        if best.width>0.0 {
+            panel_split(index,best,job.spacing,mut result.remnants)
+            result.placements.push(best)
+            return true
+        }
+    }
+    false
+}
+
+priv fn panel_layout(job:PanelJob,mut result:PanelReport) -> str {
+    let total=0.0f64
+    let used=0.0f64
+    for s in job.sheets {
+        total+=s.width*s.length
+        panel_piece(s.id,job.margin,job.margin,s.width-job.margin,s.length-job.margin,mut result.remnants)
+    }
+    // Stable largest-area first. Honor explicit sheet assignments before
+    // flexible ones, then try input sheet order and the lowest left corner.
+    let done=Vec.filled<bool>(job.parts.len(),false)
+    for _ in 0..job.parts.len() {
+        let index=0u64
+        let area= -1.0f64
+        let fixed=false
+        for i in 0..job.parts.len() {
+            if done[i] { continue }
+            let p:view PanelPart=job.parts[i]
+            let size=p.width*p.length
+            if (p.sheet!=0 && !fixed) || ((p.sheet!=0)==fixed && size>area) {
+                fixed=p.sheet!=0
+                index=i
+                area=size
+            }
+        }
+        done[index]=true
+        let part:view PanelPart=job.parts[index]
+        if !part.points.is_empty() {
+            area=0.0
+            for k in 2..part.points.len() {
+                area+=0.5*specialty_area(part.points[0],part.points[k-1],part.points[k]).abs()
+            }
+        }
+        for h in part.holes { area-=0.25*PI*h.diameter*h.diameter }
+        for copy in 1..(part.quantity+1) {
+            if !panel_place(job,part,copy,mut result) {
+                return "Part ${part.id}, copy $copy did not fit with sheet, thickness, spacing, zone and grain constraints"
+            }
+            used+=area
+        }
+    }
+    result.utilization=100.0*used/total
+    ""
+}

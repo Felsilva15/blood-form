@@ -1,0 +1,62 @@
+namespace workbench
+
+test "Turning setup exposes jaw attachment and station-based profiles" {
+    let s=State {region_name:"cam-manager",ribbon_tab:"Turning",query:"open"}
+    let view=std.json.decode<SetupDisplay>(panel(s))?
+    assert view.html.contains("value=\"turn-profile\"") && view.html.contains("Attach chuck") && view.html.contains("Insert nose")
+}
+
+
+test "Turning setup snapshots edited stations and grip without dropping hardware" {
+    let s=State {region_name:"cam-manager",ribbon_tab:"Turning",query:"add-chuck"}
+    let attached=std.json.decode<SetupDisplay>(panel(s))?
+    assert attached.job.chuck.is_some() && attached.html.contains("name=\"chuck.front\"")
+    s.cam_plan=.Some(attached.job.clone())
+    s.query="add"
+    s.values.insert("kind","turn-profile")
+    s.values.insert("chuck.front","-40")
+    s.values.insert("chuck.advance","3")
+    s.values.insert("chuck.grip","10")
+    s.values.insert("tool.nose_radius","0.4")
+    let profiles=std.json.decode<SetupDisplay>(panel(s))?
+    assert profiles.selected==1 && profiles.job.operations[1].profile.len()==3
+    assert profiles.html.contains("name=\"profile\"") && profiles.html.contains("name=\"section_limit\"")
+    s.cam_plan=.Some(profiles.job.clone())
+    s.selected=1
+    s.query="generate"
+    s.values.insert("profile","8,10\n12,8")
+    s.values.insert("section_limit","120")
+    s.values.insert("allowance","1")
+    let view=std.json.decode<SetupDisplay>(panel(s))?
+    let op:view SetupCut=view.job.operations[1]
+    assert op.x==0.0 && op.z==0.0 && op.length==0.0
+    assert op.profile.len()==2 && op.profile[1].x==12.0 && op.profile[1].length==8.0
+    assert op.section_limit==120.0 && op.allowance==1.0 && !view.part
+    assert view.job.tool.nose_radius==0.4 && view.job.chuck.is_some()
+    if view.job.chuck is .Some(c) { assert c.front== -40.0 && c.advance==3.0 && c.grip==10.0 }
+    s.values.insert("profile","8,10\n12")
+    let bad=std.json.decode<SetupDisplay>(panel(s))?
+    assert !bad.error.is_empty()
+    s.values=Map.new()
+    s.query="remove-chuck"
+    let detached=std.json.decode<SetupDisplay>(panel(s))?
+    assert !detached.job.chuck.is_some()
+}
+
+test "Turning setup associates a named profile and clears the manual station list" {
+    let job=setup_initial("lathe")
+    job.operations=[setup_example("lathe","turn-profile",7)]
+    let s=State {region_name:"cam-manager",cam_plan:.Some(move job),query:"switch-target"}
+    s.cam_targets=.Some(SetupTargets {stock:.Some(SetupStock {radius:12.0,depth:30.0}),
+        targets:[SetupCandidate {kind:"turn-profile",target:"Spindle",count:3,depth:30.0}]})
+    s.values.insert("target","Spindle")
+    let linked=std.json.decode<SetupDisplay>(panel(s))?
+    let op:view SetupCut=linked.job.operations[0]
+    assert linked.part && op.profile.is_empty() && op.target=="Spindle"
+    assert linked.html.contains("Turned part") && !linked.html.contains("name=\"profile\"")
+    assert linked.job.stock.radius==16.0 && linked.job.stock.depth==60.0
+    s.cam_plan=.Some(linked.job.clone())
+    s.values.insert("target","")
+    let manual=std.json.decode<SetupDisplay>(panel(s))?
+    assert !manual.part && manual.job.operations[0].profile.len()==3 && manual.job.operations[0].id==7
+}

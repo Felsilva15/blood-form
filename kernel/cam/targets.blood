@@ -144,7 +144,7 @@ priv fn cam_bind_cut(fs:[Feature],h:History,i:u64,c:CamCandidate,origin:Point,to
     if !c.error.is_empty() { return c.error.clone() }
     if op.x!=0.0 || op.y!=0.0 || op.z!=0.0 || op.depth!=0.0 || op.width!=0.0 ||
         op.length!=0.0 || !op.points.is_empty() || !op.islands.is_empty() { return "Remove explicit geometry from a linked operation" }
-    if op.kind!=c.kind && !(op.kind=="finish" && c.kind=="pocket") &&
+    if op.kind!=c.kind && !((op.kind=="finish" || op.kind=="adaptive" || op.kind=="rest") && c.kind=="pocket") &&
         !(op.kind=="bore" && c.kind=="drill" && c.count==1) {
         return "Selected feature no longer matches this operation"
     }
@@ -172,6 +172,7 @@ priv fn cam_bind_cut(fs:[Feature],h:History,i:u64,c:CamCandidate,origin:Point,to
         return ""
     }
     if grouped_sketch(s) {
+        if op.kind!="pocket" && op.kind!="finish" { return "Use a pocket or wall finish for island clearing" }
         let loops:Vec<RegionLoop>=[]
         if region_loops(s.profiles,fs,h.frames,mut loops)!=0 {
             return "Could not recover the sketch boundaries"
@@ -215,7 +216,7 @@ priv fn cam_bind_cut(fs:[Feature],h:History,i:u64,c:CamCandidate,origin:Point,to
             op.points.push(XY {x:p.x,y:p.y})
         }
         let normals:Vec<XY>=[]
-        if op.kind!="finish" && !cam_xy_normals(op.points,mut normals) {
+        if op.kind=="pocket" && !cam_xy_normals(op.points,mut normals) {
             op.kind="region"
         }
     }
@@ -229,6 +230,7 @@ priv fn cam_bind_targets(mut job:CamJob,features:[Feature]) -> str {
         if features.is_empty() { return "" }
         return "A part requires one mill relief operation or named mill targets"
     }
+    if job.machine=="lathe" { return turn_bind(mut job,features) }
     if job.machine!="mill" || job.operations.len()>128 || features.is_empty() {
         return "Named milling targets require a part history"
     }
@@ -261,6 +263,13 @@ pub fn cam_targets(data:[u8],mut out:[u8]) -> i32 {
     let fs:Vec<Feature>=[]
     let h=History {}
     let issue=cam_identify(input.features,mut fs,mut h,mut plate)
-    if !issue.is_empty() { return cam_write(std.json.encode(CamError {error:move issue}),mut out) }
+    if !issue.is_empty() {
+        let catalog=CamCatalog {}
+        let profile:Vec<TurnStation>=[]
+        if turn_discover(input.features,mut profile,mut catalog).is_empty() {
+            return cam_write(std.json.encode(catalog),mut out)
+        }
+        return cam_write(std.json.encode(CamError {error:move issue}),mut out)
+    }
     cam_write(std.json.encode(plate.catalog),mut out)
 }
