@@ -20,15 +20,9 @@ priv fn strategy_flank(job:StrategyJob,mut result:StrategyReport) -> str {
     if holder<=TOL { return "Flank holder reaches wall" }
     result.minimum=std.num.min(floor,holder)
     result.width=job.span
-    let end=job.span*0.5+job.holder+job.clearance
     let safe=job.height+job.clearance+job.radius*angle.sin()
-    let index=0u64
-    for p in [vec(-end,base.y,safe),vec(-end,base.y,base.z),vec(end,base.y,base.z),vec(end,base.y,safe)] {
-        let kind=if index==0 { "approach" } else if index==1 { "lower" } else if index==2 { "cut" } else { "retract" }
-        let why=strategy_move(job,p,job.tilt,90.0,kind,0.0,mut result)
-        if !why.is_empty() { return why }
-        index+=1
-    }
+    let why=strategy_line(job,base,safe,mut result)
+    if !why.is_empty() { return why }
     // Reconstruct the cutting station from pivots and B,C, independent
     // of the nominal tip. Measure the radial stock at nine wall heights.
     let first=strategy_center(job,result.moves[1])

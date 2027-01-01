@@ -73,3 +73,25 @@ test "CAM strategy rejects clamps on the swept tool and malformed poses" {
     q.feed=0.0
     assert !strategy_run(q,mut r).is_empty()
 }
+
+test "CAM strategy edge cuts the full projected bevel and keeps stock below it" {
+    let raw=r#"{"kind":"edge","radius":4,"tip":0.5,"half_angle":45,"tilt":15,"reach":22,"holder":7,"length":12,"feed":120,"clearance":5,"height":12,"tolerance":0.01,"span":40,"width":1,"web":8}"#
+    let job=std.json.decode<StrategyJob>(raw)?
+    let r=StrategyReport {}
+    assert strategy_run(job,mut r)==""
+    assert !r.qualified && r.moves.len()==4 && r.width==1.0 && r.minimum>0.0
+    assert r.moves[1].center.x< -20.0 && r.moves[2].center.x>20.0
+    assert (r.sections[r.sections.len()-1].at-3.0f64.sqrt()).abs()<1e-8
+    for s in r.sections {
+        assert (s.actual+s.at/3.0f64.sqrt()-1.0).abs()<1e-8
+    }
+    job.web=10.5
+    assert strategy_run(job,mut r).contains("web")
+    job.web=8.0
+    job.tilt=0.0
+    assert strategy_run(job,mut r)==""
+    assert (r.moves[2].center.y-1.75).abs()<1e-8
+    assert (r.moves[2].center.z+2.25).abs()<1e-8
+    job.fixtures=[CamBox {x:0.0,y: -0.5,z: -0.5,width:1.0,length:1.0,height:1.0}]
+    assert strategy_run(job,mut r).contains("fixture")
+}

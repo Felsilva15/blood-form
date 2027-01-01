@@ -10,7 +10,7 @@ The planner selects B between 1° and 75° and the closest C winding in ±360°.
 
 Center coordinates and unwrapped B and C are interpolated along each segment. For gauge length G and angular increments in radians the center displacement caused by chordal pivot interpolation is bounded by G (|ΔB| + |ΔC|)² / 8. Subdivision continues until that bound meets tolerance, subject to the 4,096 position budget. The forward check reconstructs each midpoint. The test suite also independently reconstructs 15 interior positions per span. Swept assembly boxes include this error. Conservative checks may reject a clear path.
 
-Each XY sample reports a nominal cut height and an interval obtained from the inscribed and enclosing swept balls. A floor is a protected minimum Z at that sample. Material between samples has no floor guarantee. The head checks use an intact stock plane and admit only spherical-cap engagement. This limits the model to shallow guided cuts. See [guided cuts](guided-strategies.md) for separate planar flank and circular backbore cases. Arbitrary changing-axis cavities and automatic avoidance over an arbitrary solid remain unavailable.
+Each XY sample reports a nominal cut height and an interval obtained from the inscribed and enclosing swept balls. A floor is a protected minimum Z at that sample. Material between samples has no floor guarantee. The head checks use an intact stock plane and admit only spherical-cap engagement. This limits the model to shallow guided cuts. See [guided cuts](guided-strategies.md) for separate planar flank, straight edge and circular backbore cases. Arbitrary changing-axis cavities and automatic avoidance over an arbitrary solid remain unavailable.
 
 ## Wrapped curve
 

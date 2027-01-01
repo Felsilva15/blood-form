@@ -58,7 +58,7 @@ priv fn cam_simulation_commands(s:State) -> str {
     let files=ribbon_action("cam-job-download","Job JSON",Caption {icon:"file",help:"Download the toolpath settings"},ready)
     files.push(ribbon_action("cam-download","Download report",Caption {icon:"download",help:"Download the moves and stock simulation"},ready))
     let index=ribbon_action("cam-workcell","Indexed cuts",Caption {icon:"cad-revolve",help:"Review a shared 3D stock across locked orientations"},true)
-    index.push(ribbon_action("cam-strategy","Guided cuts",Caption {icon:"cad-surface",help:"Review inclined wall contact and bore access"},!s.preview && s.final_view))
+    index.push(ribbon_action("cam-strategy","Guided cuts",Caption {icon:"cad-surface",help:"Review inclined walls, backbores and edge breaks"},!s.preview && s.final_view))
     index.push(ribbon_action("cam-guide","Rotary motion",Caption {icon:"cad-inspect",help:"Check simultaneous ball contact and wrapped guides"},!s.preview && s.final_view))
     let channels=ribbon_action("cam-channels","Channels",Caption {icon:"cad-revolve",help:"Simulate two channels and a bar transfer"},!s.preview && s.final_view)
     "${command_group("Playback",playback)}${command_group("Export",files)}<span class=\"cam-status\">$status</span>${command_group("Orientation",index)}${command_group("Schedule",channels)}"

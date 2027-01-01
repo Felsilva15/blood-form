@@ -27,3 +27,16 @@ test "Guided strategies show kernel section errors, travel and limits" {
     let bad=strategy_dialog(s)
     assert bad.contains("id=\"lab-form\"") && !bad.contains("data-lab=\"download\"")
 }
+
+test "Guided strategies expose edge dimensions and depth stations" {
+    let s=State {region_name:"lab-strategy",query:"edge"}
+    let request=strategy_request(s)
+    assert request.contains("half_angle") && request.contains("width") && request.contains("web")
+    s.query="import"
+    s.laboratory_input=request.clone()
+    assert strategy_request(s)==request
+    s.laboratory_result=r#"{"kind":"edge","qualified":false,"moves":[],"seconds":3,"maximum":0,"minimum":0.5,"width":1,"sections":[{"at":0,"actual":1,"target":1,"error":0}],"warnings":[]}"#
+    let html=strategy_dialog(s)
+    assert html.contains("data-lab=\"edge\"")
+    assert html.contains("Top setback") && html.contains("Depth mm") && !html.contains("Radial width")
+}
