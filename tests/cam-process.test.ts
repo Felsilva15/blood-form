@@ -67,3 +67,23 @@ test('ambiguous or stale names and unrecognized fields fail before issuing a pre
   assert.throws(() => engine.processCam(raw.replace('"Blank"', '"Mounts"')), /Ambiguous/)
   assert.throws(() => engine.processCam(raw.replace('"x": 59', '"x": 30')), /fixture/)
 })
+
+test('recipe resolves cutting data against material and preserves round workholding identity', () => {
+  const recipe = JSON.parse(raw)
+  recipe.material = '6082-T6'
+  recipe.operations[0].operation.cutting = { material: '6082-T6', feed: 260 }
+  Object.assign(recipe.fixtures[0], { id: 51, role: 'support', shape: 'cylinder', length: 8 })
+  const simulate = () => engine.processCam(JSON.stringify(recipe))
+  const initial = simulate()
+  const resolved = JSON.parse(initial.job)
+  assert.equal(resolved.material, recipe.material)
+  assert.equal(initial.report.path.moves.find((m) => m.kind === 'cut')?.feed, 260)
+  assert.deepEqual(resolved.fixtures, recipe.fixtures)
+  assert.deepEqual(initial.report, engine.planCam(resolved, recipe.features))
+  recipe.material = '7075-T6'
+  assert.throws(simulate, /material/)
+  recipe.material = '6082-T6'
+  recipe.approval = initial.revision
+  recipe.fixtures[0].id += 1
+  assert.throws(simulate, /stale/)
+})

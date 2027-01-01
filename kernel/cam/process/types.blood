@@ -6,6 +6,7 @@ priv struct CamNamedTool { name:str,tool:CamTool }
 priv struct CamNamedCut { name:str,tool:str,operation:CamOp }
 @derive(std.Json)
 priv struct CamProcess {
+    @std.Json(omit_empty) material:str=""
     units:str,features:Vec<Feature>,stock:CamStock,clearance:f64
     resolution:f64=0.0,origin:Point=Point {x:0.0,y:0.0,z:0.0}
     fixtures:Vec<CamBox> = []

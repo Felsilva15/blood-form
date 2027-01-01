@@ -7,6 +7,7 @@ priv fn cam_process_keys(raw:std.json.Value,typed:std.json.Value,group:str,depth
     if depth>24 { return false }
     if raw is .Object {keys,values} {
         if keys.len()>192 { return false }
+        if group=="fixtures" && !cam_keys(raw,"workholding") { return false }
         if group=="operation" && !cam_keys(raw,"operations") { return false }
         if group=="tool" && !cam_keys(raw,"tool") { return false }
         for i in 0..keys.len() {
@@ -46,7 +47,7 @@ priv fn cam_catalog_job(input:CamProcess,mut result:CamProcessReport) -> str {
         input.features.is_empty() || input.features.len()>128 { return "Use 1..64 named tools, 1..128 operations and 1..128 features" }
     let primary=input.tools[0].tool.clone()
     primary.id=0
-    let job=CamJob {machine:"mill",version:1,review:true,origin:input.origin,stock:input.stock,
+    let job=CamJob {machine:"mill",version:1,material:input.material.clone(),review:true,origin:input.origin,stock:input.stock,
         clearance:input.clearance,resolution:input.resolution,tool:primary,travel:input.travel,fixtures:input.fixtures.clone()}
     for i in 0..input.tools.len() {
         let row:view CamNamedTool=input.tools[i]
