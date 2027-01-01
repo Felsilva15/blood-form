@@ -109,7 +109,7 @@ Use millimetres, minutes and mm/min. Stock runs from Z zero down to `-stock.dept
 | `tools` | Optional array of numbered tool snapshots. Set `tool_id` per operation and `suppressed` to omit a cut. |
 | `clearance` | Positive distance above Z zero. Also sets the lathe's radial clearance. |
 | `travel` | Optional box bounding the programmed reference point, including the initial position. Specify minimum `x`, `y`, `z` and positive `width`, `length`, `height`. |
-| `fixtures` | Up to 64 boxes in the same format for milling only. Contact with any fixture rejects the plan. |
+| `fixtures` | Up to 64 [boxes or vertical cylinders](stock-review.md#milling-workholding) for milling only. Contact with any fixture rejects the plan. |
 | `resolution` | Target spacing for the block or sheet simulation. Omit it for approximately 64 cells on the longer side. Smaller positive values give finer sampling. |
 
 Jobs accept 1–128 operations and up to 50,000 position records. Inputs are limited to 1 MiB and reports to 16 MiB. Stock dimensions, tool sizes, feeds, clearance and positive pass sizes range from 0.001 to 100,000 in their respective units. The kernel rejects unknown keys and unsupported operations. The JSON API also rejects duplicate keys in raw job text.

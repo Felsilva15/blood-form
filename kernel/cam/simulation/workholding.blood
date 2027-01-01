@@ -1,0 +1,62 @@
+namespace bloodform
+
+// The lower corner and size describe the enclosing box. Cylinders stand
+// parallel to Z, with the given diameter in both horizontal dimensions.
+@derive(Copy,std.Json)
+priv enum CamFixtureShape { box, cylinder }
+@derive(Copy,std.Json)
+priv enum CamFixtureRole { clamp, locator, support }
+
+@derive(std.Json)
+priv struct CamFixtureContact {
+    number:u64,id:u32,role:CamFixtureRole,shape:CamFixtureShape,component:str
+}
+@derive(std.Json)
+priv struct CamFixtureOutline { number:u64,points:Vec<XY> }
+
+priv fn cam_fixtures_valid(fixtures:[CamBox]) -> str {
+    if fixtures.len()>64 { return "too many fixtures" }
+    for i in 0..fixtures.len() {
+        let b=fixtures[i]
+        if !cam_box_dimensions(b) { return "invalid fixture ${i+1} dimensions" }
+        if b.shape is .Some(.cylinder) && (b.width!=b.length || !cam_size(b.width) || !cam_size(b.height)) {
+            return "invalid fixture ${i+1}: a vertical cylinder needs equal width and length, with diameter and height at least 0.001 mm"
+        }
+        let id=b.id ?? (i+1).to_u32()
+        if id==0 || id>999999999 { return "invalid fixture ID at position ${i+1}" }
+        for j in 0..i {
+            if (fixtures[j].id ?? (j+1).to_u32())==id { return "duplicate fixture ID $id" }
+        }
+    }
+    ""
+}
+
+priv fn cam_fixture_title(b:CamBox,number:u64) -> str {
+    if !b.id.is_some() && !b.shape.is_some() && !b.role.is_some() { return "fixture $number" }
+    let shape=if b.shape is .Some(.cylinder) { "cylinder" } else { "box" }
+    let role=match b.role { .Some(.locator)=>"locator", .Some(.support)=>"support", _=>"clamp" }
+    "fixture $number ($shape $role, ID ${b.id ?? number.to_u32()})"
+}
+
+priv fn cam_fixture_clearance(gap:f64,component:str,b:CamBox,number:u64,at:u64,mut report:CamResult) {
+    if report.clearance_min>=0.0 && gap>=report.clearance_min { return }
+    cam_clearance(gap,"$component / ${cam_fixture_title(b,number)}",at,mut report)
+    report.clearance_fixture=.Some(CamFixtureContact {number,id:b.id ?? number.to_u32(),
+        role:b.role ?? .clamp,shape:b.shape ?? .box,component:component.clone()})
+}
+
+// This display polygon never participates in the analytic clearance check.
+priv fn cam_fixture_outlines(fixtures:[CamBox],mut report:CamResult) {
+    for i in 0..fixtures.len() {
+        let b=fixtures[i]
+        if b.shape is .Some(.cylinder) {
+            let r=0.5*b.width
+            let points:Vec<XY>=[]
+            for j in 0..48u64 {
+                let a=2.0*PI*j.to_f64()/48.0
+                points.push(XY {x:b.x+r+r*a.cos(),y:b.y+r+r*a.sin()})
+            }
+            report.fixture_outlines.push(CamFixtureOutline {number:i+1,points:move points})
+        }
+    }
+}

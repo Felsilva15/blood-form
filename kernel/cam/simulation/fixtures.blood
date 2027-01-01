@@ -1,9 +1,13 @@
 namespace bloodform
 
-// Exact distance between the tool's swept axis segment and a box in XY.
-// Either they intersect, or their closest points include a rectangle
-// corner or a segment endpoint.
+// Exact XY distance from the swept axis to a disk or rectangle. For a
+// disk subtract its radius from the center distance. For a disjoint
+// rectangle the closest pair includes a corner or a segment endpoint.
 priv fn cam_clamp_distance(s:CamSweep,box:CamBox) -> f64 {
+    if box.shape is .Some(.cylinder) {
+        let r=0.5*box.width
+        return std.num.max(0.0,cam_axis_distance2(s,box.x+r,box.y+r).sqrt()-r)
+    }
     let right=box.x+box.width
     let top=box.y+box.length
     if s.x1>=box.x && s.x0<=right && s.y1>=box.y && s.y0<=top {
@@ -25,6 +29,10 @@ priv fn cam_clamp_distance(s:CamSweep,box:CamBox) -> f64 {
 }
 
 priv fn cam_valid_box(b:CamBox) -> bool {
+    !b.shape.is_some() && !b.role.is_some() && !b.id.is_some() && cam_box_dimensions(b)
+}
+
+priv fn cam_box_dimensions(b:CamBox) -> bool {
     for v in [b.x,b.y,b.z,b.width,b.length,b.height] {
         if !v.is_finite() || v.abs()>100000.0 { return false }
     }
@@ -36,6 +44,7 @@ priv fn cam_clearance(gap:f64,pair:str,at:u64,mut report:CamResult) {
         report.clearance_min=gap
         report.clearance_pair=pair.clone()
         report.clearance_move=at
+        report.clearance_fixture=.None
     }
 }
 
@@ -52,17 +61,13 @@ priv fn cam_fixture_gap(s:CamSweep,high:f64,tool:CamTool,box:CamBox,number:u64,a
     // With no assembly supplied, retain the conservative infinite shank.
     let stop=if tool.holder_diameter==0.0 { 1e30 } else { high+tool.stickout }
     let gap=cam_section_gap(distance,0.5*tool.diameter,s.z,stop,box)
-    if gap<=1e-8 { return "cutter or shank contact with fixture $number (clearance <= 1e-8 mm)" }
-    if report.clearance_min<0.0 || gap<report.clearance_min {
-        cam_clearance(gap,"cutter or shank / fixture $number",at,mut report)
-    }
+    if gap<=1e-8 { return "cutter or shank contact with ${cam_fixture_title(box,number)} (clearance <= 1e-8 mm)" }
+    cam_fixture_clearance(gap,"cutter or shank",box,number,at,mut report)
     if tool.holder_diameter>0.0 {
         let separation=cam_section_gap(distance,0.5*tool.holder_diameter,
             s.z+tool.stickout,stop+tool.holder_length,box)
-        if separation<=1e-8 { return "holder contact with fixture $number (clearance <= 1e-8 mm)" }
-        if report.clearance_min<0.0 || separation<report.clearance_min {
-            cam_clearance(separation,"holder / fixture $number",at,mut report)
-        }
+        if separation<=1e-8 { return "holder contact with ${cam_fixture_title(box,number)} (clearance <= 1e-8 mm)" }
+        cam_fixture_clearance(separation,"holder",box,number,at,mut report)
     }
     ""
 }

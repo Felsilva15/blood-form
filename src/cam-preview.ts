@@ -55,6 +55,14 @@ export function drawCamPreview(
     x1 = Math.max(x1, x)
     y1 = Math.max(y1, y)
   }
+  if (frame && mill && display !== 'path') {
+    for (const { x, y, z, width, length, height } of job.fixtures ?? []) {
+      x0 = Math.min(x0, project(x, y)[0])
+      x1 = Math.max(x1, project(x + width, y + length)[0])
+      y0 = Math.min(y0, project(x, y + length, z + height)[1])
+      y1 = Math.max(y1, project(x + width, y, z)[1])
+    }
+  }
   // Reserve room below the plot for the axes even when the stock fills its width.
   const scale = Math.min(Math.max(1, w - 36) / (x1 - x0), Math.max(1, h - 64) / (y1 - y0))
   const screen = ([x, y]: Point): Point => [
@@ -126,9 +134,32 @@ export function drawCamPreview(
     ctx.imageSmoothingEnabled = false
     ctx.drawImage(raster, 0, 0)
     ctx.restore()
-    for (const box of job.fixtures ?? []) {
+    for (const [i, box] of (job.fixtures ?? []).entries()) {
       const { x, y, z, width, length, height } = box
       const top = z + height
+      // Blood provides the contour. Only project its two rims and connect
+      // corresponding vertices. Clearance never uses this display polygon.
+      const ring = plan.fixture_outlines?.find((outline) => outline.number === i + 1)
+      if (ring) {
+        const upper = ring.points.map((p) => point(p.x, p.y, top))
+        const lower = ring.points.map((p) => point(p.x, p.y, z))
+        panel(0.2, ...lower)
+        ctx.fillStyle = muted
+        ctx.globalAlpha = 0.3
+        for (let j = 0; j < upper.length; j++) {
+          const next = (j + 1) % upper.length
+          ctx.beginPath()
+          ctx.moveTo(...lower[j])
+          ctx.lineTo(...lower[next])
+          ctx.lineTo(...upper[next])
+          ctx.lineTo(...upper[j])
+          ctx.closePath()
+          ctx.fill()
+        }
+        ctx.globalAlpha = 1
+        panel(0.8, ...upper)
+        continue
+      }
       panel(
         0.7,
         point(x, y, top),
