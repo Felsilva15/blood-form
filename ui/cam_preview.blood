@@ -98,9 +98,8 @@ priv fn pilot_feedback(s:State) -> str {
 }
 
 test "Reference machine receipt is offered only after checking the saved file" {
-    let s=State {}
+    let s=State {region_name:"pilot-feedback"}
     assert !pilot_feedback(s).contains("pilot-receipt")
     s.query="verified"
     assert pilot_feedback(s).contains("pilot-receipt")
-}
 }
