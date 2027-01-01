@@ -1,0 +1,79 @@
+{
+  "radius": 10,
+  "length": 120,
+  "grip": 5,
+  "exposed": 20,
+  "guide": 26,
+  "kerf": 1,
+  "bushing": {
+    "front": 15,
+    "length": 4,
+    "radius": 10.05,
+    "outer": 14
+  },
+  "programs": [
+    {
+      "id": 5,
+      "job": "{\"machine\":\"lathe\",\"stock\":{\"radius\":10,\"depth\":120},\"tool\":{\"diameter\":2,\"flute\":20,\"feed\":180,\"plunge\":75,\"stickout\":6,\"holder_length\":8,\"holder_diameter\":4},\"clearance\":4,\"operations\":[{\"kind\":\"turn\",\"x\":8,\"length\":15,\"step_down\":2}]}"
+    },
+    {
+      "id": 6,
+      "job": "{\"machine\":\"mill\",\"stock\":{\"width\":120,\"length\":20,\"depth\":20},\"tool\":{\"diameter\":4,\"flute\":24,\"feed\":180,\"plunge\":90,\"stickout\":25,\"holder_diameter\":8,\"holder_length\":10},\"clearance\":4,\"resolution\":0.5,\"operations\":[{\"kind\":\"drill\",\"x\":9,\"y\":10,\"depth\":20,\"step_down\":5}]}"
+    }
+  ],
+  "events": [
+    {
+      "id": 1,
+      "channel": 1,
+      "kind": "advance",
+      "start": 0,
+      "duration": 1,
+      "value": 10
+    },
+    {
+      "id": 2,
+      "channel": 1,
+      "kind": "turn",
+      "start": 1,
+      "duration": 50,
+      "program": 5,
+      "station": 1
+    },
+    {
+      "id": 3,
+      "channel": 1,
+      "kind": "cross",
+      "start": 51,
+      "duration": 50,
+      "program": 6,
+      "station": 2,
+      "value": 90
+    },
+    {
+      "id": 4,
+      "channel": 2,
+      "kind": "pickup",
+      "start": 101,
+      "duration": 1,
+      "wait": 3
+    },
+    {
+      "id": 5,
+      "channel": 1,
+      "kind": "cutoff",
+      "start": 102,
+      "duration": 1,
+      "wait": 4,
+      "value": 20,
+      "station": 1
+    },
+    {
+      "id": 6,
+      "channel": 2,
+      "kind": "release",
+      "start": 103,
+      "duration": 1,
+      "wait": 5
+    }
+  ]
+}

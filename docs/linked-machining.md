@@ -65,17 +65,25 @@ A linked pocket can use a single grouped sketch with straight edges, one outer b
   "step_down": 2,
   "step_over": 1,
   "points": [
-    { "x": 2, "y": 2 }, { "x": 38, "y": 2 }, { "x": 38, "y": 20 },
-    { "x": 25, "y": 20 }, { "x": 25, "y": 30 }, { "x": 2, "y": 30 }
+    { "x": 2, "y": 2 },
+    { "x": 38, "y": 2 },
+    { "x": 38, "y": 20 },
+    { "x": 25, "y": 20 },
+    { "x": 25, "y": 30 },
+    { "x": 2, "y": 30 }
   ],
-  "islands": [[
-    { "x": 10, "y": 10 }, { "x": 16, "y": 10 },
-    { "x": 16, "y": 16 }, { "x": 10, "y": 16 }
-  ]]
+  "islands": [
+    [
+      { "x": 10, "y": 10 },
+      { "x": 16, "y": 10 },
+      { "x": 16, "y": 16 },
+      { "x": 10, "y": 16 }
+    ]
+  ]
 }
 ```
 
-Use a 40 × 32 mm or larger blank and a 4 mm cutter for this example. The [region planner](../kernel/cam/milling/regions.blood) excludes each boundary expanded by the cutter radius and tests the remaining intervals for inclusion. It accepts up to 15 islands and 256 total vertices. Nonadjacent edges must be farther apart than the cutter diameter plus twice the radial allowance. This conservative restriction can reject closely spaced short segments. Each nested recess receives a separate set of rows. If one recess has no accessible row the entire operation fails. Touching loops and automatic recutting of leftover material remain unavailable. Inspect residual stock, especially at inside corners and sloping or oblique boundaries.
+Use a 40 × 32 mm or larger blank and a 4 mm cutter for this example. The [region planner](../kernel/cam/milling/regions.blood) excludes each boundary expanded by the cutter radius and tests the remaining intervals for inclusion. It accepts up to 15 islands and 256 total vertices. Edges from different loops and nonadjacent edges of a concave loop must be farther apart than the cutter diameter plus twice the radial allowance. This can reject short concave segments. Strictly convex loops may contain short chords, as in the [circular island example](chain-preparation.md#preserve-an-island-and-clear-a-well). A convex recess still needs a nonvanishing inset. Each nested recess receives a separate set of rows. If one recess has no accessible row the entire operation fails. Touching loops and automatic recutting of leftover material remain unavailable. Inspect residual stock, especially at inside corners and sloping or oblique boundaries.
 
 ## Finish a nested pocket
 

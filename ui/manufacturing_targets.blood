@@ -17,13 +17,14 @@ priv struct SetupTargets {
 
 priv fn setup_link(mut op:SetupCut,target:str) {
     if target.is_empty() {
-        let manual=setup_example("mill",op.kind,op.id)
+        let manual=setup_example(if op.kind=="turn-profile" { "lathe" } else { "mill" },op.kind,op.id)
         manual.suppressed=op.suppressed
         manual.tool_id=op.tool_id
         manual.step_down=op.step_down
         manual.step_over=op.step_over
         manual.allowance=op.allowance
         manual.engagement=op.engagement
+        manual.section_limit=op.section_limit
         manual.lead=op.lead
         manual.cutting=op.cutting.clone()
         op=move manual
@@ -38,6 +39,7 @@ priv fn setup_link(mut op:SetupCut,target:str) {
     op.depth=0.0
     op.points=[]
     op.islands=[]
+    op.profile=[]
 }
 
 priv fn setup_islands(text:str) -> Option<Vec<Vec<Corner>>> {
@@ -64,6 +66,7 @@ priv fn setup_islands(text:str) -> Option<Vec<Vec<Corner>>> {
 }
 
 priv fn setup_candidate(c:SetupCandidate) -> str {
+    if c.kind=="turn-profile" { return "${c.target} · ${c.count} stations · ${cam_measure(c.depth)} mm" }
     let span=if c.through { "through" } else { "${cam_measure(c.depth)} mm deep" }
     let diameter=if c.kind=="drill" { " · ${c.count} × Ø${cam_measure(c.diameter)} mm" } else { "" }
     "${c.target}$diameter · $span"
@@ -73,6 +76,7 @@ priv fn setup_catalog(s:State,job:SetupJob) -> str {
     if job.machine!="mill" { return "" }
     let .Some(catalog)=s.cam_targets else { return "" }
     let out=disclosure("class=\"setup-section\"","Part features · ${catalog.targets.len()}",s.query=="use-stock")
+    if catalog.stock is .Some(stock) && stock.radius>0.0 { return "" }
     if !catalog.error.is_empty() {
         out.push("<p class=\"cam-note\">${escape(catalog.error)}</p></details>")
         return out
@@ -106,7 +110,7 @@ priv fn setup_catalog(s:State,job:SetupJob) -> str {
 
 priv fn setup_source(s:State,op:SetupCut) -> str {
     let pocket=op.kind=="pocket" || op.kind=="adaptive" || op.kind=="rest" || op.kind=="finish"
-    if op.kind!="drill" && !pocket && op.kind!="bore" { return "" }
+    if op.kind!="turn-profile" && op.kind!="drill" && !pocket && op.kind!="bore" { return "" }
     let items=option("","Manual geometry",op.target.is_empty())
     let explanation=""
     let resolved=false

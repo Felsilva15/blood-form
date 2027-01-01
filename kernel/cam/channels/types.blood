@@ -1,0 +1,38 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct ChannelProgram { id:u64, job:str, features:Vec<Feature> = [] }
+@derive(std.Json)
+priv struct ChannelEvent {
+    id:u64,channel:u64,kind:str,start:f64,duration:f64
+    wait:u64=0,program:u64=0,value:f64=0.0,station:u64=0
+}
+@derive(Copy,std.Json)
+priv struct ChannelBushing { front:f64,length:f64,radius:f64,outer:f64 }
+@derive(std.Json)
+priv struct ChannelPlan {
+    radius:f64,length:f64,grip:f64,exposed:f64,guide:f64=0.0,kerf:f64=1.0
+    @std.Json(omit_empty) bushing:Option<ChannelBushing> = .None
+    @std.Json(omit_empty) turrets:Vec<ChannelTurret> = []
+    programs:Vec<ChannelProgram> = [],events:Vec<ChannelEvent>
+}
+@derive(std.Json)
+priv struct ChannelRecord {
+    id:u64,channel:u64,kind:str,start:f64,end:f64
+    main:u64=1,sub:u64=0,support:f64=0.0,exposed:f64=0.0,remaining:f64=0.0,body:u64=0
+    resource:str="",moves:u64=0,revision:str="",removed:f64=0.0,removed_max:f64=0.0
+}
+@derive(Copy,std.Json)
+priv struct ChannelHole { body:u64,x:f64,radius:f64,angle:f64,removed:f64=0.0,removed_max:f64=0.0 }
+@derive(std.Json)
+priv struct ChannelStock {
+    id:u64,owner:str,length:f64,bands:Vec<CamBand>
+    volume_min:f64,volume_max:f64
+}
+@derive(std.Json)
+priv struct ChannelReport {
+    qualified:bool=false,runs:Vec<ChannelRun> = [],clearances:Vec<ChannelGap> = []
+    seconds:f64=0.0,trace:Vec<ChannelRecord> = [],parts:u64=0
+    bodies:Vec<ChannelStock> = []
+    warnings:Vec<str> = [],holes:Vec<ChannelHole> = []
+}

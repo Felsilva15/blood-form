@@ -34,7 +34,7 @@ priv fn setup_dims(prefix:str,b:SetupBox) -> str {
 
 priv fn setup_stock(s:State,job:SetupJob) -> str {
     let turn=job.machine=="lathe"
-    let out=disclosure("class=\"setup-section\"","Setup · ${job.machine} · mm",s.query=="new" || s.query.contains("fixture") || s.query.contains("travel"))
+    let out=disclosure("class=\"setup-section\"","Setup · ${job.machine} · mm",s.query=="new" || s.query.contains("fixture") || s.query.contains("travel") || s.query.contains("chuck"))
     out.push("<fieldset class=\"cam-fields\"><legend>Stock</legend>")
     if turn {
         out.push(setup_number("stock.radius","Bar radius",job.stock.radius))
@@ -71,6 +71,7 @@ priv fn setup_stock(s:State,job:SetupJob) -> str {
         out.push(setup_button("add-fixture-cylinder","Add cylinder",job.fixtures.len()>=64))
         out.push("</div>")
     }
+    if turn { out.push(setup_chuck_editor(job)) }
     let choices=""
     for key in ["mill","lathe","laser","plasma"] { choices.push(option(key,key,job.machine==key)) }
     out.push("<div class=\"setup-line\">${setup_select("machine","New setup process",choices)}${setup_button("new","Reset setup",false)}</div>")
@@ -98,6 +99,9 @@ priv fn setup_tools(job:SetupJob,op:SetupCut,opened:bool) -> str {
         let ends=option("false","Flat",!t.ball)
         ends.push(option("true","Ball",t.ball))
         out.push("<label>Cutter end${setup_select("tool.ball","Cutter end",ends)}</label>")
+    }
+    if job.machine=="lathe" { out.push(setup_number("tool.nose_radius","Insert nose radius",t.nose_radius)) }
+    if !beam {
         out.push(setup_number("tool.stickout","Stickout",t.stickout))
         out.push(setup_number("tool.holder_diameter","Holder diameter",t.holder_diameter))
         out.push(setup_number("tool.holder_length","Holder length",t.holder_length))
@@ -107,6 +111,9 @@ priv fn setup_tools(job:SetupJob,op:SetupCut,opened:bool) -> str {
         let msg=if t.holder_diameter==0.0 { "Set all three holder values for finite clearance checks. With zero values the holder remains unchecked." }
             else { "Stickout must cover the full flute. Fixture and stock checks use a cylindrical holder." }
         out.push("<p class=\"cam-note\">$msg</p>")
+    }
+    if job.machine=="lathe" {
+        out.push("<p class=\"cam-note\">Set a nose radius for turning, profiling, boring or grooving. Wider grooves need a flat cutting edge. Use zero for a sharp tip.</p>")
     }
     out.push("<fieldset class=\"cam-fields\"><legend>This operation only</legend>")
     out.push(setup_number("cutting.feed","Feed override",data.feed))
@@ -127,9 +134,15 @@ priv fn setup_parameters(job:SetupJob,op:SetupCut) -> str {
     let area=key=="pocket" || key=="bore" || key=="region" || cleanup
     let out="<fieldset class=\"cam-fields\"><legend>${setup_label(job.machine,setup_kind(op))} · ${op.id}</legend>"
     if job.machine=="lathe" {
-        if key!="drill" && key!="face" { out.push(setup_number("x","Target radius",op.x)) }
-        if key!="face" { out.push(setup_number("z","Front Z",op.z)) }
-        out.push(setup_number("length","Axial length",op.length))
+        if key=="turn-profile" { out.push(setup_number("allowance","Radial allowance",op.allowance)) }
+        else {
+            if key!="drill" && key!="face" { out.push(setup_number("x","Target radius",op.x)) }
+            if key!="face" { out.push(setup_number("z","Front Z",op.z)) }
+            out.push(setup_number("length","Axial length",op.length))
+        }
+        if key=="turn" || key=="turn-profile" {
+            out.push(setup_number("section_limit","Max section · mm²",op.section_limit))
+        }
         out.push(setup_number("step_down","Step down",op.step_down))
     } else if job.machine=="mill" {
         if (pocket || bore || key=="drill") && op.points.is_empty() && op.target.is_empty() {
@@ -138,7 +151,7 @@ priv fn setup_parameters(job:SetupJob,op:SetupCut) -> str {
             if bore || pocket { out.push(setup_number("width",if pocket { "Pocket width" } else { "Bore diameter" },op.width)) }
             if pocket { out.push(setup_number("length","Pocket length",op.length)) }
         }
-        if pocket || key=="region" { out.push(setup_number("allowance","Wall allowance",op.allowance)) }
+        if pocket || key=="region" || key=="profile" { out.push(setup_number("allowance","Wall allowance",op.allowance)) }
         if key=="finish" { out.push(setup_number("lead","Entry and exit lead",op.lead ?? 0.0)) }
         if key=="adaptive" { out.push(setup_number("engagement","Engagement · °",op.engagement)) }
         if surface && key!="relief" { out.push(setup_number("allowance","Vertical allowance",op.allowance)) }
@@ -157,6 +170,7 @@ priv fn setup_parameters(job:SetupJob,op:SetupCut) -> str {
         if area || key=="face" || surface { out.push(setup_number("step_over","Step over",op.step_over)) }
     }
     out.push("</fieldset>")
+    if key=="turn-profile" && op.target.is_empty() { out.push(setup_station_editor(op)) }
     if window {
         out.push("<fieldset class=\"cam-fields\"><legend>Tool center window · mm</legend>")
         out.push(setup_number("x","Window X",op.x))
@@ -167,6 +181,7 @@ priv fn setup_parameters(job:SetupJob,op:SetupCut) -> str {
     }
     let note=match key {
         "hybrid"=>"Choose 1–89°. Above this slope, passes tighten and follow the nearest axis along the wall. Check transitions in the residual view."
+        "turn" | "turn-profile"=>"A zero section limit disables area control. Step down still sets the maximum radial infeed."
         "adaptive"=>"Set a target of 15–180°. Initial entry and the grid pitch can limit engagement control."
         "rest"=>"Use a smaller tool after roughing. Choose a grid pitch no larger than its radius."
         "helix"=>"Follow a helical wall. The center can remain uncut."

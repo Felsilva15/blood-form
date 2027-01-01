@@ -14,6 +14,12 @@ priv fn cam_run(job:CamJob,mut report:CamResult) -> str {
         if !replay.is_empty() { return replay }
         report.removed_min=report.removed
         report.removed_max=report.removed
+        if report.turning_bound>0.0 {
+            if !turn_prove_wall(job,mut report) {
+                return "Cannot establish a connected wall within the insert approximation bound"
+            }
+            report.warnings.push("Rounded insert. Retained stock encloses the nominal nose arc within ${report.turning_bound} mm radially.")
+        }
     } else {
         for i in 0..job.operations.len() {
             let op:view CamOp=job.operations[i]

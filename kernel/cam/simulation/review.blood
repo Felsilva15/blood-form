@@ -8,7 +8,7 @@ priv struct CamSetupSheet {
     checks:str="Motion replay requires exact endpoints, order, move kinds and feeds. Grid uncertainty is the cell half-diagonal."
     time_basis:str="Feed and plunge time only. Excludes rapid motion, acceleration, tool changes and dwell."
     limits:str="Simulation only. Machine bodies, dynamics, tool-change motion, retention and controller behavior unchecked."
-    algorithm:str="stock-v2"
+    algorithm:str="stock-v3"
 }
 
 // Key the complete validated inputs rather than trusting a revision number
@@ -26,7 +26,7 @@ priv fn cam_review_keys(raw:str,features:[Feature],mut report:CamResult) {
     let frame=if job.machine=="lathe" { "X radius, Y zero, Z from bar front toward negative Z." }
         else { "Stock lower-left top, Z down is negative. Travel uses translated machine coordinates." }
     if job.travel is .None { report.warnings.push("Travel unchecked. No reference-point limits supplied.") }
-    if job.machine=="lathe" { report.warnings.push("Jaws, holders, tool nose and work support unchecked.") }
+    if job.machine=="lathe" { report.warnings.push("Only the defined turning envelopes are checked. Tailstock, support loads and bar-feed movement are unchecked.") }
     if cam_beam(job) { report.warnings.push("Ideal through-cut only. No standoff, heat, power or released-part motion.") }
     let sheet=CamSetupSheet {job:move job,revision:move revision,frame,algorithm:key.algorithm.clone()}
     if sheet.job.machine=="lathe" {

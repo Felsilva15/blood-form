@@ -1,0 +1,16 @@
+{
+  "kind": "backbore",
+  "radius": 3,
+  "reach": 30,
+  "holder": 6,
+  "length": 12,
+  "feed": 120,
+  "clearance": 5,
+  "height": 12,
+  "tolerance": 0.01,
+  "bore": 6,
+  "neck": 1,
+  "orbit": 4.5,
+  "depth": 1,
+  "web": 8
+}

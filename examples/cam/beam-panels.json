@@ -1,0 +1,21 @@
+{
+  "process": "laser",
+  "sheets": [{ "id": 1, "width": 120, "length": 80, "thickness": 6 }],
+  "parts": [
+    {
+      "id": 1,
+      "width": 40,
+      "length": 30,
+      "thickness": 6,
+      "quantity": 2,
+      "grain": true,
+      "holes": [{ "x": 12, "y": 12, "diameter": 10 }]
+    }
+  ],
+  "spacing": 10,
+  "margin": 6,
+  "tab": 4,
+  "kerf": 1,
+  "feed": 300,
+  "head": 4
+}

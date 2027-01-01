@@ -131,3 +131,30 @@ priv fn cam_finish_loops(job:CamJob,op:CamOp,index:u64,levels:u64,mut path:CamPa
     }
     ""
 }
+
+// For an external profile the cutter runs on the opposite side of the
+// outer ring. Check the whole sweep across each reentrant corner.
+priv fn cam_outside_finish(job:CamJob,op:CamOp,mut points:Vec<XY>) -> str {
+    let walls:Vec<CamSweep>=[]
+    let error=cam_region_walls(job.stock,op.points,job.tool.diameter+2.0*op.allowance,mut walls)
+    if !error.is_empty() { return error }
+    let r=job.tool.diameter*0.5+op.allowance
+    let ring=RegionLoop {key:1,wire:op.points.clone()}
+    let issue=cam_finish_offset(ring,-cam_finish_side(ring),r+CAM_XY_EPS,mut points)
+    if !issue.is_empty() { return issue }
+    for i in 0..points.len() {
+        let a=points[i]
+        let b=points[(i+1)%points.len()]
+        if !cam_xy_fits(job.stock,a,job.tool.diameter*0.5) { return "Outside cutter compensation exceeds stock" }
+        if !cam_xy_distinct(a,b) || trim_location(op.points,a)!= -1 {
+            return "Outside profile collapses or enters the part"
+        }
+        let sweep=cam_wall(a,b)
+        for edge in walls {
+            if sheet_intersects(sweep,edge,r) { return "Outside profile unreachable after compensation" }
+        }
+    }
+    let first=points[0]
+    points.push(first)
+    ""
+}

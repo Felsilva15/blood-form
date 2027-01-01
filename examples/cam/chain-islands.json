@@ -1,0 +1,24 @@
+{
+  "mode": "region", "tolerance": 0.05,
+  "segments": [
+    {"kind":"line","start":{"x":56,"y":56},"end":{"x":4,"y":56}},
+    {"kind":"line","start":{"x":56,"y":4},"end":{"x":56,"y":56}},
+    {"kind":"line","start":{"x":4,"y":56},"end":{"x":4,"y":4}},
+    {"kind":"line","start":{"x":4,"y":4},"end":{"x":56,"y":4}}
+  ],
+  "islands": [
+    [
+      {"kind":"line","start":{"x":24,"y":24},"end":{"x":36,"y":24}},
+      {"kind":"line","start":{"x":36,"y":36},"end":{"x":24,"y":36}},
+      {"kind":"line","start":{"x":36,"y":24},"end":{"x":36,"y":36}},
+      {"kind":"line","start":{"x":24,"y":36},"end":{"x":24,"y":24}}
+    ],
+    [
+      {"kind":"arc","start":{"x":45,"y":30},"end":{"x":15,"y":30},"center":{"x":30,"y":30},"clockwise":false},
+      {"kind":"arc","start":{"x":15,"y":30},"end":{"x":45,"y":30},"center":{"x":30,"y":30},"clockwise":false}
+    ]
+  ],
+  "stock":{"width":60,"length":60,"depth":10},
+  "tool":{"diameter":4,"flute":12,"feed":240,"plunge":75},
+  "clearance":6, "depth":3, "step_down":3, "step_over":1, "resolution":0.25
+}

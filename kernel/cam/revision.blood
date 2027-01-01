@@ -5,7 +5,7 @@ priv struct CamRevisionRequest { job:str,features:Vec<Feature>,attached:bool }
 
 @derive(std.Json)
 priv struct CamInputRevision {
-    algorithm:str="stock-v2"
+    algorithm:str="stock-v3"
     inputs:str,design:str,attached:bool
 }
 

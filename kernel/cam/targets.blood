@@ -230,6 +230,7 @@ priv fn cam_bind_targets(mut job:CamJob,features:[Feature]) -> str {
         if features.is_empty() { return "" }
         return "A part requires one mill relief operation or named mill targets"
     }
+    if job.machine=="lathe" { return turn_bind(mut job,features) }
     if job.machine!="mill" || job.operations.len()>128 || features.is_empty() {
         return "Named milling targets require a part history"
     }
@@ -262,6 +263,13 @@ pub fn cam_targets(data:[u8],mut out:[u8]) -> i32 {
     let fs:Vec<Feature>=[]
     let h=History {}
     let issue=cam_identify(input.features,mut fs,mut h,mut plate)
-    if !issue.is_empty() { return cam_write(std.json.encode(CamError {error:move issue}),mut out) }
+    if !issue.is_empty() {
+        let catalog=CamCatalog {}
+        let profile:Vec<TurnStation>=[]
+        if turn_discover(input.features,mut profile,mut catalog).is_empty() {
+            return cam_write(std.json.encode(catalog),mut out)
+        }
+        return cam_write(std.json.encode(CamError {error:move issue}),mut out)
+    }
     cam_write(std.json.encode(plate.catalog),mut out)
 }

@@ -1,0 +1,49 @@
+namespace bloodform
+
+priv fn guide_pocket_example() -> GuideJob {
+    let job=guide_sample()
+    job.mode="pocket"
+    job.pitch=.Some(1.5)
+    job.scallop=.Some(0.11)
+    job.floor=.Some(-0.51)
+    job.tolerance=0.005
+    job.curve[0].y= -5.0
+    job.curve[1].y=5.0
+    job.curve[0].z= -0.5
+    job.curve[1].z= -0.5
+    job.curve[1].j=0.6
+    job.curve[1].k=0.8
+    job
+}
+
+test "CAM guide pocket generates alternating rows from opposite corners" {
+    let job=guide_pocket_example()
+    let report=GuideReport {}
+    assert guide_run(job,mut report)==""
+    assert report.moves.len()>100
+    let p=report.pocket ?? { assert false; return }
+    assert p.passes==6 && p.pitch<1.5 && p.low>= -0.51 && p.margin>0.0
+    assert (p.pitch*5.0+2.0*p.inset-10.0).abs()<1e-8
+    let crest=3.0-(9.0-p.pitch*p.pitch/4.0).sqrt()
+    assert crest<p.crest && p.crest<=0.11
+    let entry=report.moves[1].center
+    let exit=report.moves[report.moves.len()-2].center
+    assert (entry.x+8.0-p.inset).abs()<1e-8 && (exit.x-entry.x).abs()<1e-8
+    assert (exit.y-5.0+p.inset).abs()<1e-8
+}
+
+test "CAM guide pocket refuses unsafe allowances and an obstructed pass" {
+    let job=guide_pocket_example()
+    let report=GuideReport {}
+    job.floor=.None
+    assert guide_run(job,mut report).contains("floor")
+    job.floor=.Some(-0.501)
+    assert guide_run(job,mut report).contains("floor")
+    job.floor=.Some(-0.51)
+    job.scallop=.Some(0.005)
+    assert guide_run(job,mut report).contains("crest")
+    job.scallop=.Some(0.11)
+    job.fixtures=[CamBox {x: -2.0,y:0.0,z:7.0,width:4.0,length:2.0,height:12.0}]
+    assert guide_run(job,mut report).contains("fixture")
+    assert report.pocket.is_none()
+}
