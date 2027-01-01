@@ -54,7 +54,7 @@ test "CAM specialty rejects folded chains unsafe release guide overtravel and du
     assert wire_request(std.json.encode(job)).contains("decreasing")
     job.allowances=[0.0]
     job.thread=XY {x:25.0,y:10.1}
-    assert wire_request(std.json.encode(job)).contains("thread")
+    assert wire_request(std.json.encode(job)).contains("Wire thread")
     job.thread=XY {x:25.0,y:25.0}
     job.allowances=[15.1,0.0]
     assert wire_request(std.json.encode(job)).contains("collapse")
@@ -68,4 +68,66 @@ test "CAM specialty refuses a disappearing compensated wall and unsupported guid
     job.top=[]
     job.allowances=[14.845,0.0]
     assert wire_request(std.json.encode(job)).contains("collapse")
+}
+
+// Independently recover wire positions from the paired guides. A continuous
+// material route through the first edge, around the starter and into the
+// upper half of this square must survive every cutting pass.
+test "CAM specialty the tab stays connected to the bulk of the slug through every skim" {
+    let report=std.json.decode<WireReport>(wire_request(wire_demo()))?
+    for z in [0.0f64,2.5,5.0,7.5,10.0] {
+        let t=(z+3.0)/18.0
+        let previous=CamMove {op:0,kind:"cut",x:0.0,y:0.0,z:0.0,feed:4.0}
+        for m in report.moves {
+            let here=CamMove {op:m.pass,kind:"cut",x:m.x+t*(m.u-m.x),y:m.y+t*(m.v-m.y),z:0.0,feed:4.0}
+            if m.kind!="thread" {
+                let stroke=cam_sweep(previous,here)
+                // At 0.1 mm spacing the additional 0.05 mm covers every
+                // intervening point. The thread is at (25,25).
+                for k in 0..141u64 {
+                    let s=k.to_f64()*0.1
+                    for p in [XY {x:25.0,y:8.0+s},XY {x:25.0-0.3*s,y:22.0},
+                              XY {x:20.8,y:22.0+0.6*s},XY {x:20.8+0.3*s,y:30.4}] {
+                        assert cam_axis_distance2(stroke,p.x,p.y)>(0.155+0.05)*(0.155+0.05)
+                    }
+                }
+            }
+            previous=move here
+        }
+    }
+}
+
+test "CAM specialty rejects wire starters crossing the retained route or touching the rough kerf" {
+    let job=std.json.decode<WireJob>(wire_demo())?
+    job.thread=XY {x:25.0,y:18.0}
+    assert wire_request(std.json.encode(job)).contains("bridge")
+    job.thread=XY {x:25.0,y:38.5}
+    assert wire_request(std.json.encode(job)).contains("Wire thread")
+}
+
+test "CAM specialty wire can hit the bridge between two individually clear faces" {
+    let job=std.json.decode<WireJob>(wire_demo())?
+    let low:Vec<XY>=[XY {x:8.0,y:15.0},XY {x:38.0,y:15.0},XY {x:38.0,y:45.0},XY {x:8.0,y:45.0}]
+    let high:Vec<XY>=[XY {x:10.0,y:9.5},XY {x:40.0,y:9.5},XY {x:40.0,y:39.5},XY {x:10.0,y:39.5}]
+    job.bottom=low.clone()
+    job.top=[]
+    assert !wire_request(std.json.encode(job)).contains("error")
+    job.bottom=high.clone()
+    assert !wire_request(std.json.encode(job)).contains("error")
+    // The vertical starter misses the tab on both faces. Halfway through
+    // the plate it is 1 mm off the centreline and 12.75 mm from the edge,
+    // inside the 3 mm bridge that must reach the 15 mm centre.
+    job.bottom=move low
+    job.top=move high
+    assert wire_request(std.json.encode(job)).contains("bridge")
+}
+
+test "CAM specialty refuses a full perimeter wire opening with no backing stock for a bridge" {
+    let job=std.json.decode<WireJob>(wire_demo())?
+    job.stock.width=40.0
+    job.stock.length=40.0
+    job.bottom=[XY {x:0.0,y:0.0},XY {x:40.0,y:0.0},XY {x:40.0,y:40.0},XY {x:0.0,y:40.0}]
+    job.top=[]
+    job.thread=XY {x:20.0,y:20.0}
+    assert wire_request(std.json.encode(job)).contains("backing stock")
 }

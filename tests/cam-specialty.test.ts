@@ -82,3 +82,72 @@ test('wire XY and UV interpolate the requested wall on both stock faces on every
   assert.throws(() => engine.wireCam(raw.replace('"tab": 3', '"tab": 0')), /tab/)
   assert.throws(() => engine.wireCam(raw.replace('"max_taper": 12', '"max_taper": 4')), /taper/)
 })
+
+test('each skim is open and the full tab width reaches the far side of the wire starter', () => {
+  for (const sign of [1, -1]) {
+    const job = JSON.parse(sample('taper-wire.json'))
+    if (sign < 0) for (const p of [...job.bottom, ...job.top]) p.x = 50 - p.x
+    const r = engine.wireCam(JSON.stringify(job))
+    const inside = 25 - sign * 4.2
+    // This independent route goes from solid stock outside the first
+    // edge around the starter to a point deep inside the retained slug.
+    const route = [
+      [25, 8],
+      [25, 22],
+      [inside, 22],
+      [inside, 30.4],
+      [25, 30.4],
+    ]
+    let total = 0
+    for (const [pass, skim] of r.passes.entries()) {
+      const moves = r.moves.filter((m) => m.pass === pass)
+      assert.deepEqual(
+        moves.map((m) => m.kind),
+        ['thread', 'lead_in', 'lead_in', 'cut', 'cut', 'cut', 'cut', 'cut', 'unthread'],
+      )
+      assert.deepEqual(moves.at(-1), { ...moves.at(-2), kind: 'unthread' })
+      let length = 0
+      for (let i = 1; i < moves.length; i++) {
+        for (let z = 0; z <= 10; z += 0.25) {
+          const t = (3 + z) / 18
+          const points = moves.slice(i - 1, i + 1).map((m) => [m.x + (m.u - m.x) * t, m.y + (m.v - m.y) * t])
+          if (z === 5) length += Math.hypot(points[1][0] - points[0][0], points[1][1] - points[0][1])
+          for (let k = 1; k < route.length; k++) {
+            // Distance between bounding rectangles is a conservative
+            // lower bound for the distance between these segments.
+            const gap = [0, 1].map((a) => {
+              const p = points[0][a],
+                q = points[1][a],
+                u = route[k - 1][a],
+                v = route[k][a]
+              return Math.max(0, Math.min(p, q) - Math.max(u, v), Math.min(u, v) - Math.max(p, q))
+            })
+            assert.ok(Math.hypot(...gap) > job.tab / 2 + job.wire / 2 + job.gap)
+          }
+        }
+      }
+      assert.ok(Math.abs(length - skim.cut_mm) < 1e-8)
+      total += length
+    }
+    assert.ok(Math.abs(total - r.cut_mm) < 1e-8)
+  }
+})
+
+test('wire rejects a second entry through a skim kerf, unbacked tabs and a bridge cut only at intermediate depth', () => {
+  const sampleWire = JSON.parse(sample('taper-wire.json'))
+  const run = (job: unknown) => engine.wireCam(JSON.stringify(job))
+  assert.throws(() => run({ ...sampleWire, thread: { x: 25, y: 38.5 } }), /kerf/)
+  assert.throws(() => run({ ...sampleWire, stock: { width: 40, length: 60, depth: 10 } }), /backing stock/)
+  const face = (x: number, y: number) => [
+    { x, y },
+    { x: x + 30, y },
+    { x: x + 30, y: y + 30 },
+    { x, y: y + 30 },
+  ]
+  const bottom = face(8, 15),
+    top = face(10, 9.5)
+  const shift = { ...sampleWire, max_taper: 45 }
+  for (const corners of [bottom, top])
+    assert.ok(run({ ...shift, bottom: corners, top: corners }).moves.length > 0)
+  assert.throws(() => run({ ...shift, bottom, top }), /bridge/)
+})

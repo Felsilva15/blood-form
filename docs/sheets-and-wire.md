@@ -32,11 +32,19 @@ Load the [beam sample](../examples/cam/beam-panels.json). Set `process` to `lase
 
 Load the [wire sample](../examples/cam/taper-wire.json). The 10 mm thick plate has a square bottom opening from 10 to 40 mm on each axis and a top opening from 11 to 39 mm. Omit `top` for a vertical wire.
 
-- Supply 3 to 128 strictly convex vertices per face in the same winding and corresponding index order. Keep the two first edges parallel. Place `thread` inside every compensated loop, clear of the retained bridge. A real thread hole and clamp clearance require separate checks.
+- Supply 3 to 128 strictly convex vertices per face in the same winding and corresponding index order. Keep the two first edges parallel and in the same direction. Leave an exterior rim of at least half the tab width plus 0.000001 mm between every profile vertex and the stock boundary. Place `thread` inside every compensated loop, clear of the retained bridge and the skim kerfs. A real thread hole and clamp clearance require separate checks.
 - `lower` and `upper` are positive distances from their respective stock faces to the guide planes. `travel` is the shared XY rectangle for both guides. `max_taper` defaults to 45°. Zero permits only vertical moves.
 - Enter wire diameter and spark gap separately. The horizontal inward offset equals half the wire diameter plus gap plus the current allowance. Supply one to eight strictly decreasing nonnegative `allowances`, ending at zero. The example yields offsets of 0.355, 0.205 and 0.155 mm.
-- A positive `tab` preserves the slug at the middle of the first edge. Each pass runs from the thread point along the entry leads, around the open chain, then back to the thread point. The planner rejects a lead or cut that cannot prove clearance of the bridge.
+- A positive `tab` sets the width of a strip from the first edge into the slug. Each pass starts at `thread`, uses the same entry side and ends on the other side of the tab. The `unthread` marker repeats the last cut position. The next `thread` starts a separate pass. **Never join these markers by a cutting move.** Returning to the starter across the interior can sever the slug while leaving a short tongue at the edge.
 
 The report gives zero-based pass indices, lower-guide XY and upper-guide UV, individual skim offsets, maximum taper and midplane cut length. The kernel checks for foldover over the full depth using the quadratic signed area of interpolated triangles. It bounds wall clearance through the section, inspects both guides against travel and checks the retained bridge against every ruled segment. It may reject skewed corresponding walls when the conservative offset test cannot prove clearance.
+
+### Check that the bridge reaches the slug
+
+In the sample, inspect the 3 mm tab centered on X = 25 mm. The approach turns toward positive X and travels down to the first edge. A strip on the other side of that lead stays connected to the body of the slug. Set the thread point to (25, 18) to see the bridge rejection. Set it to (25, 38.5) to see interference with the rough kerf.
+
+The kernel measures distance along the first edge from its midpoint and inward perpendicular distance. At each stock face, D is the inward distance of the average of the profile vertices. Let H be half the tab width plus the wire radius, spark gap and 0.000001 mm guard. A protected route runs from (0, 0) to (0, D − H), bends to (−H, D − H) and ends at (−H, D). Two overlapping rectangles enclose the route with H clearance. All passes reserve the same strip.
+
+Each segment of the wire path must stay to one side of each rectangle. Because the first edges are parallel, the signed distance from a separating line varies linearly along each face segment and linearly through the thickness at a fixed position along that segment. Checking all four endpoints against a common side bounds the entire ruled segment. The starter and approach must also clear every skim kerf except where the lead enters the first wall. The planner can reject narrow, skewed or off-center openings when it cannot prove these conditions.
 
 The technology model uses horizontal wire compensation. Spark power, flushing, wire bow and wear, guide mechanics, timing of rethreading, final release and slug removal remain unverified. Keep all outputs in simulation.

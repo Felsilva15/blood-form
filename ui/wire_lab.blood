@@ -45,7 +45,8 @@ priv fn wire_lab() -> OfflineLab {
 <li>Give the stock dimensions, wire diameter, spark <code>gap</code>, feed in mm/min and an interior <code>thread</code> position.</li>
 <li>List <code>bottom</code> points in contour order. For taper, supply <code>top</code> points at the corresponding corners in the same order. Omit the top for a vertical cut.</li>
 <li>Enter distances to the <code>lower</code> and <code>upper</code> guides and their shared <code>travel</code> box. Optional <code>max_taper</code> is in degrees.</li>
-<li>Use decreasing <code>allowances</code> for the rough and skim passes. Leave a positive <code>tab</code> to retain the slug.</li>
+<li>Use decreasing <code>allowances</code> for the rough and skim passes. Leave a positive <code>tab</code> centered on the first edge. Leave more than half the tab width around the opening. Keep the starter clear of the strip from the tab to the slug interior.</li>
+<li>Each pass ends with <code>unthread</code> at the final cut. Start the next pass separately. Cutting back to the starter can release the slug.</li>
 </ul>"#
     OfflineLab {family:"wire",title:"Wire EDM",example:wire_example(true),guide,options:lab_button("vertical","Vertical example"),note:"Inspect paired wire guides, offsets and retained skim passes."}
 }
@@ -62,7 +63,7 @@ priv fn wire_plot(r:WireDisplay,frame:WireEnvelope) -> str {
         xy.push("${m.x},${m.y} ")
         uv.push("${m.u},${m.v} ")
     }
-    let html="<p>Final pass in the travel window · Solid XY lower guide, dashed UV upper guide. Coincident paths overlap.</p>"
+    let html="<p>Final pass in the travel window · Solid XY lower guide, dashed UV upper guide. Coincident paths overlap. The open end marks where the wire must be removed.</p>"
     html.push("<svg role=\"img\" aria-label=\"Final paired guide paths\" class=\"lab-plot\" viewBox=\"${frame.x} ${frame.y} ${frame.width} ${frame.length}\">")
     html.push("<rect class=\"lab-envelope\" x=\"${frame.x}\" y=\"${frame.y}\" width=\"${frame.width}\" height=\"${frame.length}\"/>")
     html.push("<g transform=\"translate(0 ${frame.length+2.0*frame.y}) scale(1 -1)\"><polyline class=\"lab-lower\" points=\"$xy\"/><polyline class=\"lab-upper\" points=\"$uv\"/></g></svg>")

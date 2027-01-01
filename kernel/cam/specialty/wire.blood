@@ -21,10 +21,11 @@ priv fn wire_minimum(base:f64,middle:f64,top:f64) -> f64 {
 // The interpolated edge norm is no larger than the interpolation of
 // endpoint norms. Subtract that upper bound times the required offset.
 // A pass surviving this test stays inside every wall at every Z.
-priv fn wire_enclosed(bottom:[XY],top:[XY],low:[XY],high:[XY],offset:f64,strict:bool) -> bool {
+priv fn wire_enclosed(bottom:[XY],top:[XY],low:[XY],high:[XY],offset:f64,strict:bool,skip_last:bool) -> bool {
     let sign=if specialty_area(bottom[0],bottom[1],bottom[2])>0.0 { 1.0 } else { -1.0 }
     for i in 0..bottom.len() {
         let k=(i+1)%bottom.len()
+        if skip_last && k==0 { continue }
         let a=bottom[i]
         let b=bottom[k]
         let c=top[i]
@@ -62,13 +63,16 @@ priv fn wire_validate(job:WireJob) -> str {
     if job.bottom.len()<3 || job.bottom.len()>128 || job.top.len()!=job.bottom.len() {
         return "Use 3 to 128 matching closed chain vertices per face, omitting repeated ends"
     }
+    // Retain an exterior rim, including backing material beyond the
+    // mouth of the bridge. Linear interpolation preserves this inset.
+    let rim=job.tab*0.5+1e-6
     for i in 0..job.bottom.len() {
-        if !cam_xy_fits(stock,job.bottom[i],0.0) || !cam_xy_fits(stock,job.top[i],0.0) {
-            return "Wire profile exceeds stock"
+        if !cam_xy_fits(stock,job.bottom[i],rim) || !cam_xy_fits(stock,job.top[i],rim) {
+            return "Wire profile needs backing stock beyond every edge of at least half the tab plus a guard"
         }
     }
     if !cam_xy_fits(stock,job.thread,0.0) { return "Invalid wire thread point" }
-    if !wire_enclosed(job.bottom,job.top,job.bottom,job.top,0.0,true) {
+    if !wire_enclosed(job.bottom,job.top,job.bottom,job.top,0.0,true,false) {
         return "Wire chains fold, cross or lose strict convexity"
     }
     if job.allowances.is_empty() || job.allowances.len()>8 || job.allowances[job.allowances.len()-1]!=0.0 {
@@ -85,14 +89,14 @@ priv fn wire_validate(job:WireJob) -> str {
 }
 
 @derive(Copy)
-priv struct WireBridge { center:XY,normal:XY,tangent:XY }
+priv struct WireBridge { center:XY,normal:XY,tangent:XY,depth:f64=0.0 }
 
 priv fn wire_location(bridge:WireBridge,t:f64,d:f64) -> XY {
     XY {x:bridge.center.x+bridge.tangent.x*t-bridge.normal.x*d,
         y:bridge.center.y+bridge.tangent.y*t-bridge.normal.y*d}
 }
 
-priv fn wire_trace(points:[XY],job:WireJob,offset:f64,half:f64,deep:f64,mut trace:Vec<XY>,mut bridge:WireBridge) -> str {
+priv fn wire_trace(points:[XY],job:WireJob,offset:f64,half:f64,mut trace:Vec<XY>,mut bridge:WireBridge) -> str {
     let normals:Vec<XY>=[]
     if !cam_xy_normals(points,mut normals) { return "Wire contour must be strictly convex" }
     let corners:Vec<XY>=[]
@@ -116,13 +120,20 @@ priv fn wire_trace(points:[XY],job:WireJob,offset:f64,half:f64,deep:f64,mut trac
     bridge.center=cam_mix_xy(points[0],points[1],0.5)
     bridge.normal=n
     bridge.tangent=XY {x:(points[1].x-points[0].x)/length,y:(points[1].y-points[0].y)/length}
+    // Use the same approach elbow on every pass. Its inward coordinate
+    // is the depth of the average of the authored vertices on this face.
+    for p in points {
+        bridge.depth-=(p.x-bridge.center.x)*n.x+(p.y-bridge.center.y)*n.y
+    }
+    bridge.depth/=points.len().to_f64()
+    if bridge.depth<=job.allowances[0]+0.5*job.wire+job.gap+2.0*half {
+        return "Insufficient depth to connect the bridge to the slug"
+    }
     trace.push(job.thread)
-    trace.push(wire_location(bridge,half,deep))
+    trace.push(wire_location(bridge,half,bridge.depth))
     trace.push(wire_location(bridge,half,offset))
     for j in 1..(points.len()+1) { trace.push(corners[j%points.len()]) }
     trace.push(wire_location(bridge,-half,offset))
-    trace.push(wire_location(bridge,-half,deep))
-    trace.push(job.thread)
     for i in 0..points.len() {
         if cam_xy_side(job.thread,points[i],normals[i],offset)>= -CAM_XY_EPS {
             return "Wire thread must be strictly inside all compensated walls"
@@ -131,19 +142,30 @@ priv fn wire_trace(points:[XY],job:WireJob,offset:f64,half:f64,deep:f64,mut trac
     ""
 }
 
-// Local tangent and inward coordinates of each endpoint in the tab frame.
-// For a complete ruled segment to clear the protected bridge, all four
-// corner points must share one separating plane. The tab edge must stay
-// parallel so this proof extends to the intermediate cross sections.
-priv fn wire_clear(bridge:WireBridge,a:XY,b:XY,half:f64,deep:f64,side:u64) -> bool {
+// Protect a tab-width path into the interior, including the bend around
+// the starter. In coordinates (tangent, inward), with h = half the tab
+// plus the spark radius and a guard, the two protected rectangles are
+//   [-h,h]  x (-infinity, depth]
+//   [-2h,0] x [depth-2h, depth+h].
+// Their union contains the h-neighbourhood of the polyline from (0,0)
+// through (0,depth-h), (-h,depth-h) to (-h,depth). Each centreline
+// segment must lie on one common outside side of each rectangle at both
+// faces. Signed distances interpolate bilinearly along the segment and
+// through the plate, so all four corners prove the full sweep. The same
+// rectangles apply to every skim. Parallel first edges fix their frame.
+priv fn wire_clear(bridge:WireBridge,a:XY,b:XY,h:f64,inside:bool,side:u64) -> bool {
+    let left=if inside { -2.0*h } else { -h }
+    let right=if inside { 0.0 } else { h }
+    let far=if inside { bridge.depth+h } else { bridge.depth }
     for p in [a,b] {
         let x=p.x-bridge.center.x
         let y=p.y-bridge.center.y
         let t=x*bridge.tangent.x+y*bridge.tangent.y
         let d= -x*bridge.normal.x-y*bridge.normal.y
-        if side==0 && t<half-CAM_XY_EPS { return false }
-        if side==1 && t> -half+CAM_XY_EPS { return false }
-        if side==2 && d<deep-CAM_XY_EPS { return false }
+        if side==0 && t<right-CAM_XY_EPS { return false }
+        if side==1 && t>left+CAM_XY_EPS { return false }
+        if side==2 && d<far-CAM_XY_EPS { return false }
+        if side==3 && (!inside || d>bridge.depth-2.0*h+CAM_XY_EPS) { return false }
     }
     true
 }
@@ -153,25 +175,37 @@ priv fn wire_pass(job:WireJob,pass:u64,mut report:WireReport) -> str {
     let allowance=job.allowances[pass]
     let offset=spark+allowance
     let half=0.5*job.tab+spark+1e-6
-    let deep=job.allowances[0]+3.0*spark+1e-6
     let bottom:Vec<XY>=[]
     let top:Vec<XY>=[]
     let zero=XY {x:0.0,y:0.0}
     let base=WireBridge {center:zero,tangent:zero,normal:zero}
     let cap=base
-    let first=wire_trace(job.bottom,job,offset,half,deep,mut bottom,mut base)
+    let first=wire_trace(job.bottom,job,offset,half,mut bottom,mut base)
     if !first.is_empty() { return first }
-    let last=wire_trace(job.top,job,offset,half,deep,mut top,mut cap)
+    let last=wire_trace(job.top,job,offset,half,mut top,mut cap)
     if !last.is_empty() { return last }
     if cam_length_xy(base.tangent,cap.tangent)>1e-12 {
         return "Matching first edges must stay parallel for a verified tab"
     }
     let end=3+job.bottom.len()
-    if !wire_enclosed(bottom[3..end],top[3..end],bottom[3..end],top[3..end],0.0,true) {
+    if !wire_enclosed(bottom[3..end],top[3..end],bottom[3..end],top[3..end],0.0,true,false) {
         return "Compensated wire chains fold at an intermediate section"
     }
-    if !wire_enclosed(job.bottom,job.top,bottom,top,offset,false) {
+    if !wire_enclosed(job.bottom,job.top,bottom,top,offset,false,false) {
         return "Skim offset, tab or lead violates a protected wall"
+    }
+    // The thread and elbow must clear every compensated wall by two
+    // spark radii. Test the entire approach to the smallest offset
+    // against all other walls on every pass. In the rotated corner list
+    // the last edge alone is the intended entry wall.
+    let separation=2.0*spark+1e-6
+    if !wire_enclosed(bottom[3..end],top[3..end],bottom[0..2],top[0..2],separation,false,false) {
+        return "Wire thread or entry elbow touches a skim kerf"
+    }
+    let b_entry=wire_location(base,half,spark)
+    let t_entry=wire_location(cap,half,spark)
+    if !wire_enclosed(bottom[3..end],top[3..end],[b_entry],[t_entry],separation,false,true) {
+        return "Wire lead could cut a second wall"
     }
     let cut=0.0f64
     let previous=zero
@@ -180,12 +214,14 @@ priv fn wire_pass(job:WireJob,pass:u64,mut report:WireReport) -> str {
         let t=top[i]
         let center=cam_mix_xy(b,t,0.5)
         if i!=0 {
-            let safe=for side in 0..3u64 {
-                if wire_clear(base,bottom[i-1],b,half,deep,side) && wire_clear(cap,top[i-1],t,half,deep,side) {
-                    break true
-                }
-            } else { false }
-            if !safe { return "Wire lead or cut could release the slug across the tab" }
+            for inside in [false,true] {
+                let safe=for side in 0..4u64 {
+                    if wire_clear(base,bottom[i-1],b,half,inside,side) && wire_clear(cap,top[i-1],t,half,inside,side) {
+                        break true
+                    }
+                } else { false }
+                if !safe { return "Wire lead or cut could sever the bridge to the slug" }
+            }
             cut+=cam_length_xy(previous,center)
         }
         previous=center
@@ -204,9 +240,13 @@ priv fn wire_pass(job:WireJob,pass:u64,mut report:WireReport) -> str {
                 return "Wire guide exceeds travel on pass ${pass+1}"
             }
         }
-        let kind=if i==0 { "thread" } else if i<3 { "lead_in" }
-            else if i+2>=bottom.len() { "lead_out" } else { "cut" }
+        let kind=if i==0 { "thread" } else if i<3 { "lead_in" } else { "cut" }
         report.moves.push(WireMove {pass,kind,x,y,u,v})
+        if i+1==bottom.len() {
+            // A powered return to the starter would close the contour
+            // across the slug. End here, without a connecting move.
+            report.moves.push(WireMove {pass,kind:"unthread",x,y,u,v})
+        }
     }
     report.cut_mm+=cut
     report.passes.push(WirePass {allowance,offset,cut_mm:cut})
@@ -222,6 +262,7 @@ priv fn wire_generate(job:WireJob,mut report:WireReport) -> str {
     }
     report.feed_minutes=report.cut_mm/job.feed
     report.warnings.push("Simulation only. XY and UV describe the lower and upper guides. Offsets are horizontal and length follows the stock midplane.")
+    report.warnings.push("Unthread in place at each open end. A new thread starts a separate pass. No return cut or guide transfer is simulated.")
     report.warnings.push("Keep the first-edge tab intact. Thread hole, spark technology, wire bow, flushing, clamps and final slug removal require separate verification.")
     ""
 }
