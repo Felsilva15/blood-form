@@ -113,6 +113,10 @@ priv fn channel_program(plan:ChannelPlan,e:ChannelEvent,mut body:ChannelBody,
     if !err.error.is_empty() { return "Invalid program ${source.id}: ${err.error}" }
     let result=std.json.decode<CamResult>(text) ?? { return bad }
     if 60.0*result.feed_minutes>e.duration { return "Event duration is shorter than its verified feed time" }
+    if !plan.turrets.is_empty() {
+        let why=channel_run(plan,e,body,job,result.path,mut report)
+        if !why.is_empty() { return why }
+    }
     record.body=body.id
     record.moves=result.path.moves.len()
     let digest=std.hash.Blake3.new()

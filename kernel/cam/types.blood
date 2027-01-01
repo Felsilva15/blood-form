@@ -87,8 +87,9 @@ priv struct CamEngagement {
 @derive(Copy,std.Json)
 priv struct CamHybridStats { steep:u64=0,shallow:u64=0,minimum_pitch:f64 }
 
-@derive(Copy,std.Json)
+@derive(std.Json)
 priv struct CamSurfaceStats {
+    @std.Json(omit_empty) bounds:Option<CamCrestBounds> = .None
     pitch:f64,cusp:f64
     @std.Json(omit_empty) hybrid:Option<CamHybridStats> = .None
 }

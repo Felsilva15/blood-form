@@ -13,6 +13,7 @@ priv struct ChannelBushing { front:f64,length:f64,radius:f64,outer:f64 }
 priv struct ChannelPlan {
     radius:f64,length:f64,grip:f64,exposed:f64,guide:f64=0.0,kerf:f64=1.0
     @std.Json(omit_empty) bushing:Option<ChannelBushing> = .None
+    @std.Json(omit_empty) turrets:Vec<ChannelTurret> = []
     programs:Vec<ChannelProgram> = [],events:Vec<ChannelEvent>
 }
 @derive(std.Json)
@@ -30,6 +31,7 @@ priv struct ChannelStock {
 }
 @derive(std.Json)
 priv struct ChannelReport {
+    qualified:bool=false,runs:Vec<ChannelRun> = [],clearances:Vec<ChannelGap> = []
     seconds:f64=0.0,trace:Vec<ChannelRecord> = [],parts:u64=0
     bodies:Vec<ChannelStock> = []
     warnings:Vec<str> = [],holes:Vec<ChannelHole> = []

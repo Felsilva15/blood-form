@@ -2,7 +2,8 @@ namespace bloodform
 
 priv fn channel_fields(value:std.json.Value,group:str) -> bool {
     let allowed=match group {
-        "cell"=>" radius length grip exposed guide kerf bushing programs events "
+        "cell"=>" radius length grip exposed guide kerf bushing programs events turrets "
+        "turrets"=>" channel x y z radius rapid "
         "bushing"=>" front length radius outer "
         "events"=>" id channel kind start duration wait program value station "
         "programs"=>" id job features "
@@ -15,7 +16,7 @@ priv fn channel_fields(value:std.json.Value,group:str) -> bool {
         if key.is_empty() || key.contains(" ") || !allowed.contains(" $key ") { return false }
         for j in 0..i { if keys.get(j)==key { return false } }
         if key=="bushing" && !channel_fields(values.get(i),key) { return false }
-        if key=="programs" || key=="events" {
+        if key=="programs" || key=="events" || key=="turrets" {
             let .List {items}=values.get(i) else { return false }
             if items.len()>128 { return false }
             for k in 0..items.len() { if !channel_fields(items.get(k),key) { return false } }
@@ -65,6 +66,9 @@ priv fn cam_channel_request(raw:str) -> str {
     let v=std.json.Value.parse(raw) ?? { return bad }
     if !channel_fields(v,"cell") { return bad }
     let plan=std.json.decode<ChannelPlan>(raw) ?? { return bad }
+    if v.get_view("turrets").is_some() && plan.turrets.len()!=2 {
+        return r#"{"error":"Specify exactly two turret frames"}"#
+    }
     plan.events.sort_by_key { e => e.start.abs().to_bits() }
     let why=channel_validate(plan)
     if !why.is_empty() { return std.json.encode(CamError {error:why}) }
@@ -88,10 +92,14 @@ priv fn cam_channel_request(raw:str) -> str {
         report.seconds=rec.end
         report.trace.push(move rec)
     }
+    let occupancy=channel_occupancy(mut report)
+    if !occupancy.is_empty() { return std.json.encode(CamError {error:occupancy}) }
     if sub.id>1 { channel_inventory(sub,"sub",mut report) }
     channel_inventory(bar,if sub.id==bar.id { "shared" } else { "main" },mut report)
     report.warnings.push("Simulation only. Durations supplied by the schedule. Feed time is a lower bound.")
-    report.warnings.push("Ideal grip, transfer and cutoff. Spindle dynamics, loads, machine motion and receiver clearance unchecked.")
+    report.warnings.push("Ideal grip, transfer and cutoff. No physical synchronization, parked-axis, receiver or enclosure checks.")
+    if report.clearances.is_empty() { report.warnings.push("No concurrent cutting envelopes checked.") }
+    else { report.warnings.push("Shared-frame clearance covers modeled cutters, holders and turrets only during concurrent program reservations.") }
     if plan.guide==0.0 { report.warnings.push("No guide support limit supplied.") }
     std.json.encode(report)
 }

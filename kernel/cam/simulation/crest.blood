@@ -1,0 +1,173 @@
+namespace bloodform
+
+// All heights here are excess above the protected tile plus the requested
+// allowance. The existing sample residuals still compare to the bare tile.
+@derive(std.Json)
+priv struct CamCrestBounds {
+    area:f64,scallop:f64,columns:u64,rows:u64,refined:bool
+    crest_min:f64=0.0,crest_max:f64=0.0
+    volume_min:f64=0.0,volume_max:f64=0.0
+    missed_min:f64=0.0,missed_max:f64=0.0
+    above_min:f64=0.0,above_max:f64=0.0
+    x:f64=0.0,y:f64=0.0,width:f64=0.0,length:f64=0.0
+    tiles:str=""
+}
+
+priv struct CamCrestField {
+    ceiling:Vec<f64>,floor:Vec<f64>,nodes:Vec<f64>
+}
+
+// A single linear sweep of a flat end or a ball with a cylindrical shank
+// is convex. Its lower envelope is convex over the cutter footprint.
+// When ONE sweep cuts all four corners its highest corner contact bounds
+// the entire cell. Mixing corners from different passes would miss ridges.
+// Evaluate a smaller disk/sphere for this proof, and a larger one for
+// lower witnesses at vertices. Never use a partial path for a lower bound.
+priv fn cam_crest_refine(path:CamPath,tool:CamTool,g:CamGrid,mut field:CamCrestField,mut budget:u64) -> bool {
+    let r=tool.diameter*0.5
+    let outer=r+TOL
+    let stride=g.nx+1
+    let high=Vec.filled<f64>(stride*(g.ny+1),0.0)
+    for i in 1..path.moves.len() {
+        let a:view CamMove=path.moves[i-1]
+        let b:view CamMove=path.moves[i]
+        if b.kind=="rapid" || (a.z>=0.0 && b.z>=0.0) { continue }
+        let s=cam_sweep(a,b)
+        let xmin=cam_cell(s.x0-outer,g.dx,g.nx)
+        let ymin=cam_cell(s.y0-outer,g.dy,g.ny)
+        let xmax=cam_cell(s.x1+outer,g.dx,g.nx-1)+1
+        let ymax=cam_cell(s.y1+outer,g.dy,g.ny-1)+1
+        let cost=(xmax+1-xmin)*(ymax+1-ymin)
+        if cost>budget { return false }
+        budget-=cost
+        for y in ymin..(ymax+1) {
+            let v=y.to_f64()*g.dy
+            for x in xmin..(xmax+1) {
+                let u=x.to_f64()*g.dx
+                let n=y*stride+x
+                let low=cam_line_contact(s,u,v,a.z,b.z-a.z,r,outer,tool.ball)
+                field.nodes[n]=std.num.min(field.nodes[n],std.num.max(s.z,low))
+                high[n]=cam_line_contact(s,u,v,a.z,b.z-a.z,r,r-TOL,tool.ball)
+                if x==xmin || y==ymin { continue }
+                let k=(y-1)*g.nx+x-1
+                let hi=std.num.max(std.num.max(high[n],high[n-1]),std.num.max(high[n-stride],high[n-stride-1]))
+                field.ceiling[k]=std.num.min(field.ceiling[k],std.num.max(s.z,hi))
+                // The minimum tip height plus the smallest possible ball
+                // lift bounds even a sloping move. The two minima need not
+                // coincide. A miss gives no new lower stock constraint.
+                if s.z>=field.floor[k] { continue }
+                let box=CamBox {x:u-g.dx,y:v-g.dy,z:0.0,width:g.dx,length:g.dy,height:1.0}
+                let d=std.num.max(0.0,cam_clamp_distance(s,box)-TOL)
+                if d>r { continue }
+                let lift=if tool.ball { r-std.num.max(0.0,r*r-d*d).sqrt() } else { 0.0 }
+                field.floor[k]=std.num.min(field.floor[k],s.z+lift)
+            }
+        }
+    }
+    true
+}
+
+// Clip each cell to exactly one tile and to the selected window before
+// integrating. The same whole-cell envelope applies to every fragment.
+// The node witnesses are valid only on the closure of this fragment.
+priv fn cam_crest_piece(g:CamGrid,field:CamCrestField,i:u64,j:u64,p:CamWindow,z:f64,mut result:CamCrestBounds) -> u64 {
+    if z>=0.0 { return 1 }
+    let k=j*g.nx+i
+    let low=if result.refined { std.num.max(g.outside[k],field.floor[k]) } else { g.outside[k] }
+    let lower=std.num.max(0.0,low-z-TOL)
+    let upper=std.num.max(0.0,std.num.min(0.0,field.ceiling[k]+TOL)-z)
+    let area=p.width*p.length
+    result.volume_min+=area*lower
+    result.volume_max+=area*upper
+    result.crest_min=std.num.max(result.crest_min,lower)
+    if result.refined {
+        for y in j..(j+2) {
+            let v=y.to_f64()*g.dy
+            if v<p.y || v>p.y+p.length { continue }
+            for x in i..(i+2) {
+                let u=x.to_f64()*g.dx
+                if u<p.x || u>p.x+p.width { continue }
+                let height=field.nodes[y*(g.nx+1)+x]-z-TOL
+                result.crest_min=std.num.max(result.crest_min,height)
+            }
+        }
+    }
+    if upper>result.crest_max {
+        result.crest_max=upper
+        result.x=p.x
+        result.y=p.y
+        result.width=p.width
+        result.length=p.length
+    }
+    let state=2u64
+    if result.scallop>0.0 {
+        if upper>result.scallop { result.above_max+=area; state=3 }
+        if lower>result.scallop { result.above_min+=area; state=4 }
+    }
+    if field.ceiling[k]>= -TOL { result.missed_max+=area; state=5 }
+    if low>=0.0 { result.missed_min+=area; state=6 }
+    state
+}
+
+priv fn cam_crest_review(job:CamJob,path:CamPath,g:CamGrid,mut report:CamResult) {
+    if !job.review || !report.surface.is_some() || job.operations.len()!=1 { return }
+    let op:view CamOp=job.operations[0]
+    let window=cam_window(job,op)
+    let field=CamCrestField {ceiling:g.inside.clone(),floor:Vec.filled<f64>(g.nx*g.ny,0.0),
+        nodes:Vec.filled<f64>((g.nx+1)*(g.ny+1),0.0)}
+    let budget=8000000u64
+    let refined=cam_crest_refine(path,cam_tool(job,0),g,mut field,mut budget)
+    let result=CamCrestBounds {area:window.width*window.length,scallop:op.scallop,
+        columns:op.columns,rows:op.rows,refined}
+    let dx=job.stock.width/op.columns.to_f64()
+    let dy=job.stock.length/op.rows.to_f64()
+    let map:Vec<u8>=[]
+    let digits="0123456"
+    for y in 0..op.rows {
+        let bottom=std.num.max(window.y,dy*y.to_f64())
+        let top=std.num.min(window.y+window.length,dy*(y+1).to_f64())
+        for x in 0..op.columns {
+            let left=std.num.max(window.x,dx*x.to_f64())
+            let right=std.num.min(window.x+window.width,dx*(x+1).to_f64())
+            let z=std.num.min(0.0,op.heights[y*op.columns+x]+op.allowance)
+            let state=0u64
+            if left<right && bottom<top {
+                let col=cam_cell(left-TOL,g.dx,g.nx)
+                let row=cam_cell(bottom-TOL,g.dy,g.ny)
+                let end_col=cam_cell(right+TOL,g.dx,g.nx-1)+1
+                let end_row=cam_cell(top+TOL,g.dy,g.ny-1)+1
+                for j in row..end_row {
+                    let y0=std.num.max(bottom,g.dy*j.to_f64())
+                    let y1=std.num.min(top,g.dy*(j+1).to_f64())
+                    if y0>=y1 { continue }
+                    for i in col..end_col {
+                        let x0=std.num.max(left,g.dx*i.to_f64())
+                        let x1=std.num.min(right,g.dx*(i+1).to_f64())
+                        if x0>=x1 { continue }
+                        let piece=CamWindow {x:x0,y:y0,width:x1-x0,length:y1-y0}
+                        let status=cam_crest_piece(g,field,i,j,piece,z,mut result)
+                        state=std.num.max(state,status)
+                    }
+                }
+            }
+            map.push(digits.byte(state))
+        }
+    }
+    // Round nonnegative sums outwards for the bounded number of fragments.
+    result.volume_min*=1.0-1e-10
+    result.volume_max*=1.0+1e-10
+    result.missed_min*=1.0-1e-10
+    result.missed_max=std.num.min(result.area,result.missed_max*(1.0+1e-10))
+    result.above_min*=1.0-1e-10
+    result.above_max=std.num.min(result.area,result.above_max*(1.0+1e-10))
+    result.tiles=map[..].to_str() ?? ""
+    if !refined { report.warnings.push("Surface refinement budget reached. Remaining bounds use whole stock cells.") }
+    if result.missed_max>0.0 { report.warnings.push("Some of the requested surface may remain untouched. Check the coverage map.") }
+    if result.scallop>0.0 && result.crest_max>result.scallop {
+        report.warnings.push("The flat scallop setting does not bound the entire surface. Inspect the crest interval and transitions.")
+    }
+    if std.mem.take(mut report.surface) is .Some(stats) {
+        stats.bounds=.Some(move result)
+        report.surface=.Some(move stats)
+    }
+}

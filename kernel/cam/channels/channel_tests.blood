@@ -124,6 +124,15 @@ test "CAM channels simultaneous separate spindles still contend for a shared tur
     q.programs.push(ChannelProgram {id:8,job:channel_turn(99.0)})
     assert cam_channel_request(std.json.encode(q)).contains("station")
     q.events[4].station=2
+    assert cam_channel_request(std.json.encode(q)).contains("turret")
+    q.turrets=channel_test_turrets(40.0)
+    for i in 0..q.programs.len() {
+        let job=std.json.decode<CamJob>(q.programs[i].job)?
+        job.tool.stickout=3.0
+        job.tool.holder_diameter=1.0
+        job.tool.holder_length=2.0
+        q.programs[i].job=std.json.encode(job)
+    }
     let report=std.json.decode<ChannelReport>(cam_channel_request(std.json.encode(q)))?
     assert report.trace[4].body==2 && report.trace[5].body==1
     assert report.parts==1 && report.seconds==57.0

@@ -93,3 +93,29 @@ test('imported turning and cross drilling retain the program revision and releas
     expect(cut.moves).toBeGreaterThan(0)
   }
 })
+
+test('shared-frame turret clearance catches a collision between displayed moves offline', async ({
+  page,
+}) => {
+  await action(page, 'turrets').click()
+  const editor = page.getByRole('textbox', { name: 'Request JSON' })
+  const q = JSON.parse(await readFile('examples/cam/channel-turrets.json', 'utf8'))
+  expect(JSON.parse(await editor.inputValue())).toEqual(q)
+  await action(page, 'run').click()
+  const result = page.locator('#lab-result')
+  await expect(result).toContainText('Closest approach')
+  await expect(result).toContainText('turret / turret')
+  await expect(result).toContainText('8.75')
+  const r = JSON.parse(await download(page, 'download'))
+  expect(r.qualified).toBe(false)
+  expect(r.clearances[0].gap).toBe(1)
+  q.turrets[1].y = 5.9
+  await editor.fill(JSON.stringify(q))
+  await expect(result).toBeHidden()
+  await action(page, 'run').click()
+  await expect(result.locator('[role=alert]')).toContainText(/5.*6.*turret.*8.75/)
+  await expect(action(page, 'download')).toBeDisabled()
+  await page.locator('#lab-file').setInputFiles('examples/cam/channel-turrets.json')
+  await action(page, 'run').click()
+  await expect(result).toContainText('Closest approach')
+})

@@ -44,10 +44,18 @@ priv fn channel_validate(plan:ChannelPlan) -> str {
             prog.features.len()>128 { return "Invalid channel program" }
         for k in 0..i { if prog.id==plan.programs[k].id { return "Duplicate program ID" } }
     }
+    for t in plan.turrets {
+        if plan.turrets.len()!=2 || plan.turrets[0].channel==plan.turrets[1].channel ||
+            t.channel<1 || t.channel>2 || !cam_size(t.radius) || t.radius>500.0 ||
+            !cam_size(t.rapid) || t.rapid>12000.0 || !channel_in_frame(vec(t.x,t.y,t.z)) {
+            return "Invalid turret frame, radius or rapid rate"
+        }
+    }
     let n=plan.events.len()
     let prev=Vec.filled<u64>(n,n)
     let dep=Vec.filled<u64>(n,n)
     let cuts=0u64
+    let concurrent=false
     for i in 0..n {
         let e:view ChannelEvent=plan.events[i]
         if !channel_event_valid(e) { return "Invalid channel event ${e.id}" }
@@ -84,6 +92,7 @@ priv fn channel_validate(plan:ChannelPlan) -> str {
         for j in 0..i {
             let p:view ChannelEvent=plan.events[j]
             if p.start+p.duration<=e.start { continue }
+            if channel_motion(p) && channel_motion(e) { concurrent=true }
             if p.station!=0 && p.station==e.station {
                 return "Events ${p.id} and ${e.id}: occupied station ${e.station}"
             }
@@ -92,5 +101,6 @@ priv fn channel_validate(plan:ChannelPlan) -> str {
             }
         }
     }
+    if concurrent && plan.turrets.len()!=2 { return "Concurrent cuts require two shared-frame turrets" }
     ""
 }
