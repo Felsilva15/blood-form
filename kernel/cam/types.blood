@@ -17,6 +17,7 @@ priv struct CamOp {
     kind:str
     @std.Json(omit_empty) target:str=""
     allowance:f64=0.0,engagement:f64=0.0,scallop:f64=0.0
+    @std.Json(omit_empty) transition:Option<f64> = .None
     // Derived when binding CAD. The job reader rejects this input field.
     @std.Json(omit_empty) target_radius:Option<f64> = .None
     x:f64=0.0,y:f64=0.0,z:f64=0.0
@@ -66,7 +67,13 @@ priv struct CamEngagement {
 }
 
 @derive(Copy,std.Json)
-priv struct CamSurfaceStats { pitch:f64,cusp:f64 }
+priv struct CamHybridStats { steep:u64=0,shallow:u64=0,minimum_pitch:f64 }
+
+@derive(Copy,std.Json)
+priv struct CamSurfaceStats {
+    pitch:f64,cusp:f64
+    @std.Json(omit_empty) hybrid:Option<CamHybridStats> = .None
+}
 
 @derive(std.Json)
 priv struct CamResult {

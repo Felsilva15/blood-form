@@ -36,18 +36,31 @@ Use one operation per setup. Supply `columns` and `rows` from 1 through 64, `ste
 | --- | --- | --- |
 | `parallel` | Flat or ball | Parallel X rows over the projection |
 | `guided` | Two points in stock define a nonzero direction | Parallel clipped chords along the guide |
-| `radial` | Flat or ball | Diametric passes through stock center with spacing bounded at the outer radius |
+| `radial` | Flat or ball | Diametric passes through the drive window center with spacing bounded at the outer radius |
 | `flowline` | Two to 256 points | Project a single polyline along the tiles. This follows an authored guide, independent of surface parameters. |
 | `blend` | Four points A, B, C, D | Interpolate AB to CD inside a strictly convex strip. Reject folded or crossed limits. |
+| `hybrid` | Flat or ball, `transition` from 1° through 89° | Parallel passes over shallow areas and tighter, axis-aligned passes along steep walls |
 | `flats` | Flat tool | Split equal-height runs around raised obstacles, reaching accessible horizontal floors exactly. |
 | `waterline` | Flat or ball | Closed constant-height loops around reachable cells. Check for remaining uncut interiors and staircase corners. |
 | `pencil` | Ball tool | Follow accessible tile-wall valleys at the ball contact offset. Isolated passes leave unrelated regions untouched. |
 
 For projected curves the kernel bounds the entire linear chord against every nearby tile. Both endpoints stay at or above this required tip height. A ball uses the spherical rise at the nearest tile point. Adjacent chords share the more conservative height. This protects the projected surface and can leave stock at steep transitions.
 
-For ball `parallel`, `guided` and `radial`, `scallop` below radius R additionally limits pitch to 2√(scallop × (2R − scallop)). The `surface` report gives pitch and theoretical interior flat cusp. The bound does not apply to corners, clipping, transitions, curved surfaces or the approximation between the solid and protected tiles.
+For ball `parallel`, `guided`, `radial` and `hybrid`, `scallop` below radius R additionally limits pitch to 2√(scallop × (2R − scallop)). The `surface` report gives pitch and theoretical interior flat cusp. The bound does not apply to corners, clipping, transitions, curved surfaces or the approximation between the solid and protected tiles.
 
 Review `max_rest`, `rest_mm3`, the signed residual map and the volume interval together. Residuals compare sampled remaining stock against the original target, including any intentional allowance. The grid cannot represent undercuts, disconnected material along Z or part release. Unreachable regions may remain even when no sampled point overcuts. No program here establishes physical clearance, cutting conditions or controller readiness.
+
+### Select the drive window
+
+In Job setup, choose **Parallel finishing**, **Guided finishing**, **Radial finishing** or **Steep and shallow**. The four tool center window fields default to zero for the entire stock. To restrict the passes to a rectangle, give a lower-left corner (`x`, `y`) and positive `width` and `length` in millimeters. All four bounds must fit inside the stock. The underlying grid still represents the entire stock. The cutter can extend outside the rectangle. Nearby protected tiles, stock and fixtures there still participate in contact and collision checks. The residual report includes unselected areas.
+
+### Follow a steep wall
+
+Use the drafted mold and add **Steep and shallow**. Delete the original parallel operation to keep a single surface operation, then set **Steep from** to 35°. Generate and compare the residual view with the original parallel passes.
+
+For each tile, the kernel takes the larger absolute one-sided height difference along each axis divided by that axis’s tile spacing. The angle from horizontal is the arctangent of the resulting gradient magnitude. This keeps a thin crest visible where a centered difference could cancel opposite slopes. Shallow lanes run along X. On steep tiles the lane direction is Y if the larger gradient is along X, otherwise X. The planner divides the pitch by the largest estimated slope secant along each steep run, rounds up the number of lanes and centers them in equal bands. It retracts between runs. The 4,096 lane budget is in addition to existing motion and contact limits.
+
+The report gives the maximum pitch and flat cusp estimate, plus `surface.hybrid` with the minimum pitch and counts of steep and shallow lanes. Each lane counts once regardless of depth passes. The gradient guides spacing only. Protected tile geometry governs cutter height over every chord. Inspect corners, abrupt changes in lane direction and uncut regions independently. The estimates cannot certify a cusp bound across a slope transition.
 
 ## Check indexed bores in shared stock
 

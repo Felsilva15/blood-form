@@ -93,11 +93,12 @@ priv fn cam_drive_curve(job:CamJob,op:CamOp,index:u64,curve:[XY],mut plan:CamDri
 // Clip an infinite line to the rectangular drive surface. Empty and
 // point-only contacts contribute no centerline.
 priv fn cam_drive_line(job:CamJob,op:CamOp,index:u64,center:XY,dir:XY,reverse:bool,mut plan:CamDrive,mut path:CamPath) -> str {
+    let window=cam_window(job,op)
     let lo= -1e30f64
     let hi=1e30f64
     for vertical in [false,true] {
-        let extent=if vertical { job.stock.length } else { job.stock.width }
-        let p=if vertical { center.y } else { center.x }
+        let extent=if vertical { window.length } else { window.width }
+        let p=if vertical { center.y-window.y } else { center.x-window.x }
         let slope=if vertical { dir.y } else { dir.x }
         if slope.abs()<1e-12 {
             if p<0.0 || p>extent { return "" }
@@ -123,9 +124,11 @@ priv fn cam_drive_rows(job:CamJob,op:CamOp,index:u64,mut plan:CamDrive,mut path:
         // Sagitta of two equal ball traces on an interior horizontal plane.
         step=std.num.min(step,2.0*(op.scallop*(2.0*r-op.scallop)).sqrt())
     }
-    let width=job.stock.width
-    let length=job.stock.length
-    let center=XY {x:0.5*width,y:0.5*length}
+    if op.kind=="hybrid" { return cam_hybrid_rows(job,op,index,step,mut plan,mut path,mut report) }
+    let window=cam_window(job,op)
+    let width=window.width
+    let length=window.length
+    let center=XY {x:window.x+0.5*width,y:window.y+0.5*length}
     let dir=XY {x:1.0,y:0.0}
     if op.kind=="guided" {
         if op.points.len()!=2 || !cam_xy_distinct(op.points[0],op.points[1]) { return "Supply two points for the guide direction" }
@@ -133,7 +136,7 @@ priv fn cam_drive_rows(job:CamJob,op:CamOp,index:u64,mut plan:CamDrive,mut path:
         dir=XY {x:(op.points[1].x-op.points[0].x)/span,y:(op.points[1].y-op.points[0].y)/span}
     }
     let radial=op.kind=="radial"
-    let span=if radial { PI*(center.x*center.x+center.y*center.y).sqrt() }
+    let span=if radial { PI*((0.5*width)*(0.5*width)+(0.5*length)*(0.5*length)).sqrt() }
         else { width*dir.y.abs()+length*dir.x.abs() }
     let intervals=(span/step).ceil()
     if intervals>4096.0 || intervals<1.0 { return RELIEF_LIMIT }
@@ -179,7 +182,8 @@ priv fn cam_blend_rows(job:CamJob,op:CamOp,index:u64,mut plan:CamDrive,mut path:
 priv fn cam_finish_surface(job:CamJob,op:CamOp,index:u64,mut path:CamPath,mut report:CamResult) -> str {
     if op.columns==0 || op.columns>64 || op.rows==0 || op.rows>64 ||
         op.heights.len()!=op.columns*op.rows { return "Surface requires 1..64 columns and rows of Z heights" }
-    if op.x!=0.0 || op.y!=0.0 || op.z!=0.0 || op.width!=0.0 || op.length!=0.0 || op.depth!=0.0 ||
+    if op.z!=0.0 || op.depth!=0.0 ||
+        (!cam_windowed(op.kind) && (op.x!=0.0 || op.y!=0.0 || op.width!=0.0 || op.length!=0.0)) ||
         (!op.points.is_empty() && op.kind!="guided" && op.kind!="flowline" && op.kind!="blend") {
         return "Use only a full stock height grid and the guides for the selected strategy"
     }
@@ -203,6 +207,9 @@ priv fn cam_finish_surface(job:CamJob,op:CamOp,index:u64,mut path:CamPath,mut re
     let step=std.num.min(op.step_over,std.num.min(tile,job.tool.diameter)*0.5)
     let plan=CamDrive {depth:deepest,step}
     let start=path.moves.len()
+    if cam_windowed(op.kind) && op.width>0.0 {
+        report.warnings.push("Drive window limits tool centers. The cutter can extend past the window and residuals cover the entire target.")
+    }
     let issue=if op.kind=="waterline" { cam_waterline(job,op,index,mut plan,mut path) }
         else if op.kind=="flats" { cam_flats(job,op,index,mut path) }
         else if op.kind=="pencil" { cam_pencil(job,op,index,mut plan,mut path) }

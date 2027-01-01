@@ -103,6 +103,7 @@ priv fn setup_parameters(job:SetupJob,op:SetupCut) -> str {
     let cleanup=key=="adaptive" || key=="rest"
     let bore=key=="bore" || key=="helix"
     let surface=setup_surface(key)
+    let window=key=="parallel" || key=="radial" || key=="guided" || key=="hybrid"
     let pocket=key=="pocket" || key=="finish" || cleanup
     let area=key=="pocket" || key=="bore" || key=="region" || cleanup
     let out="<fieldset class=\"cam-fields\"><legend>${setup_label(job.machine,setup_kind(op))} · ${op.id}</legend>"
@@ -121,7 +122,8 @@ priv fn setup_parameters(job:SetupJob,op:SetupCut) -> str {
         if pocket { out.push(setup_number("allowance","Wall allowance",op.allowance)) }
         if key=="adaptive" { out.push(setup_number("engagement","Engagement · °",op.engagement)) }
         if surface && key!="relief" { out.push(setup_number("allowance","Vertical allowance",op.allowance)) }
-        if key=="parallel" || key=="radial" || key=="guided" {
+        if key=="hybrid" { out.push(setup_number("transition","Steep from · °",op.transition ?? 45.0)) }
+        if window {
             out.push(setup_number("scallop","Ball scallop · mm",op.scallop))
         }
         if !surface {
@@ -135,7 +137,16 @@ priv fn setup_parameters(job:SetupJob,op:SetupCut) -> str {
         if area || key=="face" || surface { out.push(setup_number("step_over","Step over",op.step_over)) }
     }
     out.push("</fieldset>")
+    if window {
+        out.push("<fieldset class=\"cam-fields\"><legend>Tool center window · mm</legend>")
+        out.push(setup_number("x","Window X",op.x))
+        out.push(setup_number("y","Window Y",op.y))
+        out.push(setup_number("width","Window width",op.width))
+        out.push(setup_number("length","Window length",op.length))
+        out.push("</fieldset><p class=\"cam-note\">Leave all four at zero to cover the stock. The cutter can extend beyond the window.</p>")
+    }
     let note=match key {
+        "hybrid"=>"Choose 1–89°. Above this slope, passes tighten and follow the nearest axis along the wall. Check transitions in the residual view."
         "adaptive"=>"Set a target of 15–180°. Initial entry and the grid pitch can limit engagement control."
         "rest"=>"Use a smaller tool after roughing. Choose a grid pitch no larger than its radius."
         "helix"=>"Follow a helical wall. The center can remain uncut."

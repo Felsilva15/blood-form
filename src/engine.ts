@@ -95,6 +95,7 @@ export type CamOperation = Partial<CamGrid> & {
   target?: string
   engagement?: number
   scallop?: number
+  transition?: number
   allowance?: number
   islands?: { x: number; y: number }[][]
   kind: string
@@ -149,7 +150,11 @@ export type CamPlan = CamGrid & {
     peak_degrees: number
     limited: boolean
   }[]
-  surface?: { pitch: number; cusp: number }
+  surface?: {
+    pitch: number
+    cusp: number
+    hybrid?: { steep: number; shallow: number; minimum_pitch: number }
+  }
   turning_changes: { at: number; bands: CamBand[] }[]
   clearance_min: number
   clearance_pair: string

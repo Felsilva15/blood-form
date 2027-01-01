@@ -17,7 +17,7 @@ priv fn cam_keys(value:std.json.Value,group:str) -> bool {
         "stock"=>" width length depth radius "
         "tool" | "tools"=>" id ball diameter flute feed plunge stickout holder_diameter holder_length "
         "origin"=>" x y z "
-        "operations"=>" id tool_id suppressed kind target allowance engagement scallop x y z width length depth step_down step_over points islands columns rows heights "
+        "operations"=>" id tool_id suppressed kind target allowance engagement scallop x y z width length depth step_down step_over points islands columns rows heights transition "
         "points"=>" x y "
         "fixtures" | "travel"=>" x y z width length height "
         "bands"=>" z length outer inner "
@@ -81,13 +81,15 @@ priv fn cam_validate(job:CamJob) -> str {
     let issue=cam_setup_check(job)
     if !issue.is_empty() { return issue }
     for op in job.operations {
+        let settings=cam_drive_settings(stock,op)
+        if !settings.is_empty() { return settings }
         if op.engagement!=0.0 && (job.machine!="mill" || op.kind!="adaptive" ||
             !op.engagement.is_finite() || op.engagement<15.0 || op.engagement>180.0) {
             return "Expected an adaptive engagement target from 15 to 180 degrees"
         }
         if op.scallop!=0.0 && (!cam_size(op.scallop) || job.machine!="mill" ||
-            (op.kind!="guided" && op.kind!="parallel" && op.kind!="radial")) {
-            return "Scallop control needs positive height and parallel, radial or guided passes"
+            !cam_windowed(op.kind)) {
+            return "Scallop control needs positive height and parallel, radial, hybrid or guided passes"
         }
         if op.allowance!=0.0 && (!cam_size(op.allowance) || job.machine!="mill" ||
             (op.kind!="pocket" && op.kind!="finish" && op.kind!="adaptive" && op.kind!="rest" && (!cam_surface(op.kind) || op.kind=="relief"))) {

@@ -72,3 +72,19 @@ test "Manufacturing surface settings keep guide direction and scallop separate f
     let deburr=setup_example("mill","deburr",8)
     assert deburr.depth>0.0 && deburr.step_down>0.0 && deburr.points.len()==4
 }
+
+test "Manufacturing preserves the selected drive window and slope threshold" {
+    let job=setup_initial("mill")
+    job.operations=[setup_example("mill","hybrid",9)]
+    let s=State {region_name:"cam-manager",query:"generate",cam_plan:.Some(move job)}
+    s.values.insert("x","2")
+    s.values.insert("y","3")
+    s.values.insert("width","14.5")
+    s.values.insert("length","10")
+    s.values.insert("transition","42")
+    let shown=std.json.decode<SetupDisplay>(panel(s))?
+    assert shown.part && shown.error.is_empty()
+    let op:view SetupCut=shown.job.operations[0]
+    assert (op.transition ?? 0.0)==42.0 && op.x==2.0 && op.y==3.0 && op.width==14.5 && op.length==10.0
+    assert shown.html.contains("Steep and shallow") && shown.html.contains("Window width")
+}

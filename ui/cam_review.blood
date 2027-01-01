@@ -17,7 +17,9 @@ priv struct SetupEngagement {
     peak_degrees:f64,limited:bool
 }
 @derive(Copy,std.Json)
-priv struct SetupSurface { pitch:f64,cusp:f64 }
+priv struct SetupHybrid { steep:u64,shallow:u64,minimum_pitch:f64 }
+@derive(Copy,std.Json)
+priv struct SetupSurface { pitch:f64,cusp:f64,hybrid:Option<SetupHybrid> = .None }
 @derive(std.Json)
 priv struct SetupReview {
     surface:Option<SetupSurface> = .None
@@ -93,6 +95,8 @@ priv fn setup_sheet_op(job:SetupJob,i:u64) -> str {
     if op.step_over>0.0 { cuts.push("Step over ${op.step_over} ") }
     if op.allowance>0.0 { cuts.push("Allowance ${op.allowance} ") }
     if op.engagement>0.0 { cuts.push("Target ${op.engagement}°") }
+    if setup_surface(op.kind) && op.width>0.0 { source.push(" · Window X ${op.x} Y ${op.y}") }
+    if op.transition is .Some(angle) { cuts.push("Transition $angle° ") }
     if op.scallop>0.0 { cuts.push("Scallop ${op.scallop} mm") }
     if cuts.is_empty() { cuts="Through" }
     "<tr><th scope=\"row\">${i+1}$id</th><td>$name$state</td><td>$tool</td><td>$source</td><td>$cuts</td></tr>"
@@ -139,6 +143,9 @@ priv fn setup_sheet_body(review:SetupReview,summary:CamSummary) -> str {
     }
     if review.surface is .Some(surface) {
         out.push("<h3>Surface passes</h3><p>Maximum pitch ${surface.pitch} mm · Nominal cusp on flat interiors ${surface.cusp} mm</p>")
+        if surface.hybrid is .Some(bands) {
+            out.push("<p>Steep lanes ${bands.steep} · Shallow lanes ${bands.shallow} · Minimum pitch ${cam_measure(bands.minimum_pitch)} mm</p>")
+        }
     }
     if !review.engagement.is_empty() {
         out.push("<h3>Stock-aware milling</h3><table><thead><tr><th>Operation</th><th>Passes</th><th>Entries</th><th>Cut (mm)</th><th>Skipped (mm)</th><th>Peak</th></tr></thead><tbody>")
