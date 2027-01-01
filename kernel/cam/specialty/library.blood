@@ -1,0 +1,90 @@
+namespace bloodform
+
+// The saved recipe embeds its own named library. A separate input type
+// leaves the downstream job with scalar settings and no live references.
+@derive(std.Json)
+priv struct PanelTool {
+    id:u64,name:str,process:str,head:f64,feed:f64
+    @std.Json(omit_empty) cutter:Option<f64> = .None
+    @std.Json(omit_empty) flute:Option<f64> = .None
+    @std.Json(omit_empty) step_down:Option<f64> = .None
+    @std.Json(omit_empty) kerf:Option<f64> = .None
+}
+
+@derive(std.Json)
+priv struct PanelLibrary { tool:str,tools:Vec<PanelTool> }
+@derive(std.Json)
+priv struct PanelSnapshot { units:str,tool:PanelTool,job:str,revision:str }
+
+priv fn panel_tool_valid(t:PanelTool) -> bool {
+    if t.id==0 || t.id>999999 || !cam_process_name(t.name) ||
+        !cam_size(t.feed) || !cam_size(t.head) { return false }
+    for b in std.bytes.of_str(t.name) { if b<32 || b==127 { return false } }
+    if t.process=="router" {
+        let diameter=t.cutter ?? 0.0
+        let flute=t.flute ?? 0.0
+        let step=t.step_down ?? 0.0
+        return !t.kerf.is_some() && cam_size(diameter) && cam_size(flute) &&
+            cam_size(step) && step<=flute && diameter<=t.head
+    }
+    let kerf=t.kerf ?? 0.0
+    (t.process=="laser" || t.process=="plasma") && !t.cutter.is_some() && !t.flute.is_some() &&
+        !t.step_down.is_some() && cam_size(kerf) && kerf<=t.head
+}
+
+// Export an ordinary standalone job with only the selected process's
+// dimensions. Zero-valued defaults belong to the internal representation.
+priv fn panel_fixed_job(job:PanelJob) -> Option<str> {
+    let tree=std.json.Value.parse(std.json.encode(job)) ?? { return .None }
+    let .Object {keys,values}=tree else { return .None }
+    let out="{"
+    for i in 0..keys.len() {
+        let key=keys.get(i).clone()
+        if job.process=="router" && key=="kerf" { continue }
+        if job.process!="router" && (key=="cutter" || key=="flute" || key=="step_down") { continue }
+        if out.len()>1 { out.push(",") }
+        out.push("\n  ${std.json.encode(key)}: ${std.json.encode(values.get(i))}")
+    }
+    out.push("\n}")
+    .Some(move out)
+}
+
+priv fn panel_resolve(raw:str,value:std.json.Value,mut job:PanelJob,mut report:PanelReport) -> str {
+    let named=value.get_view("tools").is_some() || value.get_view("tool").is_some()
+    if (named || value.get_view("units").is_some()) && job.units!="mm" {
+        return "Specify sheet tool units as mm. Feed uses mm/min."
+    }
+    if !named { return "" }
+    for key in ["cutter","flute","step_down","kerf","head","feed"] {
+        if value.get_view(key).is_some() { return "Choose a named tool without inline $key" }
+    }
+    let catalog=std.json.decode<PanelLibrary>(raw) ?? { return "Specify a tool name and its complete library" }
+    if catalog.tools.is_empty() || catalog.tools.len()>64 { return "Supply 1 to 64 sheet tools" }
+    let selected=catalog.tools.len()
+    for i in 0..catalog.tools.len() {
+        let row:view PanelTool=catalog.tools[i]
+        if !panel_tool_valid(row) { return "Invalid sheet tool at position ${i+1}. Check the name, ID, process, head, feed and cutting dimensions." }
+        for j in 0..i {
+            if catalog.tools[j].name==row.name { return "Ambiguous tool name ${row.name}" }
+            if catalog.tools[j].id==row.id { return "Duplicate sheet tool ID ${row.id}" }
+        }
+        if row.name==catalog.tool { selected=i }
+    }
+    if selected==catalog.tools.len() { return "Unknown sheet tool ${catalog.tool}" }
+    let tool=catalog.tools[selected].clone()
+    if tool.process!=job.process { return "Selected sheet tool does not match the requested process" }
+    job.head=tool.head
+    job.feed=tool.feed
+    job.cutter=tool.cutter ?? 0.0
+    job.flute=tool.flute ?? 0.0
+    job.step_down=tool.step_down ?? 0.0
+    job.kerf=tool.kerf ?? 0.0
+    let fixed=panel_fixed_job(job) ?? { return "Cannot serialize sheet tool snapshot" }
+    if fixed.len()>1048576 { return "Resolved sheet job exceeds 1 MiB" }
+    let digest=std.hash.Blake3.new()
+    digest.update(std.bytes.of_str(std.json.encode(tool)))
+    digest.update(std.bytes.of_str(fixed))
+    let revision=std.enc.hex_32(digest.finish())
+    report.snapshot=.Some(PanelSnapshot {units:"mm",tool:move tool,job:move fixed,revision:"sheet-v1-$revision"})
+    ""
+}

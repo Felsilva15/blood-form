@@ -1,0 +1,30 @@
+name: Commit policy
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+
+concurrency:
+  group: commit-policy-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  commits:
+    name: Conventional Commits
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate each proposed commit and the squash title
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          node scripts/check-commits.mjs --range "$BASE" "$HEAD_SHA"
+          printf '%s\n' "$TITLE" > "$RUNNER_TEMP/pr-title"
+          node scripts/check-commits.mjs --file "$RUNNER_TEMP/pr-title"

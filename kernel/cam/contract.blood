@@ -1,0 +1,24 @@
+namespace bloodform
+
+// Require exactly one ordered run per operation, including a material
+// move and a return to clearance. A valid prefix cannot stand in for a job.
+priv fn cam_sequence(job:CamJob,path:CamPath) -> str {
+    if path.moves.len()<2 || path.moves.len()>CAM_MOVE_LIMIT { return "Invalid motion count" }
+    let next=0u64
+    let i=1u64
+    for index in 0..job.operations.len() {
+        if job.operations[index].suppressed { continue }
+        let cutting=false
+        while i<path.moves.len() && path.moves[i].op==index {
+            let m:view CamMove=path.moves[i]
+            if m.kind=="cut" || m.kind=="plunge" { cutting=true }
+            i+=1
+        }
+        if !cutting || path.moves[i-1].z!=job.clearance {
+            return "Operation ${index+1}: incomplete motion or invalid order at move $i"
+        }
+        next=i
+    }
+    if next!=path.moves.len() { return "Unexpected operation at move $next" }
+    ""
+}

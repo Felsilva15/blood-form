@@ -1,0 +1,110 @@
+namespace bloodform
+
+// Independent reader. Only the measured axes from the serialized records
+// feed the inverse transform. Reject every unsupported record or mode.
+priv fn pilot_number(text:str) -> Option<f64> {
+    let n=std.num.parse_f64(text) ?? { return .None }
+    if !n.is_finite() || n.abs()>1000000.0 || text!=cam_word(n) { return .None }
+    .Some(n)
+}
+
+priv fn pilot_xyz(words:[str],at:u64) -> Option<Point> {
+    if at+3>words.len() { return .None }
+    .Some(vec(pilot_number(words[at])?,pilot_number(words[at+1])?,pilot_number(words[at+2])?))
+}
+
+priv fn pilot_reach(p:Point) -> bool {
+    p.x>= -50.0 && p.x<=450.0 && p.y>= -50.0 && p.y<=350.0 && p.z>= -125.0 && p.z<=250.0
+}
+
+priv fn pilot_interpret(job:CamJob,path:CamPath,mut result:PilotResult) -> str {
+    let rows=result.file.split("\n")
+    if rows.len()<10 || rows[0]!="(BF-XYZ-1 ${result.revision})" || rows[1]!="(ABS MM MIN)" ||
+        !rows[rows.len()-1].is_empty() || rows[rows.len()-2]!="(END)" { return "Invalid machine revision, mode or end record" }
+    let n=0u64
+    let previous=vec(0.0,0.0,job.clearance)
+    let offset=vec(0.0,0.0,0.0)
+    let loaded=false
+    let tool=job.tool
+    let pending=false
+    let parked=false
+    let gauge=0.0
+    let clearance=CamResult {}
+    for line in 2..(rows.len()-2) {
+        let row=rows[line].clone()
+        if row.len()<3 || row.len()>240 || !row.starts_with("(") || !row.ends_with(")") { return "Unrecognized record $line" }
+        let body=row[1..row.len()-1].clone()
+        let words=body.split(" ")
+        let key=words[0].clone()
+        if line==2 {
+            if key!="ORIGIN" || words.len()!=4 { return "Expected work origin" }
+            offset=pilot_xyz(words,1) ?? { return "Invalid work origin" }
+            if norm(sub(offset,job.origin))>1e-8 { return "Work origin changed" }
+            continue
+        }
+        if n>=path.moves.len() { return "Extra machine records" }
+        let m:view CamMove=path.moves[n]
+        let selected=cam_tool(job,path.moves[std.num.max(n,1u64)].op)
+        let exchange=!loaded || selected.id!=tool.id
+        if key=="PARK" && exchange && !parked && !pending && words.len()==4 {
+            let pos=pilot_xyz(words,1) ?? { return "Invalid park point" }
+            if !pilot_reach(pos) || pos.z!=250.0 || (previous.z-job.clearance).abs()>1e-7 ||
+                (pos.x-previous.x-offset.x).abs()>1e-7 || (pos.y-previous.y-offset.y).abs()>1e-7 {
+                return "Invalid tool exchange position"
+            }
+            // The spindle and both tool assemblies must clear the entire
+            // exchange column, even when a clamp stands above the cut.
+            for fixture in job.fixtures {
+                let x=std.num.clamp(previous.x,fixture.x,fixture.x+fixture.width)
+                let y=std.num.clamp(previous.y,fixture.y,fixture.y+fixture.length)
+                let incoming=std.num.max(selected.holder_diameter,selected.diameter)
+                let outgoing=if loaded { std.num.max(tool.holder_diameter,tool.diameter) } else { 0.0 }
+                let radius=std.num.max(25.0,0.5*std.num.max(incoming,outgoing))
+                if (x-previous.x)*(x-previous.x)+(y-previous.y)*(y-previous.y)<=radius*radius &&
+                    fixture.z+fixture.height>=job.clearance { return "Blocked spindle exchange column" }
+            }
+            parked=true
+        } else if key=="LOAD" && parked && !pending && words.len()==3 {
+            if words[1]!="${selected.id}" { return "Wrong tool" }
+            if selected.stickout<=0.0 || selected.holder_length<=0.0 { return "Model every tool holder for the reference machine" }
+            gauge=pilot_number(words[2]) ?? { return "Invalid gauge length" }
+            if (gauge-selected.stickout-selected.holder_length).abs()>1e-8 ||
+                gauge+offset.z+job.clearance>=250.0 { return "Tool length or exchange limit exceeded" }
+            tool=selected
+            pending=true
+            result.loads+=1
+        } else if key=="LOWER" && pending && words.len()==2 {
+            let z=pilot_number(words[1]) ?? { return "Missing gauge height" }
+            if z< -125.0 || z>250.0 || (z-offset.z-gauge-job.clearance).abs()>1e-7 { return "Wrong return height" }
+            loaded=true
+            pending=false
+            parked=false
+        } else if key=="MOTION" && !exchange && !pending && !parked && words.len()==8 {
+            if words[1]!="$n" || words[2]!="${m.op}" || words[3]!=m.kind { return "Unexpected event at move $n" }
+            let axes=pilot_xyz(words,4) ?? { return "Invalid axes" }
+            let feed=pilot_number(words[7]) ?? { return "Invalid programmed feed" }
+            if !pilot_reach(axes) || feed>12000.0 { return "Machine limits at move $n" }
+            let tip=sub(axes,offset)
+            tip.z-=gauge
+            let drift=norm(sub(tip,vec(m.x,m.y,m.z)))
+            if drift>1e-7 || (feed-m.feed).abs()>1e-8 { return "Machine motion changed at move $n" }
+            result.drift=std.num.max(result.drift,drift)
+            let a=CamMove {kind:"rapid",op:m.op,x:previous.x,y:previous.y,z:previous.z,feed:0.0}
+            let b=CamMove {kind:"rapid",op:m.op,x:tip.x,y:tip.y,z:tip.z,feed:0.0}
+            let sweep=cam_sweep(a,b)
+            if sweep.z+gauge<=0.0 { return "Spindle reaches stock at move $n" }
+            for f in 0..job.fixtures.len() {
+                let box=job.fixtures[f]
+                let why=cam_fixture_gap(sweep,std.num.max(previous.z,tip.z),tool,box,f+1,n,mut clearance)
+                if !why.is_empty() { return "Move $n: $why" }
+                if cam_section_gap(cam_clamp_distance(sweep,box),25.0,sweep.z+gauge,
+                    std.num.max(previous.z,tip.z)+gauge+75.0,box)<=1e-7 { return "Move $n: spindle contacts fixture ${f+1}" }
+            }
+            previous=tip
+            n+=1
+        } else { return "Unexpected machine state at record $line" }
+        result.events+=1
+    }
+    if n!=path.moves.len() || pending || parked { return "Incomplete machine file" }
+    ""
+}

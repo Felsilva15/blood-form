@@ -1,0 +1,184 @@
+namespace bloodform
+
+priv fn channel_cycle() -> ChannelPlan {
+    ChannelPlan {radius:10.0,length:120.0,grip:5.0,exposed:20.0,guide:40.0,events:[
+        ChannelEvent {id:1,channel:1,kind:"advance",start:0.0,duration:1.0,value:10.0},
+        ChannelEvent {id:2,channel:2,kind:"pickup",start:1.0,duration:1.0,wait:1},
+        ChannelEvent {id:3,channel:1,kind:"cutoff",start:2.0,duration:1.0,wait:2,value:20.0,station:1},
+        ChannelEvent {id:4,channel:2,kind:"release",start:3.0,duration:1.0,wait:3}]}
+}
+
+test "CAM channels supported cut and pickup transfer a distinct part and preserve the kerf" {
+    let q=channel_cycle()
+    let report=std.json.decode<ChannelReport>(cam_channel_request(std.json.encode(q)))?
+    assert report.seconds==4.0 && report.parts==1 && report.trace.len()==4
+    assert report.trace[0].exposed==30.0 && report.trace[0].sub==0
+    assert report.trace[1].main==1 && report.trace[1].sub==1
+    assert report.trace[2].main==1 && report.trace[2].sub==2
+    assert report.trace[2].remaining==99.0 && report.trace[2].exposed==9.0
+    assert (report.trace[2].removed-100.0*PI).abs()<1e-9
+    assert report.trace[3].body==2 && report.trace[3].sub==0
+}
+
+test "CAM channels reject unsupported stock and invalid handoffs" {
+    let q=channel_cycle()
+    q.guide=25.0
+    assert cam_channel_request(std.json.encode(q)).contains("guide")
+    q.guide=40.0
+    q.length=32.0
+    assert cam_channel_request(std.json.encode(q)).contains("grip")
+    q.length=120.0
+    q.events[2].value=4.0
+    assert cam_channel_request(std.json.encode(q)).contains("grip")
+    q.events[2].value=20.0
+    q.events[1].kind="wait"
+    assert cam_channel_request(std.json.encode(q)).contains("pickup")
+    q.events[1].kind="pickup"
+    q.events[2].kind="wait"
+    q.events[2].value=0.0
+    q.events[2].station=0
+    assert cam_channel_request(std.json.encode(q)).contains("release")
+}
+
+test "CAM channels reject occupied spindles deadlocks and missing waits" {
+    let q=channel_cycle()
+    q.events[0].wait=2
+    assert cam_channel_request(std.json.encode(q)).contains("deadlock")
+    q.events[0].wait=0
+    q.events[1].wait=35
+    assert cam_channel_request(std.json.encode(q)).contains("wait")
+    q.events[1].wait=0
+    q.events[1].start=0.5
+    assert cam_channel_request(std.json.encode(q)).contains("occupied")
+    q.events[1].wait=1
+    assert cam_channel_request(std.json.encode(q)).contains("wait")
+}
+
+priv fn channel_turn(depth:f64) -> str {
+    let tool=CamTool {diameter:2.0,flute:20.0,feed:180.0,plunge:75.0}
+    std.json.encode(CamJob {machine:"lathe",stock:CamStock {radius:10.0,depth},tool,clearance:4.0,
+        operations:[CamOp {kind:"turn",x:8.0,length:if depth==20.0 { 14.0 } else { 15.0 },step_down:2.0}]})
+}
+
+priv fn channel_cross(x:f64) -> str {
+    let tool=CamTool {diameter:4.0,flute:24.0,feed:180.0,plunge:90.0}
+    std.json.encode(CamJob {machine:"mill",stock:CamStock {width:120.0,length:20.0,depth:20.0},
+        tool,clearance:4.0,resolution:0.5,
+        operations:[CamOp {kind:"drill",x,y:10.0,depth:20.0,step_down:5.0}]})
+}
+
+priv fn channel_mill_turn() -> ChannelPlan {
+    let q=channel_cycle()
+    q.programs=[ChannelProgram {id:5,job:channel_turn(120.0)},ChannelProgram {id:6,job:channel_cross(9.0)}]
+    q.events[1].start=101.0
+    q.events[2].start=102.0
+    q.events[3].start=103.0
+    q.events.push(ChannelEvent {id:5,channel:1,kind:"turn",start:1.0,duration:50.0,program:5,station:1})
+    q.events.push(ChannelEvent {id:6,channel:1,kind:"cross",start:51.0,duration:50.0,program:6,station:2,value:90.0})
+    q
+}
+
+test "CAM channels cross work intersects the turned section and follows the cut body" {
+    let q=channel_mill_turn()
+    assert !cam_channel_request(std.json.encode(q)).contains("error")
+    let report=std.json.decode<ChannelReport>(cam_channel_request(std.json.encode(q)))?
+    assert report.trace[1].id==5 && report.trace[1].moves>0
+    assert (report.trace[1].removed-PI*36.0*15.0).abs()<1e-8
+    let cross:view ChannelRecord=report.trace[2]
+    assert cross.id==6 && cross.moves>0 && !cross.revision.is_empty()
+    assert cross.removed>PI*4.0*15.0 && cross.removed_max<PI*4.0*16.0
+    assert cross.removed_max>cross.removed && cross.removed_max-cross.removed<0.5
+    assert report.holes.len()==1 && report.holes[0].body==2 && report.holes[0].angle==90.0
+    assert report.holes[0].x==11.0 && report.holes[0].radius==2.0
+    q.programs[1].job=channel_cross(14.0)
+    assert cam_channel_request(std.json.encode(q)).contains("shoulder")
+    q.programs[1].job=channel_cross(3.0)
+    assert cam_channel_request(std.json.encode(q)).contains("grip")
+    q.programs[1].job=channel_cross(19.0)
+    assert cam_channel_request(std.json.encode(q)).contains("kerf")
+    q.programs[1].job=channel_cross(29.0)
+    assert cam_channel_request(std.json.encode(q)).contains("support")
+}
+
+test "CAM channels verify the original jobs shared stock and timing" {
+    let q=channel_mill_turn()
+    assert !cam_channel_request(std.json.encode(q)).contains("error")
+    q.events[5].duration=0.01
+    assert cam_channel_request(std.json.encode(q)).contains("duration")
+    q.events[5].duration=50.0
+    q.programs[0].job=channel_turn(160.0)
+    assert cam_channel_request(std.json.encode(q)).contains("stock")
+    q.programs[0].job="{}"
+    assert cam_channel_request(std.json.encode(q)).contains("program")
+    q.events[4].program=703
+    assert cam_channel_request(std.json.encode(q)).contains("program")
+}
+
+test "CAM channels simultaneous separate spindles still contend for a shared turret" {
+    let q=channel_cycle()
+    q.events[3].start=56.0
+    q.programs=[ChannelProgram {id:7,job:channel_turn(20.0)}]
+    q.events.push(ChannelEvent {id:5,channel:2,kind:"turn",start:3.0,duration:50.0,program:7,station:1})
+    q.events.push(ChannelEvent {id:6,channel:1,kind:"advance",start:3.0,duration:1.0,value:20.0})
+    q.events.push(ChannelEvent {id:7,channel:1,kind:"turn",start:4.0,duration:50.0,program:8,station:1})
+    q.programs.push(ChannelProgram {id:8,job:channel_turn(99.0)})
+    assert cam_channel_request(std.json.encode(q)).contains("station")
+    q.events[4].station=2
+    assert cam_channel_request(std.json.encode(q)).contains("turret")
+    q.turrets=channel_test_turrets(40.0)
+    for i in 0..q.programs.len() {
+        let job=std.json.decode<CamJob>(q.programs[i].job)?
+        job.tool.stickout=3.0
+        job.tool.holder_diameter=1.0
+        job.tool.holder_length=2.0
+        q.programs[i].job=std.json.encode(job)
+    }
+    let report=std.json.decode<ChannelReport>(cam_channel_request(std.json.encode(q)))?
+    assert report.trace[4].body==2 && report.trace[5].body==1
+    assert report.parts==1 && report.seconds==57.0
+}
+
+test "CAM channels inventory accounts for cross hole volume in released parts and remaining bar" {
+    let q=channel_mill_turn()
+    let report=std.json.decode<ChannelReport>(cam_channel_request(std.json.encode(q)))?
+    assert report.bodies.len()==2
+    let part:view ChannelStock=report.bodies[0]
+    let bar:view ChannelStock=report.bodies[1]
+    assert part.owner=="receiver" && part.id==2 && part.length==20.0
+    assert part.bands.len()==2 && part.bands[0].outer==10.0 && part.bands[1].outer==8.0
+    assert bar.owner=="main" && bar.id==1 && bar.length==99.0
+    let total=PI*100.0*120.0
+    let min=bar.volume_min+part.volume_min
+    let max=bar.volume_max+part.volume_max
+    for rec in report.trace { min+=rec.removed_max; max+=rec.removed }
+    assert (total-min).abs()<1e-7 && (total-max).abs()<1e-7
+    assert part.volume_max>part.volume_min
+}
+
+test "CAM channels preserve guide engagement during sliding stock shifts and reject bushing contact" {
+    let q=channel_cycle()
+    q.bushing=.Some(ChannelBushing {front:15.0,length:4.0,radius:10.05,outer:14.0})
+    q.guide=26.0
+    let report=std.json.decode<ChannelReport>(cam_channel_request(std.json.encode(q)))?
+    assert report.trace.len()==4 && report.trace[0].support==25.0 && report.trace[2].support==4.0
+    q.events[2].value=24.0
+    assert cam_channel_request(std.json.encode(q)).contains("support")
+    q.bushing=.Some(ChannelBushing {front:15.0,length:4.0,radius:9.99,outer:14.0})
+    assert cam_channel_request(std.json.encode(q)).contains("bushing")
+    q.bushing=.Some(ChannelBushing {front:18.0,length:4.0,radius:10.0,outer:14.0})
+    assert cam_channel_request(std.json.encode(q)).contains("bushing")
+    q=channel_mill_turn()
+    q.bushing=.Some(ChannelBushing {front:5.0,length:4.0,radius:10.05,outer:14.0})
+    assert cam_channel_request(std.json.encode(q)).contains("support")
+}
+
+test "CAM channels two consecutive pickups create separate inventory records" {
+    let q=channel_cycle()
+    q.events.push(ChannelEvent {id:5,channel:1,kind:"advance",start:3.0,duration:1.0,value:21.0})
+    q.events.push(ChannelEvent {id:6,channel:2,kind:"pickup",start:4.0,duration:1.0,wait:5})
+    q.events.push(ChannelEvent {id:7,channel:1,kind:"cutoff",start:5.0,duration:1.0,wait:6,value:20.0,station:1})
+    q.events.push(ChannelEvent {id:8,channel:2,kind:"release",start:6.0,duration:1.0,wait:7})
+    let report=std.json.decode<ChannelReport>(cam_channel_request(std.json.encode(q)))?
+    assert report.bodies.len()==3 && report.parts==2
+    assert report.bodies[0].id==2 && report.bodies[1].id==3 && report.bodies[2].length==78.0
+}

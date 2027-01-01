@@ -1,0 +1,45 @@
+{
+  "units": "mm",
+  "process": "router",
+  "tool": "Straight 4",
+  "tools": [
+    {
+      "id": 1,
+      "name": "Straight 4",
+      "process": "router",
+      "cutter": 4,
+      "flute": 12,
+      "step_down": 3,
+      "feed": 300,
+      "head": 4
+    },
+    {
+      "id": 2,
+      "name": "Finish 3",
+      "process": "router",
+      "cutter": 3,
+      "flute": 10,
+      "step_down": 2,
+      "feed": 240,
+      "head": 5
+    },
+    { "id": 3, "name": "Fine laser", "process": "laser", "kerf": 0.5, "feed": 900, "head": 4 },
+    { "id": 4, "name": "Plasma 1", "process": "plasma", "kerf": 1, "feed": 600, "head": 5 }
+  ],
+  "sheets": [{ "id": 1, "width": 120, "length": 80, "thickness": 6 }],
+  "parts": [
+    {
+      "id": 1,
+      "width": 40,
+      "length": 30,
+      "thickness": 6,
+      "quantity": 2,
+      "grain": true,
+      "holes": [{ "x": 12, "y": 12, "diameter": 10 }]
+    }
+  ],
+  "fixtures": [{ "id": 7, "sheet": 1, "x": 104, "y": 50, "width": 4, "length": 4 }],
+  "spacing": 10,
+  "margin": 6,
+  "tab": 4
+}

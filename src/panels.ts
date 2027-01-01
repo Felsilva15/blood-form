@@ -8,7 +8,7 @@ type Workbench = {
   ui_render(p: number, n: number, out: number, size: number): number
 }
 let ui: Workbench, out: number
-const size = 512 * 1024
+const size = 2 * 1024 * 1024
 export const el = (id: string) => document.getElementById(id)!
 export async function boot() {
   const data = await fetch(uiURL).then((r) => r.arrayBuffer())

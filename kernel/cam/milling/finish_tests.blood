@@ -1,0 +1,46 @@
+namespace bloodform
+
+priv fn cam_finish_sample() -> str {
+    r#"{"machine":"mill","stock":{"width":40,"length":30,"depth":10},"tool":{"diameter":4,"flute":12,"feed":320,"plunge":80},"tools":[{"id":2,"diameter":4,"flute":12,"feed":180,"plunge":50}],"clearance":6,"operations":[{"kind":"pocket","x":5,"y":5,"width":30,"length":20,"depth":4,"step_down":2,"step_over":2,"allowance":0.5},{"kind":"finish","x":5,"y":5,"width":30,"length":20,"depth":4,"step_down":4,"tool_id":2}]}"#
+}
+
+test "CAM boundary finishing independently sets depth spacing, cutting data and radial stock" {
+    let response=cam_request(cam_finish_sample())
+    assert !response.contains("error")
+    let result=std.json.decode<CamResult>(response)?
+    let length=0.0f64
+    let count=0u64
+    for i in 1..result.path.moves.len() {
+        let a:view CamMove=result.path.moves[i-1]
+        let b:view CamMove=result.path.moves[i]
+        if b.kind!="cut" { continue }
+        if b.op==0 {
+            assert b.feed==320.0
+            assert b.x>=7.5 && b.x<=32.5 && b.y>=7.5 && b.y<=22.5
+        } else {
+            assert b.feed==180.0 && b.z== -4.0
+            assert b.x==7.0 || b.x==33.0 || b.y==7.0 || b.y==23.0
+            length+=(b.x-a.x).abs()+(b.y-a.y).abs()
+            count+=1
+        }
+    }
+    assert count==4 && length==84.0
+}
+
+test "CAM boundary rejects collapsed allowance and can independently finish a linked floor" {
+    for mode in 0..4u64 {
+        let job=std.json.decode<CamJob>(cam_finish_sample())?
+        if mode==0 { job.operations[0].allowance=8.0 }
+        if mode==1 { job.operations[1].step_over=1.0 }
+        if mode==2 { job.operations[0].allowance= -1.0 }
+        if mode==3 { job.operations[0].kind="face" }
+        assert cam_request(std.json.encode(job)).contains("error")
+    }
+    let job=std.json.decode<CamJob>(cam_plate_job())?
+    job.operations[0].allowance=0.75
+    job.operations[1]=CamOp {kind:"finish",target:"Tray",step_down:5.0}
+    let result=std.json.decode<CamResult>(cam_request_for(std.json.encode(job),cam_plate_features()))?
+    assert result.path.moves[1].x==17.75
+    let last=result.path.moves.len()-1
+    assert result.path.moves[last].x==17.0 && result.path.moves[last].y==12.0
+}

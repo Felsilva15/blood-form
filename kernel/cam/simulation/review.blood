@@ -1,0 +1,38 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct CamSetupSheet {
+    job:CamJob,revision:str,frame:str
+    units:str="mm, mm/min, mm³"
+    interpolation:str="Linear motion from each previous endpoint to the next absolute endpoint. The tooling record names the operation and its tool."
+    checks:str="Motion replay requires exact endpoints, order, move kinds and feeds. Grid uncertainty is the cell half-diagonal."
+    time_basis:str="Feed and plunge time only. Excludes rapid motion, acceleration, tool changes and dwell."
+    limits:str="Simulation only. Machine bodies, dynamics, tool-change motion, retention and controller behavior unchecked."
+    algorithm:str="stock-v3"
+}
+
+// Key the complete validated inputs rather than trusting a revision number
+// supplied by the host. This also invalidates all checkpoints on any edit
+// to later operations. Replay always checks the actual data as well.
+priv fn cam_review_keys(raw:str,features:[Feature],mut report:CamResult) {
+    let job=std.json.decode<CamJob>(raw) ?? { return }
+    let key=cam_input_revision(job,features,!features.is_empty())
+    let revision="${key.algorithm}-${key.inputs}-${key.design}"
+    for i in 0..report.checkpoints.len() {
+        let op=report.checkpoints[i].op
+        let at=report.checkpoints[i].at
+        report.checkpoints[i].key="$revision-$op-$at"
+    }
+    let frame=if job.machine=="lathe" { "X radius, Y zero, Z from bar front toward negative Z." }
+        else { "Stock lower-left top, Z down is negative. Travel uses translated machine coordinates." }
+    if job.travel is .None { report.warnings.push("Travel unchecked. No reference-point limits supplied.") }
+    if job.machine=="lathe" { report.warnings.push("Only the defined turning envelopes are checked. Tailstock, support loads and bar-feed movement are unchecked.") }
+    if cam_beam(job) { report.warnings.push("Ideal through-cut only. No standoff, heat, power or released-part motion.") }
+    let sheet=CamSetupSheet {job:move job,revision:move revision,frame,algorithm:key.algorithm.clone()}
+    if sheet.job.machine=="lathe" {
+        sheet.checks="Motion replay requires exact endpoints, order, move kinds and feeds. The stock model uses axial bands."
+    } else if sheet.job.machine=="mill" {
+        sheet.checks.push(" Fixture clearance at or below 0.00000001 mm blocks the motion.")
+    }
+    report.setup=.Some(move sheet)
+}

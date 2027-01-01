@@ -1,0 +1,4 @@
+interface:
+  display_name: "Conventional Commits"
+  short_description: "Write and validate Conventional Commits 1.0.0"
+  default_prompt: "Use $conventional-commits to review the staged changes and check the proposed commit messages."

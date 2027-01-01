@@ -7,16 +7,18 @@ priv fn cam_travel(job:CamJob,path:CamPath) -> str {
     if !cam_valid_box(box) { return "Invalid travel limits" }
     for i in 0..path.moves.len() {
         let m:view CamMove=path.moves[i]
-        if m.x<box.x || m.x>box.x+box.width || m.y<box.y || m.y>box.y+box.length ||
-            m.z<box.z || m.z>box.z+box.height { return "Move $i exceeds travel limits" }
+        let p=add(job.origin,vec(m.x,m.y,m.z))
+        if p.x<box.x || p.x>box.x+box.width || p.y<box.y || p.y>box.y+box.length ||
+            p.z<box.z || p.z>box.z+box.height { return "Move $i exceeds travel limits" }
     }
     ""
 }
 
-priv fn cam_verify_move(job:CamJob,a:CamMove,b:CamMove,r:f64) -> str {
+priv fn cam_verify_move(job:CamJob,a:CamMove,b:CamMove,tool:CamTool) -> str {
     if !b.x.is_finite() || !b.y.is_finite() || !b.z.is_finite() || !b.feed.is_finite() ||
         b.op>=job.operations.len() { return "invalid mill move" }
-    if b.z< -job.stock.depth || (!cam_beam(job) && b.z< -job.tool.flute) || b.z>job.clearance {
+    let r=0.5*tool.diameter
+    if b.z< -job.stock.depth || (!cam_beam(job) && b.z< -tool.flute) || b.z>job.clearance {
         return "Z exceeds stock, cutting length or clearance"
     }
     if b.x< -r || b.x>job.stock.width+r || b.y< -r || b.y>job.stock.length+r {
@@ -29,22 +31,23 @@ priv fn cam_verify_move(job:CamJob,a:CamMove,b:CamMove,r:f64) -> str {
         if b.feed!=0.0 || (axial && b.z<0.0 && b.z<a.z) ||
             (!axial && (a.z!=job.clearance || b.z!=job.clearance)) { return "unsafe mill rapid" }
     } else if b.kind=="cut" {
-        if b.feed<=0.0 || b.feed!=job.tool.feed || a.z!=b.z || axial { return "invalid mill cut" }
+        let slope=job.machine=="mill" && cam_variable_z(job.operations[b.op].kind)
+        if b.feed<=0.0 || b.feed!=tool.feed || (!slope && a.z!=b.z) || axial { return "invalid mill cut" }
     } else if b.kind=="plunge" {
-        if b.feed<=0.0 || b.feed!=job.tool.plunge || !axial || b.z>=a.z { return "invalid mill plunge" }
+        if b.feed<=0.0 || b.feed!=tool.plunge || !axial || b.z>=a.z { return "invalid mill plunge" }
     } else { return "unsupported mill move" }
     ""
 }
 
 priv fn cam_simulate(job:CamJob,path:CamPath,mut result:CamResult) -> str {
-    if path.moves.len()<2 || path.moves.len()>CAM_MOVE_LIMIT { return "invalid mill path size" }
+    let issue=cam_sequence(job,path)
+    if !issue.is_empty() { return issue }
     let a:view CamMove=path.moves[0]
     if a.kind!="start" || a.x!=0.0 || a.y!=0.0 || a.z!=job.clearance || a.feed!=0.0 ||
         path.moves[path.moves.len()-1].z!=job.clearance { return "invalid mill start or end" }
-    if job.fixtures.len()>64 { return "too many fixtures" }
-    for box in job.fixtures {
-        if !cam_valid_box(box) { return "invalid fixture" }
-    }
+    let fixtures=cam_fixtures_valid(job.fixtures)
+    if !fixtures.is_empty() { return fixtures }
+    if job.review { cam_fixture_outlines(job.fixtures,mut result) }
     let stock=job.stock
     let pitch=if job.resolution==0.0 { std.num.max(stock.width,stock.length)/64.0 } else { job.resolution }
     let cols=(stock.width/pitch).ceil()
@@ -54,22 +57,61 @@ priv fn cam_simulate(job:CamJob,path:CamPath,mut result:CamResult) -> str {
         return "invalid or excessive simulation resolution"
     }
     let n=(cols*rows).to_u64()
-    let r=job.tool.diameter*0.5
-    let g=CamGrid {nx:cols.to_u64(),ny:rows.to_u64(),dx:stock.width/cols,dy:stock.length/rows,r,
-        heights:Vec.filled<f64>(n,0.0),inside:Vec.filled<f64>(n,0.0),outside:Vec.filled<f64>(n,0.0)}
+    let g=CamGrid {nx:cols.to_u64(),ny:rows.to_u64(),dx:stock.width/cols,dy:stock.length/rows,r:0.0,
+        heights:Vec.filled<f64>(n,0.0),inside:Vec.filled<f64>(n,0.0),outside:Vec.filled<f64>(n,0.0),
+        review:job.review}
+    result.uncertainty=0.5*(g.dx*g.dx+g.dy*g.dy).sqrt()
+    let cells=0u64
+    let missing_holder=false
     for i in 1..path.moves.len() {
         let from:view CamMove=path.moves[i-1]
         let to:view CamMove=path.moves[i]
-        let problem=cam_verify_move(job,from,to,r)
+        if to.op>=job.operations.len() { return "move $i: invalid operation" }
+        let tool=cam_tool(job,to.op)
+        if tool.holder_diameter==0.0 { missing_holder=true }
+        let problem=cam_verify_move(job,from,to,tool)
         if !problem.is_empty() { return "move $i: $problem" }
         let s=cam_sweep(from,to)
         for f in 0..job.fixtures.len() {
-            if cam_clamp_hit(s,job.fixtures[f],r) { return "move $i: contact with fixture ${f+1}" }
+            let hit=cam_fixture_gap(s,std.num.max(from.z,to.z),tool,job.fixtures[f],f+1,i,mut result)
+            if !hit.is_empty() { return "Operation ${to.op+1}, move $i: $hit" }
         }
-        if to.kind!="rapid" && s.z<0.0 && !cam_sample(s,mut g) {
+        let collision=cam_holder_stock(s,tool,job.near,i,mut g,mut result)
+        if !collision.is_empty() { return "Operation ${to.op+1}, move $i: $collision" }
+        g.r=tool.diameter*0.5
+        if to.kind!="rapid" && s.z<0.0 && !cam_motion_sample(from,to,tool,mut g) {
             return "simulation limit reached, increase resolution in mm"
         }
+        if !job.review { continue }
+        if !g.changed.is_empty() {
+            cells+=g.changed.len()
+            if cells>500000 { return "Review change limit exceeded. Use a coarser grid or disable review." }
+            let changed=std.mem.take(mut g.changed)
+            let depths:Vec<f64>=[]
+            if tool.ball || (s.span2>0.0 && from.z!=to.z) {
+                for k in changed { depths.push(g.heights[k]) }
+            }
+            result.changes.push(CamChange {at:i,cells:move changed,z:s.z,depths:move depths})
+        }
+        if i+1==path.moves.len() || path.moves[i+1].op!=to.op {
+            // Always keep the first checkpoint. Bound all full-grid copies
+            // together. Remaining boundaries can seek via exact deltas.
+            if (result.checkpoints.len()+1)*n<=131072 {
+                result.checkpoints.push(CamCheckpoint {op:to.op,at:i,heights:g.heights.clone(),
+                    removed:cam_depth_sum(g.heights)*(g.dx*g.dy)})
+            } else if i+1==path.moves.len() {
+                result.warnings.push("Sparse checkpoints. Use intervening stock changes when seeking.")
+            }
+        }
     }
+    if result.clearance_min>=0.0 && result.clearance_min<=job.near {
+        result.warnings.push("near miss at move ${result.clearance_move}, ${result.clearance_pair}, gap ${result.clearance_min} mm, limit ${job.near} mm")
+    }
+    if !cam_beam(job) {
+        if missing_holder { result.warnings.push("Holder unchecked on tools without an assembly. Fixture checks assume a full-diameter infinite shank.") }
+        if job.fixtures.is_empty() { result.warnings.push("No fixtures declared.") }
+    }
+    cam_crest_review(job,path,g,mut result)
     cam_grid_report(move g,stock,mut result)
     ""
 }

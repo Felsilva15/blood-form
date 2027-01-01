@@ -1,0 +1,30 @@
+namespace bloodform
+
+test "CAM cylindrical locator clearance includes a diagonal interior contact and axial limits" {
+    let b=CamBox {shape:.Some(.cylinder),role:.Some(.locator),id:.Some(17),
+        x:1.0,y:6.0,z:0.0,width:2.0,length:2.0,height:1.0}
+    // Projection of (2,7) onto the (3,4) direction is at (4.08,5.44).
+    // Perpendicular distance 13/5 minus a 1 mm locator radius is 1.6.
+    let a=CamMove {op:0,kind:"start",x:0.0,y:0.0,z:0.0,feed:0.0}
+    let end=CamMove {op:0,kind:"cut",x:6.0,y:8.0,z:0.0,feed:10.0}
+    let s=cam_sweep(a,end)
+    let dist=cam_clamp_distance(s,b)
+    assert (dist-1.6).abs()<1e-10
+    assert cam_section_gap(dist,1.6,0.0,1.0,b)<1e-10
+    assert (cam_section_gap(dist,1.0,1.8,3.0,b)-1.0).abs()<1e-10
+    assert !cam_valid_box(b)
+    assert cam_fixtures_valid([b])==""
+    assert cam_fixtures_valid([b,b]).contains("duplicate")
+    let post=std.json.Value.parse(std.json.encode(b))?
+    assert cam_keys(post,"workholding")
+    assert !cam_keys(post,"fixtures") && !cam_keys(post,"travel")
+}
+
+test "CAM stock clearance supersedes a farther fixture without retaining a stale identity" {
+    let b=CamBox {shape:.Some(.cylinder),id:.Some(8),x:2.0,y:3.0,z:2.0,width:1.0,length:1.0,height:1.0}
+    let report=CamResult {}
+    cam_fixture_clearance(1.0,"holder",b,2,4,mut report)
+    assert report.clearance_fixture is .Some(contact) && contact.id==8 && contact.number==2
+    cam_clearance(0.3,"holder / stock lower bound",5,mut report)
+    assert !report.clearance_fixture.is_some() && report.clearance_min==0.3
+}

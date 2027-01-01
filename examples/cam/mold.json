@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "machine": "mill",
+  "stock": { "width": 22, "length": 14, "depth": 7 },
+  "tool": { "diameter": 2, "flute": 10, "feed": 240, "plunge": 70, "ball": true },
+  "clearance": 4,
+  "resolution": 0.25,
+  "review": true,
+  "operations": [
+    {
+      "id": 1,
+      "kind": "parallel",
+      "columns": 44,
+      "rows": 28,
+      "step_over": 0.75,
+      "step_down": 2,
+      "scallop": 0.055
+    }
+  ]
+}

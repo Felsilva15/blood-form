@@ -1,0 +1,70 @@
+namespace bloodform
+
+priv struct IndexSweep {
+    origin:Point,axis:Point,delta:Point,span2:f64,extent:f64
+    cut:u64,at:u64
+}
+
+// Flat-ended cylinder swept transversely forms a capsule in the tool
+// plane extruded by the cutting length. An axial plunge is a disk
+// extruded by that length plus approach travel. Both components of the
+// signed gap are 1-Lipschitz, as are their maximum and the union minimum.
+priv fn index_gap(sweep:IndexSweep,p:Point,r:f64) -> f64 {
+    let q=sub(p,sweep.origin)
+    let t=dot(q,sweep.axis)
+    let radial=sub(q,times(sweep.axis,t))
+    if sweep.span2>0.0 {
+        let u=std.num.min(1.0,std.num.max(0.0,dot(radial,sweep.delta)/sweep.span2))
+        radial=sub(radial,times(sweep.delta,u))
+    }
+    std.num.max(std.num.max(-t,t-sweep.extent),norm(radial)-r)
+}
+
+priv fn index_stock(job:IndexJob,sweeps:[IndexSweep],mut result:IndexResult) -> str {
+    let nx=result.nx.to_f64()
+    let ny=result.ny.to_f64()
+    let nz=result.nz.to_f64()
+    let dx=job.stock.width/nx
+    let dy=job.stock.length/ny
+    let dz=job.stock.depth/nz
+    let error=0.5*norm(vec(dx,dy,dz))+TOL
+    let volume=dx*dy*dz
+    let digits="0123456789abcdef"
+    let packed:Vec<u8>=[]
+    let bits=0u64
+    let flag=1u64
+    // The first covering motion owns each removed center. Bound the union
+    // using the entire voxel's circumsphere, including both end caps.
+    for k in 0..result.nz {
+        for j in 0..result.ny {
+            for i in 0..result.nx {
+                let p=vec((i.to_f64()+0.5-nx*0.5)*dx,(j.to_f64()+0.5-ny*0.5)*dy,(k.to_f64()+0.5-nz*0.5)*dz)
+                let best=1e30f64
+                for sweep in sweeps {
+                    let gap=index_gap(sweep,p,job.radius)
+                    if gap<=0.0 && best>0.0 {
+                        result.cuts[sweep.cut]+=volume
+                        result.moves[sweep.at].removed+=volume
+                    }
+                    best=std.num.min(best,gap)
+                }
+                if best<=0.0 {
+                    result.removed+=volume
+                    bits+=flag
+                } else { result.remaining+=volume }
+                if best<= -error { result.lower+=volume }
+                if best<=error { result.upper+=volume }
+                flag*=2
+                if flag==16 {
+                    packed.push(digits.byte(bits))
+                    flag=1
+                    bits=0
+                }
+            }
+        }
+    }
+    if flag!=1 { packed.push(digits.byte(bits)) }
+    result.removed_hex=packed[..].to_str() ?? { return "Grid serialization failed" }
+    for volume in result.cuts { if volume<=0.0 { return "Cut misses all remaining cell centers" } }
+    ""
+}

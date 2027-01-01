@@ -1,0 +1,63 @@
+namespace bloodform
+
+test "CAM insert blocks an advance over a narrow relief between full grips" {
+    let job=turn_test_job([CamOp {kind:"turn",x:7.0,length:4.0,step_down:1.0}])
+    job.chuck=.Some(CamChuck {front: -10.0,grip:4.0,grip_radius:10.0,jaw_radius:14.0,
+        body_radius:17.0,body_length:8.0,advance:10.0})
+    job.bands=[CamBand {z:0.0,length:15.0,outer:10.0,inner:0.0},
+        CamBand {z:-15.0,length:0.002,outer:9.5,inner:0.0},
+        CamBand {z:-15.002,length:14.998,outer:10.0,inner:0.0}]
+    assert turn_grip(job,job.bands,false)==""
+    assert turn_grip(job,job.bands,true).contains("during")
+    job.bands[1].outer=10.0
+    assert turn_grip(job,job.bands,true)==""
+}
+
+test "CAM insert rounded boring clears a pilot with its edge at half diameter on return" {
+    let job=turn_test_job([CamOp {kind:"bore",x:4.0,length:8.0,step_down:1.0}])
+    job.bands=[CamBand {z:0.0,length:30.0,outer:10.0,inner:2.0}]
+    job.tool.nose_radius=0.5
+    let r=CamResult {}
+    assert cam_run(job,mut r)==""
+    assert r.bands[0].inner==4.0 && r.bands[0].length==7.5
+    for m in r.path.moves { assert m.x>=1.0 }
+    let last=r.bands.len()-1
+    assert r.bands[last].inner==2.0 && r.bands[last].z== -8.0
+    for i in 1..last {
+        let b=r.bands[i]
+        let d= -b.z+b.length*0.5-7.5
+        let exact=3.5+(0.25-d*d).sqrt()
+        assert b.inner<=exact && exact-b.inner<=r.turning_bound
+    }
+}
+
+test "CAM insert multiple rounded plunges clear a continuous groove floor" {
+    let job=turn_test_job([CamOp {kind:"groove",x:7.0,z: -4.0,length:6.0,step_down:1.0}])
+    job.tool.nose_radius=0.5
+    let r=CamResult {}
+    assert cam_run(job,mut r)==""
+    let floor=false
+    for b in r.bands {
+        if b.outer==7.0 { floor=b.z== -4.5 && b.length==5.0 }
+    }
+    assert floor
+    let cuts=0u64
+    for m in r.path.moves { if m.kind=="plunge" { cuts+=1 } }
+    assert cuts==15
+    job.tool.nose_radius=1.0
+    let other=CamResult {}
+    assert cam_run(job,mut other).contains("flat")
+}
+
+test "CAM insert a rounded floor touching the pilot cannot hold the part together" {
+    let job=turn_test_job([CamOp {kind:"groove",x:4.0,z: -4.0,length:2.0,step_down:2.0}])
+    job.bands=[CamBand {z:0.0,length:30.0,outer:10.0,inner:4.0}]
+    job.tool.nose_radius=1.0
+    let r=CamResult {}
+    assert cam_run(job,mut r).contains("wall")
+    job.operations[0].x=4.5
+    let clear=CamResult {}
+    assert cam_run(job,mut clear)==""
+    let exact=PI*(200.0-2.0*(5.5*5.5-5.5*PI/2.0+2.0/3.0))
+    assert clear.removed_min<exact && clear.removed_max>=exact
+}

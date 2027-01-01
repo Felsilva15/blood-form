@@ -1,0 +1,48 @@
+namespace bloodform
+
+priv fn probe_example() -> ProbeJob {
+    ProbeJob {mode:"probe",units:"mm",radius:1.0,reach:10.0,holder:4.0,length:20.0,clearance:5.0,
+        feed:50.0,tolerance:0.1,limit:0.05,
+        sites:[ProbeSite {x:3.0,y:5.0,expected:0.0,stop: -0.2,surface:1},
+               ProbeSite {x:27.0,y:5.0,expected:0.0,stop: -0.2,surface:1}],
+        surfaces:[CamBox {x:0.0,y:0.0,z: -5.0,width:30.0,length:10.0,height:5.03}]}
+}
+
+test "CAM probe records tip and gauge without enabling offsets" {
+    let job=probe_example()
+    let r=ProbeReport {}
+    assert probe_run(job,mut r)==""
+    assert r.within && !r.applied && !r.qualified && r.records.len()==2
+    assert (r.records[1].delta-0.03).abs()<1e-7 && (r.records[0].gauge-30.03).abs()<1e-7
+    assert r.moves[r.moves.len()-1].z==job.clearance
+}
+
+test "CAM probe rejects missing or unexpected contact and obstructed protected traverse" {
+    let job=probe_example()
+    let r=ProbeReport {}
+    job.sites[1].x=40.0
+    assert probe_run(job,mut r).contains("Missed")
+    job=probe_example()
+    job.surfaces[0].height=5.3
+    assert probe_run(job,mut r).contains("Early")
+    job=probe_example()
+    job.fixtures=[CamBox {x:14.0,y:3.0,z:4.0,width:2.0,length:6.0,height:3.0}]
+    assert probe_run(job,mut r).contains("traverse")
+    job.fixtures[0]=CamBox {x:6.0,y:4.0,z:11.0,width:1.0,length:2.0,height:1.0}
+    assert probe_run(job,mut r).contains("holder")
+}
+
+test "CAM setter detects length bias and prevents out-of-bounds adjustments" {
+    let job=probe_example()
+    job.mode="setter"
+    job.surfaces[0].height=5.0
+    job.bias=0.07
+    let r=ProbeReport {}
+    assert probe_run(job,mut r)==""
+    assert !r.within && !r.applied && r.records[0].state=="offset limit"
+    assert (r.records[0].gauge-30.07).abs()<1e-7
+    job.bias= -0.15
+    r=ProbeReport {}
+    assert probe_run(job,mut r)==""
+    assert !r.within && !r.applied && r.records[0].state=="out of tolerance"
+}
