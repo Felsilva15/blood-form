@@ -22,8 +22,12 @@ priv struct CuttingData {
     @std.Json(omit_empty) material:str=""
     feed:f64=0.0,plunge:f64=0.0
 }
+@derive(Copy,std.Json)
+priv struct CamChainPick { start:u64,reverse:bool }
 @derive(std.Json)
 priv struct CamOp {
+    @std.Json(omit_empty) chain:Option<CamChainPick> = .None
+    @std.Json(omit_empty) source_id:str=""
     @std.Json(omit_empty) cutting:Option<CuttingData> = .None
     id:u64=0,tool_id:u64=0,suppressed:bool=false
     kind:str
@@ -44,6 +48,7 @@ priv struct CamOp {
 }
 @derive(std.Json)
 priv struct CamJob {
+    @std.Json(omit_empty) placement:Option<CamPlacement> = .None
     @std.Json(omit_empty) material:str=""
     version:u64=0,origin:Point=Point {x:0.0,y:0.0,z:0.0},tools:Vec<CamTool> = []
     machine:str, stock:CamStock, tool:CamTool, clearance:f64
@@ -96,6 +101,7 @@ priv struct CamSurfaceStats {
 
 @derive(std.Json)
 priv struct CamResult {
+    @std.Json(omit_empty) event:Option<CamIncident> = .None
     @std.Json(omit_empty) surface:Option<CamSurfaceStats> = .None
     @std.Json(omit_empty) engagement:Vec<CamEngagement> = []
     @std.Json(omit_empty) setup:Option<CamSetupSheet> = .None

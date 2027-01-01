@@ -91,6 +91,8 @@ export type CamCatalog = {
   }[]
 }
 export type CamOperation = Partial<CamGrid> & {
+  source_id?: string
+  chain?: { start: number; reverse: boolean }
   id?: number
   tool_id?: number
   suppressed?: boolean
@@ -126,7 +128,19 @@ export type CamFixture = {
   shape?: 'box' | 'cylinder'
   role?: 'clamp' | 'locator' | 'support'
 }
+export type CamPoint = { x: number; y: number; z: number }
+export type CamIncident = CamPoint & { at: number; op: number; pair: string; fixture: number }
+export type CamLayout = {
+  origin: CamPoint
+  u: CamPoint
+  v: CamPoint
+  n: CamPoint
+  keys: string[]
+  contours: { row: number; points: CamPoint[] }[]
+  aligned: boolean
+}
 export type CamJob = {
+  placement?: CamPoint & { side: string }
   chuck?: {
     front: number
     grip: number
@@ -563,6 +577,7 @@ type Kernel = {
   cad_cam_batch: Kernel['cad_cam_plan']
   cad_cam_replay: Kernel['cad_cam_plan']
   cad_cam_frame: Kernel['cad_cam_plan']
+  cad_cam_layout: Kernel['cad_cam_plan']
   cad_cam_targets: Kernel['cad_cam_plan']
   cad_cam_setup: Kernel['cad_cam_plan']
   cad_cam_revision: Kernel['cad_cam_plan']
@@ -1638,7 +1653,7 @@ export async function startEngine(wasm: BufferSource) {
         if (count <= 0) throw new Error(count === -12 ? 'CAM data limit exceeded.' : 'Invalid CAM input.')
         const bytes = count > 65536 ? result(count, write) : new Uint8Array(e.memory.buffer, out, count)
         const response = JSON.parse(new TextDecoder().decode(bytes))
-        if (response.error) throw new Error(response.error)
+        if (response.error) throw Object.assign(new Error(response.error), { event: response.event })
         return response
       }),
     )
@@ -1974,6 +1989,9 @@ export async function startEngine(wasm: BufferSource) {
         },
         e.cad_cam_frame,
       )
+    },
+    camLayout(job: CamJob, features: Feature[], attached: boolean, side?: string): CamLayout {
+      return camOutput({ job: JSON.stringify(job), features, attached, side: side ?? '' }, e.cad_cam_layout)
     },
     camTargets(features: Feature[]): CamCatalog {
       return camOutput({ features }, e.cad_cam_targets)
@@ -2734,6 +2752,7 @@ export async function startEngine(wasm: BufferSource) {
       const next = structuredClone(doc)
       const block = plan.order.map((id, i) => {
         const row = Object.assign(structuredClone(features[id - 1]), plan.patches[i])
+        if (clipboard) delete row.cam_id
         if (folder && ids.includes(id)) row.folder = folder
         return row
       })

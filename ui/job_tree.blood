@@ -1,0 +1,101 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct WorkFrame { side:str,x:f64,y:f64,z:f64 }
+@derive(std.Json)
+priv struct WorkRow { label:str,tool:u64,current:bool=false,off:bool=false,lost:bool=false,moves:u64=0 }
+@derive(std.Json)
+priv struct WorkSetup { label:str,rows:Vec<WorkRow>=[],status:str="",frame:str="",history:Vec<str>=[] }
+
+priv fn work_button(action:str,title:str,on:bool) -> str {
+    control("type=\"button\" data-work=\"$action\"",title,Control {kind:.Toggle,active:on})
+}
+
+priv fn work_tree(s:State) -> str {
+    let out="<div class=\"job-head\"><strong>Manufacturing</strong><span>mm</span></div>"
+    if s.query!="edit" {
+        out.push("<div class=\"job-actions\">${work_button("new","+ Setup",false)}")
+        if !s.work_setups.is_empty() { out.push(work_button("continue","Continue stock",false)) }
+        out.push("</div>")
+    }
+    if !s.work_setups.is_empty() && s.query!="edit" {
+        out.push(work_button("remove","Remove active setup",false))
+    }
+    if s.work_setups.is_empty() {
+        out.push("<p>Choose a pocket or hole on the part, then open Job setup.</p>")
+        out.push(work_button("edit","Job setup",false))
+    }
+    for i in 0..s.work_setups.len() {
+        let setup:view WorkSetup=s.work_setups[i]
+        let active=i==0
+        out.push("<div class=\"job-node\">")
+        out.push(work_button("setup:$i",setup.label,active))
+        out.push("<small>${escape(setup.frame)} · ${escape(setup.status)}</small>")
+        if active {
+            for k in 0..setup.rows.len() {
+                let op:view WorkRow=setup.rows[k]
+                let state=if op.off { "Suppressed" } else if op.lost { "Rebind" } else if op.current { "${op.moves} moves" } else { "Stale" }
+                let tone=if op.off { "off" } else if op.lost || !op.current { "stale" } else { "current" }
+                out.push("<div class=\"job-operation $tone\">")
+                out.push(work_button("op:$k","${k+1}  ${op.label}",s.selected==k.to_i32()))
+                out.push("<small>T${op.tool} · $state</small></div>")
+            }
+            if !setup.history.is_empty() {
+                out.push(disclosure("class=\"job-log\"","Simulation history",false))
+                for j in 0..setup.history.len() { out.push("<small>${escape(setup.history[j])}</small>") }
+                out.push("</details>")
+            }
+        }
+        out.push("</div>")
+    }
+    out
+}
+
+priv fn work_placement(job:SetupJob) -> str {
+    if job.machine!="mill" { return "" }
+    let p=job.placement.clone() ?? WorkFrame {side:"",x:0.0,y:0.0,z:0.0}
+    let choices=option("","Automatic · linked CAD",p.side.is_empty())
+    for side in ["top","bottom","right","left","front","back"] {
+        choices.push(option(side,side,side==p.side))
+    }
+    let out="<fieldset class=\"cam-fields\"><legend>Stock placement in model · mm</legend>"
+    out.push("<label>Stock top${setup_select("side","Stock orientation",choices)}</label>")
+    out.push(setup_number("anchor.x","Anchor X",p.x))
+    out.push(setup_number("anchor.y","Anchor Y",p.y))
+    out.push(setup_number("anchor.z","Anchor Z",p.z))
+    out.push("</fieldset><p class=\"cam-note\">Manual frames place stock zero in the model. Linked cuts use the plate frame. Local Z points out of the stock.</p>")
+    out
+}
+
+priv fn work_diagnostics(s:State) -> str {
+    let out="<div class=\"job-diagnostics\"><strong>Verification · simulation only</strong>"
+    let state=match s.query {
+        "running"=>"Checking motion and stock…"
+        "incomplete"=>"Incomplete · verification interrupted"
+        "done"=>"Replay complete · review warnings"
+        "failed"=>"Blocked · inspect event"
+        "accepted"=>"Simulation reviewed"
+        "historical"=>"Imported evidence · separate from this job"
+        _=>"Generated · replay pending"
+    }
+    out.push("<p role=\"status\">$state</p>")
+    for text in s.names { out.push("<p>${escape(text)}</p>") }
+    if s.query=="running" { out.push("<progress aria-label=\"Checking replay\"></progress>") }
+    if s.query=="running" { out.push(work_button("stop","Stop verification",false)) }
+    else if s.query=="done" { out.push(work_button("ack","Acknowledge review",false)) }
+    else if s.query=="failed" { out.push(work_button("locate","Locate move",false)) }
+    else if s.query!="accepted" && s.query!="historical" { out.push(work_button("verify","Verify replay",false)) }
+    out.push(work_button("record","Download diagnostics",false))
+    out.push("</div>")
+    out
+}
+
+priv fn exchange_report(s:State) -> str {
+    let out=heading("STEP fidelity")
+    out.push("<p>Representation inspected in the generated file · mm</p>")
+    for text in s.names { out.push("<p>${escape(text)}</p>") }
+    out.push("<p>Maximum deviation from design intent is unverified. Check critical dimensions independently.</p>")
+    out.push(push_button("id=\"cancel\"","Close"))
+    out.push(push_button("id=\"exchange-save\"","Download STEP"))
+    out
+}

@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { startEngine } from '../src/engine.ts'
+import { checkStock } from '../src/workplan.ts'
 import { readProject } from '../src/project.ts'
 
 const args = process.argv.slice(2)
@@ -23,6 +24,13 @@ if (!args.length || args.length > 2 || ((batch || saved) && !args[1]) || args[0]
       const setup = saved ? part?.manufacturing : undefined
       if (saved && !setup) throw new Error('No saved manufacturing setup.')
       const raw = setup ? setup.job : await readFile(args[0], 'utf8')
+      if (setup?.parent && part)
+        checkStock(
+          engine,
+          part,
+          setup.parent,
+          engine.camLayout(engine.readCamJob(raw), part.features, setup.part),
+        )
       const report = engine.planCam(raw, setup && !setup.part ? undefined : part?.features)
       process.stdout.write(JSON.stringify(report) + '\n')
     }

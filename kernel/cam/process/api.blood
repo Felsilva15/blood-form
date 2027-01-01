@@ -80,6 +80,8 @@ priv fn cam_catalog_job(input:CamProcess,mut result:CamProcessReport) -> str {
     // Save the unexpanded linked job. Rebinding after a CAD change must
     // never reuse coordinates derived during the previous preview.
     result.job=std.json.encode(job)
+    let identity=cam_check_references(job,input.features)
+    if !identity.is_empty() { return identity }
     let linked=cam_bind_targets(mut job,input.features)
     if !linked.is_empty() { return linked }
     for i in 0..job.operations.len() {

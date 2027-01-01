@@ -42,6 +42,11 @@ import {
 import { drawingPlotDialog } from './drawing-plot'
 import { camLab } from './cam-lab'
 import { camDialog, lastCamOperation } from './cam-dialog'
+import { jobTree, type WorkIntent } from './cam-workspace'
+import { activateSetup, saveSetup } from './workplan'
+import { stepSummary } from './step-summary'
+let reviewWasm: ArrayBuffer
+let workIntent: WorkIntent = {}
 import { drawingDimensions, drawingSheetEditor } from './drawing-sheets'
 import { configurationEditor } from './configurations'
 import { Viewport } from './viewport'
@@ -565,6 +570,34 @@ function filterHistory() {
 }
 function drawTree() {
   el('tree').innerHTML = render('tree', context())
+  const jobs = el('job-tree')
+  jobs.hidden = !tabs.manufacturing || !!pending || v.assembly
+  if (!jobs.hidden && !v.camPick) {
+    jobTree(engine, v.project)
+    jobs.onclick = (event) => {
+      const action = (event.target as Element).closest<HTMLElement>('[data-work]')?.dataset.work
+      if (!action) return
+      const [cmd, num] = action.split(':')
+      const index = Number(num)
+      if (cmd === 'remove') {
+        const p = v.project
+        if (p.manufacturing?.id && p.otherSetups?.some((s) => s.parent?.id === p.manufacturing?.id))
+          return toast('Remove dependent stock continuations first.', true)
+        const [manufacturing, ...rest] = p.otherSetups ?? []
+        commit({ ...p, manufacturing, otherSetups: rest.length ? rest : undefined }, v.selected)
+        return
+      }
+      if (cmd === 'setup' && index > 0) {
+        commit(activateSetup(v.project, index), v.selected)
+        return
+      }
+      if (cmd === 'continue' && (!v.project.manufacturing?.id || !v.project.manufacturing.stations?.length))
+        return toast('Save a checked setup first.', true)
+      workIntent =
+        cmd === 'new' || cmd === 'continue' ? { mode: cmd } : cmd === 'op' ? { selected: index } : {}
+      run('cam-manager')
+    }
+  }
   for (const group of el('tree').querySelectorAll<HTMLDetailsElement>('[data-folder]')) {
     group.open = !folds.has(group.dataset.folder!)
   }
@@ -864,6 +897,7 @@ function toggleFinishEdge(edge: ModelEdge) {
   previewEdges(refs)
 }
 function select(i: number, edge?: ModelEdge, add = false, face?: number) {
+  if (v.camPick) return v.camPick(i)
   if (pending?.mode === 'PickProfile') {
     const source = v.project.features[i]
     if (!source?.sketch || source.hidden || v.frames.get(i)?.error) return
@@ -2758,6 +2792,10 @@ function run(act: string, i = v.selected, add = false) {
     const f = current()
     const n = Number(act.match(/\d+$/)?.[0] ?? 0)
     const cmd = act.replace(/\d+$/, '')
+    if (dialog.open && v.camPick) {
+      if (cmd === 'feature') v.camPick(i)
+      return
+    }
     if (
       main.hidden &&
       homePage === 'editor' &&
@@ -2987,6 +3025,15 @@ function run(act: string, i = v.selected, add = false) {
       case 'cam-play':
       case 'cam-job-download':
       case 'cam-download':
+        const intent = workIntent
+        workIntent = {}
+        if (
+          cmd === 'cam-manager' &&
+          intent.selected === undefined &&
+          !v.project.manufacturing &&
+          current()?.cut
+        )
+          intent.pick = v.selected
         return camDialog(
           dialog,
           engine,
@@ -2996,10 +3043,19 @@ function run(act: string, i = v.selected, add = false) {
           ribbonTab,
           download,
           drawRibbon,
-          (manufacturing) => {
-            const doc = { ...v.project, manufacturing }
+          (manufacturing, rows) => {
+            const doc = saveSetup(v.project, manufacturing, rows, !!intent.mode)
             checkFileSize(JSON.stringify(doc))
-            commit(doc, v.selected)
+            commit(readProject(JSON.stringify(doc)), v.selected)
+          },
+          {
+            view: v,
+            wasm: reviewWasm,
+            intent,
+            download: (record) => download('-diagnostics.json', JSON.stringify(record, null, 2)),
+            restore: () => {
+              if (!dialog.open) refresh()
+            },
           },
         )
       case 'access-analysis':
@@ -3369,6 +3425,14 @@ function run(act: string, i = v.selected, add = false) {
         return download('.urdf.zip', engine.urdf(v.project))
       case 'assembly-step':
         return download('.step', engine.assemblyStep(v.project))
+      case 'step-audit': {
+        if (!v.part) return
+        const bytes = engine.step(v.part)
+        dialog.innerHTML = render('exchange-report', { names: stepSummary(bytes) })
+        el('cancel').onclick = () => dialog.close()
+        el('exchange-save').onclick = () => download('.step', bytes)
+        return dialog.showModal()
+      }
       case 'step':
         if (v.part) download('.step', engine.step(v.part))
         return
@@ -3875,6 +3939,7 @@ function run(act: string, i = v.selected, add = false) {
             }).doc
           : structuredClone(v.project)
         if (!f.body_id) doc.features.push(structuredClone(f))
+        delete doc.features.at(-1)!.cam_id
         doc.features.at(-1)!.name = f.name.slice(0, 58) + ' copy'
         if (f.sketch)
           v.sketchRef = f.face ? doc.features.length - 1 : f.reference ? f.reference - 1 : -1 - f.support
@@ -4398,6 +4463,11 @@ function events() {
     dragDimension(v, e, change)
   }
   document.addEventListener('keydown', (e) => {
+    if (dialog.open && v.camPick && e.key === 'Escape') {
+      e.preventDefault()
+      dialog.close()
+      return
+    }
     if (dialog.open) return
     if (menuKey(e)) return
     const modified = e.metaKey || e.ctrlKey
@@ -4587,6 +4657,7 @@ async function init() {
   }
   media.onchange = () => appearance(document.documentElement.dataset.pref ?? 'System')
   const wasm = await fetch(kernelURL).then((r) => r.arrayBuffer())
+  reviewWasm = wasm
   engine = await startEngine(wasm)
   previews = samplePreviews(wasm)
   replay = actionReplay(wasm)

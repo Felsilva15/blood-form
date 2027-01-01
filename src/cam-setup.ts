@@ -1,5 +1,8 @@
 import type { CamJob, CamPlan, Engine } from './engine'
-import type { Manufacturing, Project, SetupRevision } from './project'
+import type { Manufacturing, Project, SetupRevision, Feature } from './project'
+import type { openWorkspace } from './cam-workspace'
+import { cachePath, savedPath } from './cam-cache'
+import { pinTargets } from './workplan'
 import { initIcons } from './icons'
 import { el, render } from './panels'
 
@@ -13,10 +16,12 @@ export function connectSetup(
   engine: Engine,
   project: Project,
   ribbon_tab: string,
-  persist: (setup: Manufacturing) => void,
+  persist: (setup: Manufacturing, rows: Feature[]) => void,
   download: (job: CamJob) => void,
   stop: () => void,
   preview: (job: CamJob, report: CamPlan, attached: boolean, historical?: boolean) => void,
+  desk: ReturnType<typeof openWorkspace>,
+  initialIndex?: number,
 ) {
   const recipeKey = 'bloodform:cam-recipes:1'
   const recipes = new Map<string, string>()
@@ -39,7 +44,7 @@ export function connectSetup(
   })()
   const undo: Snapshot[] = []
   const redo: Snapshot[] = []
-  const saved = project.manufacturing
+  const saved = desk.saved
   const id = saved?.id ?? crypto.randomUUID()
   let lastValid = saved?.lastValid
   function revision(current?: SetupRevision) {
@@ -60,6 +65,8 @@ export function connectSetup(
     return JSON.parse(
       render('cam-manager', {
         cam_targets,
+        name: desk.label(),
+        setup_id: saved?.stations?.length ? id : '',
         cam_recipes,
         cam_recipe: recipe ? engine.readCamJob(recipe) : undefined,
         query,
@@ -75,6 +82,8 @@ export function connectSetup(
   const message = (error: unknown) => {
     el('cam-manager-error').textContent = error instanceof Error ? error.message : String(error)
   }
+  let route: (action: string) => void
+  let request = 0
   function mount(view: FormView) {
     stop()
     const { job, selected, html } = view
@@ -86,13 +95,19 @@ export function connectSetup(
     const picker = el('cam-import') as HTMLInputElement
     const editor = form.querySelector('.setup-editor')!
     editor.scrollTop = previous
-    revision(engine.camRevision(job, project.features, view.part))
+    revision(engine.camRevision(job, desk.rows, view.part))
+    try {
+      desk.draw(job, view.part, selected)
+    } catch (error) {
+      message(error)
+    }
     const formValues = () => {
       const values = Object.fromEntries(new FormData(form))
       delete values['']
       return values
     }
     function clear() {
+      request++
       stop()
       dialog.querySelector('.cam-preview')!.innerHTML = render('cam-preview')
       el('cam-manager-error').textContent = ''
@@ -134,8 +149,16 @@ export function connectSetup(
         picker.value = ''
       }
     }
-    function dispatch(action: string) {
+    async function dispatch(action: string) {
       try {
+        if (action === 'toggle-path') {
+          dialog.classList.toggle('overlay-off')
+          return
+        }
+        if (action === 'toggle-review') {
+          dialog.classList.toggle('expanded-review')
+          return
+        }
         if (action === 'close') return dialog.close()
         if (action === 'import') return picker.click()
         if (action === 'open-review') return reviewPicker.click()
@@ -149,6 +172,7 @@ export function connectSetup(
           return
         }
         const fields = formValues()
+        desk.rename(String(fields.setup_label ?? ''))
         const next = display(action, snapshot, fields)
         if (next.error) return message(next.error)
         if (action === 'store-recipe' || action === 'delete-recipe') {
@@ -163,15 +187,46 @@ export function connectSetup(
           mount(display('open', next))
           return
         }
-        if (action === 'save' || action === 'generate' || action === 'export') {
+        if (action === 'save' || action === 'generate' || action === 'export' || action === 'restore-path') {
+          if (action === 'save' || action === 'generate') pinTargets(next.job, desk.rows)
           const raw = JSON.stringify(next.job)
           const checked = engine.readCamJob(raw)
           if (action === 'export') return download(checked)
-          const result = engine.planCam(checked, next.part ? project.features : undefined)
-          lastValid = engine.camRevision(checked, project.features, next.part)
+          const layout = desk.validate(checked, next.part, next.selected)
+          const key = layout.keys.at(-1)!
+          if (action === 'restore-path') {
+            if (key !== saved?.stations?.at(-1)?.key) throw Error('Inputs changed. Generate a new path.')
+            const token = request
+            const stored = await savedPath(id + ':' + key).catch(() => undefined)
+            if (!form.isConnected || !dialog.open || token !== request) return
+            if (!stored)
+              throw Error('Path unavailable in this browser. Generate again or open a review packet.')
+            const verified = engine.openReview(
+              JSON.stringify({
+                job: raw,
+                features: next.part ? desk.rows : [],
+                path: stored.path,
+                revision: stored.revision,
+              }),
+            )
+            if (verified.setup?.revision !== stored.revision)
+              throw Error('Saved revision changed. Generate a new path.')
+            preview(checked, verified, next.part)
+            return
+          }
+          const result = engine.planCam(checked, next.part ? desk.rows : undefined)
+          next.job.operations.forEach((op, i) => {
+            if (op.source_id && job.operations[i]?.target === op.target)
+              job.operations[i].source_id = op.source_id
+          })
+          lastValid = engine.camRevision(checked, desk.rows, next.part)
           revision(lastValid)
           if (action === 'save') {
-            persist({ version: 1, job: raw, part: next.part, id, lastValid })
+            persist(
+              { version: 1, job: raw, part: next.part, id, lastValid, ...desk.record(result, layout) },
+              desk.rows,
+            )
+            void cachePath(id + ':' + key, result).catch(() => undefined)
             dialog.close()
           } else preview(checked, result, next.part)
           return
@@ -183,8 +238,11 @@ export function connectSetup(
         } else mount(next)
       } catch (error) {
         message(error)
+        if (error instanceof Error && 'event' in error && error.event)
+          desk.failed(error.event as import('./engine').CamIncident)
       }
     }
+    route = dispatch
     form.onclick = (event) => {
       const action = (event.target as Element).closest<HTMLElement>('[data-manager]')?.dataset.manager
       if (action) dispatch(action)
@@ -194,11 +252,14 @@ export function connectSetup(
       dispatch('generate')
     }
     form.oninput = () => {
+      request++
       try {
         const draft = display('generate', snapshot, formValues())
-        const current = draft.error ? undefined : engine.camRevision(draft.job, project.features, draft.part)
-        if (revision(current)) clear()
-        else el('cam-manager-error').textContent = ''
+        const current = draft.error ? undefined : engine.camRevision(draft.job, desk.rows, draft.part)
+        if (revision(current)) {
+          clear()
+          if (current) desk.draw(draft.job, draft.part, draft.selected)
+        } else el('cam-manager-error').textContent = ''
       } catch (error) {
         clear()
         revision()
@@ -211,8 +272,11 @@ export function connectSetup(
       if (field === 'target') dispatch('switch-target')
     }
   }
-  const setup = saved ? { job: engine.readCamJob(saved.job), selected: 0 } : undefined
+  const setup = desk.initial
+    ? { job: engine.readCamJob(desk.initial.job), selected: initialIndex ?? desk.initial.selected ?? 0 }
+    : undefined
   mount(display('open', setup))
-  dialog.showModal()
+  dialog.show()
+  desk.listen((action) => route(action))
   dialog.scrollTop = 0
 }

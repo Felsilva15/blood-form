@@ -29,6 +29,7 @@ priv fn cam_mill(job:CamJob,op:CamOp,index:u64,mut path:CamPath) -> str {
         let normals:Vec<XY>=[]
         if op.lead.is_some() || !op.islands.is_empty() ||
             (!op.points.is_empty() && !cam_xy_normals(op.points,mut normals)) {
+            if op.chain.is_some() { return "Directed start requires a single convex boundary" }
             return cam_finish_loops(job,op,index,levels.to_u64(),mut path)
         }
     }

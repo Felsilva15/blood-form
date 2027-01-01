@@ -26,8 +26,12 @@ priv struct CuttingData {
     @std.Json(omit_empty) material:str=""
     feed:f64=0.0,plunge:f64=0.0
 }
+@derive(Copy,std.Json)
+priv struct WorkChain { start:u64,reverse:bool }
 @derive(std.Json)
 priv struct SetupCut {
+    @std.Json(omit_empty) chain:Option<WorkChain> = .None
+    @std.Json(omit_empty) source_id:str=""
     @std.Json(omit_empty) cutting:Option<CuttingData> = .None
     id:u64=0,kind:str,tool_id:u64=0,suppressed:bool=false
     x:f64=0.0,y:f64=0.0,z:f64=0.0,width:f64=0.0,length:f64=0.0,depth:f64=0.0
@@ -45,6 +49,7 @@ priv struct SetupCut {
 }
 @derive(std.Json)
 priv struct SetupJob {
+    @std.Json(omit_empty) placement:Option<WorkFrame> = .None
     @std.Json(omit_empty) material:str=""
     version:u64=1,machine:str,stock:SetupStock,tool:SetupTool,clearance:f64
     origin:SetupOrigin=SetupOrigin {},tools:Vec<SetupTool> = []
@@ -226,6 +231,15 @@ priv fn setup_collect(s:State,mut job:SetupJob,index:u64) -> Option<bool> {
     job.clearance=setup_read(s,"clearance",job.clearance)?
     job.resolution=setup_read(s,"resolution",job.resolution)?
     job.near=setup_read(s,"near",job.near)?
+    if s.values.lookup("side") is .Some(side) {
+        if side.is_empty() { job.placement=.None }
+        else {
+            let x=setup_read(s,"anchor.x",0.0)?
+            let y=setup_read(s,"anchor.y",0.0)?
+            let z=setup_read(s,"anchor.z",0.0)?
+            job.placement=.Some(WorkFrame {side:side.clone(),x,y,z})
+        }
+    }
     job.origin.x=setup_read(s,"origin.x",job.origin.x)?
     job.origin.y=setup_read(s,"origin.y",job.origin.y)?
     job.origin.z=setup_read(s,"origin.z",job.origin.z)?
@@ -280,6 +294,11 @@ priv fn setup_collect(s:State,mut job:SetupJob,index:u64) -> Option<bool> {
         op.transition=.Some(setup_read(s,"transition",op.transition ?? 45.0)?)
     }
     if op.kind=="finish" {
+        if s.values.lookup("chain_order") is .Some(dir) {
+            let start=setup_read(s,"chain_start",1.0)?
+            if start<1.0 || start>256.0 || start.floor()!=start { return .None }
+            op.chain=if dir=="auto" && start==1.0 { .None } else { .Some(WorkChain {start:start.to_u64()-1,reverse:dir=="reverse"}) }
+        }
         let lead=setup_read(s,"lead",op.lead ?? 0.0)?
         op.lead=if lead==0.0 { .None } else { .Some(lead) }
     }
@@ -332,7 +351,24 @@ priv fn setup_action(s:State,mut job:SetupJob,mut index:u64) -> str {
     }
     let n=job.operations.len()
     let quick=action.starts_with("link-cut:")
-    if action=="use-stock" {
+    if action=="finish-chain" && index<n && job.operations[index].kind=="pocket" {
+        if n>=128 { return "A job can contain at most 128 operations." }
+        let id=1u64
+        for old in job.operations {
+            if old.id>=999999999 { return "Operation ID limit reached." }
+            if old.id>=id { id=old.id+1 }
+        }
+        let prev=job.operations[index].clone()
+        let cut=setup_example("mill","finish",id)
+        setup_link(mut cut,prev.target)
+        cut.tool_id=prev.tool_id
+        cut.source_id=prev.source_id.clone()
+        cut.step_down=prev.step_down
+        job.operations.push(move cut)
+        index=n
+    } else if action=="rebind" && index<n {
+        job.operations[index].source_id=""
+    } else if action=="use-stock" {
         let .Some(catalog)=s.cam_targets else { return "No plate is available." }
         let .Some(stock)=catalog.stock else { return "Select an eligible plate." }
         if job.machine!="mill" || !catalog.error.is_empty() { return "Choose a supported plate and milling setup." }
