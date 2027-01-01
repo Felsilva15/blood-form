@@ -2,9 +2,9 @@ namespace bloodform
 
 @derive(Copy,std.Json)
 priv struct GuidePoint { x:f64,y:f64,z:f64,i:f64=0.0,j:f64=0.0,k:f64=0.0 }
-@derive(std.Json)
+@derive(Copy,std.Json)
 priv struct GuideCheck { x:f64,y:f64,floor:f64= -1000.0 }
-@derive(std.Json)
+@derive(Copy,std.Json)
 priv struct GuideSection { x:f64,y:f64,height:f64,low:f64,high:f64 }
 @derive(std.Json)
 priv struct GuideJob {
@@ -119,9 +119,19 @@ priv fn guide_rewind(job:GuideJob,mut last:GuidePose,mut result:GuideReport) -> 
     for box in job.fixtures {
         if axis_block(pivot,safe.p,radius,box) { return "Rewind envelope intersects fixture" }
     }
-    last.c+=if last.c>0.0 { -360.0 } else { 360.0 }
-    result.moves.push(GuideMove {kind:"rewind",center:safe.p,pivot,b:last.b,c:last.c,seconds:12.0,error:0.0})
-    result.seconds+=12.0
+    let rotation=if last.c>0.0 { -360.0 } else { 360.0 }
+    let gauge=job.reach+job.length
+    let bound=gauge*(safe.b*PI/180.0).sin()*PI*PI*0.5
+    let steps=std.num.max(4.0,(bound/job.tolerance).sqrt().ceil())
+    for i in 0..steps.to_u64() {
+        let c=last.c+rotation*((i+1).to_f64()/steps)
+        let p=sub(pivot,times(head_axis(safe.b,c),gauge))
+        let at=GuidePose {p,b:safe.b,c}
+        let kind=if i+1==steps.to_u64() { "rewind" } else { "rotate" }
+        let issue=guide_record(job,at,kind,12.0/steps,bound/(steps*steps),mut result)
+        if !issue.is_empty() { return issue }
+    }
+    last.c+=rotation
     guide_record(job,last,"plunge",2400.0/job.feed,0.0,mut result)
 }
 
@@ -133,7 +143,7 @@ priv fn guide_plan(job:GuideJob,mut result:GuideReport) -> str {
         if !v.is_finite() || v<=0.0 { return "Invalid guide dimensions" }
     }
     if job.reach<job.radius || job.holder<job.radius || job.holder>20.0 || job.reach+job.length>80.0 ||
-        job.tolerance<0.0001 || job.tolerance>0.1 || job.feed>12000.0 || job.curve.len()<2 || job.curve.len()>128 ||
+        job.tolerance<0.0001 || job.tolerance>0.1 || !cam_size(job.feed) || job.feed>12000.0 || job.curve.len()<2 || job.curve.len()>128 ||
         job.fixtures.len()>32 { return "Guide budget or dimensions exceeded" }
     for box in job.fixtures { if !cam_valid_box(box) { return "Invalid fixture" } }
     let last=GuidePose {p:vec(0.0,0.0,0.0),b:0.0,c:0.0}
@@ -201,7 +211,7 @@ priv fn guide_sections(job:GuideJob,mut result:GuideReport) -> str {
             section.high=std.num.min(section.high,cam_line_contact(sweep,q.x,q.y,a.z,b.z-a.z,r,r-error,true))
         }
         if section.low<q.floor { return "Protected stock sample could be cut" }
-        result.sections.push(move section)
+        result.sections.push(section)
     }
     ""
 }

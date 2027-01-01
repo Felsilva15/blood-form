@@ -98,3 +98,29 @@ test "CAM guide changes azimuth only when explicitly enabled and keeps the cente
     assert guide_run(job,mut r)==""
     assert r.azimuth!=0.0 && r.moves[2].center.x==8.0 && r.moves[2].center.z==2.5
 }
+
+test "CAM guide blocks unrepresentable cycle times" {
+    let job=guide_sample()
+    job.feed=1e-307
+    let r=GuideReport {}
+    assert !guide_run(job,mut r).is_empty()
+}
+
+test "CAM guide bounds every rewind chord about a stationary pivot" {
+    let job=guide_sample()
+    let pose=GuidePose {p:vec(0.0,0.0,2.5),b:30.0,c:360.0}
+    let r=GuideReport {}
+    assert guide_rewind(job,mut pose,mut r)==""
+    let seconds=0.0f64
+    for i in 1..r.moves.len()-1 {
+        let a:view GuideMove=r.moves[i-1]
+        let b:view GuideMove=r.moves[i]
+        let d=head_axis((a.b+b.b)*0.5,(a.c+b.c)*0.5)
+        let actual=sub(a.pivot,times(d,job.reach+job.length))
+        let chord=times(add(a.center,b.center),0.5)
+        assert norm(sub(a.pivot,b.pivot))<1e-7
+        assert norm(sub(actual,chord))<=b.error+1e-7 && b.error<=job.tolerance
+        seconds+=b.seconds
+    }
+    assert (seconds-12.0).abs()<1e-7
+}
