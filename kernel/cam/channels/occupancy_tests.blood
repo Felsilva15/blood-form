@@ -39,3 +39,36 @@ test "CAM channels locate an interior turret minimum on independent spindles" {
     q.turrets=channel_test_turrets(5.9)
     assert cam_channel_request(std.json.encode(q)).contains("8.75")
 }
+
+priv fn channel_touching(y:f64) -> ChannelPlan {
+    let q=channel_concurrent()
+    q.turrets=channel_test_turrets(y)
+    q.turrets[1].z=17.0
+    q.events[6].start=34.0
+    q.events[3].start=64.0
+    q
+}
+
+test "CAM channels reject coincident or tangent turrets at the one shared instant" {
+    for y in [0.0f64,6.0] {
+        let q=channel_touching(y)
+        let response=cam_channel_request(std.json.encode(q))
+        assert response.contains("turret / turret interference at 34") && !response.contains("trace")
+    }
+}
+
+test "CAM channels separate station release from geometric endpoint clearance" {
+    let q=channel_touching(7.0)
+    q.events[6].station=1
+    let safe=std.json.decode<ChannelReport>(cam_channel_request(std.json.encode(q)))?
+    assert safe.clearances.len()==1
+    let c:view ChannelGap=safe.clearances[0]
+    assert c.start==34.0 && c.end==34.0 && c.at==34.0 && c.gap==1.0
+    q.events[6].start=33.99
+    assert cam_channel_request(std.json.encode(q)).contains("occupied station")
+    q.events[6].start=34.01
+    q.events[3].start=65.0
+    q.turrets[1].y=0.0
+    let separate=std.json.decode<ChannelReport>(cam_channel_request(std.json.encode(q)))?
+    assert separate.clearances.is_empty()
+}

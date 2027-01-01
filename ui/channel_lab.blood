@@ -98,7 +98,7 @@ priv fn channel_report(raw:str) -> str {
             html.push("<tr><td>${c.first} / ${c.second}</td><td>${cam_measure(c.start)}–${cam_measure(c.end)}</td><td>${escape(c.pair)}</td>")
             html.push("<td>${cam_measure(c.at)}</td><td>${(c.gap*1000000.0).floor()/1000000.0}</td></tr>")
         }
-        html.push("</tbody></table></div><p>Simulated envelope clearance during overlapping cuts only. Machine synchronization unavailable.</p>")
+        html.push("</tbody></table></div><p>Envelope clearance includes shared endpoints of registered cuts. Machine synchronization unavailable.</p>")
     }
     html.push("<p>Event times in seconds. Spindle columns show body IDs. Zero means empty.</p>")
     html.push("<div class=\"lab-table\"><table><thead><tr><th>ID</th><th>CH</th><th>Event</th><th>Start</th><th>End</th><th>Main</th><th>Sub</th><th>Bar mm</th><th>Exposed mm</th><th>Support mm</th><th>Resource</th><th>Body</th><th>Moves</th><th>Removed mm³</th><th>Upper mm³</th><th>Revision</th></tr></thead><tbody>")

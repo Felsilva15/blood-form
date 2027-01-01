@@ -95,7 +95,9 @@ priv fn channel_check_pair(a:ChannelRun,b:ChannelRun,mut gaps:Vec<ChannelGap>) -
     let y=b.steps.len()
     let start=std.num.max(a.steps[0].at,b.steps[0].at)
     let end=std.num.min(a.steps[x-1].at,b.steps[y-1].at)
-    if start>=end { return "" }
+    // Station reservations release at the end. Both registered poses
+    // still exist at that instant, even for a zero-length intersection.
+    if start>end { return "" }
     let best=ChannelGap {first:a.id,second:b.id,start,end}
     let i=1u64
     let j=1u64
