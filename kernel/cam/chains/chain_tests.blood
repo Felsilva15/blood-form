@@ -1,0 +1,152 @@
+namespace bloodform
+
+priv fn cam_chain_demo() -> CamChainInput {
+    let a=XY {x:6.0,y:6.0}
+    let b=XY {x:26.0,y:6.0}
+    let c=XY {x:26.0,y:22.0}
+    let d=XY {x:6.0,y:22.0}
+    CamChainInput {mode:"region",tolerance:0.05,
+        stock:CamStock {width:40.0,length:28.0,depth:8.0},
+        tool:CamTool {diameter:4.0,flute:10.0,feed:240.0,plunge:70.0},
+        clearance:5.0,depth:3.0,step_down:1.5,step_over:1.5,resolution:0.25,
+        segments:[CamChainSegment {kind:"line",start:c,end:d},
+            CamChainSegment {kind:"line",start:a,end:b},
+            CamChainSegment {kind:"line",start:d,end:a},
+            CamChainSegment {kind:"arc",start:b,end:c,center:.Some(XY {x:26.0,y:14.0}),clockwise:.Some(false)}]}
+}
+
+test "CAM chain orders shuffled directed lines and arcs with bounded chord error" {
+    let q=cam_chain_demo()
+    let response=cam_chain_request(std.json.encode(q))
+    assert !response.contains("error")
+    let r=std.json.decode<CamChainResult>(response)?
+    assert r.closed && r.orientation=="ccw" && r.points.len()>12
+    assert r.points[0].x==6.0 && r.points[0].y==6.0
+    assert r.points[1].x==26.0 && r.points[1].y==6.0
+    assert (r.area-320.0-32.0*PI).abs()<1.0 && (r.length-56.0-8.0*PI).abs()<0.1
+    for i in 1..(r.points.len()-2) {
+        let a=r.points[i]
+        let b=r.points[i+1]
+        let x=(a.x+b.x)*0.5-26.0
+        let y=(a.y+b.y)*0.5-14.0
+        assert (8.0-(x*x+y*y).sqrt()).abs()<=q.tolerance
+    }
+    assert r.report.max_overcut==0.0 && r.report.heights[56*160+60]== -3.0
+    assert cam_request(r.job)==std.json.encode(r.report)
+}
+
+test "CAM chain clockwise contours resolve inside and outside compensation" {
+    let q=cam_chain_demo()
+    for i in 0..q.segments.len() {
+        let p=q.segments[i].start
+        q.segments[i].start=q.segments[i].end
+        q.segments[i].end=p
+    }
+    q.segments[3].clockwise=.Some(true)
+    q.step_over=0.0
+    for kind in ["inside","outside"] {
+        q.mode=kind.clone()
+        let r=std.json.decode<CamChainResult>(cam_chain_request(std.json.encode(q)))?
+        assert r.closed && r.orientation=="cw" && r.report.removed>0.0
+        let left=40.0f64
+        for m in r.report.path.moves {
+            if m.kind=="cut" { left=std.num.min(left,m.x) }
+        }
+        if kind=="inside" { assert (left-8.0).abs()<1e-7 }
+        else { assert (left-4.0).abs()<1e-7 }
+    }
+}
+
+test "CAM chain open cubic trace converges on a smooth curve with analytic midpoint" {
+    let q=cam_chain_demo()
+    q.mode="trace"
+    q.step_over=0.0
+    q.segments=[CamChainSegment {kind:"bezier",start:XY {x:6.0,y:6.0},end:XY {x:30.0,y:6.0},
+        c1:.Some(XY {x:6.0,y:22.0}),c2:.Some(XY {x:30.0,y:22.0})}]
+    let r=std.json.decode<CamChainResult>(cam_chain_request(std.json.encode(q)))?
+    assert !r.closed && r.orientation=="open" && r.area==0.0 && r.points.len()>8
+    let mid=r.points[r.points.len()/2]
+    assert mid.x==18.0 && mid.y==18.0 && r.report.removed>0.0
+    for i in 0..1001u64 {
+        let t=i.to_f64()/1000.0
+        let x=6.0+24.0*t*t*(3.0-2.0*t)
+        let y=6.0+48.0*t*(1.0-t)
+        let gap=1e30f64
+        for j in 1..r.points.len() {
+            let e=cam_wall(r.points[j-1],r.points[j])
+            gap=std.num.min(gap,cam_axis_distance2(e,x,y))
+        }
+        assert gap.sqrt()<=q.tolerance
+    }
+    q.tolerance=0.01
+    let fine=std.json.decode<CamChainResult>(cam_chain_request(std.json.encode(q)))?
+    assert fine.points.len()>r.points.len() && fine.length>r.length
+    q.mode="inside"
+    assert cam_chain_request(std.json.encode(q)).contains("closed")
+}
+
+test "CAM chain rejects gaps branches bad arc radii and self intersections" {
+    let q=cam_chain_demo()
+    q.segments[2].end.x+=0.001
+    assert cam_chain_request(std.json.encode(q)).contains("closed")
+    q=cam_chain_demo()
+    q.segments[2].end=q.segments[1].end
+    assert cam_chain_request(std.json.encode(q)).contains("branch")
+    q=cam_chain_demo()
+    q.segments[3].center=.Some(XY {x:26.0,y:15.0})
+    assert cam_chain_request(std.json.encode(q)).contains("radius")
+    let a=XY {x:6.0,y:6.0}
+    let b=XY {x:26.0,y:6.0}
+    let c=XY {x:26.0,y:22.0}
+    let d=XY {x:6.0,y:22.0}
+    q.segments=[CamChainSegment {kind:"line",start:a,end:c},CamChainSegment {kind:"line",start:c,end:d},
+        CamChainSegment {kind:"line",start:d,end:b},CamChainSegment {kind:"line",start:b,end:a}]
+    assert cam_chain_request(std.json.encode(q)).contains("intersect")
+}
+
+test "CAM chain rejects collapsed geometry ambiguity and unverified clearance" {
+    let q=cam_chain_demo()
+    q.tolerance=0.0
+    assert cam_chain_request(std.json.encode(q)).contains("tolerance")
+    q=cam_chain_demo()
+    q.tool.diameter=18.0
+    assert cam_chain_request(std.json.encode(q)).contains("vanish")
+    q=cam_chain_demo()
+    q.fixtures=[CamBox {x:10.0,y:12.0,z:0.0,width:4.0,length:5.0,height:1.0}]
+    assert cam_chain_request(std.json.encode(q)).contains("fixture")
+    q=cam_chain_demo()
+    q.segments[3].clockwise=.None
+    assert cam_chain_request(std.json.encode(q)).contains("clockwise")
+}
+
+test "CAM chain two semicircles preserve winding and decline two disconnected loops" {
+    let q=cam_chain_demo()
+    let a=XY {x:12.0,y:14.0}
+    let b=XY {x:28.0,y:14.0}
+    let c=XY {x:20.0,y:14.0}
+    q.segments=[CamChainSegment {kind:"arc",start:a,end:b,center:.Some(c),clockwise:.Some(true)},
+        CamChainSegment {kind:"arc",start:b,end:a,center:.Some(c),clockwise:.Some(true)}]
+    let r=std.json.decode<CamChainResult>(cam_chain_request(std.json.encode(q)))?
+    assert r.closed && r.orientation=="cw" && (r.area-64.0*PI).abs()<1.0
+    let p=XY {x:4.0,y:5.0}
+    let v=XY {x:9.0,y:5.0}
+    q.segments.push(CamChainSegment {kind:"line",start:p,end:v})
+    q.segments.push(CamChainSegment {kind:"line",start:v,end:p})
+    assert cam_chain_request(std.json.encode(q)).contains("disconnected")
+}
+
+test "CAM chain refuses narrow winding reversed joints and cubic cusps" {
+    let q=cam_chain_demo()
+    let a=XY {x:4.0,y:5.0}
+    let b=XY {x:30.0,y:5.0}
+    let c=XY {x:12.0,y:5.01}
+    q.segments=[CamChainSegment {kind:"line",start:a,end:b},CamChainSegment {kind:"line",start:b,end:c},
+        CamChainSegment {kind:"line",start:c,end:a}]
+    assert cam_chain_request(std.json.encode(q)).contains("winding")
+    q.mode="trace"
+    q.step_over=0.0
+    q.segments=[CamChainSegment {kind:"line",start:a,end:b},CamChainSegment {kind:"line",start:b,end:XY {x:10.0,y:5.0}}]
+    assert cam_chain_request(std.json.encode(q)).contains("ambiguous")
+    q.segments=[CamChainSegment {kind:"bezier",start:a,end:b,c1:.Some(a),c2:.Some(c)}]
+    assert cam_chain_request(std.json.encode(q)).contains("tangent")
+}

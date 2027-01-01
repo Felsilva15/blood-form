@@ -1,0 +1,85 @@
+namespace bloodform
+
+priv fn cam_chain_keys(value:std.json.Value,segment:bool) -> bool {
+    let allowed=if segment { " kind start end center clockwise c1 c2 " }
+        else { " mode tolerance segments stock tool clearance depth step_down step_over resolution fixtures travel " }
+    let .Object {keys,values}=value else { return false }
+    if keys.len()>12 { return false }
+    for i in 0..keys.len() {
+        let key=keys.get(i).clone()
+        if key.is_empty() || key.contains(" ") || !allowed.contains(" $key ") { return false }
+        for j in 0..i { if key==keys.get(j) { return false } }
+        if key=="segments" || key=="fixtures" {
+            let .List {items}=values.get(i) else { return false }
+            for k in 0..items.len() {
+                if key=="segments" {
+                    if !cam_chain_keys(items.get(k),true) { return false }
+                } else if !cam_keys(items.get(k),"fixtures") { return false }
+            }
+        } else if key=="stock" || key=="tool" || key=="travel" {
+            if !cam_keys(values.get(i),key) { return false }
+        } else if segment && key!="kind" && key!="clockwise" {
+            if !cam_keys(values.get(i),"points") { return false }
+        }
+    }
+    true
+}
+
+priv fn cam_chain_plan(move input:CamChainInput,mut result:CamChainResult) -> str {
+    if !input.tolerance.is_finite() || input.tolerance<0.00001 || input.tolerance>1.0 {
+        return "Supply an explicit chord tolerance from 0.00001 to 1 mm"
+    }
+    if input.mode!="inside" && input.mode!="outside" && input.mode!="trace" && input.mode!="region" {
+        return "Choose trace, inside, outside or region"
+    }
+    if input.mode!="region" && input.step_over!=0.0 { return "Only a region uses a stepover" }
+    let pieces:Vec<CamChainPiece>=[]
+    let ordered=cam_chain_order(input,mut pieces,mut result.closed)
+    if !ordered.is_empty() { return ordered }
+    let issue=cam_chain_measure(pieces,input.tolerance,mut result)
+    if !issue.is_empty() { return issue }
+    let op=CamOp {id:1,kind:"trace",points:result.points.clone(),depth:input.depth,
+        step_down:input.step_down,step_over:input.step_over}
+    if input.mode=="trace" {
+        if result.closed { op.points.push(result.points[0]) }
+    } else {
+        let normals:Vec<XY>=[]
+        let convex=cam_xy_normals(op.points,mut normals)
+        if !convex && input.mode!="region" { return "Inside and outside profiles require a strictly convex loop" }
+        if convex && input.mode!="outside" {
+            let inset=cam_xy_pocket_inset(input.stock,op.points,0.5*input.tool.diameter)
+            if inset.len()<3 { return "Region vanishes under cutter compensation or exceeds stock" }
+            if input.mode=="inside" && inset.len()!=op.points.len() {
+                return "Inside profile loses a wall under cutter compensation"
+            }
+        }
+        op.kind=if input.mode=="outside" { "profile" } else if input.mode=="inside" { "finish" }
+            else if convex { "pocket" } else { "region" }
+    }
+    let job=CamJob {version:1,machine:"mill",review:true,stock:input.stock,
+        tool:move input.tool,clearance:input.clearance,resolution:input.resolution,
+        fixtures:move input.fixtures,travel:input.travel,operations:[move op]}
+    let failed=cam_run(job,mut result.report)
+    if !failed.is_empty() { return failed }
+    result.job=std.json.encode(job)
+    cam_review_keys(result.job,[],mut result.report)
+    ""
+}
+
+priv fn cam_chain_request(raw:str) -> str {
+    let invalid=r#"{"error":"Malformed chain, duplicate key or unsupported field"}"#
+    let input=std.json.decode<CamChainInput>(raw) ?? { return invalid }
+    let value=std.json.Value.parse(raw) ?? { return invalid }
+    if !cam_chain_keys(value,false) { return invalid }
+    let result=CamChainResult {}
+    let issue=cam_chain_plan(move input,mut result)
+    if !issue.is_empty() { return std.json.encode(CamError {error:move issue}) }
+    std.json.encode(result)
+}
+
+@export("cad_cam_chain")
+pub fn cam_chain(data:[u8],mut out:[u8]) -> i32 {
+    if data.len()>1048576 { return -12 }
+    let raw=data.to_str() ?? { return -13 }
+    cam_write(cam_chain_request(raw),mut out)
+}

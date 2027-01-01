@@ -12,6 +12,8 @@ For the main CAD-to-CAM example open [the linked plate](../examples/cam/linked-p
 
 | Workflow                                                                | Where to begin                                                       | Scope                                                                   |
 | ----------------------------------------------------------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| [Chain preparation](chain-preparation.md)                               | Simulation → Chain                                                   | Directed lines, arcs and cubic curves to a reviewed planar job          |
+| [Guided cuts](guided-strategies.md)                                     | Simulation → Guided cuts                                             | Inclined flank, protected floor and backside access checks              |
 | [Plate milling](linked-machining.md)                                    | Job setup → Part features                                            | Named pockets, islands and hole patterns from supported histories       |
 | [Surface work](surface-milling.md)                                      | Job setup or [drafted mold](../examples/cam/mold.bloodform)          | Ball and flat contact, sampled engagement, rest and projected finishing |
 | [Indexed bores](surface-milling.md#check-indexed-bores-in-shared-stock) | Simulation → Indexed cuts                                            | Shared 3D stock in a centered block                                     |

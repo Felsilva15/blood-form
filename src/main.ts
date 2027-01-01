@@ -2954,6 +2954,8 @@ function run(act: string, i = v.selected, add = false) {
         return camLab(dialog, cmd, engine.meshCam, download)
       case 'cam-process':
         return camLab(dialog, cmd, engine.processCam, download)
+      case 'cam-chain':
+        return camLab(dialog, cmd, engine.chainCam, download)
       case 'cam-workcell':
         return camLab(dialog, cmd, engine.workcellCam, download)
       case 'cam-manager':

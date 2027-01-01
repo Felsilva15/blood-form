@@ -1,0 +1,23 @@
+{
+  "mode": "region",
+  "tolerance": 0.05,
+  "segments": [
+    { "kind": "line", "start": { "x": 6, "y": 6 }, "end": { "x": 26, "y": 6 } },
+    {
+      "kind": "arc",
+      "start": { "x": 26, "y": 6 },
+      "end": { "x": 26, "y": 22 },
+      "center": { "x": 26, "y": 14 },
+      "clockwise": false
+    },
+    { "kind": "line", "start": { "x": 26, "y": 22 }, "end": { "x": 6, "y": 22 } },
+    { "kind": "line", "start": { "x": 6, "y": 22 }, "end": { "x": 6, "y": 6 } }
+  ],
+  "stock": { "width": 40, "length": 28, "depth": 8 },
+  "tool": { "diameter": 4, "flute": 10, "feed": 240, "plunge": 70 },
+  "clearance": 5,
+  "depth": 3,
+  "step_down": 1.5,
+  "step_over": 1.5,
+  "resolution": 0.25
+}

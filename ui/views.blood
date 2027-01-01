@@ -268,6 +268,8 @@ priv fn panel(s:State) -> str {
         "lab-probe"=>workcell_request(s)
         "cam-process"=>process_dialog(s)
         "lab-process"=>workcell_request(s)
+        "cam-chain"=>chain_dialog(s)
+        "lab-chain"=>chain_request(s)
         "cam-workcell"=>workcell_dialog(s)
         "lab-workcell"=>workcell_request(s)
         "pilot-feedback"=>pilot_feedback(s)

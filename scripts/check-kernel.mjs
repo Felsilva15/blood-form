@@ -39,6 +39,7 @@ for (const name of [
   'cad_cam_probe',
   'cad_cam_mesh',
   'cad_cam_process',
+  'cad_cam_chain',
   'cad_cam_workcell',
   'cad_cam_pilot',
   'cad_cam_replay',

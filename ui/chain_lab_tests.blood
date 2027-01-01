@@ -1,0 +1,27 @@
+namespace workbench
+
+test "Chain preparation ships shuffled arc and open Bezier samples" {
+    let s=State {region_name:"lab-chain",query:"open"}
+    let pocket=chain_request(s)
+    assert pocket.contains("region") && pocket.contains("clockwise")
+    s.query="bezier"
+    let trace=chain_request(s)
+    assert trace.contains("bezier") && !trace.contains("step_over")
+    s.query="import"
+    s.laboratory_input=trace.clone()
+    assert chain_request(s)==trace
+    s.laboratory_input=r#"{"kind":"flank","radius":3}"#
+    assert chain_request(s).contains("error")
+}
+
+test "Chain preparation shows the directed contour and material review" {
+    let s=State {region_name:"lab-chain",query:"open"}
+    s.laboratory_input=chain_request(s)
+    s.laboratory_result=r#"{"points":[{"x":6,"y":6},{"x":24,"y":6},{"x":6,"y":22}],"orientation":"ccw","closed":true,"area":144,"length":58,"report":{"removed":420,"feed_minutes":0.7,"cut_mm":51,"warnings":["<fixture>"]}}"#
+    let html=chain_dialog(s)
+    assert html.contains("Counterclockwise") && html.contains("144")
+    assert html.contains("&lt;fixture&gt;") && html.contains("polyline")
+    assert html.contains("data-lab=\"download\"")
+    s.laboratory_result="{}"
+    assert !chain_dialog(s).contains("data-lab=\"download\"")
+}

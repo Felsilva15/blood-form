@@ -489,6 +489,7 @@ type Kernel = {
   cad_cam_probe: Kernel['cad_cam_plan']
   cad_cam_mesh: Kernel['cad_cam_plan']
   cad_cam_process: Kernel['cad_cam_plan']
+  cad_cam_chain: Kernel['cad_cam_plan']
   cad_cam_workcell: Kernel['cad_cam_plan']
   cad_cam_pilot: Kernel['cad_cam_plan']
   cad_cam_batch: Kernel['cad_cam_plan']
@@ -1752,6 +1753,17 @@ export async function startEngine(wasm: BufferSource) {
           kind: string
         }[]
       }>(raw, e.cad_cam_process)
+    },
+    chainCam(raw: string) {
+      return camOutput<{
+        points: { x: number; y: number }[]
+        closed: boolean
+        orientation: 'cw' | 'ccw' | 'open'
+        length: number
+        area: number
+        job: string
+        report: CamPlan
+      }>(raw, e.cad_cam_chain)
     },
     workcellCam(raw: string) {
       return camOutput<{
