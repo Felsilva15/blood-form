@@ -74,10 +74,26 @@ export type CamTool = {
   holder_diameter?: number
   holder_length?: number
 }
+export type CamCatalog = {
+  stock: CamStock
+  targets: {
+    target: string
+    kind: string
+    count: number
+    error: string
+    diameter: number
+    depth: number
+    through: boolean
+    seat: string
+  }[]
+}
 export type CamOperation = Partial<CamGrid> & {
   id?: number
   tool_id?: number
   suppressed?: boolean
+  target?: string
+  allowance?: number
+  islands?: { x: number; y: number }[][]
   kind: string
   x?: number
   y?: number
@@ -412,6 +428,7 @@ type Kernel = {
   cad_clearance(p: number, n: number, first: number, second: number, out: number, size: number): number
   cad_accessibility(p: number, n: number, out: number, size: number): number
   cad_cam_plan(p: number, n: number, out: number, size: number): number
+  cad_cam_targets: Kernel['cad_cam_plan']
   cad_cam_setup: Kernel['cad_cam_plan']
   cad_cam_model: Kernel['cad_cam_plan']
   cad_cam_part: Kernel['cad_cam_plan']
@@ -1501,6 +1518,9 @@ export async function startEngine(wasm: BufferSource) {
   }
   return {
     build,
+    camTargets(features: Feature[]): CamCatalog {
+      return camOutput({ features }, e.cad_cam_targets)
+    },
     readCamJob(raw: string): CamJob {
       return camOutput(raw, e.cad_cam_setup)
     },

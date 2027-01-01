@@ -1,0 +1,131 @@
+namespace bloodform
+
+// A region pass is a horizontal chord in the part of a simple outer loop
+// left accessible to a disk after excluding islands. In contrast with a
+// convex pocket, joining successive chords below clearance is unsafe.
+priv fn cam_wall(a:XY,b:XY) -> CamSweep {
+    let u=b.x-a.x
+    let v=b.y-a.y
+    CamSweep {x:a.x,y:a.y,u,v,span2:u*u+v*v,
+        x0:std.num.min(a.x,b.x),x1:std.num.max(a.x,b.x),
+        y0:std.num.min(a.y,b.y),y1:std.num.max(a.y,b.y),z:0.0}
+}
+
+priv fn cam_region_walls(stock:CamStock,loop_points:[XY],diameter:f64,mut walls:Vec<CamSweep>) -> str {
+    let n=loop_points.len()
+    if n<3 || n+walls.len()>256 { return "Expected a closed region with at most 256 total vertices" }
+    for p in loop_points {
+        if !cam_xy_fits(stock,p,0.0) { return "Region boundary outside stock" }
+    }
+    if !simple(loop_points) { return "Region has a repeated, straight or intersecting edge" }
+    let start=walls.len()
+    for i in 0..n {
+        let edge=cam_wall(loop_points[i],loop_points[(i+1)%n])
+        if edge.span2<CAM_XY_EPS*CAM_XY_EPS { return "Degenerate region edge" }
+        for j in 0..walls.len() {
+            if j>=start && (j+1==start+i || (j==start && i+1==n)) { continue }
+            // Be conservative about tight necks and short line segments.
+            // Never discard an inaccessible branch and call the part done.
+            if sheet_intersects(edge,walls[j],diameter) {
+                return "Region unreachable: nonadjacent walls must be more than one cutter diameter apart"
+            }
+        }
+        walls.push(edge)
+    }
+    ""
+}
+
+// Intersect one horizontal line with the edge inflated by r. Extrema are
+// on an endpoint disk or one of the parallel tangent segments of the
+// capsule. The resulting interval is forbidden at this row.
+priv fn cam_blocked_span(wall:CamSweep,y:f64,r:f64,mut blocked:Vec<Span>) -> bool {
+    if y<wall.y0-r || y>wall.y1+r { return true }
+    let lo=1e30f64
+    let hi= -1e30f64
+    for t in [0.0f64,1.0] {
+        let dy=y-(wall.y+t*wall.v)
+        if dy.abs()<=r {
+            let dx=std.num.max(0.0,r*r-dy*dy).sqrt()
+            let x=wall.x+t*wall.u
+            lo=std.num.min(lo,x-dx)
+            hi=std.num.max(hi,x+dx)
+        }
+    }
+    if wall.v!=0.0 {
+        let scale=r/wall.span2.sqrt()
+        for shift in [scale,-scale] {
+            let t=(y-(wall.y+shift*wall.u))/wall.v
+            if t<0.0 || t>1.0 { continue }
+            let x=wall.x-shift*wall.v+t*wall.u
+            lo=std.num.min(lo,x)
+            hi=std.num.max(hi,x)
+        }
+    }
+    if lo>hi { return false }
+    blocked.push(Span {low:std.num.max(0.0,lo),high:hi})
+    true
+}
+
+priv fn cam_in_region(op:CamOp,p:XY) -> bool {
+    if trim_location(op.points,p)!=1 { return false }
+    for island in op.islands {
+        if trim_location(island,p)!= -1 { return false }
+    }
+    true
+}
+
+priv fn cam_region(job:CamJob,op:CamOp,index:u64,levels:u64,mut path:CamPath) -> str {
+    let diameter=job.tool.diameter
+    if op.step_over<=0.0 || op.step_over>diameter ||
+        op.x!=0.0 || op.y!=0.0 || op.width!=0.0 || op.length!=0.0 || op.islands.len()>15 {
+        return "Region needs points, up to 15 islands and a positive stepover up to the tool diameter"
+    }
+    let walls:Vec<CamSweep>=[]
+    let error=cam_region_walls(job.stock,op.points,diameter,mut walls)
+    if !error.is_empty() { return error }
+    for k in 0..op.islands.len() {
+        let issue=cam_region_walls(job.stock,op.islands[k],diameter,mut walls)
+        if !issue.is_empty() { return issue }
+        if trim_location(op.points,op.islands[k][0])!=1 { return "Island outside the pocket" }
+        for j in 0..k {
+            if trim_location(op.islands[k],op.islands[j][0])!= -1 ||
+                trim_location(op.islands[j],op.islands[k][0])!= -1 {
+                return "Nested islands require separate operations"
+            }
+        }
+    }
+    let lo=op.points[0].y
+    let hi=lo
+    for p in op.points {
+        lo=std.num.min(lo,p.y)
+        hi=std.num.max(hi,p.y)
+    }
+    let r=diameter*0.5+CAM_XY_EPS
+    lo+=r+CAM_XY_EPS
+    hi-=r+CAM_XY_EPS
+    if hi<=lo { return "Region unreachable with this cutter" }
+    let rows=((hi-lo)/op.step_over).ceil()
+    if rows>10000.0 || rows*walls.len().to_f64()>500000.0 { return CAM_XY_LIMIT }
+    let count=path.moves.len()
+    for i in 0..(rows.to_u64()+1) {
+        let y=lo+(hi-lo)*i.to_f64()/rows
+        let blocked:Vec<Span>=[]
+        for edge in walls {
+            if !cam_blocked_span(edge,y,r,mut blocked) { return "Could not bound a region wall" }
+        }
+        blocked.sort_by_key { span => span.low.to_bits() }
+        let x=0.0f64
+        for span in blocked {
+            if span.low>x+CAM_XY_EPS && cam_in_region(op,XY {x:(x+span.low)*0.5,y}) {
+                let a=XY {x,y}
+                let b=XY {x:span.low,y}
+                let chord=if i%2==0 { [a,b] } else { [b,a] }
+                let why=cam_xy_repeat(job,op,index,chord,levels,mut path)
+                if !why.is_empty() { return why }
+            }
+            x=std.num.max(x,span.high)
+        }
+    }
+    if count==path.moves.len() { return "Region unreachable with this cutter" }
+    ""
+}

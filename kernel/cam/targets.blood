@@ -1,0 +1,267 @@
+namespace bloodform
+
+// Selection keys are explicit cut names, never row positions, tessellation
+// indices or drawing labels. Duplicate keys include suppressed rows.
+@derive(std.Json)
+priv struct CamCandidate {
+    target:str,kind:str,count:u64=1,error:str=""
+    diameter:f64=0.0,depth:f64=0.0,through:bool=false,seat:str=""
+}
+@derive(std.Json)
+priv struct CamCatalog { stock:CamStock=CamStock {},targets:Vec<CamCandidate>=[] }
+@derive(std.Json)
+priv struct CamDiscovery { features:Vec<Feature> }
+priv struct CamPlate {
+    catalog:CamCatalog=CamCatalog {}
+    origin:Point=Point {x:0.0,y:0.0,z:0.0}
+    rows:Vec<u64>=[]
+}
+
+// Preserve the solved profile, its actual plane and the effective cut
+// interval. A referenced extrude inherits dimensions from the sketch.
+priv fn cam_section(fs:[Feature],i:u64,h:History,mut section:Feature,mut basis:Frame) -> bool {
+    let f:view Feature=fs[i]
+    if f.form!=0 || f.draft!=0.0 || f.bevel!=0.0 || f.pattern_guide!=0 ||
+        f.reference_c!=0 || !f.corner_radii.is_empty() { return false }
+    if f.profile>0 {
+        let s:view Feature=fs[f.profile-1]
+        if s.hidden { return false }
+        section=fs[f.profile-1].clone()
+        section.nx=f.nx
+        section.ny=f.ny
+        section.polar=f.polar
+        section.dx=f.dx
+        section.dy=f.dy
+        basis=h.frames[f.profile-1].clone()
+    } else {
+        section=fs[i].clone()
+        basis.origin.z=h.planes[f.reference]
+    }
+    if section.equal { section.length=section.width }
+    basis.error==0 && norm(sub(basis.n,vec(0.0,0.0,1.0)))<1e-10
+}
+
+priv fn cam_blank(fs:[Feature],i:u64,h:History,mut plate:CamPlate) -> bool {
+    let f:view Feature=fs[i]
+    let s=Feature {}
+    let basis=Frame {}
+    if !cam_section(fs,i,h,mut s,mut basis) || s.shape!=0 || s.radius!=0.0 ||
+        s.nx*s.ny!=1 || s.polar || f.reference_b!=0 || s.angle!=0.0 ||
+        norm(sub(basis.u,vec(1.0,0.0,0.0)))>1e-10 { return false }
+    let span=heights(f,basis.origin.z,0.0,0.0)
+    plate.origin=vec(basis.origin.x+s.x-s.width/2.0,basis.origin.y+s.y-s.length/2.0,span.high)
+    plate.catalog.stock=CamStock {width:s.width,length:s.length,depth:span.high-span.low}
+    true
+}
+
+priv fn cam_candidate(fs:[Feature],h:History,i:u64,plate:CamPlate,mut c:CamCandidate) -> str {
+    let f:view Feature=fs[i]
+    if f.name.trim().is_empty() { return "Name the cut before selecting it" }
+    for j in 0..fs.len() {
+        if i!=j && fs[j].name==f.name { return "Ambiguous cut name, rename and select again" }
+    }
+    if f.hidden || h.inactive.contains(i.to_u32()) { return "Cut is suppressed or inactive" }
+    let top=plate.origin.z
+    let thickness=plate.catalog.stock.depth
+    c.through=f.through
+    if f.shell_kind==25 {
+        let mouth:view Frame=h.frames[i]
+        c.kind="drill"
+        c.diameter=f.width
+        c.depth=if f.through { thickness } else { f.depth }
+        if f.open_face==1 { c.seat="counterbore" }
+        if f.open_face==2 { c.seat="countersink" }
+        if !c.seat.is_empty() { return "Stepped seat needs a separate cutting process" }
+        if (mouth.origin.z-top).abs()>TOL || norm(sub(mouth.n,vec(0.0,0.0,1.0)))>1e-10 ||
+            c.depth>thickness { return "Drill must enter from the top of the plate" }
+        return ""
+    }
+    let s=Feature {}
+    let basis=Frame {}
+    if !cam_section(fs,i,h,mut s,mut basis) || f.reference_b!=0 {
+        return "Select a straight top-plane extrusion with an explicit end depth"
+    }
+    let span=heights(f,basis.origin.z,top-thickness,top)
+    if span.high<top-TOL || span.low>=top-TOL { return "Cut does not open on the top of the plate" }
+    c.through=span.low<=top-thickness
+    c.depth=if c.through { thickness } else { top-span.low }
+    c.count=s.nx*s.ny
+    if circular_profile(s) {
+        c.kind="drill"
+        c.diameter=s.width
+    } else if c.count!=1 || s.shape>5 {
+        return "Use one planar pocket or a circular hole pattern"
+    }
+    ""
+}
+
+priv fn cam_identify(features:[Feature],mut fs:Vec<Feature>,mut h:History,mut plate:CamPlate) -> str {
+    let dimensions:Vec<Feature>=[]
+    let links:Vec<BoundDimension>=[]
+    if features.is_empty() || features.len()>128 ||
+        resolve_dimensions(features,mut dimensions,mut links)!=0 ||
+        resolve_profiles(dimensions,mut fs,mut h)!=0 || replay_solved(fs,mut h)!=0 ||
+        h.model.faces.is_empty() { return "Expected a valid plate history" }
+    let found=false
+    let translated=false
+    for i in 0..fs.len() {
+        let f:view Feature=fs[i]
+        if f.sketch || f.datum!=0 { continue }
+        if f.hidden && !f.cut { continue }
+        // The STEP reader appends a placement. A terminal translation
+        // cancels in stock-local coordinates. A rotated or scaled setup
+        // requires a different machining frame and must be reviewed.
+        if found && f.transform==1 && !f.keep && f.angle==0.0 && f.body_id==0 && f.target_body==0 {
+            translated=true
+            continue
+        }
+        if translated { return "Only final translation of the complete plate is supported" }
+        if !f.hidden && (f.transform!=0 || f.body_id!=0 || f.target_body!=0 || f.intersect ||
+            f.dress!=0 || (f.shell_kind!=0 && f.shell_kind!=25)) {
+            return "Linked CAM requires one plate with subtractive operations only"
+        }
+        if !f.cut {
+            if found || region_extrude(f,fs) || !cam_blank(fs,i,h,mut plate) { return "Expected one axis-aligned rectangular blank" }
+            found=true
+            continue
+        }
+        if !found { return "Place the stock before named cuts" }
+        let c=CamCandidate {target:f.name.clone(),kind:"pocket"}
+        c.error=cam_candidate(fs,h,i,plate,mut c)
+        plate.rows.push(i)
+        plate.catalog.targets.push(move c)
+    }
+    if !found { return "No supported plate in the part" }
+    let body=tessellate(h.model.faces)
+    let mesh=Incidence {}
+    let shells:Vec<Shell>=[]
+    if !boundary_shells(body.mesh.vertices,body.mesh.indices,[],mut mesh,mut shells) ||
+        shells.len()!=1 || volume_of(h.model.faces)<=0.0 { return "Expected a single closed plate" }
+    ""
+}
+
+priv fn cam_bind_cut(fs:[Feature],h:History,i:u64,c:CamCandidate,origin:Point,tool:CamTool,mut op:CamOp) -> str {
+    if !c.error.is_empty() { return c.error.clone() }
+    if op.x!=0.0 || op.y!=0.0 || op.z!=0.0 || op.depth!=0.0 || op.width!=0.0 ||
+        op.length!=0.0 || !op.points.is_empty() || !op.islands.is_empty() { return "Remove explicit geometry from a linked operation" }
+    if op.kind!=c.kind && !(op.kind=="finish" && c.kind=="pocket") &&
+        !(op.kind=="bore" && c.kind=="drill" && c.count==1) {
+        return "Selected feature no longer matches this operation"
+    }
+    let s=Feature {}
+    let basis=Frame {}
+    if fs[i].shell_kind==25 {
+        basis=h.frames[i].clone()
+    } else if !cam_section(fs,i,h,mut s,mut basis) {
+        return "Could not resolve the cutting plane"
+    }
+    op.depth=c.depth
+    if c.kind=="drill" {
+        if op.kind=="drill" && (tool.diameter-c.diameter).abs()>CAM_XY_EPS {
+            return "Drill diameter must match the selected hole"
+        }
+        for n in 0..c.count {
+            let p=placement(s,n)
+            let q=sub(world(basis,vec(p.x,p.y,0.0)),origin)
+            if op.kind=="bore" {
+                op.x=q.x
+                op.y=q.y
+                op.width=c.diameter
+            } else { op.points.push(XY {x:q.x,y:q.y}) }
+        }
+        return ""
+    }
+    if grouped_sketch(s) {
+        if op.kind=="finish" { return "Island finishing unavailable" }
+        let loops:Vec<RegionLoop>=[]
+        if region_loops(s.profiles,fs,h.frames,mut loops)!=0 {
+            return "Could not recover the sketch boundaries"
+        }
+        for row in loops {
+            if row.level>1 || !fs[i].profiles.is_empty() {
+                return "Select one complete region with single-level islands"
+            }
+            let source:view Feature=fs[row.key-1]
+            if source.shape!=0 && source.shape!=3 && source.shape!=4 || source.radius!=0.0 {
+                return "Island machining needs straight sketch edges"
+            }
+            let wire:Vec<XY>=[]
+            for point in row.wire {
+                let p=sub(world(basis,vec(point.x,point.y,0.0)),origin)
+                wire.push(XY {x:p.x,y:p.y})
+            }
+            if row.level==0 {
+                if !op.points.is_empty() { return "Machine disconnected pockets separately" }
+                op.points=move wire
+            } else { op.islands.push(move wire) }
+        }
+        op.kind="region"
+        return ""
+    }
+    let pose=placement(s,0)
+    // Flat stock and a matched cutter reproduce a rounded rectangle
+    // without offsetting tessellated arc chords through their center.
+    if s.shape==0 && s.radius<=tool.diameter*0.5 && pose.angle==0.0 &&
+        norm(sub(basis.u,vec(1.0,0.0,0.0)))<1e-10 {
+        op.x=basis.origin.x+pose.x-origin.x-s.width*0.5
+        op.y=basis.origin.y+pose.y-origin.y-s.length*0.5
+        op.width=s.width
+        op.length=s.length
+    } else {
+        let m=Mesh {}
+        ring(mut m,s,pose,0.0,0.0)
+        for k in 0..m.vertices.len()/3 {
+            let p=sub(world(basis,at3(m.vertices,k.to_u32())),origin)
+            op.points.push(XY {x:p.x,y:p.y})
+        }
+        let normals:Vec<XY>=[]
+        if !cam_xy_normals(op.points,mut normals) {
+            if op.kind=="finish" { return "Concave finishing unavailable" }
+            op.kind="region"
+        }
+    }
+    ""
+}
+
+priv fn cam_bind_targets(mut job:CamJob,features:[Feature]) -> str {
+    let linked=false
+    for op in job.operations { if !op.target.is_empty() { linked=true } }
+    if !linked {
+        if features.is_empty() { return "" }
+        return "A part requires one mill relief operation or named mill targets"
+    }
+    if job.machine!="mill" || job.operations.len()>128 || features.is_empty() {
+        return "Named milling targets require a part history"
+    }
+    let plate=CamPlate {}
+    let fs:Vec<Feature>=[]
+    let h=History {}
+    let issue=cam_identify(features,mut fs,mut h,mut plate)
+    if !issue.is_empty() { return issue }
+    let stock=plate.catalog.stock
+    if (stock.width-job.stock.width).abs()>CAM_XY_EPS || (stock.length-job.stock.length).abs()>CAM_XY_EPS ||
+        (stock.depth-job.stock.depth).abs()>CAM_XY_EPS { return "Stock dimensions changed, review the setup" }
+    for index in 0..job.operations.len() {
+        if job.operations[index].target.is_empty() || job.operations[index].suppressed { continue }
+        let tool=cam_tool(job,index)
+        let j=0u64
+        while j<plate.rows.len() && plate.catalog.targets[j].target!=job.operations[index].target { j+=1 }
+        if j==plate.rows.len() { return "Operation ${index+1}: target missing, select the cut again" }
+        let reason=cam_bind_cut(fs,h,plate.rows[j],plate.catalog.targets[j],plate.origin,tool,mut job.operations[index])
+        if !reason.is_empty() { return "Operation ${index+1}: $reason" }
+    }
+    ""
+}
+
+@export("cad_cam_targets")
+pub fn cam_targets(data:[u8],mut out:[u8]) -> i32 {
+    if data.len()>1048576 { return -12 }
+    let raw=data.to_str() ?? { return -13 }
+    let input=std.json.decode<CamDiscovery>(raw) ?? { return -13 }
+    let plate=CamPlate {}
+    let fs:Vec<Feature>=[]
+    let h=History {}
+    let issue=cam_identify(input.features,mut fs,mut h,mut plate)
+    if !issue.is_empty() { return cam_write(std.json.encode(CamError {error:move issue}),mut out) }
+    cam_write(std.json.encode(plate.catalog),mut out)
+}

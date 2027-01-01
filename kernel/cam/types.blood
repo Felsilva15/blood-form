@@ -15,9 +15,12 @@ priv struct CamBox { x:f64,y:f64,z:f64,width:f64,length:f64,height:f64 }
 priv struct CamOp {
     id:u64=0,tool_id:u64=0,suppressed:bool=false
     kind:str
+    @std.Json(omit_empty) target:str=""
+    allowance:f64=0.0
     x:f64=0.0,y:f64=0.0,z:f64=0.0
     width:f64=0.0,length:f64=0.0,depth:f64=0.0
     step_down:f64=0.0,step_over:f64=0.0
+    @std.Json(omit_empty) islands:Vec<Vec<XY>> = []
     points:Vec<XY> = []
     columns:u64=0,rows:u64=0,heights:Vec<f64> = []
 }

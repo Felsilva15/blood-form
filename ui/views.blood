@@ -102,6 +102,9 @@ priv struct State {
     body_measures:Vec<BodyVolume>=[]
     inertia:Option<InertiaReport> = .None
     cam_plan:Option<SetupJob> = .None
+    cam_targets:Option<SetupTargets> = .None
+    cam_recipes:Vec<str> = []
+    cam_recipe:Option<SetupJob> = .None
     can_undo:bool=false
     can_redo:bool=false
     cam_box:Option<CamBounds> = .None

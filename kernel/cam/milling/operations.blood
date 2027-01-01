@@ -1,6 +1,7 @@
 namespace bloodform
 
 priv fn mill_centerline(job:CamJob,op:CamOp,mut points:Vec<XY>) -> str {
+    if op.kind=="finish" { return mill_boundary(job,op,mut points) }
     if op.kind=="pocket" && !op.points.is_empty() { return mill_polygon_pocket(job,op,mut points) }
     if op.kind=="face" || op.kind=="pocket" || op.kind=="bore" {
         if !op.points.is_empty() { return "Unexpected points on area operation" }
@@ -19,6 +20,7 @@ priv fn cam_mill(job:CamJob,op:CamOp,index:u64,mut path:CamPath) -> str {
     let levels=(op.depth/op.step_down).ceil()
     if levels>1.0 && (levels-1.0)*op.step_down>=op.depth { levels-=1.0 }
     if levels<1.0 || levels>25000.0 { return CAM_XY_LIMIT }
+    if op.kind=="region" { return cam_region(job,op,index,levels.to_u64(),mut path) }
     if op.kind=="drill" {
         if op.width!=0.0 || op.length!=0.0 || op.step_over!=0.0 { return "Drill uses the tool diameter" }
         return mill_drill(job,op,index,levels.to_u64(),mut path)

@@ -8,7 +8,7 @@ priv fn cam_keys(value:std.json.Value,group:str) -> bool {
         "stock"=>" width length depth radius "
         "tool" | "tools"=>" id diameter flute feed plunge stickout holder_diameter holder_length "
         "origin"=>" x y z "
-        "operations"=>" id tool_id suppressed kind x y z width length depth step_down step_over points columns rows heights "
+        "operations"=>" id tool_id suppressed kind target allowance x y z width length depth step_down step_over points islands columns rows heights "
         "points"=>" x y "
         "fixtures" | "travel"=>" x y z width length height "
         "bands"=>" z length outer inner "
@@ -22,6 +22,14 @@ priv fn cam_keys(value:std.json.Value,group:str) -> bool {
         for j in 0..i { if keys.get(j)==key { return false } }
         if key=="origin" || key=="stock" || key=="tool" || key=="travel" {
             if !cam_keys(values.get(i),key) { return false }
+        } else if key=="islands" {
+            let .List {items}=values.get(i) else { return false }
+            for k in 0..items.len() {
+                let .List {items:points}=items.get(k) else { return false }
+                for j in 0..points.len() {
+                    if !cam_keys(points.get(j),"points") { return false }
+                }
+            }
         } else if key=="tools" || key=="operations" || key=="points" || key=="fixtures" || key=="bands" {
             let .List {items}=values.get(i) else { return false }
             for k in 0..items.len() {
@@ -62,6 +70,13 @@ priv fn cam_validate(job:CamJob) -> str {
     let issue=cam_setup_check(job)
     if !issue.is_empty() { return issue }
     for op in job.operations {
+        if op.allowance!=0.0 && (!cam_size(op.allowance) || job.machine!="mill" ||
+            (op.kind!="pocket" && op.kind!="finish")) {
+            return "Radial allowance requires a mill pocket or boundary finish"
+        }
+        if !op.islands.is_empty() && (job.machine!="mill" || op.kind!="region") {
+            return "Islands require a milling region"
+        }
         if op.kind=="relief" && job.operations.len()!=1 { return "Relief requires a dedicated setup" }
         if op.kind!="relief" && (op.rows!=0 || op.columns!=0 || !op.heights.is_empty()) {
             return "A height map is valid only for relief machining"

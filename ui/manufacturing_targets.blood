@@ -1,0 +1,131 @@
+namespace workbench
+
+// The candidate set and rejection reasons are supplied by cad_cam_targets.
+// Submitting the name, rather than a row number, lets the kernel resolve it
+// again against the active part after changes to dimensions or history order.
+@derive(std.Json)
+priv struct SetupCandidate {
+    target:str,kind:str,count:u64=1,error:str=""
+    diameter:f64=0.0,depth:f64=0.0,through:bool=false,seat:str=""
+}
+@derive(std.Json)
+priv struct SetupTargets {
+    stock:Option<SetupStock> = .None
+    targets:Vec<SetupCandidate> = []
+    error:str=""
+}
+
+priv fn setup_link(mut op:SetupCut,target:str) {
+    if target.is_empty() {
+        let manual=setup_example("mill",op.kind,op.id)
+        manual.suppressed=op.suppressed
+        manual.tool_id=op.tool_id
+        manual.step_down=op.step_down
+        manual.step_over=op.step_over
+        manual.allowance=op.allowance
+        op=move manual
+        return
+    }
+    op.target=target.clone()
+    op.x=0.0
+    op.y=0.0
+    op.z=0.0
+    op.width=0.0
+    op.length=0.0
+    op.depth=0.0
+    op.points=[]
+    op.islands=[]
+}
+
+priv fn setup_islands(text:str) -> Option<Vec<Vec<Corner>>> {
+    let islands:Vec<Vec<Corner>>=[]
+    let loop_points:Vec<Corner>=[]
+    let lines=text.split("\n")
+    lines.push("")
+    for line in lines {
+        if line.trim().is_empty() {
+            if !loop_points.is_empty() {
+                if loop_points.len()<3 || islands.len()>=15 { return .None }
+                islands.push(std.mem.take(mut loop_points))
+            }
+            continue
+        }
+        let pair=line.split(",")
+        if pair.len()!=2 || loop_points.len()>=256 { return .None }
+        let x=std.num.parse_f64(pair[0].trim()) ?? { return .None }
+        let y=std.num.parse_f64(pair[1].trim()) ?? { return .None }
+        if !x.is_finite() || !y.is_finite() { return .None }
+        loop_points.push(Corner {x,y})
+    }
+    .Some(move islands)
+}
+
+priv fn setup_candidate(c:SetupCandidate) -> str {
+    let span=if c.through { "through" } else { "${cam_measure(c.depth)} mm deep" }
+    let diameter=if c.kind=="drill" { " · ${c.count} × Ø${cam_measure(c.diameter)} mm" } else { "" }
+    "${c.target}$diameter · $span"
+}
+
+priv fn setup_catalog(s:State,job:SetupJob) -> str {
+    if job.machine!="mill" { return "" }
+    let .Some(catalog)=s.cam_targets else { return "" }
+    let out=disclosure("class=\"setup-section\"","Part features · ${catalog.targets.len()}",s.query=="use-stock")
+    if !catalog.error.is_empty() {
+        out.push("<p class=\"cam-note\">${escape(catalog.error)}</p></details>")
+        return out
+    }
+    if catalog.stock is .Some(stock) {
+        out.push("<div class=\"setup-line\"><span>${stock.width} × ${stock.length} × ${stock.depth} mm</span>")
+        out.push(setup_button("use-stock","Use part stock",false))
+        out.push("</div>")
+    }
+    if catalog.targets.is_empty() {
+        out.push("<p class=\"cam-note\">Name a pocket or circular cut in this part to link it here.</p>")
+    } else {
+        out.push("<p class=\"cam-note\">Add a linked operation with the selected tool. A drill must match the detected diameter.</p>")
+    }
+    for i in 0..catalog.targets.len() {
+        let c:view SetupCandidate=catalog.targets[i]
+        if c.error.is_empty() {
+            out.push("<div class=\"setup-line\"><span>${escape(setup_candidate(c))}</span>")
+            let title=if c.kind=="drill" { "Add drill" } else { "Add pocket" }
+            out.push(setup_button("link-cut:$i",title,job.operations.len()>=128))
+            out.push("</div>")
+        } else {
+            let name=if c.target.is_empty() { "Unnamed cut" } else { escape(c.target) }
+            let seat=if c.seat.is_empty() { "" } else { " · ${escape(c.seat)}" }
+            out.push("<p class=\"cam-note\">$name$seat · ${escape(c.error)}</p>")
+        }
+    }
+    out.push("</details>")
+    out
+}
+
+priv fn setup_source(s:State,op:SetupCut) -> str {
+    if op.kind!="drill" && op.kind!="pocket" && op.kind!="bore" && op.kind!="finish" { return "" }
+    let items=option("","Manual geometry",op.target.is_empty())
+    let explanation=""
+    let resolved=false
+    if s.cam_targets is .Some(catalog) {
+        explanation=catalog.error.clone()
+        for c in catalog.targets {
+            let matches=c.kind==op.kind || (op.kind=="bore" && c.kind=="drill" && c.count==1) || (op.kind=="finish" && c.kind=="pocket")
+            if !matches || !c.error.is_empty() {
+                if c.target==op.target && !op.target.is_empty() { explanation=c.error.clone() }
+                continue
+            }
+            items.push(option(c.target,setup_candidate(c),op.target==c.target))
+            if op.target==c.target { resolved=true }
+        }
+    }
+    if !op.target.is_empty() && !resolved { items.push(option(op.target,"Review · ${op.target}",true)) }
+    let out="<label>CAD target${setup_select("target","CAD target",items)}</label>"
+    if !op.target.is_empty() {
+        if resolved { out.push("<p class=\"cam-note\">The kernel reads the boundary and depth on each regeneration.</p>") }
+        else {
+            let reason=if explanation.is_empty() { "Missing or incompatible feature." } else { escape(explanation) }
+            out.push("<p role=\"alert\">$reason Select the target again.</p>")
+        }
+    }
+    out
+}

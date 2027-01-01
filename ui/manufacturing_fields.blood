@@ -92,7 +92,8 @@ priv fn setup_tools(job:SetupJob,op:SetupCut,opened:bool) -> str {
 
 priv fn setup_parameters(job:SetupJob,op:SetupCut) -> str {
     let key=op.kind.clone()
-    let area=key=="pocket" || key=="bore"
+    let area=key=="pocket" || key=="bore" || key=="region"
+    let pocket=key=="pocket" || key=="finish"
     let out="<fieldset class=\"cam-fields\"><legend>${setup_label(job.machine,setup_kind(op))} · ${op.id}</legend>"
     if job.machine=="lathe" {
         if key!="drill" && key!="face" { out.push(setup_number("x","Target radius",op.x)) }
@@ -100,13 +101,16 @@ priv fn setup_parameters(job:SetupJob,op:SetupCut) -> str {
         out.push(setup_number("length","Axial length",op.length))
         out.push(setup_number("step_down","Step down",op.step_down))
     } else if job.machine=="mill" {
-        if (area || key=="drill") && op.points.is_empty() {
-            out.push(setup_number("x",if key=="pocket" { "Start X" } else { "Center X" },op.x))
-            out.push(setup_number("y",if key=="pocket" { "Start Y" } else { "Center Y" },op.y))
-            if area { out.push(setup_number("width",if key=="pocket" { "Pocket width" } else { "Bore diameter" },op.width)) }
-            if key=="pocket" { out.push(setup_number("length","Pocket length",op.length)) }
+        if (pocket || key=="bore" || key=="drill") && op.points.is_empty() && op.target.is_empty() {
+            out.push(setup_number("x",if pocket { "Start X" } else { "Center X" },op.x))
+            out.push(setup_number("y",if pocket { "Start Y" } else { "Center Y" },op.y))
+            if area || pocket { out.push(setup_number("width",if pocket { "Pocket width" } else { "Bore diameter" },op.width)) }
+            if pocket { out.push(setup_number("length","Pocket length",op.length)) }
         }
-        if key!="relief" { out.push(setup_number("depth","Cut depth",op.depth)) }
+        if pocket { out.push(setup_number("allowance","Wall allowance",op.allowance)) }
+        if key!="relief" {
+            if op.target.is_empty() { out.push(setup_number("depth","Cut depth",op.depth)) }
+        }
         else if op.heights.is_empty() {
             out.push(setup_number("columns","Grid columns",op.columns.to_f64()))
             out.push(setup_number("rows","Grid rows",op.rows.to_f64()))
@@ -120,6 +124,15 @@ priv fn setup_parameters(job:SetupJob,op:SetupCut) -> str {
         for p in op.points { points.push("${p.x},${p.y}\n") }
         let input=entry("XY points",Entry {attrs:"name=\"points\" rows=\"4\" spellcheck=\"false\"",multiline:true,value:move points})
         out.push("<label class=\"cam-points\">X,Y per line (mm)$input</label>")
+    }
+    if key=="region" {
+        let points=""
+        for loop_points in op.islands {
+            for p in loop_points { points.push("${p.x},${p.y}\n") }
+            points.push("\n")
+        }
+        let input=entry("Island boundaries",Entry {attrs:"name=\"islands\" rows=\"4\" spellcheck=\"false\"",multiline:true,value:move points})
+        out.push("<label class=\"cam-points\">Islands · blank line between loops$input</label>")
     }
     out
 }
