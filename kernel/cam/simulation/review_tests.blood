@@ -1,0 +1,92 @@
+namespace bloodform
+
+priv fn review_plate() -> str {
+    r#"{"machine":"mill","review":true,"stock":{"width":20,"length":12,"depth":5},"resolution":0.5,"clearance":3,"tool":{"diameter":2,"flute":6,"feed":300,"plunge":50,"stickout":7,"holder_diameter":8,"holder_length":3},"operations":[{"kind":"drill","x":4,"y":7,"step_down":2,"depth":3},{"kind":"drill","x":11,"y":7,"step_down":2,"depth":2}]}"#
+}
+
+test "CAM review records moving stock and verified operation boundaries" {
+    let report=cam_request(review_plate())
+    let r=std.json.decode<CamResult>(report)?
+    assert r.checkpoints.len()==2 && r.changes.len()==3
+    let k=14*40+22
+    assert r.checkpoints[0].heights[k]==0.0 && r.checkpoints[1].heights[k]== -2.0
+    assert r.checkpoints[0].removed<r.checkpoints[1].removed
+    let grid=Vec.filled<f64>(r.heights.len(),0.0)
+    for change in r.changes {
+        for j in change.cells { grid[j]=change.z }
+    }
+    for i in 0..r.heights.len() { assert grid[i]==r.heights[i] }
+}
+
+test "CAM review checks a wider holder against a clamp while the cutter clears" {
+    let raw=r#"{"machine":"mill","stock":{"width":20,"length":12,"depth":5},"clearance":3,"tool":{"diameter":2,"flute":6,"feed":300,"plunge":50,"stickout":7,"holder_diameter":8,"holder_length":3},"fixtures":[{"x":7,"y":6,"z":3,"width":1,"length":1,"height":2}],"operations":[{"kind":"drill","x":4,"y":7,"step_down":2,"depth":3}]}"#
+    let report=cam_request(raw)
+    assert report.contains("holder") && report.contains("fixture 1") && report.contains("move")
+}
+
+test "CAM review flags a holder crossing the stock plane" {
+    let raw=r#"{"machine":"mill","stock":{"width":20,"length":12,"depth":5},"clearance":3,"tool":{"diameter":2,"flute":3,"feed":300,"plunge":50,"stickout":3,"holder_diameter":8,"holder_length":3},"operations":[{"kind":"drill","x":4,"y":7,"step_down":2,"depth":3}]}"#
+    let report=cam_request(raw)
+    assert report.contains("holder") && report.contains("stock") && report.contains("move")
+}
+
+test "CAM review reports near miss against a fixture along a cut" {
+    let raw=r#"{"machine":"mill","near":0.4,"stock":{"width":20,"length":12,"depth":5},"clearance":3,"tool":{"diameter":2,"flute":6,"feed":300,"plunge":50},"fixtures":[{"x":6,"y":8.25,"z":-1,"width":2,"length":1,"height":2}],"operations":[{"kind":"slot","points":[{"x":4,"y":7},{"x":11,"y":7}],"step_down":2,"depth":3}]}"#
+    let report=cam_request(raw)
+    assert report.contains("near miss") && report.contains("fixture 1")
+}
+
+test "CAM review cross checks turning from the tool path" {
+    let raw=r#"{"machine":"lathe","review":true,"stock":{"radius":8,"depth":12},"clearance":3,"tool":{"diameter":2,"flute":6,"feed":300,"plunge":50},"operations":[{"kind":"turn","x":6,"length":4,"step_down":1}]}"#
+    let report=cam_request(raw)
+    assert report.contains("bands") && report.contains("turning replay")
+}
+
+test "CAM review measures stock left in inaccessible nominal corners" {
+    let raw=r#"{"machine":"mill","review":true,"stock":{"width":20,"length":12,"depth":5},"clearance":3,"resolution":0.1,"tool":{"diameter":2,"flute":6,"feed":300,"plunge":50},"operations":[{"kind":"pocket","x":4,"y":3,"width":6,"length":4,"step_down":2,"step_over":1,"depth":3}]}"#
+    let report=cam_request(raw)
+    let r=std.json.decode<CamResult>(report)?
+    assert r.residuals.len()==24000 && r.unknown_cells==0
+    assert r.rest_mm3>2.0 && r.rest_mm3<3.0 && r.max_rest==3.0 && r.overcut_mm3==0.0
+}
+
+test "CAM review compares rounded CAD targets and leaves region islands protected" {
+    let raw=std.json.decode<CamJob>(cam_plate_job())?
+    raw.review=true
+    let fs=cam_plate_features()
+    let result=std.json.decode<CamResult>(cam_request_for(std.json.encode(raw),fs))?
+    assert result.unknown_cells==0 && result.rest_mm3==0.0 && result.max_overcut==0.0
+    let grouped=std.json.decode<CamJob>(cam_region_sample())?
+    grouped.review=true
+    let sample=std.json.decode<CamResult>(cam_request(std.json.encode(grouped)))?
+    assert sample.unknown_cells==0 && sample.residuals[52*160+52]==0.0 && sample.max_overcut==0.0
+}
+
+test "CAM review detects a missing groove pass in turning replay" {
+    let q=turn_test_job([CamOp {kind:"groove",x:7.0,z: -2.0,length:4.0,step_down:3.0}])
+    q.review=true
+    let report=CamResult {}
+    assert cam_run(q,mut report)==""
+    let path=report.path.clone()
+    for i in 0..path.moves.len() {
+        if path.moves[i].kind=="plunge" {
+            path.moves[i].x=8.0
+            break
+        }
+    }
+    let suspect=CamResult {bands:report.bands.clone()}
+    assert cam_turning_review(q,path,mut suspect).contains("differs")
+}
+
+test "CAM review distinguishes planned wall allowance from the independent finish pass" {
+    let q=std.json.decode<CamJob>(cam_plate_job())?
+    q.operations[0].allowance=0.75
+    q.review=true
+    let fs=cam_plate_features()
+    let rough=std.json.decode<CamResult>(cam_request_for(std.json.encode(q),fs))?
+    assert rough.rest_mm3>0.0 && rough.overcut_mm3==0.0
+    q.operations.push(CamOp {kind:"finish",target:"Tray",step_down:5.0})
+    let final=std.json.decode<CamResult>(cam_request_for(std.json.encode(q),fs))?
+    assert final.unknown_cells==0 && final.max_rest==0.0 && final.max_overcut==0.0
+    assert final.checkpoints.len()==3 && final.checkpoints[1].heights==rough.heights
+}

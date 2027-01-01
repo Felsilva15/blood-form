@@ -110,6 +110,7 @@ priv struct State {
     cam_box:Option<CamBounds> = .None
     cam_last:str = ""
     cam_summary:Option<CamSummary> = .None
+    cam_review:Option<SetupReview> = .None
     cam_move:Option<CamPosition> = .None
     link_tabs:Vec<LinkTab>=[]
     document_name:str = ""
@@ -258,6 +259,7 @@ priv fn panel(s:State) -> str {
         "cam-manager"=>setup_manager(s)
         "cam-job"=>cam_job(s)
         "cam-preview"=>cam_preview(s)
+        "cam-sheet"=>setup_sheet(s)
         "cam-position"=>cam_position(s)
         "cam-play"=>cam_play(s)
         "offset-key"=>offset_edge_key(s)

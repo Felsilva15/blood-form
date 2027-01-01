@@ -36,6 +36,7 @@ priv fn setup_stock(s:State,job:SetupJob) -> str {
     }
     out.push(setup_number("stock.depth",if turn { "Bar length" } else { "Stock depth" },job.stock.depth))
     out.push(setup_number("clearance","Clearance",job.clearance))
+    if job.machine=="mill" { out.push(setup_number("near","Near miss · mm",job.near)) }
     if !job.bands.is_empty() {
         let options=option("false","As supplied",!job.flip)
         options.push(option("true","Flip stock",job.flip))
@@ -85,7 +86,11 @@ priv fn setup_tools(job:SetupJob,op:SetupCut,opened:bool) -> str {
         out.push(setup_number("tool.holder_length","Holder length",t.holder_length))
     }
     out.push("</fieldset>")
-    if job.machine=="mill" { out.push("<p class=\"cam-note\">Holder contact is unchecked.</p>") }
+    if job.machine=="mill" {
+        let msg=if t.holder_diameter==0.0 { "Set all three holder values for finite clearance checks. With zero values the holder remains unchecked." }
+            else { "Stickout must cover the full flute. Fixture and stock checks use a cylindrical holder." }
+        out.push("<p class=\"cam-note\">$msg</p>")
+    }
     out.push("</details>")
     out
 }

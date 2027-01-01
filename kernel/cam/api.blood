@@ -24,6 +24,7 @@ priv fn cam_request_for(raw:str,features:[Feature]) -> str {
     let report=CamResult {}
     let issue=cam_run(job,mut report)
     if !issue.is_empty() { return std.json.encode(CamError {error:move issue}) }
+    if job.review { cam_review_keys(raw,features,mut report) }
     std.json.encode(report)
 }
 

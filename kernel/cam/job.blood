@@ -10,6 +10,8 @@ priv fn cam_run(job:CamJob,mut report:CamResult) -> str {
         if !issue.is_empty() { return issue }
         let order=cam_sequence(job,path)
         if !order.is_empty() { return order }
+        let replay=cam_turning_review(job,path,mut report)
+        if !replay.is_empty() { return replay }
         report.removed_min=report.removed
         report.removed_max=report.removed
     } else {
@@ -36,6 +38,7 @@ priv fn cam_run(job:CamJob,mut report:CamResult) -> str {
             report.tooling.push(CamToolEvent {op:index,at:i-1,tool_id:op.tool_id,operation_id:op.id})
         }
     }
+    cam_compare_stock(job,mut report)
     let travel=cam_travel(job,path)
     if !travel.is_empty() { return travel }
     let program=cam_post(path,lathe)

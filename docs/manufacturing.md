@@ -4,6 +4,8 @@ Plan a machining job, inspect the motion and estimate the remaining material. Th
 
 **Simulation only.** The preview contains inert comments. No hardware driver, spindle command or machine-ready post is provided. The checks apply to the ideal geometry and motion described below. They do not certify a physical setup.
 
+[Linked pockets and hole patterns](linked-machining.md) · [Material replay, review files and batch evaluation](stock-review.md)
+
 ## Save a manufacturing setup
 
 In **Manufacturing** select **Job setup**. Start with a sample or use **Import job**
@@ -140,5 +142,5 @@ The model assumes square shoulders, point tools for turning, facing and boring, 
 
 - `path.moves` starts with the assumed position. Each later record has a zero-based operation index, motion kind, absolute endpoint and feed. `rapid_mm`, `cut_mm` and `feed_minutes` summarize travel, including plunges in feed travel.
 - `removed` and `remaining` are cubic millimetres. Turning integrates annular sections analytically. Milling and sheet cutting sample the deepest sweep at each grid cell's center. The grid records absolute Z. Shrinking and expanding the sweep by half a cell diagonal gives lower and upper removal estimates in `removed_min` and `removed_max`. Overlapping sweeps count once. The grid is limited to 512 cells per axis and 65,536 cells overall.
-- Milling fixture checks use continuous segment sweeps with a vertical cylinder extending upward indefinitely at cutter diameter. They are independent of the stock grid. No holder assembly, table, spindle, controller-specific rapid interpolation or workholding retention is modeled.
+- Milling fixture checks use continuous segment sweeps with a vertical cylinder extending upward indefinitely at cutter diameter. They are independent of the stock grid. If an assembly is supplied, finite shank and holder sections are checked as described in [stock review](stock-review.md). Table, spindle, controller-specific rapid interpolation and workholding retention are outside these checks.
 - `preview` renders metric motion blocks as comments. The kernel parses the blocks back and checks axes and feeds against the planned motion. Controller-specific output, machine dynamics, adaptive engagement control, live tooling, and four- and five-axis paths are unavailable.

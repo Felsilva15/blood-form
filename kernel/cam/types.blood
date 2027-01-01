@@ -17,6 +17,8 @@ priv struct CamOp {
     kind:str
     @std.Json(omit_empty) target:str=""
     allowance:f64=0.0
+    // Derived when binding CAD. The job reader rejects this input field.
+    @std.Json(omit_empty) target_radius:Option<f64> = .None
     x:f64=0.0,y:f64=0.0,z:f64=0.0
     width:f64=0.0,length:f64=0.0,depth:f64=0.0
     step_down:f64=0.0,step_over:f64=0.0
@@ -33,6 +35,7 @@ priv struct CamJob {
     resolution:f64=0.0
     bands:Vec<CamBand> = []
     flip:bool=false
+    review:bool=false,near:f64=0.0
     @std.Json(omit_empty) travel:Option<CamBox> = .None
 }
 
@@ -45,8 +48,25 @@ priv struct CamBand { z:f64,length:f64,outer:f64,inner:f64 }
 @derive(Copy,std.Json)
 priv struct CamToolEvent { op:u64, at:u64, tool_id:u64, operation_id:u64 }
 @derive(std.Json)
+priv struct CamCheckpoint {
+    op:u64,at:u64,removed:f64,key:str=""
+    heights:Vec<f64> = []
+}
+
+@derive(std.Json)
+priv struct CamChange { at:u64,cells:Vec<u64>,z:f64 }
+
+@derive(std.Json)
 priv struct CamResult {
+    @std.Json(omit_empty) setup:Option<CamSetupSheet> = .None
     tooling:Vec<CamToolEvent> = []
+    turning_changes:Vec<TurnFrame> = []
+    checkpoints:Vec<CamCheckpoint> = []
+    changes:Vec<CamChange> = []
+    clearance_min:f64= -1.0,clearance_pair:str="",clearance_move:u64=0
+    uncertainty:f64=0.0,warnings:Vec<str> = []
+    comparison:str="unchecked",residuals:Vec<f64> = []
+    overcut_mm3:f64=0.0,max_overcut:f64=0.0,unknown_cells:u64=0
     path:CamPath=CamPath {}
     columns:u64=0,rows:u64=0,heights:Vec<f64> = []
     bands:Vec<CamBand> = []

@@ -63,6 +63,8 @@ priv fn setup_dialog(s:State,job:SetupJob,index:u64) -> str {
     out.push(setup_button("import","Import job",false))
     out.push("<input hidden type=\"file\" id=\"cam-import\" accept=\".json\">")
     out.push(setup_button("export","Export job",job.operations.is_empty()))
+    out.push(setup_button("open-review","Open review",false))
+    out.push("<input hidden type=\"file\" id=\"cam-review-file\" accept=\".json\">")
     out.push(setup_button("undo","Undo",!s.can_undo))
     out.push(setup_button("redo","Redo",!s.can_redo))
     out.push("</div>")

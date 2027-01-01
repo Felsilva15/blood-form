@@ -34,6 +34,7 @@ priv struct SetupJob {
     @std.Json(omit_empty) travel:Option<SetupBox> = .None
     operations:Vec<SetupCut> = []
     bands:Vec<SetupBand> = [],flip:bool=false
+    review:bool=false,near:f64=0.0
 }
 @derive(std.Json)
 priv struct SetupDisplay { html:str,job:SetupJob,selected:u64,part:bool,error:str,recipe:str="" }
@@ -156,6 +157,7 @@ priv fn setup_collect(s:State,mut job:SetupJob,index:u64) -> Option<bool> {
     job.stock.radius=setup_read(s,"stock.radius",job.stock.radius)?
     job.clearance=setup_read(s,"clearance",job.clearance)?
     job.resolution=setup_read(s,"resolution",job.resolution)?
+    job.near=setup_read(s,"near",job.near)?
     job.origin.x=setup_read(s,"origin.x",job.origin.x)?
     job.origin.y=setup_read(s,"origin.y",job.origin.y)?
     job.origin.z=setup_read(s,"origin.z",job.origin.z)?
@@ -195,8 +197,15 @@ priv fn setup_collect(s:State,mut job:SetupJob,index:u64) -> Option<bool> {
     op.step_down=setup_read(s,"step_down",op.step_down)?
     op.allowance=setup_read(s,"allowance",op.allowance)?
     op.step_over=setup_read(s,"step_over",op.step_over)?
-    if s.values.lookup("columns") is .Some(columns) { op.columns=std.num.parse_u64(columns) ?? { return .None } }
-    if s.values.lookup("rows") is .Some(rows) { op.rows=std.num.parse_u64(rows) ?? { return .None } }
+    if s.values.contains("columns") || s.values.contains("rows") {
+        let columns=setup_read(s,"columns",op.columns.to_f64())?
+        let rows=setup_read(s,"rows",op.rows.to_f64())?
+        for count in [columns,rows] {
+            if count<1.0 || count>64.0 || count.floor()!=count { return .None }
+        }
+        op.columns=columns.to_u64()
+        op.rows=rows.to_u64()
+    }
     if s.values.lookup("points") is .Some(text) {
         op.points=[]
         for line in text.split("\n") {
@@ -316,6 +325,7 @@ priv fn setup_manager(s:State) -> str {
     let index=if s.selected>=0 && s.selected.to_u64()<job.operations.len() { s.selected.to_u64() } else { 0u64 }
     let recipe=""
     let error=setup_recipe_action(s,mut job,mut index,mut recipe)
+    if s.query=="save" || s.query=="generate" || s.query=="export" { job.review=true }
     let part=false
     for op in job.operations {
         if !op.target.is_empty() || (op.kind=="relief" && op.heights.is_empty()) { part=true }

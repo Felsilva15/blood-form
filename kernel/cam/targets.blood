@@ -207,6 +207,7 @@ priv fn cam_bind_cut(fs:[Feature],h:History,i:u64,c:CamCandidate,origin:Point,to
         op.y=basis.origin.y+pose.y-origin.y-s.length*0.5
         op.width=s.width
         op.length=s.length
+        op.target_radius=.Some(s.radius)
     } else {
         let m=Mesh {}
         ring(mut m,s,pose,0.0,0.0)

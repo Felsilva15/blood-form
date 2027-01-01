@@ -1,0 +1,74 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct CamDisplayRequest {
+    job:str,at:u64,path:CamPath
+    columns:u64,rows:u64
+    changes:Vec<CamChange> = []
+    checkpoints:Vec<CamCheckpoint> = []
+    turning_changes:Vec<TurnFrame> = []
+}
+
+@derive(std.Json)
+priv struct CamDisplayFrame {
+    at:u64,op:u64,tool:CamTool
+    heights:Vec<f64> = []
+    bands:Vec<CamBand> = []
+}
+
+// Display-only transport. Resolve the selected tool and put the latest
+// checkpoint plus all later sparse cell updates into a read-only frame.
+// No supplied display frame or delta is accepted by planning or replay.
+priv fn cam_frame_json(raw:str) -> str {
+    let bad=r#"{"error":"Invalid stock display frame"}"#
+    let request=std.json.decode<CamDisplayRequest>(raw) ?? { return bad }
+    let count=request.path.moves.len()
+    if count<2 || count>CAM_MOVE_LIMIT || request.at>=count || request.job.len()>1048576 { return bad }
+    let job=std.json.decode<CamJob>(request.job) ?? { return bad }
+    let op=request.path.moves[std.num.max(1u64,request.at)].op
+    if !job.review || op>=job.operations.len() || job.operations[op].suppressed ||
+        !cam_validate(job).is_empty() { return bad }
+    let frame=CamDisplayFrame {at:request.at,op,tool:cam_tool(job,op)}
+    if job.machine=="lathe" {
+        if request.columns!=0 || request.rows!=0 { return bad }
+        let previous=0u64
+        for step in request.turning_changes {
+            if step.at>request.at { break }
+            if step.at<previous || step.bands.len()>2048 { return bad }
+            previous=step.at
+            frame.bands=step.bands.clone()
+        }
+        if frame.bands.is_empty() { return bad }
+        return std.json.encode(frame)
+    }
+    if request.columns==0 || request.rows==0 || request.columns>512 || request.rows>512 { return bad }
+    let n=request.columns*request.rows
+    if n>65536 { return bad }
+    frame.heights=Vec.filled<f64>(n,0.0)
+    let start=0u64
+    for snapshot in request.checkpoints {
+        if snapshot.at>request.at { break }
+        if snapshot.at<=start || snapshot.heights.len()!=n { return bad }
+        start=snapshot.at
+        frame.heights=snapshot.heights.clone()
+    }
+    let previous=0u64
+    for event in request.changes {
+        if event.at>request.at { break }
+        if event.at<=previous || event.z>0.0 || event.z< -job.stock.depth { return bad }
+        previous=event.at
+        if event.at<=start { continue }
+        for k in event.cells {
+            if k>=n { return bad }
+            frame.heights[k]=event.z
+        }
+    }
+    std.json.encode(frame)
+}
+
+@export("cad_cam_frame")
+pub fn cam_frame(data:[u8],mut out:[u8]) -> i32 {
+    if data.len()>16777216 { return -12 }
+    let raw=data.to_str() ?? { return -13 }
+    cam_write(cam_frame_json(raw),mut out)
+}

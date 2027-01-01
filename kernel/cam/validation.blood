@@ -4,7 +4,13 @@ namespace bloodform
 // an unfamiliar setting (especially a fixture or a limit) is ambiguous.
 priv fn cam_keys(value:std.json.Value,group:str) -> bool {
     let allowed=match group {
-        "job"=>" version origin tools machine stock tool clearance operations fixtures resolution bands flip travel "
+        "job"=>" version origin tools machine stock tool clearance operations fixtures resolution bands flip travel review near "
+        "replay"=>" job features path checkpoint revision "
+        "batch"=>" entries "
+        "entries"=>" job features "
+        "path"=>" moves "
+        "moves"=>" op kind x y z feed "
+        "checkpoint"=>" at op key removed heights "
         "stock"=>" width length depth radius "
         "tool" | "tools"=>" id diameter flute feed plunge stickout holder_diameter holder_length "
         "origin"=>" x y z "
@@ -20,7 +26,7 @@ priv fn cam_keys(value:std.json.Value,group:str) -> bool {
         let key=keys.get(i).clone()
         if key.is_empty() || key.contains(" ") || !allowed.contains(" $key ") { return false }
         for j in 0..i { if keys.get(j)==key { return false } }
-        if key=="origin" || key=="stock" || key=="tool" || key=="travel" {
+        if key=="path" || key=="checkpoint" || key=="origin" || key=="stock" || key=="tool" || key=="travel" {
             if !cam_keys(values.get(i),key) { return false }
         } else if key=="islands" {
             let .List {items}=values.get(i) else { return false }
@@ -30,7 +36,7 @@ priv fn cam_keys(value:std.json.Value,group:str) -> bool {
                     if !cam_keys(points.get(j),"points") { return false }
                 }
             }
-        } else if key=="tools" || key=="operations" || key=="points" || key=="fixtures" || key=="bands" {
+        } else if key=="moves" || key=="tools" || key=="operations" || key=="points" || key=="fixtures" || key=="bands" {
             let .List {items}=values.get(i) else { return false }
             for k in 0..items.len() {
                 if !cam_keys(items.get(k),key) { return false }
@@ -45,6 +51,8 @@ priv fn cam_size(x:f64) -> bool { x>=0.001 && x<=100000.0 }
 priv fn cam_beam(job:CamJob) -> bool { job.machine=="laser" || job.machine=="plasma" }
 
 priv fn cam_validate(job:CamJob) -> str {
+    if !job.near.is_finite() || job.near<0.0 || job.near>100000.0 ||
+        (job.near>0.0 && job.machine!="mill") { return "Near miss limit requires a mill and a distance in [0, 100000] mm" }
     let stock=job.stock
     let tool=job.tool
     if !cam_size(stock.depth) || !cam_size(job.clearance) ||

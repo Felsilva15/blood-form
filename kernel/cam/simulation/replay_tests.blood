@@ -1,0 +1,61 @@
+namespace bloodform
+
+test "CAM replay verifies checkpoint provenance then restarts and rejects changed motion" {
+    let raw=review_plate()
+    let result=std.json.decode<CamResult>(cam_request(raw))?
+    let input=CamReplayInput {job:raw.clone(),path:result.path.clone(),checkpoint:.Some(result.checkpoints[0].clone())}
+    let restarted=std.json.decode<CamResult>(cam_replay_json(std.json.encode(input)))?
+    assert restarted.heights==result.heights && restarted.removed==result.removed
+    assert !result.checkpoints[0].key.is_empty()
+    let bad=result.checkpoints[0].clone()
+    bad.heights[0]=1.0
+    input.checkpoint=.Some(move bad)
+    assert cam_replay_json(std.json.encode(input)).contains("checkpoint")
+    input.checkpoint=.Some(result.checkpoints[0].clone())
+    let job=std.json.decode<CamJob>(raw)?
+    job.origin.x=40.0
+    input.job=std.json.encode(job)
+    assert cam_replay_json(std.json.encode(input)).contains("checkpoint")
+    input.job=raw.clone()
+    input.checkpoint=.None
+    assert !cam_replay_json(std.json.encode(input)).contains("error")
+    input.path.moves[1].x=4.5
+    let changed=cam_replay_json(std.json.encode(input))
+    assert changed.contains("move 1") && !changed.contains("moves")
+}
+
+test "CAM display frame can seek forward and backward across a checkpoint" {
+    let raw=review_plate()
+    let result=std.json.decode<CamResult>(cam_request(raw))?
+    let req=CamDisplayRequest {job:raw.clone(),at:result.path.moves.len()-1,path:result.path.clone(),
+        columns:result.columns,rows:result.rows,changes:result.changes.clone(),checkpoints:result.checkpoints.clone()}
+    let last=std.json.decode<CamDisplayFrame>(cam_frame_json(std.json.encode(req)))?
+    assert last.heights==result.heights && last.op==1
+    req.at=result.checkpoints[0].at
+    let first=std.json.decode<CamDisplayFrame>(cam_frame_json(std.json.encode(req)))?
+    assert first.heights==result.checkpoints[0].heights && first.op==0
+    req.at=result.changes[0].at
+    let early=std.json.decode<CamDisplayFrame>(cam_frame_json(std.json.encode(req)))?
+    assert early.heights[14*40+8]== -2.0
+    req.at=0
+    let before=std.json.decode<CamDisplayFrame>(cam_frame_json(std.json.encode(req)))?
+    assert before.heights[14*40+8]==0.0
+    req.at=result.path.moves.len()
+    assert cam_frame_json(std.json.encode(req)).contains("error")
+    req.at=result.changes[0].at
+    req.changes[0].cells[0]=result.heights.len()
+    assert cam_frame_json(std.json.encode(req)).contains("error")
+}
+
+test "CAM portable review rejects a changed setup even with identical motion" {
+    let raw=review_plate()
+    let result=std.json.decode<CamResult>(cam_request(raw))?
+    let .Some(sheet)=result.setup else { assert false; return }
+    let packet=CamTestPacket {job:raw,path:result.path,revision:sheet.revision}
+    assert !cam_replay_json(std.json.encode(packet)).contains("error")
+    packet.revision="outdated"
+    assert cam_replay_json(std.json.encode(packet)).contains("Stale review")
+}
+
+@derive(std.Json)
+priv struct CamTestPacket { job:str,path:CamPath,revision:str }

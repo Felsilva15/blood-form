@@ -106,6 +106,8 @@ export type CamOperation = Partial<CamGrid> & {
   points?: { x: number; y: number }[]
 }
 export type CamJob = {
+  review?: boolean
+  near?: number
   machine: 'mill' | 'lathe' | 'laser' | 'plasma'
   stock: CamStock
   version?: number
@@ -120,7 +122,32 @@ export type CamJob = {
   flip?: boolean
   travel?: { x: number; y: number; z: number; width: number; length: number; height: number }
 }
+export type CamCheckpoint = { op: number; at: number; removed: number; key: string; heights: number[] }
+export type CamFrame = { at: number; op: number; tool: CamTool; heights: number[]; bands: CamBand[] }
 export type CamPlan = CamGrid & {
+  setup?: {
+    job: CamJob
+    revision: string
+    frame: string
+    units: string
+    interpolation: string
+    time_basis: string
+    limits: string
+    algorithm: string
+  }
+  checkpoints: CamCheckpoint[]
+  changes: { at: number; cells: number[]; z: number }[]
+  turning_changes: { at: number; bands: CamBand[] }[]
+  clearance_min: number
+  clearance_pair: string
+  clearance_move: number
+  uncertainty: number
+  warnings: string[]
+  comparison: string
+  residuals: number[]
+  overcut_mm3: number
+  max_overcut: number
+  unknown_cells: number
   tooling: { op: number; at: number; operation_id: number; tool_id: number }[]
   path: {
     moves: {
@@ -428,6 +455,9 @@ type Kernel = {
   cad_clearance(p: number, n: number, first: number, second: number, out: number, size: number): number
   cad_accessibility(p: number, n: number, out: number, size: number): number
   cad_cam_plan(p: number, n: number, out: number, size: number): number
+  cad_cam_batch: Kernel['cad_cam_plan']
+  cad_cam_replay: Kernel['cad_cam_plan']
+  cad_cam_frame: Kernel['cad_cam_plan']
   cad_cam_targets: Kernel['cad_cam_plan']
   cad_cam_setup: Kernel['cad_cam_plan']
   cad_cam_model: Kernel['cad_cam_plan']
@@ -1518,6 +1548,39 @@ export async function startEngine(wasm: BufferSource) {
   }
   return {
     build,
+    batchCam(raw: string): { reports: CamPlan[] } {
+      return camOutput(raw, e.cad_cam_batch)
+    },
+    replayCam(
+      job: CamJob | string,
+      path: CamPlan['path'],
+      features: Feature[] = [],
+      checkpoint?: CamCheckpoint,
+    ): CamPlan {
+      return camOutput(
+        { job: typeof job === 'string' ? job : JSON.stringify(job), path, features, checkpoint },
+        e.cad_cam_replay,
+      )
+    },
+    openReview(raw: string): CamPlan {
+      return camOutput(raw, e.cad_cam_replay)
+    },
+    camFrame(job: CamJob | string, plan: CamPlan, at: number): CamFrame {
+      const { columns, rows, path, changes, checkpoints, turning_changes } = plan
+      return camOutput(
+        {
+          job: typeof job === 'string' ? job : JSON.stringify(job),
+          at,
+          columns,
+          rows,
+          path,
+          changes,
+          checkpoints,
+          turning_changes,
+        },
+        e.cad_cam_frame,
+      )
+    },
     camTargets(features: Feature[]): CamCatalog {
       return camOutput({ features }, e.cad_cam_targets)
     },

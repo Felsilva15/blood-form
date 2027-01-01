@@ -1,10 +1,17 @@
-import type { CamJob, CamPlan } from './engine'
+import type { CamJob, CamPlan, CamFrame } from './engine'
 
 type Point = [number, number]
 
 // Use the stock's top face for sheets, an oblique view for milling, and the
 // axial section for turning. All paths and remaining stock come from Blood.
-export function drawCamPreview(canvas: HTMLCanvasElement, job: CamJob, plan: CamPlan, index: number) {
+export function drawCamPreview(
+  canvas: HTMLCanvasElement,
+  job: CamJob,
+  plan: CamPlan,
+  index: number,
+  frame?: CamFrame,
+  display = 'path',
+) {
   const w = canvas.clientWidth
   const h = canvas.clientHeight
   const ctx = canvas.getContext('2d')
@@ -85,9 +92,56 @@ export function drawCamPreview(canvas: HTMLCanvasElement, job: CamJob, plan: Cam
     panel(0.32, b, c, point(right, back, -depth), point(right, front, -depth))
   }
   panel(0.08, a, b, c, d)
-  if (lathe && last === moves.length - 1) {
+  // The kernel reconstructs each material sample. Paint its color into
+  // a texture projected onto the blank, without inferring any stock.
+  if (frame && !lathe && display !== 'path') {
+    const heights = display === 'residual' ? plan.residuals : frame.heights
+    const { columns, rows } = plan
+    const raster = document.createElement('canvas')
+    raster.width = columns
+    raster.height = rows
+    const paint = raster.getContext('2d')!
+    const pixels = paint.createImageData(columns, rows)
+    for (let i = 0; i < heights.length; i++) {
+      const z = heights[i]
+      const fraction = Math.min(1, Math.abs(z) / depth)
+      const offset = i * 4
+      if (display === 'residual') {
+        pixels.data[offset] = z === 0 ? 64 : 232
+        pixels.data[offset + 1] = z < 0 ? 67 : z > 0 ? 164 : 168
+        pixels.data[offset + 2] = z === 0 ? 154 : 66
+      } else {
+        pixels.data[offset] = 162 - 118 * fraction
+        pixels.data[offset + 1] = 202 - 107 * fraction
+        pixels.data[offset + 2] = 203 - 67 * fraction
+      }
+      pixels.data[offset + 3] = 205
+    }
+    paint.putImageData(pixels, 0, 0)
+    const [x, y] = point(0, 0),
+      [u, v] = point(right, 0),
+      [a, b] = point(0, back)
+    ctx.save()
+    ctx.transform((u - x) / columns, (v - y) / columns, (a - x) / rows, (b - y) / rows, x, y)
+    ctx.imageSmoothingEnabled = false
+    ctx.drawImage(raster, 0, 0)
+    ctx.restore()
+    for (const box of job.fixtures ?? []) {
+      const { x, y, z, width, length, height } = box
+      const top = z + height
+      panel(
+        0.7,
+        point(x, y, top),
+        point(x + width, y, top),
+        point(x + width, y + length, top),
+        point(x, y + length, top),
+      )
+      panel(0.5, point(x, y, z), point(x + width, y, z), point(x + width, y, top), point(x, y, top))
+    }
+  }
+  if (lathe && (frame ? display !== 'path' : last === moves.length - 1)) {
     const material = new Path2D()
-    for (const band of plan.bands) {
+    for (const band of frame?.bands ?? plan.bands) {
       for (const side of [-1, 1]) {
         const [x, y] = point(band.z, side * band.inner)
         material.rect(x, y, -band.length * scale, -side * (band.outer - band.inner) * scale)
@@ -135,11 +189,34 @@ export function drawCamPreview(canvas: HTMLCanvasElement, job: CamJob, plan: Cam
     }
     current = end
   }
+  ctx.save()
+  if (display === 'residual') ctx.globalAlpha = 0.15
   stroke(tracks.rapid, color('brand-ink'), 1.4, 0.9, [5, 4])
   stroke(tracks.cut, color('axis-z'), 1.9)
   stroke(tracks.plunge, color('axis-y'), 1.6)
   ctx.fillStyle = color('axis-y')
   ctx.fill(entries)
+  ctx.restore()
+  if (frame && mill && display === 'stock') {
+    const m = moves[last]
+    const { diameter, flute, stickout, holder_diameter, holder_length } = frame.tool
+    for (const [d, start, length] of [
+      [diameter, 0, stickout || flute!],
+      [holder_diameter ?? 0, stickout ?? 0, holder_length ?? 0],
+    ]) {
+      if (!d || !length) continue
+      const [x, y] = point(m.x, m.y, m.z + start)
+      const [, top] = point(m.x, m.y, m.z + start + length)
+      ctx.save()
+      ctx.fillStyle = color('brand-ink')
+      ctx.globalAlpha = 0.35
+      ctx.fillRect(x - (d * scale) / 2, top, d * scale, y - top)
+      ctx.restore()
+      const ring = new Path2D()
+      ring.ellipse(x, y, (d * scale) / 2, (d * scale * Math.SQRT1_2) / 2, 0, 0, Math.PI * 2)
+      stroke(ring, ink, 1)
+    }
+  }
   const tip = new Path2D()
   tip.arc(...current, 5, 0, Math.PI * 2)
   ctx.fillStyle = paper

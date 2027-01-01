@@ -1,0 +1,34 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct CamSetupSheet {
+    job:CamJob,revision:str,frame:str
+    units:str="mm, mm/min, mm³"
+    interpolation:str="Linear moves between consecutive absolute endpoints. Each move's op selects its tool."
+    time_basis:str="Feed and plunge time only. Excludes rapid motion, acceleration, tool changes and dwell."
+    limits:str="Simulation only. Machine bodies, dynamics, tool-change motion, retention and controller behavior unchecked."
+    algorithm:str="stock-v1"
+}
+
+// Key the complete validated inputs rather than trusting a revision number
+// supplied by the host. This also invalidates all checkpoints on any edit
+// to later operations. Replay always checks the actual data as well.
+priv fn cam_review_keys(raw:str,features:[Feature],mut report:CamResult) {
+    let job=std.json.decode<CamJob>(raw) ?? { return }
+    let stamp=std.enc.hex_32(std.hash.blake3(std.bytes.of_str(std.json.encode(job))))
+    let digest=std.hash.Blake3.new()
+    for f in features { digest.update(std.bytes.of_str(std.json.encode(f))) }
+    let design=std.enc.hex_32(digest.finish())
+    let revision="stock-v1-$stamp-$design"
+    for i in 0..report.checkpoints.len() {
+        let op=report.checkpoints[i].op
+        let at=report.checkpoints[i].at
+        report.checkpoints[i].key="$revision-$op-$at"
+    }
+    let frame=if job.machine=="lathe" { "X radius, Y zero, Z from bar front toward negative Z." }
+        else { "Stock lower-left top, Z down is negative. Travel uses translated machine coordinates." }
+    if job.travel is .None { report.warnings.push("Travel unchecked. No reference-point limits supplied.") }
+    if job.machine=="lathe" { report.warnings.push("Jaws, holders, tool nose and work support unchecked.") }
+    if cam_beam(job) { report.warnings.push("Ideal through-cut only. No standoff, heat, power or released-part motion.") }
+    report.setup=.Some(CamSetupSheet {job:move job,revision:move revision,frame})
+}

@@ -16,7 +16,7 @@ export function connectSetup(
   persist: (setup: Manufacturing) => void,
   download: (job: CamJob) => void,
   stop: () => void,
-  preview: (job: CamJob, report: CamPlan) => void,
+  preview: (job: CamJob, report: CamPlan, attached: boolean, historical?: boolean) => void,
 ) {
   const recipeKey = 'bloodform:cam-recipes:1'
   const recipes = new Map<string, string>()
@@ -87,6 +87,23 @@ export function connectSetup(
       if (undo.length > 32) undo.shift()
       redo.length = 0
     }
+    const reviewPicker = el('cam-review-file') as HTMLInputElement
+    reviewPicker.onchange = async () => {
+      const file = reviewPicker.files?.[0]
+      if (!file) return
+      clear()
+      try {
+        if (file.size > 16777216) throw new Error('CAM data limit exceeded.')
+        const verified = engine.openReview(await file.text())
+        if (!form.isConnected || !dialog.open) return
+        if (!verified.setup) throw new Error('Choose a review packet with setup information.')
+        preview(verified.setup.job, verified, false, true)
+      } catch (error) {
+        if (form.isConnected) message(error)
+      } finally {
+        reviewPicker.value = ''
+      }
+    }
     picker.onchange = async () => {
       const file = picker.files?.[0]
       if (!file) return
@@ -105,6 +122,7 @@ export function connectSetup(
       try {
         if (action === 'close') return dialog.close()
         if (action === 'import') return picker.click()
+        if (action === 'open-review') return reviewPicker.click()
         clear()
         if (action === 'undo' || action === 'redo') {
           const prev = (action === 'undo' ? undo : redo).pop()
@@ -138,7 +156,7 @@ export function connectSetup(
           if (action === 'save') {
             persist({ version: 1, job: raw, part: next.part })
             dialog.close()
-          } else preview(checked, result)
+          } else preview(checked, result, next.part)
           return
         }
         if (JSON.stringify(next.job) !== JSON.stringify(job)) {
