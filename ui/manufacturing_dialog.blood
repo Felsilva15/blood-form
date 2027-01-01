@@ -5,7 +5,7 @@ priv fn setup_styles() -> str {
 dialog:has(#cam-manager-form){width:min(1080px,96vw)}
 .cam-manager-layout{grid-template-columns:minmax(350px,38%) minmax(0,1fr)}
 #cam-manager-form{min-width:0;display:flex;flex-direction:column;gap:10px;font-size:12px}
-#cam-manager-form .setup-editor{max-height:calc(94dvh - 186px);overflow:auto;overscroll-behavior:contain;padding-right:9px}
+#cam-manager-form .setup-editor{max-height:calc(94dvh - 225px);overflow:auto;overscroll-behavior:contain;padding-right:9px}
 #cam-manager-form .setup-section{border-block:1px solid var(--line);margin:10px 0;padding:8px 0}
 #cam-manager-form .setup-section summary{display:flex;align-items:center;justify-content:space-between;cursor:pointer;font-weight:600;list-style:none}
 #cam-manager-form .setup-section[open] summary svg{transform:rotate(180deg)}
@@ -19,6 +19,8 @@ dialog:has(#cam-manager-form){width:min(1080px,96vw)}
 #cam-manager-form .setup-list button{justify-content:flex-start;white-space:normal}
 #cam-manager-form .setup-list button[aria-pressed=true]{background:var(--brand-wash);color:var(--brand-ink);font-weight:600}
 #cam-manager-form .setup-footer{border-top:1px solid var(--line);padding-top:8px;margin-top:auto}
+#cam-revision{font-variant-numeric:tabular-nums;line-height:1.5;overflow-wrap:anywhere}
+#cam-revision code{font-size:11px}
 #cam-manager-error:not(:empty){margin:3px 0 7px;color:var(--danger);line-height:1.4}
 #cam-manager-form .cam-note{color:var(--muted)}
 #cam-manager-form .cam-fields{margin-top:10px}
@@ -79,7 +81,7 @@ priv fn setup_dialog(s:State,job:SetupJob,index:u64) -> str {
         out.push(setup_tools(job,op,s.query=="switch-tool" || s.query=="new-tool"))
     }
     out.push("<p class=\"cam-note\">Save inputs with this part. Regenerate to review changes.</p></div>")
-    out.push("<div class=\"setup-footer\"><div role=\"alert\" id=\"cam-manager-error\"></div><div class=\"setup-line\">")
+    out.push("<div class=\"setup-footer\"><div id=\"cam-revision\" role=\"status\"></div><div role=\"alert\" id=\"cam-manager-error\"></div><div class=\"setup-line\">")
     out.push(setup_button("close","Close",false))
     out.push(setup_button("save","Save setup",job.operations.is_empty()))
     out.push(control("data-manager=\"generate\" type=\"button\" class=\"primary\"","Generate job",

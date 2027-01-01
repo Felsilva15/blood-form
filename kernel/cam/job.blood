@@ -35,7 +35,9 @@ priv fn cam_run(job:CamJob,mut report:CamResult) -> str {
         let index=path.moves[i].op
         if i==1 || index!=path.moves[i-1].op {
             let op:view CamOp=job.operations[index]
-            report.tooling.push(CamToolEvent {op:index,at:i-1,tool_id:op.tool_id,operation_id:op.id})
+            let end_at=i
+            while end_at+1<path.moves.len() && path.moves[end_at+1].op==index { end_at+=1 }
+            report.tooling.push(CamToolEvent {op:index,at:i-1,end_at,tool_id:op.tool_id,operation_id:op.id})
         }
     }
     cam_compare_stock(job,mut report)

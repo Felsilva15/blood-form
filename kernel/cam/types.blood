@@ -12,13 +12,20 @@ priv struct CamTool {
 @derive(Copy,std.Json)
 priv struct CamBox { x:f64,y:f64,z:f64,width:f64,length:f64,height:f64 }
 @derive(std.Json)
+priv struct CuttingData {
+    @std.Json(omit_empty) material:str=""
+    feed:f64=0.0,plunge:f64=0.0
+}
+@derive(std.Json)
 priv struct CamOp {
+    @std.Json(omit_empty) cutting:Option<CuttingData> = .None
     id:u64=0,tool_id:u64=0,suppressed:bool=false
     kind:str
     @std.Json(omit_empty) target:str=""
     allowance:f64=0.0
     // Derived when binding CAD. The job reader rejects this input field.
     @std.Json(omit_empty) target_radius:Option<f64> = .None
+    @std.Json(omit_empty) lead:Option<f64> = .None
     x:f64=0.0,y:f64=0.0,z:f64=0.0
     width:f64=0.0,length:f64=0.0,depth:f64=0.0
     step_down:f64=0.0,step_over:f64=0.0
@@ -28,6 +35,7 @@ priv struct CamOp {
 }
 @derive(std.Json)
 priv struct CamJob {
+    @std.Json(omit_empty) material:str=""
     version:u64=0,origin:Point=Point {x:0.0,y:0.0,z:0.0},tools:Vec<CamTool> = []
     machine:str, stock:CamStock, tool:CamTool, clearance:f64
     operations:Vec<CamOp> = []
@@ -46,7 +54,7 @@ priv struct CamPath { moves:Vec<CamMove> = [] }
 @derive(Copy,std.Json)
 priv struct CamBand { z:f64,length:f64,outer:f64,inner:f64 }
 @derive(Copy,std.Json)
-priv struct CamToolEvent { op:u64, at:u64, tool_id:u64, operation_id:u64 }
+priv struct CamToolEvent { op:u64, at:u64, end_at:u64, tool_id:u64, operation_id:u64 }
 @derive(std.Json)
 priv struct CamCheckpoint {
     op:u64,at:u64,removed:f64,key:str=""

@@ -56,3 +56,28 @@ test "CAM setup refuses missing or duplicate IDs, partial holders and future ver
         assert cam_request(std.json.encode(job)).contains("error")
     }
 }
+
+test "CAM revisions track authored part history and the complete tool snapshot" {
+    let job=std.json.decode<CamJob>(setup_drills())?
+    let part=Feature {name:"Stock"}
+    let saved=cam_input_revision(job,[part.clone()],true)
+    let same=cam_input_revision(job,[part.clone()],false)
+    assert same.design==saved.design && same.inputs==saved.inputs && !same.attached
+    part.hidden=true
+    let edit=cam_input_revision(job,[part.clone()],true)
+    assert edit.design!=saved.design && edit.inputs==saved.inputs
+    job.tools[0].holder_length+=1.0
+    let tool=cam_input_revision(job,[part],true)
+    assert tool.design==edit.design && tool.inputs!=edit.inputs
+}
+
+test "CAM setup applies a material-specific rate to a shared tool without mutating the default" {
+    let job=std.json.decode<CamJob>(setup_drills())?
+    job.operations[1].tool_id=0
+    job.operations[1].cutting=.Some(CuttingData {plunge:27.0,material:"6061-T6"})
+    assert cam_validate(job).contains("material")
+    job.material="6061-T6"
+    assert cam_validate(job).is_empty()
+    assert cam_tool(job,1).plunge==27.0 && cam_tool(job,1).feed==300.0
+    assert cam_tool(job,0).plunge==50.0 && job.tool.plunge==50.0
+}

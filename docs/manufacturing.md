@@ -33,6 +33,25 @@ a positive diameter and length. A tool event records the preceding clearance ind
 operation ID and tool ID. The model does not simulate the physical tool change.
 Use the same kerf for the entire sheet. See [regression contracts](cam-contracts.md).
 
+### Read the setup revision
+
+**Save setup** assigns the embedded setup an ID that stays with its project.
+**Last valid** shows the first eight hexadecimal digits of the setup and part
+fingerprints after successful generation. Hover over these values for their
+full keys. The setup key covers the normalized job, including the ordered
+operations, tools, fixtures, origin and sampling settings. The part key covers
+the kernel's feature history, even when the job uses manually entered coordinates.
+Changing folders, the project title or camera position leaves both keys intact.
+
+Changing a relevant input clears the preview. The status identifies changed
+setup inputs, part history, attachment or simulation version. A failed attempt
+leaves the last valid keys intact. Restoring inputs can make the keys match
+again, but motion and reports still require regeneration. A successful
+**Generate job** updates the current session. Choose **Save setup**, then save
+the project to retain the keys. Older projects without the keys open with
+**No previous check**. These keys detect input changes only. They do not
+authenticate the project or qualify a toolpath for physical use.
+
 ## Create a toolpath in the workbench
 
 1. Finish any active feature edit. Open the **Design** picker at the top left and choose **Manufacturing**. Model and Manufacturing share the active part and camera.
@@ -144,3 +163,9 @@ The model assumes square shoulders, point tools for turning, facing and boring, 
 - `removed` and `remaining` are cubic millimetres. Turning integrates annular sections analytically. Milling and sheet cutting sample the deepest sweep at each grid cell's center. The grid records absolute Z. Shrinking and expanding the sweep by half a cell diagonal gives lower and upper removal estimates in `removed_min` and `removed_max`. Overlapping sweeps count once. The grid is limited to 512 cells per axis and 65,536 cells overall.
 - Milling fixture checks use continuous segment sweeps with a vertical cylinder extending upward indefinitely at cutter diameter. They are independent of the stock grid. If an assembly is supplied, finite shank and holder sections are checked as described in [stock review](stock-review.md). Table, spindle, controller-specific rapid interpolation and workholding retention are outside these checks.
 - `preview` renders metric motion blocks as comments. The kernel parses the blocks back and checks axes and feeds against the planned motion. Controller-specific output, machine dynamics, adaptive engagement control, live tooling, and four- and five-axis paths are unavailable.
+
+## Set cutting data for one operation
+
+Enter an optional stock material or grade under **Setup**. Under **Tool → This operation only** set a feed, plunge rate or both in mm/min. A zero field inherits that rate from the shared tool. To restrict these rates to a grade, enter the same name in **Required material**. Changing the stock material then blocks generation until the overrides are reviewed. Clear the name and both rates to remove the override.
+
+For example, a job can specify `"material": "6061-T6"` and a drilling operation can carry `"cutting": {"material":"6061-T6","plunge":45}`. The material is a user-supplied stock label independent of the CAD display material. Matching uses the exact name, including case. The kernel does not recommend rates or infer cutting parameters from a material name.
