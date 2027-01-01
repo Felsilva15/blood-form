@@ -18,9 +18,12 @@ priv struct SetupEngagement {
 }
 @derive(Copy,std.Json)
 priv struct SetupSurface { pitch:f64,cusp:f64 }
+@derive(Copy,std.Json)
+priv struct SetupGrip { start_front:f64,front:f64,back:f64,bar_tail:f64,checked_cuts:u64 }
 @derive(std.Json)
 priv struct SetupReview {
     surface:Option<SetupSurface> = .None
+    turning_grip:Option<SetupGrip> = .None
     engagement:Vec<SetupEngagement> = []
     setup:SetupSheet
     tooling:Vec<SetupEvent> = []
@@ -122,6 +125,10 @@ priv fn setup_sheet_body(review:SetupReview,summary:CamSummary) -> str {
         out.push("<h3>Chuck and workholding</h3>")
         out.push("<p>Jaw front Z ${c.front} · Grip ${c.grip} mm at R ${c.grip_radius} · Jaw R ${c.jaw_radius}</p>")
         out.push("<p>Body R ${c.body_radius} × ${c.body_length} mm · Advance ${c.advance} mm</p>")
+        if review.turning_grip is .Some(g) {
+            out.push("<p><b>Active grip</b> Z ${g.front} to Z ${g.back} mm · Bar end Z ${g.bar_tail} mm</p>")
+            out.push("<p>Jaw contact checked from Z ${g.start_front} through the advance and after ${g.checked_cuts} cutting passes. Clamping forces and feeder motion are unchecked.</p>")
+        }
     }
     if job.travel.is_some() || !job.fixtures.is_empty() {
         out.push("<table><thead><tr><th>Envelope</th><th>Lower XYZ</th><th>Size XYZ</th></tr></thead><tbody>")

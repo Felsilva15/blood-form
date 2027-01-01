@@ -162,6 +162,13 @@ export type CamPlan = CamGrid & {
     limited: boolean
   }[]
   surface?: { pitch: number; cusp: number }
+  turning_grip?: {
+    start_front: number
+    front: number
+    back: number
+    bar_tail: number
+    checked_cuts: number
+  }
   turning_bound: number
   turning_changes: { at: number; bands: CamBand[] }[]
   clearance_min: number

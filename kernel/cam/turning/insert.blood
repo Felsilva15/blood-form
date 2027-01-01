@@ -1,11 +1,12 @@
 namespace bloodform
 
 // X and Z are the virtual sharp corner of the insert. A rounded OD
-// nose leaves a quarter-circle at a shoulder. The annuli enclose the
-// retained stock by choosing the larger radius at each interval end.
-// Both shoulders of a single-width groove receive this treatment.
-priv fn turn_sections(c:LatheCut,nose:f64,groove:bool,mut slices:Vec<LatheCut>,mut bound:f64) -> bool {
+// nose leaves a quarter-circle at a shoulder. Enclose retained stock
+// with the larger outside radius or smaller bore radius of each
+// interval. A groove has mirrored shoulders at both ends.
+priv fn turn_sections(c:LatheCut,nose:f64,kind:str,mut slices:Vec<LatheCut>,mut bound:f64) -> bool {
     if nose==0.0 { slices.push(c); return true }
+    let groove=kind=="groove"
     let span=c.front-c.back
     if span+LATHE_EPS<(if groove { 2.0*nose } else { nose }) { return false }
     let count=16u64
@@ -20,7 +21,8 @@ priv fn turn_sections(c:LatheCut,nose:f64,groove:bool,mut slices:Vec<LatheCut>,m
     for k in 1..(count+1) {
         let angle=girth*k.to_f64()
         let next=if k==count { 0.0 } else { nose*(1.0-angle.sin()) }
-        let x=c.target+nose*(1.0-angle.cos())
+        let rise=nose*(1.0-angle.cos())
+        let x=if kind=="bore" { c.target-rise } else { c.target+rise }
         slices.push(LatheCut {front:c.back+distance,back:c.back+next,target:x,initial:c.initial})
         if groove {
             slices.push(LatheCut {front:c.front-next,back:c.front-distance,target:x,initial:c.initial})
@@ -33,11 +35,37 @@ priv fn turn_sections(c:LatheCut,nose:f64,groove:bool,mut slices:Vec<LatheCut>,m
 priv fn turn_cut_stock(op:CamOp,c:LatheCut,tool:CamTool,mut bands:Vec<CamBand>,
     mut removed:f64,mut bound:f64) -> bool {
     let slices:Vec<LatheCut>=[]
-    if !turn_sections(c,tool.nose_radius,op.kind=="groove",mut slices,mut bound) { return false }
+    if !turn_sections(c,tool.nose_radius,op.kind,mut slices,mut bound) { return false }
     for slice in slices {
         let next:Vec<CamBand>=[]
         if !lathe_apply(op,slice,bands,mut next,mut removed) || next.len()>1024 { return false }
         bands=move next
     }
+    true
+}
+
+// A sampled quarter-circle encloses retained stock and can hide a thin
+// or disconnected wall. Shrink every affected side by the worst radial
+// error. The guaranteed annuli must still join across every shoulder.
+// Integrate the uncertain shells separately so a job with rounded ID
+// and OD cuts accounts for both surfaces.
+priv fn turn_prove_wall(job:CamJob,mut report:CamResult) -> bool {
+    let od=0.0f64
+    let id=0.0f64
+    for i in 0..job.operations.len() {
+        let op:view CamOp=job.operations[i]
+        if op.suppressed || cam_tool(job,i).nose_radius==0.0 { continue }
+        if op.kind=="bore" { id=report.turning_bound }
+        else { od=report.turning_bound }
+    }
+    let core:Vec<CamBand>=[]
+    let extra=0.0f64
+    for row in report.bands {
+        let inner=if row.inner>0.0 { id } else { 0.0 }
+        let b=CamBand {z:row.z,length:row.length,outer:row.outer-od,inner:row.inner+inner}
+        if !lathe_join(mut core,b) { return false }
+        extra+=PI*row.length*(od*(row.outer+b.outer)+inner*(row.inner+b.inner))
+    }
+    report.removed_max=report.removed+std.num.min(extra,report.remaining)
     true
 }

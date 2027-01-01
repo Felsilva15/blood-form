@@ -99,7 +99,7 @@ priv fn setup_tools(job:SetupJob,op:SetupCut,opened:bool) -> str {
         out.push("<p class=\"cam-note\">$msg</p>")
     }
     if job.machine=="lathe" {
-        out.push("<p class=\"cam-note\">Use a nose radius on an outside turn, profile or full-radius groove. A zero radius selects an ideal tip.</p>")
+        out.push("<p class=\"cam-note\">Set a nose radius for turning, profiling, boring or grooving. Wider grooves need a flat cutting edge. Use zero for a sharp tip.</p>")
     }
     out.push("</details>")
     out

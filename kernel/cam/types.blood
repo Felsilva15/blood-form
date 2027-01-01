@@ -80,6 +80,7 @@ priv struct CamResult {
     tooling:Vec<CamToolEvent> = []
     turning_changes:Vec<TurnFrame> = []
     turning_bound:f64=0.0
+    @std.Json(omit_empty) turning_grip:Option<TurnGrip> = .None
     checkpoints:Vec<CamCheckpoint> = []
     changes:Vec<CamChange> = []
     clearance_min:f64= -1.0,clearance_pair:str="",clearance_move:u64=0

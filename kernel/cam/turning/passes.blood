@@ -11,13 +11,15 @@ priv fn lathe_rapid(job:CamJob,i:u64,mut p:CamPath,x:f64,z:f64) -> bool {
 
 priv fn lathe_axial(job:CamJob,i:u64,mut p:CamPath,x:f64,z:f64,inside:bool) -> bool {
     let safe=job.stock.radius+job.clearance
-    let r=if inside { 0.0 } else { safe }
+    // X tracks the cutting edge. At half diameter the boring bar is
+    // centered in its proven pilot for the axial return.
+    let r=if inside { 0.5*cam_tool(job,i).diameter } else { safe }
     let feed=cam_tool(job,i).feed
     if !lathe_rapid(job,i,mut p,x,job.clearance) ||
         !cam_emit(mut p,i,"cut",x,0.0,z,feed) ||
         !cam_emit(mut p,i,"cut",r,0.0,z,feed) { return false }
     if !inside { return lathe_rapid(job,i,mut p,safe,job.clearance) }
-    cam_emit(mut p,i,"cut",0.0,0.0,job.clearance,feed) &&
+    cam_emit(mut p,i,"cut",r,0.0,job.clearance,feed) &&
         lathe_rapid(job,i,mut p,safe,job.clearance)
 }
 
@@ -34,18 +36,22 @@ priv fn lathe_peck(job:CamJob,i:u64,mut p:CamPath,z:f64,drill:bool) -> bool {
         lathe_rapid(job,i,mut p,safe,job.clearance)
 }
 
-// Blade spans [z-width,z]. Advance at most one blade per station and
-// overlap the final slot so neither side of the groove is overcut.
+// Blade spans [z-width,z]. Advance by at most the flat portion so
+// adjacent rounded corners cannot leave a ridge in a wider groove.
+// Anchor the final plunge to the back wall to preserve both fillets.
 priv fn lathe_groove(job:CamJob,i:u64,mut p:CamPath,c:LatheCut,x:f64) -> bool {
     let safe=job.stock.radius+job.clearance
-    let width=cam_tool(job,i).diameter
+    let blade=cam_tool(job,i)
+    let width=blade.diameter
+    let pitch=width-2.0*blade.nose_radius
     let z=c.front
     while true {
         if !lathe_rapid(job,i,mut p,safe,z) ||
             !cam_emit(mut p,i,"plunge",x,0.0,z,cam_tool(job,i).plunge) ||
             !cam_emit(mut p,i,"cut",safe,0.0,z,cam_tool(job,i).feed) { return false }
         if z-width<=c.back+LATHE_EPS { break }
-        z=std.num.max(c.back+width,z-width)
+        if pitch+LATHE_EPS<LATHE_MIN { return false }
+        z=std.num.max(c.back+width,z-pitch)
     }
     lathe_rapid(job,i,mut p,safe,job.clearance)
 }
