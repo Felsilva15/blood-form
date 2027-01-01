@@ -4,7 +4,7 @@ namespace bloodform
 // feed the inverse transform. Reject every unsupported record or mode.
 priv fn pilot_number(text:str) -> Option<f64> {
     let n=std.num.parse_f64(text) ?? { return .None }
-    if !n.is_finite() || text!=cam_word(n) { return .None }
+    if !n.is_finite() || n.abs()>1000000.0 || text!=cam_word(n) { return .None }
     .Some(n)
 }
 
@@ -29,6 +29,7 @@ priv fn pilot_interpret(job:CamJob,path:CamPath,mut result:PilotResult) -> str {
     let pending=false
     let parked=false
     let gauge=0.0
+    let clearance=CamResult {}
     for line in 2..(rows.len()-2) {
         let row=rows[line].clone()
         if row.len()<3 || row.len()>240 || !row.starts_with("(") || !row.ends_with(")") { return "Unrecognized record $line" }
@@ -56,7 +57,9 @@ priv fn pilot_interpret(job:CamJob,path:CamPath,mut result:PilotResult) -> str {
             for fixture in job.fixtures {
                 let x=std.num.clamp(previous.x,fixture.x,fixture.x+fixture.width)
                 let y=std.num.clamp(previous.y,fixture.y,fixture.y+fixture.length)
-                let radius=std.num.max(25.0,0.5*std.num.max(selected.holder_diameter,tool.holder_diameter))
+                let incoming=std.num.max(selected.holder_diameter,selected.diameter)
+                let outgoing=if loaded { std.num.max(tool.holder_diameter,tool.diameter) } else { 0.0 }
+                let radius=std.num.max(25.0,0.5*std.num.max(incoming,outgoing))
                 if (x-previous.x)*(x-previous.x)+(y-previous.y)*(y-previous.y)<=radius*radius &&
                     fixture.z+fixture.height>=job.clearance { return "Blocked spindle exchange column" }
             }
@@ -92,6 +95,8 @@ priv fn pilot_interpret(job:CamJob,path:CamPath,mut result:PilotResult) -> str {
             if sweep.z+gauge<=0.0 { return "Spindle reaches stock at move $n" }
             for f in 0..job.fixtures.len() {
                 let box=job.fixtures[f]
+                let why=cam_fixture_gap(sweep,std.num.max(previous.z,tip.z),tool,box,f+1,n,mut clearance)
+                if !why.is_empty() { return "Move $n: $why" }
                 if cam_section_gap(cam_clamp_distance(sweep,box),25.0,sweep.z+gauge,
                     std.num.max(previous.z,tip.z)+gauge+75.0,box)<=1e-7 { return "Move $n: spindle contacts fixture ${f+1}" }
             }
