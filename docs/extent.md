@@ -16,6 +16,6 @@ In **Oblique locating pin**, the sketch normal is (0.6, 0, 0.8). The projection 
 
 ## Limits and project data
 
-Both links must point to earlier features. The signed distance is measured in the [Blood kernel](../kernel/extent.blood) from the offset sketch to the target. Its magnitude must be between 0.01 and 10,000 mm. A tilted end plane, an axis, through-all mode, a draft angle, a manual reversal, symmetric mode and a second depth are unsupported. Use regular **Extrude** for a manual depth or a drafted wall.
+Both links must point to earlier features. The signed distance is measured in the [Blood kernel](../kernel/cad/features/extent.blood) from the offset sketch to the target. Its magnitude must be between 0.01 and 10,000 mm. A tilted end plane, an axis, through-all mode, a draft angle, a manual reversal, symmetric mode and a second depth are unsupported. Use regular **Extrude** for a manual depth or a drafted wall.
 
 In an ordinary profile extrusion, `profile` is the one-based sketch number. A nonzero `reference_b` links the end to a construction feature. `z` is the starting offset. The current target determines the depth and direction on every rebuild, including STEP and STL exports. The saved blind `depth` has no effect while linked. Assign an expression to the target or starting offset to drive the height.

@@ -1,0 +1,96 @@
+namespace workbench
+
+// A single declarative operation. Geometry, stock checks and motion are
+// evaluated by cad_cam_plan or cad_cam_part in the Blood kernel.
+@derive(std.Json)
+priv struct CamCut {
+    kind:str
+    @std.Json(omit_empty) x:Option<f64>=.None
+    @std.Json(omit_empty) y:Option<f64>=.None
+    @std.Json(omit_empty) z:Option<f64>=.None
+    @std.Json(omit_empty) width:Option<f64>=.None
+    @std.Json(omit_empty) length:Option<f64>=.None
+    @std.Json(omit_empty) depth:Option<f64>=.None
+    @std.Json(omit_empty) step_down:Option<f64>=.None
+    @std.Json(omit_empty) step_over:Option<f64>=.None
+    @std.Json(omit_empty) columns:Option<u64>=.None
+    @std.Json(omit_empty) rows:Option<u64>=.None
+    @std.Json(omit_empty) points:Vec<Corner>=[]
+}
+
+@derive(std.Json)
+priv struct CamJob {
+    machine:str
+    stock:Map<str,f64>
+    tool:Map<str,f64>
+    clearance:f64
+    operations:Vec<CamCut>
+}
+
+@derive(std.Json)
+priv struct CamRequest { part:bool,job:CamJob }
+
+@derive(std.Json)
+priv struct CamInputError { error:str }
+
+priv fn cam_job(s:State) -> str {
+    let key=value(s,"operation")
+    if s.assembly || s.preview || !s.final_view || !(for item in cam_choices() {
+        if item.key==key { break true }
+    } else { false }) { return r#"{"error":"Choose an available part operation."}"# }
+    let inputs=cam_fields(s,key)
+    if inputs.is_empty() { return r#"{"error":"Open a solid part to create a relief."}"# }
+    let values:Map<str,f64>=Map.new()
+    for item in inputs {
+        let number=std.num.parse_f64(value(s,item.key)) ?? { return std.json.encode(CamInputError {error:"Enter a number for ${item.label}."}) }
+        if !number.is_finite() { return std.json.encode(CamInputError {error:"Enter a finite number for ${item.label}."}) }
+        if item.unit.is_empty() && (number<1.0 || number>64.0 || number.floor()!=number) {
+            return r#"{"error":"Grid rows and columns must be whole numbers from 1 to 64."}"#
+        }
+        values.insert(item.key.clone(),number)
+    }
+    let machine=match cam_capability(key) { "Turning"=>"lathe", "Sheet Cutting"=>"laser", _=>"mill" }
+    let stock:Map<str,f64>=Map.new()
+    for name in ["width","length","depth","radius"] {
+        if values.lookup("stock_$name") is .Some(number) { stock.insert(name.clone(),number) }
+    }
+    let tool:Map<str,f64>=Map.new()
+    for name in ["diameter","flute","feed","plunge"] {
+        if values.lookup(name) is .Some(number) { tool.insert(name.clone(),number) }
+    }
+    let kind=match key {
+        "turn-face"=>"face"
+        "turn-drill"=>"drill"
+        "sheet"=>"cutout"
+        "sheet-profile"=>"profile"
+        "sheet-trace"=>"trace"
+        _=>key.clone()
+    }
+    let op=CamCut {
+        kind,x:values.lookup("x"),y:values.lookup("y"),z:values.lookup("z"),width:values.lookup("width"),
+        length:values.lookup("length"),depth:values.lookup("depth"),
+        step_down:values.lookup("step_down"),step_over:values.lookup("step_over")
+    }
+    if key=="relief" {
+        op.columns=.Some((values.lookup("columns") ?? 0.0).to_u64())
+        op.rows=.Some((values.lookup("rows") ?? 0.0).to_u64())
+    }
+    if machine=="laser" {
+        let minimum=if key=="sheet-trace" { 2u64 } else { 3u64 }
+        let error=std.json.encode(CamInputError {error:"Enter $minimum to 256 X,Y pairs, one per line."})
+        let text=value(s,"points")
+        if text.len()>8192 { return error }
+        for line in text.split("\n") {
+            if line.trim().is_empty() { continue }
+            let pair=line.split(",")
+            if pair.len()!=2 || op.points.len()>=256 { return error }
+            let x=std.num.parse_f64(pair[0].trim()) ?? { return error }
+            let y=std.num.parse_f64(pair[1].trim()) ?? { return error }
+            if !x.is_finite() || !y.is_finite() { return error }
+            op.points.push(Corner {x,y})
+        }
+        if op.points.len()<minimum { return error }
+    }
+    let job=CamJob {machine,stock:move stock,tool:move tool,clearance:values.lookup("clearance") ?? 0.0,operations:[move op]}
+    std.json.encode(CamRequest {part:key=="relief",job:move job})
+}

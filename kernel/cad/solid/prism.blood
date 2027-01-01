@@ -1,0 +1,40 @@
+namespace bloodform
+
+// Prefer whole convex caps and side quads. Concave profiles retain their
+// ear-clipped caps. This avoids splitting large planar regions into slivers.
+priv fn prism(f: Feature,p: Pose,h: Span,owner: u32) -> Vec<Polygon> {
+    if f.shape>=6 { return lathe(f,p,h,owner) }
+    let m = extrude(f,p,h)
+    let faces: Vec<Polygon> = []
+    if m.indices.is_empty() { return faces }
+    let layers: u32 = if f.bevel == 0.0 { 2 } else if f.cut || f.reference != 0 { 3 } else { 4 }
+    let n = (m.vertices.len()/3).to_u32()/layers
+    let top = n*(layers-1)
+    if f.shape == 4 && !dense_convex_outline(f.path) {
+        let start = (top*6).to_u64()
+        for i in 0..((m.indices.len()-start)/3) {
+            let k = start+i*3
+            poly(mut faces,[at3(m.vertices,m.indices[k]),at3(m.vertices,m.indices[k+1]),at3(m.vertices,m.indices[k+2])],owner)
+        }
+    } else {
+        let lower: Vec<Point> = []
+        let upper: Vec<Point> = []
+        for j in 0..n {
+            lower.push(at3(m.vertices,n-1-j))
+            upper.push(at3(m.vertices,top+j))
+        }
+        poly(mut faces,move upper,owner)
+        poly(mut faces,move lower,owner)
+    }
+    for layer in 0..(layers-1) {
+        for i in 0..n {
+            let a = layer*n+i
+            let b = layer*n+(i+1)%n
+            poly(mut faces,[at3(m.vertices,a),at3(m.vertices,b),at3(m.vertices,b+n),at3(m.vertices,a+n)],owner)
+        }
+    }
+    faces
+}
+priv fn make_tool(f: Feature,id: u32) -> Vec<Polygon> {
+    prism(f,placement(f,0),heights(f,0.0,0.0,0.0),id)
+}

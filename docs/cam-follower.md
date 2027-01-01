@@ -30,7 +30,7 @@ Open **Roller cam slide** in the Motion gallery. The cam is a 44 × 28 mm slot c
 
 The center spacing is **base radius + cam lift − nose radius**. It must exceed the absolute difference of the radii so both tangent flanks exist. The radii and lift must each be at least 0.01 mm. The roller radius may be any nonnegative value within the modeling range. The absolute guide offset must be strictly less than the base radius plus the roller radius. This ensures a forward contact throughout the turn. The solver excludes near-grazing guides and near-nested circles within a relative tolerance of 10⁻⁹.
 
-The [Blood solver](../kernel/cam_follower.blood) expands both radii by the roller radius, constructs their common tangent segments, and takes the farthest positive intersection along the guide. This accounts for the changing contact normal on the flanks. Travel can differ from the specified lift when the guide is offset.
+The [Blood solver](../kernel/cad/assembly/cam_follower.blood) expands both radii by the roller radius, constructs their common tangent segments, and takes the farthest positive intersection along the guide. This accounts for the changing contact normal on the flanks. Travel can differ from the specified lift when the guide is offset.
 
 The joint dimensions define an ideal profile independently of the component solids. Update the solids separately when changing them. Arbitrary face following, roller spin, spring loads, friction and contact loss are outside this kinematic model. Suppression hides the solid and retains its coordinate frame. The display mesh and faceted exports can show small gaps at the ideal point of contact.
 

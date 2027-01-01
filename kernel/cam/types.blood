@@ -1,0 +1,46 @@
+namespace bloodform
+
+// Mill stock occupies [0,width] x [0,length]. Lathe stock uses X as
+// radius, with a stationary centerline at X=Y=0. Both span [-depth,0].
+@derive(Copy,std.Json)
+priv struct CamStock { width:f64=0.0,length:f64=0.0,depth:f64=0.0,radius:f64=0.0 }
+@derive(Copy,std.Json)
+priv struct CamTool { diameter:f64,flute:f64=0.0,feed:f64,plunge:f64 }
+@derive(Copy,std.Json)
+priv struct CamBox { x:f64,y:f64,z:f64,width:f64,length:f64,height:f64 }
+@derive(std.Json)
+priv struct CamOp {
+    kind:str
+    x:f64=0.0,y:f64=0.0,z:f64=0.0
+    width:f64=0.0,length:f64=0.0,depth:f64=0.0
+    step_down:f64=0.0,step_over:f64=0.0
+    points:Vec<XY> = []
+    columns:u64=0,rows:u64=0,heights:Vec<f64> = []
+}
+@derive(std.Json)
+priv struct CamJob {
+    machine:str, stock:CamStock, tool:CamTool, clearance:f64
+    operations:Vec<CamOp> = []
+    fixtures:Vec<CamBox> = []
+    resolution:f64=0.0
+    bands:Vec<CamBand> = []
+    flip:bool=false
+    @std.Json(omit_empty) travel:Option<CamBox> = .None
+}
+
+@derive(std.Json)
+priv struct CamMove { op:u64,kind:str,x:f64,y:f64,z:f64,feed:f64 }
+@derive(std.Json)
+priv struct CamPath { moves:Vec<CamMove> = [] }
+@derive(Copy,std.Json)
+priv struct CamBand { z:f64,length:f64,outer:f64,inner:f64 }
+@derive(std.Json)
+priv struct CamResult {
+    path:CamPath=CamPath {}
+    columns:u64=0,rows:u64=0,heights:Vec<f64> = []
+    bands:Vec<CamBand> = []
+    removed:f64=0.0,remaining:f64=0.0,removed_min:f64=0.0,removed_max:f64=0.0
+    rapid_mm:f64=0.0,cut_mm:f64=0.0,feed_minutes:f64=0.0
+    rest_mm3:f64=0.0,max_rest:f64=0.0
+    preview:str=""
+}

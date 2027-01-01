@@ -1,0 +1,17 @@
+namespace bloodform
+
+test "cam motion records reject non-finite endpoints and ambiguous feeds, ignoring stationary moves" {
+    let path=CamPath {moves:[CamMove {op:0,kind:"start",x:0.0,y:0.0,z:4.0,feed:0.0}]}
+    assert cam_emit(mut path,0,"rapid",0.0,0.0,4.0,0.0)
+    assert !cam_emit(mut path,0,"rapid",1.0,0.0,4.0,1.0)
+    assert !cam_emit(mut path,0,"plunge",1.0,0.0,-1.0,0.0)
+    assert !cam_emit(mut path,0,"cut",1.0,std.f64.NAN,-1.0,40.0)
+    assert !cam_emit(mut path,0,"unknown",1.0,0.0,4.0,0.0)
+    assert path.moves.len()==1
+    assert cam_emit(mut path,0,"rapid",3.0,4.0,4.0,0.0)
+    assert cam_emit(mut path,0,"plunge",3.0,4.0,-1.0,50.0)
+    assert path.moves.len()==3
+    let result=CamResult {}
+    cam_distances(path,mut result)
+    assert result.rapid_mm==5.0 && result.cut_mm==5.0 && result.feed_minutes==0.1
+}

@@ -1,0 +1,23 @@
+namespace bloodform
+
+// All dimensions are millimetres. Flat, center-cutting tools follow one
+// planar centerline at successive negative Z levels. Every disconnected
+// pass ends with a vertical retract before the next XY positioning move.
+priv const CAM_XY_LIMIT:str="Milling operation exceeds the toolpath budget"
+
+priv fn cam_xy_repeat(job:CamJob,op:CamOp,index:u64,points:[XY],levels:u64,mut path:CamPath) -> str {
+    if points.is_empty() || points.len()*levels>CAM_MOVE_LIMIT { return CAM_XY_LIMIT }
+    let a=points[0]
+    let b=points[points.len()-1]
+    for level in 1..(levels+1) {
+        let z=if level==levels { -op.depth } else { -op.step_down*level.to_f64() }
+        if !cam_emit(mut path,index,"rapid",a.x,a.y,job.clearance,0.0) ||
+            !cam_emit(mut path,index,"plunge",a.x,a.y,z,job.tool.plunge) { return CAM_XY_LIMIT }
+        for i in 1..points.len() {
+            let p=points[i]
+            if !cam_emit(mut path,index,"cut",p.x,p.y,z,job.tool.feed) { return CAM_XY_LIMIT }
+        }
+        if !cam_emit(mut path,index,"rapid",b.x,b.y,job.clearance,0.0) { return CAM_XY_LIMIT }
+    }
+    ""
+}

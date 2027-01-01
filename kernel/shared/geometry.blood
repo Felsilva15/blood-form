@@ -1,6 +1,11 @@
 namespace bloodform
 
+priv const PI: f64 = 3.141592653589793
 priv const TOL: f64 = 0.00000001
+
+@derive(Copy, std.Json)
+pub struct XY { x: f64, y: f64 }
+
 @derive(Copy, std.Json)
 pub struct Point { x: f64, y: f64, z: f64 }
 priv fn vec(x: f64, y: f64, z: f64) -> Point { Point { x,y,z } }
@@ -16,6 +21,22 @@ priv fn unit(a: Point) -> Point { times(a,1.0/std.num.max(norm(a),1e-30)) }
 priv fn at3(v: [f64],i: u32) -> Point {
     let k = 3*i.to_u64()
     vec(v[k],v[k+1],v[k+2])
+}
+
+priv fn query_point(p:Point) -> bool {
+    p.x.is_finite() && p.y.is_finite() && p.z.is_finite() &&
+        p.x.abs()<=1e8 && p.y.abs()<=1e8 && p.z.abs()<=1e8
+}
+
+@export("cad_snap")
+pub fn snap(value: f64, pitch: f64) -> f64 {
+    if pitch <= 0.0 { return value }
+    (value / pitch).round() * pitch
+}
+
+@export("cad_distance")
+pub fn distance(x: f64, y: f64, z: f64) -> f64 {
+    (x * x + y * y + z * z).sqrt()
 }
 
 @derive(Copy)
@@ -56,45 +77,6 @@ priv fn volume_of(faces: [Polygon]) -> f64 {
         }
     }
     total / 6.0
-}
-
-// Prefer whole convex caps and side quads. Concave profiles retain their
-// ear-clipped caps. This avoids splitting large planar regions into slivers.
-priv fn prism(f: Feature,p: Pose,h: Span,owner: u32) -> Vec<Polygon> {
-    if f.shape>=6 { return lathe(f,p,h,owner) }
-    let m = extrude(f,p,h)
-    let faces: Vec<Polygon> = []
-    if m.indices.is_empty() { return faces }
-    let layers: u32 = if f.bevel == 0.0 { 2 } else if f.cut || f.reference != 0 { 3 } else { 4 }
-    let n = (m.vertices.len()/3).to_u32()/layers
-    let top = n*(layers-1)
-    if f.shape == 4 && !dense_convex_outline(f.path) {
-        let start = (top*6).to_u64()
-        for i in 0..((m.indices.len()-start)/3) {
-            let k = start+i*3
-            poly(mut faces,[at3(m.vertices,m.indices[k]),at3(m.vertices,m.indices[k+1]),at3(m.vertices,m.indices[k+2])],owner)
-        }
-    } else {
-        let lower: Vec<Point> = []
-        let upper: Vec<Point> = []
-        for j in 0..n {
-            lower.push(at3(m.vertices,n-1-j))
-            upper.push(at3(m.vertices,top+j))
-        }
-        poly(mut faces,move upper,owner)
-        poly(mut faces,move lower,owner)
-    }
-    for layer in 0..(layers-1) {
-        for i in 0..n {
-            let a = layer*n+i
-            let b = layer*n+(i+1)%n
-            poly(mut faces,[at3(m.vertices,a),at3(m.vertices,b),at3(m.vertices,b+n),at3(m.vertices,a+n)],owner)
-        }
-    }
-    faces
-}
-priv fn make_tool(f: Feature,id: u32) -> Vec<Polygon> {
-    prism(f,placement(f,0),heights(f,0.0,0.0,0.0),id)
 }
 
 priv fn polygon_area_vector(centers:[Point]) -> Point {

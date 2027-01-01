@@ -1,0 +1,74 @@
+namespace bloodform
+
+priv fn cam_stock_job() -> CamJob {
+    CamJob {
+        machine:"mill",stock:CamStock {width:6.0,length:4.0,depth:3.0},
+        tool:CamTool {diameter:2.0,flute:3.0,feed:120.0,plunge:40.0},
+        clearance:4.0,resolution:0.5,operations:[CamOp {kind:"slot",depth:2.0}]
+    }
+}
+
+priv fn cam_stock_path() -> CamPath {
+    CamPath {moves:[
+        CamMove {op:0,kind:"start",x:0.0,y:0.0,z:4.0,feed:0.0},
+        CamMove {op:0,kind:"rapid",x:2.0,y:2.0,z:4.0,feed:0.0},
+        CamMove {op:0,kind:"plunge",x:2.0,y:2.0,z: -2.0,feed:40.0},
+        CamMove {op:0,kind:"cut",x:4.0,y:2.0,z: -2.0,feed:120.0},
+        CamMove {op:0,kind:"cut",x:2.0,y:2.0,z: -2.0,feed:120.0},
+        CamMove {op:0,kind:"rapid",x:2.0,y:2.0,z:4.0,feed:0.0}
+    ]}
+}
+
+test "CAM stock counts overlapping passes once and brackets the exact slot volume" {
+    let q=cam_stock_job()
+    let p=cam_stock_path()
+    let r=CamResult {}
+    assert cam_simulate(q,p,mut r)==""
+    assert r.columns==12 && r.rows==8 && r.heights.len()==96
+    // Two half-discs plus a 2 x 2 rectangle. With pitch 0.5 four
+    // central rows have 6,8,8,6 included sample centres respectively.
+    assert r.heights[2*12+2]==0.0 && r.heights[2*12+3]== -2.0
+    assert r.heights[3*12+2]== -2.0 && r.heights[3*12+9]== -2.0
+    assert r.removed==14.0 && r.remaining==58.0
+    let exact=2.0*(4.0+3.141592653589793)
+    assert r.removed_min<=exact && exact<=r.removed_max
+    assert (r.removed_min-6.0).abs()<1e-10 && (r.removed_max-24.0).abs()<1e-10
+    q.resolution=0.1
+    let fine=CamResult {}
+    assert cam_simulate(q,p,mut fine)==""
+    assert fine.removed_min<=exact && exact<=fine.removed_max
+    assert fine.removed_max-fine.removed_min<r.removed_max-r.removed_min
+}
+
+test "CAM stock clips an oblique capsule at its endpoints and keeps the deepest cut" {
+    let q=cam_stock_job()
+    let p=cam_stock_path()
+    let r=CamResult {}
+    p.moves[3].y=3.0
+    p.moves[4].x=4.0
+    p.moves[4].y=3.0
+    p.moves[4].kind="plunge"
+    p.moves[4].z= -3.0
+    p.moves[4].feed=40.0
+    p.moves[5].x=4.0
+    p.moves[5].y=3.0
+    assert cam_simulate(q,p,mut r)==""
+    // Between the endpoint disks (3.25,2.25) is only inside the sweep.
+    assert r.heights[4*12+6]== -2.0 && r.heights[4*12+4]== -2.0
+    assert r.heights[6*12+8]== -3.0 && r.heights[6*12+10]==0.0
+    let exact=2.0*(2.0*5.0f64.sqrt()+3.141592653589793)+3.141592653589793
+    assert r.removed_min<=exact && exact<=r.removed_max
+}
+
+test "CAM stock bounds cover a complete fractional depth pass despite accumulated rounding" {
+    let q=cam_stock_job()
+    q.tool.diameter=8.0
+    let p=cam_stock_path()
+    for z in [0.1f64,0.3,0.7] {
+        for i in 2..5u64 { p.moves[i].z= -z }
+        let r=CamResult {}
+        assert cam_simulate(q,p,mut r)==""
+        let exact=24.0*z
+        assert r.removed_min<=exact && r.removed_max>=exact
+    }
+}

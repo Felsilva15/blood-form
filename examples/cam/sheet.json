@@ -1,0 +1,17 @@
+{
+  "machine": "laser",
+  "stock": { "width": 40, "length": 32, "depth": 2 },
+  "tool": { "diameter": 1, "feed": 1200, "plunge": 50 },
+  "clearance": 2,
+  "resolution": 0.2,
+  "operations": [
+    {
+      "kind": "cutout",
+      "points": [{ "x": 12, "y": 10 }, { "x": 12, "y": 22 }, { "x": 28, "y": 22 }, { "x": 28, "y": 10 }]
+    },
+    {
+      "kind": "profile",
+      "points": [{ "x": 4, "y": 4 }, { "x": 36, "y": 4 }, { "x": 36, "y": 28 }, { "x": 4, "y": 28 }]
+    }
+  ]
+}

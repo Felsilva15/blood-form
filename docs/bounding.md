@@ -17,7 +17,7 @@ The clearance field uses `thickness` in millimeters and defaults to zero. Its ra
 
 ## Measurement
 
-The [Blood kernel](../kernel/bounding.blood) projects the current body onto the plane perpendicular to the chosen cylinder axis. On a polygonal boundary it finds the smallest enclosing disk from two or three supporting vertices. Its center can differ from the center of the bounding box.
+The [Blood kernel](../kernel/cad/analysis/bounding.blood) projects the current body onto the plane perpendicular to the chosen cylinder axis. On a polygonal boundary it finds the smallest enclosing disk from two or three supporting vertices. Its center can differ from the center of the bounding box.
 
 For recognized balls, tori, cylindrical and tapered bands, the kernel uses the full circular supports, including extrema between display facets. A tilted circular rim projects to an ellipse. The solver finds the minimum enclosing radius along the projected spindle. A rounded block uses its rectangular core plus the blend radius. Other shapes, including combined solids and dressed rims, use the evaluated faceted boundary. Allow for this approximation when sizing stock.
 

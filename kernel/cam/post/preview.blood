@@ -1,0 +1,64 @@
+namespace bloodform
+
+// A deliberately inert metric NC listing. Neither spindle/tool commands nor
+// controller motion are authorized by the ideal stock and cutter models.
+priv fn cam_word(value:f64) -> str {
+    let digits=dimension_label(value.abs())
+    if value<0.0 && digits!="0" { "-$digits" } else { digits }
+}
+
+priv fn cam_post(path:CamPath,lathe:bool) -> str {
+    let program="(BloodForm CAM - simulation only)\n"
+    program.push(if lathe { "(G21 G90 G94 G18 G7)\n" } else { "(G21 G90 G94 G17)\n" })
+    for m in path.moves {
+        let block=match m.kind {
+            "start"=>"START"
+            "rapid"=>"G0"
+            _=>"G1"
+        }
+        let x=if lathe { 2.0*m.x } else { m.x }
+        program.push("($block X${cam_word(x)}")
+        if !lathe { program.push(" Y${cam_word(m.y)}") }
+        program.push(" Z${cam_word(m.z)}")
+        if block=="G1" { program.push(" F${cam_word(m.feed)}") }
+        program.push(")\n")
+    }
+    program
+}
+
+priv fn cam_value(word:str,letter:str,expected:f64) -> bool {
+    if !word.starts_with(letter) || word.len()<=1 { return false }
+    let n=std.num.parse_f64(word[1..word.len()]) ?? { return false }
+    n.is_finite() && (n-expected).abs()<=5.1e-9
+}
+
+// Read every axis and feed back from the listing, including the assumed
+// starting position. Lathe X is a diameter in the listing only.
+priv fn cam_readback(program:str,path:CamPath,lathe:bool) -> bool {
+    let lines=program.split("\n")
+    if lines.len()!=path.moves.len()+3 || lines[0]!="(BloodForm CAM - simulation only)" ||
+        !lines[lines.len()-1].is_empty() { return false }
+    if lathe {
+        if lines[1]!="(G21 G90 G94 G18 G7)" { return false }
+    } else if lines[1]!="(G21 G90 G94 G17)" { return false }
+    for i in 0..path.moves.len() {
+        let m:view CamMove=path.moves[i]
+        let row:view str=lines[i+2]
+        if !row.starts_with("(") || !row.ends_with(")") { return false }
+        let body=row[1..row.len()-1].clone()
+        let words=body.split(" ")
+        let n=if lathe { 3u64 } else { 4u64 }
+        if words.len()<n { return false }
+        if i==0 || m.kind=="rapid" {
+            if words.len()!=n || m.feed!=0.0 { return false }
+            if i==0 {
+                if words[0]!="START" || m.kind!="start" { return false }
+            } else if words[0]!="G0" { return false }
+        } else if words.len()!=n+1 || words[0]!="G1" || !cam_value(words[n],"F",m.feed) { return false }
+        if !cam_value(words[n-1],"Z",m.z) { return false }
+        if lathe {
+            if m.y!=0.0 || !cam_value(words[1],"X",m.x*2.0) { return false }
+        } else if !cam_value(words[1],"X",m.x) || !cam_value(words[2],"Y",m.y) { return false }
+    }
+    true
+}

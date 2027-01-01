@@ -1,0 +1,99 @@
+namespace bloodform
+
+priv fn turn_test_job(move operations:Vec<CamOp>) -> CamJob {
+    CamJob {machine:"lathe",stock:CamStock {radius:10.0,depth:30.0},
+        tool:CamTool {diameter:2.0,flute:25.0,feed:150.0,plunge:75.0},
+        clearance:4.0,operations:move operations}
+}
+
+test "CAM lathe face and two shoulders preserve exact remainders and stop at depth" {
+    let job=turn_test_job([CamOp {kind:"face",length:2.0,step_down:1.25},
+        CamOp {kind:"turn",z:-2.0,x:8.0,length:16.0,step_down:1.5},
+        CamOp {kind:"turn",z:-2.0,x:6.0,length:6.0,step_down:1.25}])
+    let p=cam_path(job)
+    let r=CamResult {}
+    assert cam_lathe(job,mut p,mut r)==""
+    assert r.bands.len()==3
+    assert r.bands[0].z== -2.0 && r.bands[0].length==6.0 && r.bands[0].outer==6.0
+    assert r.bands[1].z== -8.0 && r.bands[1].length==10.0 && r.bands[1].outer==8.0
+    assert r.bands[2].z== -18.0 && r.bands[2].length==12.0 && r.bands[2].outer==10.0
+    assert (r.removed-944.0*PI).abs()<1e-8 && (r.remaining-2056.0*PI).abs()<1e-8
+    let shoulders:Vec<f64>=[]
+    for m in p.moves {
+        if m.kind=="cut" && m.z== -18.0 && m.x<=10.0 { shoulders.push(m.x) }
+    }
+    assert shoulders.len()==2 && shoulders[0]==8.5 && shoulders[1]==8.0
+}
+
+test "CAM lathe drilling and boring leave an annular shoulder through a later facing cut" {
+    let job=turn_test_job([CamOp {kind:"drill",length:20.0,step_down:7.0},
+        CamOp {kind:"bore",x:3.0,length:10.0,step_down:1.0},
+        CamOp {kind:"face",length:2.0,step_down:2.0}])
+    let p=cam_path(job)
+    let r=CamResult {}
+    assert cam_lathe(job,mut p,mut r)==""
+    assert r.bands.len()==3 && r.bands[0].inner==3.0 && r.bands[0].length==8.0
+    assert r.bands[1].inner==1.0 && r.bands[1].length==10.0
+    assert r.bands[2].inner==0.0 && r.bands[2].length==10.0
+    assert (r.removed-282.0*PI).abs()<1e-8
+    let stops:Vec<f64>=[]
+    for m in p.moves {
+        if m.op==0 && m.kind=="plunge" { stops.push(m.z) }
+    }
+    assert stops.len()==3 && stops[0]== -7.0 && stops[1]== -14.0 && stops[2]== -20.0
+}
+
+test "CAM lathe wide groove with overlapping blade passes counts stock once and retracts before drill" {
+    let job=turn_test_job([CamOp {kind:"groove",x:7.0,z:-5.0,length:5.0,step_down:1.5},
+        CamOp {kind:"drill",length:15.0,step_down:15.0}])
+    let p=cam_path(job)
+    let r=CamResult {}
+    assert cam_lathe(job,mut p,mut r)==""
+    assert (r.removed-270.0*PI).abs()<1e-8
+    assert r.bands.len()==4 && r.bands[1].outer==7.0 && r.bands[1].inner==1.0
+    assert r.bands[1].z== -5.0 && r.bands[1].length==5.0
+    let plunges=0u64
+    for i in 1..p.moves.len() {
+        let m=p.moves[i]
+        let prior=p.moves[i-1]
+        assert m.x>=0.0 && m.y==0.0 && ((m.x==prior.x)!=(m.z==prior.z))
+        if m.kind=="rapid" {
+            assert (prior.x>10.0 && m.x>10.0) || (prior.z>0.0 && m.z>0.0)
+        }
+        if m.op==0 && m.x==7.0 && m.kind=="plunge" {
+            assert m.z<= -5.0 && m.z>= -8.0
+            plunges+=1
+        }
+    }
+    assert plunges==3
+    assert p.moves[p.moves.len()-1].x==14.0 && p.moves[p.moves.len()-1].z==4.0
+}
+
+test "CAM lathe refuses invalid, unreachable and disconnected cuts" {
+    for op in [CamOp {kind:"face",length:30.0,step_down:3.0},
+        CamOp {kind:"turn",x:0.0,length:5.0,step_down:1.0},
+        CamOp {kind:"turn",x:-1.0,length:5.0,step_down:1.0},
+        CamOp {kind:"turn",x:11.0,length:5.0,step_down:1.0},
+        CamOp {kind:"turn",x:6.0,z:-3.0,length:5.0,step_down:1.0},
+        CamOp {kind:"turn",x:5.0,length:5.0,step_down:0.0},
+        CamOp {kind:"turn",x:5.0,length:5.0,step_down:0.000001},
+        CamOp {kind:"turn",x:5.0,length:26.0,step_down:1.0},
+        CamOp {kind:"bore",x:3.0,length:5.0,step_down:1.0},
+        CamOp {kind:"groove",x:4.0,length:1.9,step_down:1.0},
+        CamOp {kind:"groove",x:5.0,z:-29.0,length:2.0,step_down:1.0},
+        CamOp {kind:"drill",x:1.0,length:5.0,step_down:3.0},
+        CamOp {kind:"part",z:-3.0,length:2.0,step_down:1.0}] {
+        let job=turn_test_job([op.clone()])
+        let p=cam_path(job)
+        let r=CamResult {}
+        assert cam_lathe(job,mut p,mut r)!=""
+    }
+    // Although the two sections are individually valid, they have no
+    // common material at Z=-10. The front would fall off.
+    let job=turn_test_job([CamOp {kind:"drill",length:10.0,step_down:10.0},
+        CamOp {kind:"bore",x:6.0,length:10.0,step_down:2.0},
+        CamOp {kind:"groove",x:5.0,z:-10.0,length:2.0,step_down:1.0}])
+    let p=cam_path(job)
+    let r=CamResult {}
+    assert cam_lathe(job,mut p,mut r)!=""
+}

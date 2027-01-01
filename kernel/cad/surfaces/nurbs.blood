@@ -16,11 +16,6 @@ priv struct Spline {
     weights: Vec<f64> = []
 }
 
-priv fn query_point(p:Point) -> bool {
-    p.x.is_finite() && p.y.is_finite() && p.z.is_finite() &&
-        p.x.abs()<=1e8 && p.y.abs()<=1e8 && p.z.abs()<=1e8
-}
-
 priv fn axis_count(axis:KnotAxis) -> u64 {
     let p=axis.degree
     let k: view Vec<f64> = axis.knots

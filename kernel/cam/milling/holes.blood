@@ -1,0 +1,47 @@
+namespace bloodform
+
+// Concentric center-out passes. An inscribed polygon never cuts past the
+// bore radius. Using multiples of four includes the cardinal tangencies.
+// R(1-cos(pi/n)) <= R*pi^2/(2*n^2) bounds wall stock left under 0.01 mm.
+priv fn mill_bore(job:CamJob,op:CamOp,mut points:Vec<XY>) -> str {
+    let radius=0.5*(op.width-job.tool.diameter)
+    let center=XY {x:op.x,y:op.y}
+    if radius<=CAM_XY_EPS || op.length!=0.0 || !cam_xy_fits(job.stock,center,0.5*op.width) {
+        return "Bore width must exceed tool diameter and fit inside stock"
+    }
+    if op.step_over<=0.0 || op.step_over>0.5*job.tool.diameter { return "Bore step_over must be positive and at most tool radius" }
+    let rings=(radius/op.step_over).ceil()
+    if rings>1500.0 { return CAM_XY_LIMIT }
+    // Homothetic polygons keep the separation of corresponding edges
+    // within one radial step even when the cutter is below chord tolerance.
+    let segments=4*std.num.max(8u64,(0.25*PI*(radius/0.02).sqrt()).ceil().to_u64())
+    if rings.to_u64()*(segments+1)+1>CAM_MOVE_LIMIT { return CAM_XY_LIMIT }
+    points.push(center)
+    for ring in 1..(rings.to_u64()+1) {
+        let r=radius*ring.to_f64()/rings
+        for i in 0..segments {
+            let t=2.0*PI*i.to_f64()/segments.to_f64()
+            points.push(XY {x:op.x+r*t.cos(),y:op.y+r*t.sin()})
+        }
+        points.push(XY {x:op.x+r,y:op.y})
+    }
+    ""
+}
+
+priv fn mill_drill(job:CamJob,op:CamOp,index:u64,levels:u64,mut path:CamPath) -> str {
+    let holes=op.points.clone()
+    if holes.is_empty() {
+        holes.push(XY {x:op.x,y:op.y})
+    } else if op.x!=0.0 || op.y!=0.0 { return "Supply drill centers in points or x and y" }
+    if holes.len()>1024 || holes.len()*levels>25000 { return CAM_XY_LIMIT }
+    for i in 0..holes.len() {
+        let p=holes[i]
+        if !cam_xy_fits(job.stock,p,job.tool.diameter*0.5) { return "Drill breaks out of stock side" }
+        for j in 0..i {
+            if !cam_xy_distinct(holes[j],p) { return "Duplicate drill point" }
+        }
+        let error=cam_xy_repeat(job,op,index,[p],levels,mut path)
+        if error!="" { return error }
+    }
+    ""
+}

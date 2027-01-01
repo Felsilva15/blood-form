@@ -24,7 +24,7 @@ Open [Monitor housing](../kernel/gallery/housing.blood) and shorten **Housing fl
 
 To start a housing, select a complete rectangular face and search for **Molded housing**. The selected solid supplies the floor. The feature follows the rectangle's perimeter and uses **Height** for the rim and catch height. **Pilot diameter** controls all four holes at their feet. **Beam width** controls the span of each catch.
 
-With wall thickness *t* and positive side clearance *g*, the [housing layout](../kernel/housing.blood) uses these dimensions.
+With wall thickness *t* and positive side clearance *g*, the [housing layout](../kernel/cad/features/molding/housing.blood) uses these dimensions.
 
 - Each post has wall thickness *t* at the floor. The post foot clears both neighboring inner walls by *t + g*. Its top sits *t + g* below the rim.
 - Each catch starts *g* from the inside wall. The hook projects *t/2* toward the center and the ramp rises *t*.
@@ -49,4 +49,4 @@ Independent bosses on rectangular or round stock with parallel axes and clear fo
 
 These features model shapes. They do not calculate insertion force, snap life, shrinkage, tool separation or mold filling.
 
-See the [Blood tools](../kernel/molding.blood), [analytic post calculations](../kernel/post.blood), [geometry tests](../tests/molding.test.ts) and [offline workflows](../tests/molding.spec.ts).
+See the [Blood tools](../kernel/cad/features/molding/molding.blood), [analytic post calculations](../kernel/cad/features/molding/post.blood), [geometry tests](../tests/molding.test.ts) and [offline workflows](../tests/molding.spec.ts).

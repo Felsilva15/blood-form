@@ -1,0 +1,12 @@
+namespace bloodform
+
+priv fn dimension_label(value:f64) -> str {
+    let whole=value.floor().to_u64()
+    let frac=((value-whole.to_f64())*100000000.0).round().to_u64()
+    if frac==100000000 { return "${whole+1}" }
+    if frac==0 { return "$whole" }
+    let decimal="${100000000+frac}"
+    let end=decimal.len()
+    while end>1 && decimal[end-1..end]=="0" { end-=1 }
+    "${whole}.${decimal[1..end]}"
+}

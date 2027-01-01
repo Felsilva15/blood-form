@@ -10,7 +10,7 @@ In **Design → Model**, select the sheets in the browser and press **/** for co
 4. Use **Trim to transition**. Select **Rim fillet** and **Wall**, then accept. Repeat for **Seat**. The gallery's **Inlet contact trim** example has both cuts. Each retained sheet has a separate editable row.
 5. To recover a supporting sheet, select a trimmed row and choose **Untrim surface**. This creates a full sheet and keeps earlier features editable. Try **Restored arch** for a plane cut.
 
-**Surface fillet** rolls a ball along two untrimmed sheets sharing a full edge. The [rolling contact solver](../kernel/sheet_corner.blood) intersects signed offsets of both surfaces using analytic normal derivatives. The two contact points and the ball center define each circular section. Flat corners and compatible circular rims use a rational tensor patch when the two sets of generators permit it. Otherwise the solver interpolates the rational sections along the seam.
+**Surface fillet** rolls a ball along two untrimmed sheets sharing a full edge. The [rolling contact solver](../kernel/cad/surfaces/sheet_corner.blood) intersects signed offsets of both surfaces using analytic normal derivatives. The two contact points and the ball center define each circular section. Flat corners and compatible circular rims use a rational tensor patch when the two sets of generators permit it. Otherwise the solver interpolates the rational sections along the seam.
 
 ## Bevel a joint
 
@@ -20,7 +20,7 @@ The two support sheets must meet at an angle. A smooth shared tangent plane, a g
 
 ### Fit and trim tolerances
 
-The [fitter](../kernel/corner_fit.blood) checks contact positions and intermediate radii at sampled stations to 0.0001 mm. At those stations the absolute dot product of the unit normal and the ball radius direction must be at least 0.999999 for a fillet. The solver samples between interpolation stations and can reject a rapidly changing corner. The fit is approximate between stations.
+The [fitter](../kernel/cad/surfaces/corner_fit.blood) checks contact positions and intermediate radii at sampled stations to 0.0001 mm. At those stations the absolute dot product of the unit normal and the ball radius direction must be at least 0.999999 for a fillet. The solver samples between interpolation stations and can reject a rapidly changing corner. The fit is approximate between stations.
 
 Contact trims use straight segments in the support's parameter domain. The midpoint check for each segment allows 0.001 mm of deviation in 3D. A trim requires both rails to reach both ends of the joint. Very complex boundaries can exceed the exact STEP edge degree or control count supported by the exporter. The three faces stay separate. When joining them in another system, account for the measured fit and trimming gaps. No sample test guarantees a bound over the whole surface.
 
@@ -29,7 +29,7 @@ Contact trims use straight segments in the support's parameter domain. The midpo
 - **Morph surface** moves one interior point. Choose **Handle U** and **Handle V** strictly between 0 and 1. Enter the displacement along the world axes in mm. Larger **Spread** distributes the movement more broadly. In **Raised diaphragm**, the center moves up 5 mm while all four edges keep their original curvature.
 - **Fair surface** moves interior controls to reduce unevenness and twisting. Set **Strength** higher to smooth more. In **Smoothed arch panel**, the end arches remain 6 mm high. At strength 2 the middle crown falls to about 4.945 mm.
 
-**Preserve at edges** applies to all four boundaries. Position locks the outer row, Tangent locks two rows and Curvature locks three. The [Blood solver](../kernel/sheet_fairing.blood) refines the original net before solving when necessary. It holds the rational weights fixed. The objective balances control movement against discrete bending and twist on the control net. It does not minimize the physical strain of a material.
+**Preserve at edges** applies to all four boundaries. Position locks the outer row, Tangent locks two rows and Curvature locks three. The [Blood solver](../kernel/cad/surfaces/sheet_fairing.blood) refines the original net before solving when necessary. It holds the rational weights fixed. The objective balances control movement against discrete bending and twist on the control net. It does not minimize the physical strain of a material.
 
 Use an active, untrimmed sheet. Fairing may have no effect on a flat or already balanced net. Morph requires a nonzero motion. A large displacement close to a locked edge can fold the sheet. Try a smaller movement or a handle closer to the middle. The kernel checks local regularity and sampled crossings.
 

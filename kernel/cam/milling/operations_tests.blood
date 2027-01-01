@@ -1,0 +1,130 @@
+namespace bloodform
+
+priv fn mill_test_job() -> CamJob {
+    CamJob {machine:"mill",stock:CamStock {width:40.0,length:30.0,depth:10.0},
+        tool:CamTool {diameter:4.0,flute:8.0,feed:300.0,plunge:80.0},
+        clearance:3.0,operations:[],fixtures:[]}
+}
+
+priv fn mill_test_path(op:CamOp) -> CamPath {
+    let job=mill_test_job()
+    let path=cam_path(job)
+    let error=cam_mill(job,op,1,mut path)
+    assert error==""
+    assert path.moves.len()>2
+    for i in 1..path.moves.len() {
+        let a:view CamMove=path.moves[i-1]
+        let b:view CamMove=path.moves[i]
+        assert a.x!=b.x || a.y!=b.y || a.z!=b.z
+        assert b.op==1
+        if b.kind=="rapid" {
+            assert b.feed==0.0 && b.z==job.clearance
+        } else if b.kind=="plunge" {
+            assert b.feed==80.0 && b.z<a.z && a.x==b.x && a.y==b.y
+        } else {
+            assert b.kind=="cut" && b.feed==300.0 && b.z==a.z && b.z<0.0
+        }
+    }
+    assert path.moves[path.moves.len()-1].z==job.clearance
+    path
+}
+
+test "mill face covers both edges with bounded spacing and reaches the exact final depth" {
+    let path=mill_test_path(CamOp {kind:"face",depth:5.0,step_down:2.0,step_over:4.0})
+    let pass=0u64
+    let rows=0u64
+    let last=0.0f64
+    for i in 1..path.moves.len() {
+        let a:view CamMove=path.moves[i-1]
+        let b:view CamMove=path.moves[i]
+        if b.kind=="plunge" {
+            if pass>0 { assert last==30.0 }
+            assert b.x== -2.0 && b.y==0.0
+            pass+=1
+            assert b.z== -std.num.min(pass.to_f64()*2.0,5.0)
+            last=0.0
+        }
+        if b.kind=="cut" && a.x!=b.x {
+            assert (a.x-b.x).abs()==44.0 && a.y==b.y
+            assert b.y>=last && b.y-last<=4.0
+            rows+=1
+            last=b.y
+        }
+    }
+    assert pass==3 && rows==27 && last==30.0
+}
+
+test "mill slot and trace follow open centerlines without closing the chain" {
+    let p=XY {x:8.0,y:8.0}
+    let q=XY {x:26.0,y:9.0}
+    let r=XY {x:24.0,y:25.0}
+    let slot=mill_test_path(CamOp {kind:"slot",points:[p,q],depth:3.0,step_down:3.0})
+    assert slot.moves.len()==5 && slot.moves[3].x==26.0
+    let trace=mill_test_path(CamOp {kind:"trace",points:[p,q,r],depth:3.0,step_down:3.0})
+    assert trace.moves.len()==6 && trace.moves[4].x==24.0 && trace.moves[4].y==25.0
+}
+
+test "mill profile offsets either winding on the exterior of a convex polygon" {
+    let p=XY {x:8.0,y:8.0}
+    let q=XY {x:26.0,y:8.0}
+    let r=XY {x:26.0,y:20.0}
+    let s=XY {x:8.0,y:20.0}
+    for reverse in [false,true] {
+        let path=mill_test_path(CamOp {kind:"profile",points:if reverse { [s,r,q,p] } else { [p,q,r,s] },
+            depth:3.0,step_down:2.0})
+        let perimeter=0.0f64
+        for i in 1..path.moves.len() {
+            let a:view CamMove=path.moves[i-1]
+            let b:view CamMove=path.moves[i]
+            if b.kind!="cut" { continue }
+            assert (b.x==6.0 || b.x==28.0) && (b.y==6.0 || b.y==22.0)
+            assert a.x==b.x || a.y==b.y
+            perimeter+=(b.x-a.x).abs()+(b.y-a.y).abs()
+        }
+        assert perimeter==152.0
+    }
+}
+
+test "mill rejects unknown, oversized, degenerate and ambiguous operations" {
+    let job=mill_test_job()
+    let p=XY {x:8.0,y:8.0}
+    let q=XY {x:26.0,y:8.0}
+    let r=XY {x:26.0,y:20.0}
+    let s=XY {x:8.0,y:20.0}
+    for op in [
+        CamOp {kind:"thread",depth:1.0,step_down:1.0},
+        CamOp {kind:"face",depth:0.0,step_down:2.0,step_over:2.0},
+        CamOp {kind:"face",depth:2.0,step_down:1e-20,step_over:2.0},
+        CamOp {kind:"face",depth:2.0,step_down:0.01,step_over:0.01},
+        CamOp {kind:"face",depth:2.0,step_down:2.0,step_over:4.1},
+        CamOp {kind:"pocket",width:4.0,length:10.0,depth:1.0,step_down:1.0,step_over:2.0},
+        CamOp {kind:"pocket",x:33.0,width:8.0,length:10.0,depth:1.0,step_down:1.0,step_over:2.0},
+        CamOp {kind:"bore",x:10.0,y:12.0,width:4.0,depth:1.0,step_down:1.0,step_over:1.0},
+        CamOp {kind:"bore",x:10.0,y:12.0,width:8.0,depth:1.0,step_down:1.0,step_over:2.1},
+        CamOp {kind:"drill",x:1.0,y:2.0,depth:1.0,step_down:1.0},
+        CamOp {kind:"drill",x:5.0,y:8.0,points:[p],depth:1.0,step_down:1.0},
+        CamOp {kind:"slot",points:[p,p],depth:2.0,step_down:1.0},
+        CamOp {kind:"slot",points:[p,q,r],depth:2.0,step_down:1.0},
+        CamOp {kind:"trace",points:[p,q],depth:8.1,step_down:1.0},
+        CamOp {kind:"profile",points:[p,q,r,XY {x:16.0,y:13.0},s],depth:1.0,step_down:1.0},
+        CamOp {kind:"profile",points:[p,r,q,s],depth:1.0,step_down:1.0},
+        CamOp {kind:"profile",points:[p,q,r,s,p],depth:1.0,step_down:1.0}] {
+        let path=cam_path(job)
+        assert cam_mill(job,op,1,mut path)!=""
+    }
+}
+
+test "mill profile preserves the full cutter radius at oblique walls" {
+    let path=mill_test_path(CamOp {kind:"profile",depth:1.0,step_down:2.0,
+        points:[XY {x:10.0,y:10.0},XY {x:20.0,y:10.0},XY {x:10.0,y:20.0}]})
+    let oblique=0u64
+    for i in 1..path.moves.len() {
+        let a:view CamMove=path.moves[i-1]
+        let b:view CamMove=path.moves[i]
+        if b.kind!="cut" || (b.x-a.x).abs()<1e-7 || (b.y-a.y).abs()<1e-7 { continue }
+        assert (a.x+a.y-30.0-2.0*2.0f64.sqrt()).abs()<1e-7
+        assert (b.x+b.y-30.0-2.0*2.0f64.sqrt()).abs()<1e-7
+        oblique+=1
+    }
+    assert oblique==1
+}

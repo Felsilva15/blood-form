@@ -1,0 +1,75 @@
+namespace bloodform
+
+priv const CAM_XY_EPS:f64=1e-7
+
+priv fn cam_xy_fits(stock:CamStock,p:XY,r:f64) -> bool {
+    p.x>=r && p.y>=r && p.x<=stock.width-r && p.y<=stock.length-r
+}
+
+priv fn cam_xy_distinct(a:XY,b:XY) -> bool {
+    (a.x-b.x).abs()>CAM_XY_EPS || (a.y-b.y).abs()>CAM_XY_EPS
+}
+
+// A strictly convex polygon lies entirely on one side of each edge.
+// Testing every nonincident vertex also rules out star polygons with
+// consistent local turns. Each outward unit normal points to empty space.
+priv fn cam_xy_normals(vertices:[XY],mut normals:Vec<XY>) -> bool {
+    let n=vertices.len()
+    let winding=0.0f64
+    for i in 0..n {
+        let a=vertices[i]
+        let b=vertices[(i+1)%n]
+        let dx=b.x-a.x
+        let dy=b.y-a.y
+        let length=(dx*dx+dy*dy).sqrt()
+        if length<=CAM_XY_EPS { return false }
+        for j in 0..n {
+            if j==i || j==(i+1)%n { continue }
+            let p=vertices[j]
+            let side=(dx*(p.y-a.y)-dy*(p.x-a.x))/length
+            if winding==0.0 { winding=if side>0.0 { 1.0 } else { -1.0 } }
+            if side*winding<=CAM_XY_EPS { return false }
+        }
+        normals.push(XY {x:winding*dy/length,y: -winding*dx/length})
+    }
+    true
+}
+
+// The two displaced support lines meet at the vertex plus a scaled sum
+// of adjacent normals. Refuse near-parallel reversals and off-stock miters.
+priv fn cam_xy_profile(job:CamJob,vertices:[XY],mut points:Vec<XY>) -> str {
+    let n=vertices.len()
+    let normals:Vec<XY>=[]
+    if n<3 || n>256 || !cam_xy_normals(vertices,mut normals) { return "Profile requires 3 to 256 strictly convex vertices without repeating the start" }
+    let r=job.tool.diameter*0.5
+    for i in 0..n {
+        let a=normals[(i+n-1)%n]
+        let b=normals[i]
+        let denominator=1.0+a.x*b.x+a.y*b.y
+        if denominator<1e-8 { return "Profile corner is too acute" }
+        let p=XY {x:vertices[i].x+r*(a.x+b.x)/denominator,y:vertices[i].y+r*(a.y+b.y)/denominator}
+        if !cam_xy_fits(job.stock,p,r) { return "Outside cutter compensation exceeds stock" }
+        points.push(p)
+    }
+    let first=points[0]
+    points.push(first)
+    ""
+}
+
+priv fn cam_xy_contour(job:CamJob,op:CamOp,mut points:Vec<XY>) -> str {
+    if op.kind!="slot" && op.kind!="trace" && op.kind!="profile" { return "Milling operation unavailable" }
+    if op.width!=0.0 || op.length!=0.0 || op.step_over!=0.0 || op.x!=0.0 || op.y!=0.0 {
+        return "This operation uses points and depth only"
+    }
+    if op.kind=="profile" { return cam_xy_profile(job,op.points,mut points) }
+    if op.points.len()<2 || (op.kind=="slot" && op.points.len()!=2) {
+        return "Slot needs two points and trace needs at least two"
+    }
+    for i in 0..op.points.len() {
+        let p=op.points[i]
+        if !cam_xy_fits(job.stock,p,job.tool.diameter*0.5) { return "Cutter extends beyond stock" }
+        if i>0 && !cam_xy_distinct(op.points[i-1],p) { return "Coincident centerline points" }
+        points.push(p)
+    }
+    ""
+}

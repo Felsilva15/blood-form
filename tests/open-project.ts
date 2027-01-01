@@ -12,7 +12,7 @@ export async function openProject(page: Page, doc: Project) {
 
 export const workspacePicker = (page: Page) => page.locator('[data-menu=workspaces]')
 
-export async function switchWorkspace(page: Page, name: 'Model' | 'Assemble') {
+export async function switchWorkspace(page: Page, name: 'Model' | 'Assemble' | 'Manufacturing') {
   const picker = workspacePicker(page)
   await picker.click()
   await page.locator('#menu').getByRole('button', { name, exact: true }).click()

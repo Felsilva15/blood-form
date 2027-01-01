@@ -1,0 +1,65 @@
+namespace workbench
+
+@derive(Copy,std.Json)
+priv struct CamSummary {
+    moves:u64,cut_mm:f64,rapid_mm:f64,feed_minutes:f64,removed:f64,remaining:f64
+    rest_mm3:f64=0.0,max_rest:f64=0.0
+}
+
+@derive(std.Json)
+priv struct CamPosition {
+    index:u64,total:u64,kind:str,x:f64,y:f64,z:f64
+}
+
+priv fn cam_measure(n:f64) -> str {
+    if n!=0.0 && n.abs()<0.001 { return coordinate_number(n) }
+    "${(n*1000.0).round()/1000.0}"
+}
+
+priv fn cam_position(s:State) -> str {
+    let .Some(m)=s.cam_move else { return "" }
+    let kind=match m.kind { "rapid"=>"Rapid", "plunge"=>"Plunge", "cut"=>"Cut", _=>"Start" }
+    "${m.index} / ${m.total} · $kind · X ${cam_measure(m.x)}  Y ${cam_measure(m.y)}  Z ${cam_measure(m.z)}"
+}
+
+priv fn cam_play(s:State) -> str {
+    if s.playback=="playing" { "Pause" } else { "Play" }
+}
+
+priv fn cam_controls(s:State,count:u64) -> str {
+    let out="<div class=\"cam-controls\">"
+    out.push(push_button("type=\"button\" id=\"cam-play\"",cam_play(s)))
+    out.push(range_input("cam-step","Toolpath move",1,count,count))
+    out.push("</div>")
+    out.push("<output id=\"cam-position\" aria-live=\"off\">${cam_position(s)}</output>")
+    out
+}
+
+priv fn cam_preview(s:State) -> str {
+    let out="<div class=\"cam-view\">"
+    if s.cam_summary is .Some(summary) && summary.moves>1 {
+        out.push("<canvas id=\"cam-canvas\" aria-label=\"Simulated toolpath\"></canvas>")
+        out.push("<div class=\"cam-key\"><span class=\"rapid\">Rapid</span><span class=\"cut\">Cut</span><span class=\"plunge\">Plunge</span></div></div>")
+        out.push(cam_controls(s,summary.moves-1))
+        out.push("<div id=\"cam-results\" role=\"status\">")
+        out.push("<div class=\"stat\">Moves<b>${summary.moves-1}</b></div>")
+        out.push("<div class=\"stat\">Feed time<b>${cam_measure(summary.feed_minutes)} min</b></div>")
+        out.push("<div class=\"stat\">Cut travel<b>${cam_measure(summary.cut_mm)} mm</b></div>")
+        out.push("<div class=\"stat\">Rapid travel<b>${cam_measure(summary.rapid_mm)} mm</b></div>")
+        out.push("<div class=\"stat\">Removed<b>${cam_measure(summary.removed)} mm³</b></div>")
+        out.push("<div class=\"stat\">Remaining<b>${cam_measure(summary.remaining)} mm³</b></div>")
+        if summary.max_rest>0.0 {
+            out.push("<div class=\"stat\">Excess stock<b>${cam_measure(summary.rest_mm3)} mm³</b></div>")
+            out.push("<div class=\"stat\">Max excess<b>${cam_measure(summary.max_rest)} mm</b></div>")
+        }
+        out.push("</div>")
+        out.push("<div class=\"cam-downloads\">")
+        out.push(push_button("type=\"button\" id=\"cam-job-download\"","Job JSON"))
+        out.push(control("type=\"button\" id=\"cam-download\"","Download report",Control {lead:glyph("download")}))
+        out.push("</div>")
+    } else {
+        out.push("<div id=\"cam-empty\">${glyph("cad-sweep")}<strong>Toolpath preview</strong><p>Generate a toolpath to inspect each move and see how much stock remains.</p></div></div>")
+    }
+    out.push("<p class=\"cam-note\">Simulation only. JSON files contain no machine commands.</p>")
+    out
+}

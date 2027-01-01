@@ -61,6 +61,57 @@ export type InertiaReport = {
   axes: { moment: number; radius: number; direction: number[]; unique: boolean }[]
 }
 type AccessHit = { owner: number; blocker: number; point: Vector; gap: number }
+export type CamStock = { depth: number; width?: number; length?: number; radius?: number }
+export type CamBand = { z: number; length: number; outer: number; inner: number }
+export type CamGrid = { columns: number; rows: number; heights: number[] }
+export type CamOperation = Partial<CamGrid> & {
+  kind: string
+  x?: number
+  y?: number
+  z?: number
+  width?: number
+  length?: number
+  depth?: number
+  step_down?: number
+  step_over?: number
+  points?: { x: number; y: number }[]
+}
+export type CamJob = {
+  machine: 'mill' | 'lathe' | 'laser' | 'plasma'
+  stock: CamStock
+  tool: { diameter: number; flute?: number; feed: number; plunge: number }
+  clearance: number
+  operations: CamOperation[]
+  resolution?: number
+  fixtures?: { x: number; y: number; z: number; width: number; length: number; height: number }[]
+  bands?: CamBand[]
+  flip?: boolean
+  travel?: { x: number; y: number; z: number; width: number; length: number; height: number }
+}
+export type CamPlan = CamGrid & {
+  path: {
+    moves: {
+      op: number
+      kind: 'start' | 'rapid' | 'cut' | 'plunge'
+      x: number
+      y: number
+      z: number
+      feed: number
+    }[]
+  }
+  bands: CamBand[]
+  removed: number
+  remaining: number
+  removed_min: number
+  removed_max: number
+  rapid_mm: number
+  cut_mm: number
+  feed_minutes: number
+  rest_mm3: number
+  max_rest: number
+  preview: string
+}
+
 export type AccessReport = {
   direction: Vector
   footprint: number
@@ -218,7 +269,7 @@ export type SectionCurves = {
 export type ModelEdge = { owner: number; code: number; segments: number[] }
 export type FaceRef = { owner: number; code: number }
 
-// Decode support_key from kernel/face_support.blood for display. A curved
+// Decode support_key from kernel/cad/features/face_support.blood for display. A curved
 // region can have a triangle key without appearing in the planar frame table.
 export function splitRegions(part: Part, features: Feature[]) {
   const regions = new Set<number>()
@@ -343,6 +394,9 @@ type Kernel = {
   cad_solid_points(p: number, n: number, out: number, size: number): number
   cad_clearance(p: number, n: number, first: number, second: number, out: number, size: number): number
   cad_accessibility(p: number, n: number, out: number, size: number): number
+  cad_cam_plan(p: number, n: number, out: number, size: number): number
+  cad_cam_model: Kernel['cad_cam_plan']
+  cad_cam_part: Kernel['cad_cam_plan']
   cad_draft_analysis(p: number, n: number, out: number, size: number): number
   cad_as_built(p: number, n: number, out: number, size: number): number
   cad_rigid_group(p: number, n: number, out: number, size: number): number
@@ -1398,6 +1452,21 @@ export async function startEngine(wasm: BufferSource) {
       return result(84 + (50 * t.length) / 3, (out, size) => e.cad_stl(p, v.length, q, t.length, out, size))
     })
   }
+  function camOutput<T>(request: string | object, read: Kernel['cad_cam_plan']): T {
+    // Preserve the original file text so the kernel can reject duplicate keys.
+    const text = typeof request === 'string' ? request : JSON.stringify(request)
+    return sendBytes(new TextEncoder().encode(text), (p, n) =>
+      buffer(65536, (out) => {
+        const write = (at: number, size: number) => read(p, n, at, size)
+        const count = write(out, 65536)
+        if (count <= 0) throw new Error(count === -12 ? 'CAM data limit exceeded.' : 'Invalid CAM input.')
+        const bytes = count > 65536 ? result(count, write) : new Uint8Array(e.memory.buffer, out, count)
+        const response = JSON.parse(new TextDecoder().decode(bytes))
+        if (response.error) throw new Error(response.error)
+        return response
+      }),
+    )
+  }
   function splitRequest(request: object) {
     const halves: Part[] = []
     assembly = false
@@ -1414,6 +1483,16 @@ export async function startEngine(wasm: BufferSource) {
   }
   return {
     build,
+    planCam(job: CamJob | string, features?: Feature[]): CamPlan {
+      if (features) {
+        const text = typeof job === 'string' ? job : JSON.stringify(job)
+        return camOutput({ job: text, features }, e.cad_cam_part)
+      }
+      return camOutput(job, e.cad_cam_plan)
+    },
+    camTarget(features: Feature[], stock: CamStock, columns: number, rows: number): CamGrid {
+      return camOutput({ features, stock, columns, rows }, e.cad_cam_model)
+    },
     // Return the kernel's six-value records in pick order to BloodUI.
     classifyPoints(features: Feature[], picks: number[]) {
       const invalid =

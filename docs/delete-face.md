@@ -6,7 +6,7 @@ The command can also restore an edge after a [Move face](direct-face.md) operati
 
 ## What can be healed
 
-Use a single convex solid with identifiable planar faces. The [Blood kernel](../kernel/delete_face.blood) removes the selected plane from the boundary constraints and intersects every pair of remaining planes. It clips each line against the other constraints to find the edges of the healed solid. Every edge must end at a finite corner.
+Use a single convex solid with identifiable planar faces. The [Blood kernel](../kernel/cad/features/delete_face.blood) removes the selected plane from the boundary constraints and intersects every pair of remaining planes. It clips each line against the other constraints to find the edges of the healed solid. Every edge must end at a finite corner.
 
 Removing a chamfer from a box restores a sharp edge. Removing one of the six main faces of a plain box would leave an opening, so the preview refuses it. Nearly parallel walls can meet far beyond the original part. Check the resulting dimensions before accepting.
 

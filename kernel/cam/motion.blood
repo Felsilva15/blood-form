@@ -1,0 +1,35 @@
+namespace bloodform
+
+priv const CAM_MOVE_LIMIT:u64=50000
+
+priv fn cam_path(job:CamJob) -> CamPath {
+    let x=if job.machine=="lathe" { job.stock.radius+job.clearance } else { 0.0 }
+    CamPath {moves:[CamMove {op:0,kind:"start",x,y:0.0,z:job.clearance,feed:0.0}]}
+}
+
+priv fn cam_emit(mut path:CamPath,index:u64,kind:str,x:f64,y:f64,z:f64,feed:f64) -> bool {
+    if !x.is_finite() || !y.is_finite() || !z.is_finite() || !feed.is_finite() { return false }
+    if kind=="rapid" {
+        if feed!=0.0 { return false }
+    } else if (kind!="plunge" && kind!="cut") || feed<=0.0 { return false }
+    let count=path.moves.len()
+    if count==0 { return false }
+    if path.moves[count-1].x==x && path.moves[count-1].y==y && path.moves[count-1].z==z { return true }
+    if count>=CAM_MOVE_LIMIT { return false }
+    path.moves.push(CamMove {op:index,kind:kind.clone(),x,y,z,feed})
+    true
+}
+
+priv fn cam_distances(path:CamPath,mut result:CamResult) {
+    for i in 1..path.moves.len() {
+        let dx=path.moves[i].x-path.moves[i-1].x
+        let dy=path.moves[i].y-path.moves[i-1].y
+        let dz=path.moves[i].z-path.moves[i-1].z
+        let travel=(dx*dx+dy*dy+dz*dz).sqrt()
+        if path.moves[i].kind=="rapid" { result.rapid_mm+=travel }
+        else {
+            result.cut_mm+=travel
+            result.feed_minutes+=travel/path.moves[i].feed
+        }
+    }
+}

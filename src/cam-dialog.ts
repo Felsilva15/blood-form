@@ -1,0 +1,169 @@
+import './cam.css'
+import { drawCamPreview } from './cam-preview'
+import type { CamJob, CamPlan, Engine, Part } from './engine'
+import { initIcons } from './icons'
+import { el, render } from './panels'
+import type { Project } from './project'
+
+type Settings = Record<string, string>
+type Request = { job: CamJob; part: boolean }
+
+// Keep only the successful inputs for this revision. Replay them with the
+// kernel on review so undo history never retains large motion and stock arrays.
+const simulations = new WeakMap<Project, Request & { values: Settings }>()
+
+export function lastCamOperation(project: Project) {
+  return simulations.get(project)?.values.operation
+}
+
+export function camDialog(
+  dialog: HTMLDialogElement,
+  engine: Engine,
+  project: Project,
+  cam_box: Part['box'] | undefined,
+  operation: string,
+  ribbon_tab: string,
+  download: (suffix: string, content: string) => void,
+  refreshRibbon: () => void,
+) {
+  const plan = ({ job, part }: Request) => engine.planCam(job, part ? project.features : undefined)
+  const saveReport = (report: CamPlan) => download('-simulation.json', JSON.stringify(report))
+  const saveJob = (job: CamJob) => download('-job.json', JSON.stringify(job, null, 2))
+  const saved = simulations.get(project)
+  if (operation === 'download') return saved && saveReport(plan(saved))
+  if (operation === 'job-download') return saved && saveJob(saved.job)
+
+  let release: (() => void) | undefined
+  const stop = () => {
+    release?.()
+    release = undefined
+  }
+
+  function preview(job: CamJob, report: CamPlan) {
+    const { cut_mm, rapid_mm, feed_minutes, removed, remaining, rest_mm3, max_rest, path } = report
+    const total = path.moves.length - 1
+    const pane = dialog.querySelector<HTMLElement>('.cam-preview')!
+    pane.innerHTML = render('cam-preview', {
+      cam_summary: {
+        moves: path.moves.length,
+        cut_mm,
+        rapid_mm,
+        feed_minutes,
+        removed,
+        remaining,
+        rest_mm3,
+        max_rest,
+      },
+    })
+    initIcons()
+    const canvas = el('cam-canvas') as HTMLCanvasElement
+    const slider = el('cam-step') as HTMLInputElement
+    const play = el('cam-play')
+    const position = el('cam-position')
+    const paint = () => {
+      const index = slider.valueAsNumber
+      const { kind, x, y, z } = path.moves[index]
+      position.textContent = render('cam-position', { cam_move: { index, total, kind, x, y, z } })
+      drawCamPreview(canvas, job, report, index)
+    }
+    let timer: number | undefined
+    function pause() {
+      window.clearInterval(timer)
+      timer = undefined
+      play.textContent = render('cam-play', { playback: 'paused' })
+    }
+    // At either endpoint a user can grab the slider without changing its
+    // value. Pause there too, before the timer advances the next frame.
+    slider.onpointerdown = pause
+    slider.onkeydown = (event) => {
+      if (['Home', 'End', 'PageUp', 'PageDown'].includes(event.key) || event.key.startsWith('Arrow')) pause()
+    }
+    slider.oninput = () => {
+      pause()
+      paint()
+    }
+    play.onclick = () => {
+      if (timer !== undefined) return pause()
+      if (slider.valueAsNumber === total) slider.valueAsNumber = 1
+      paint()
+      play.textContent = render('cam-play', { playback: 'playing' })
+      // Scrub by move index. The preview makes no assumptions about rapid speed.
+      timer = window.setInterval(() => {
+        slider.valueAsNumber = Math.min(total, slider.valueAsNumber + Math.ceil(total / 400))
+        paint()
+        if (slider.valueAsNumber === total) pause()
+      }, 50)
+    }
+    el('cam-download').onclick = () => saveReport(report)
+    el('cam-job-download').onclick = () => saveJob(job)
+    const size = new ResizeObserver(paint)
+    const theme = new MutationObserver(paint)
+    size.observe(canvas)
+    theme.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+    release = () => {
+      pause()
+      size.disconnect()
+      theme.disconnect()
+    }
+    paint()
+    if (pane.getBoundingClientRect().bottom > dialog.getBoundingClientRect().bottom) {
+      pane.scrollIntoView({ block: 'nearest' })
+    }
+  }
+
+  function show(values: Settings) {
+    stop()
+    dialog.innerHTML = render('cam', { cam_box, values })
+    initIcons()
+    const form = el('cam-form') as HTMLFormElement
+    const selector = el('cam-operation') as HTMLSelectElement
+    const alert = el('cam-error')
+    const clear = () => {
+      alert.textContent = ''
+      if (!release) return
+      stop()
+      dialog.querySelector('.cam-preview')!.innerHTML = render('cam-preview')
+      initIcons()
+    }
+    el('cancel').onclick = () => dialog.close()
+    selector.onchange = () => {
+      show({ operation: selector.value })
+      el('cam-operation').focus()
+    }
+    form.oninput = clear
+    form.onsubmit = (event) => {
+      event.preventDefault()
+      clear()
+      const values = Object.fromEntries(new FormData(form)) as Settings
+      try {
+        const request: Request | { error: string } = JSON.parse(render('cam-job', { cam_box, values }))
+        if ('error' in request) throw new Error(request.error)
+        preview(request.job, plan(request))
+        simulations.set(project, { ...request, values })
+      } catch (error) {
+        clear()
+        alert.textContent = (error as Error).message
+      }
+    }
+  }
+
+  const review = operation === 'review' || operation === 'play'
+  if (review && !saved) return
+  const report = review && saved ? plan(saved) : undefined
+  const key = operation || render('cam-operation', { cam_box, ribbon_tab, cam_last: saved?.values.operation })
+  show(saved && (review || saved.values.operation === key) ? saved.values : { operation: key })
+  function close() {
+    // Command search can close and reopen the shared dialog in the same turn.
+    if (dialog.open) return
+    dialog.removeEventListener('close', close)
+    stop()
+    if (saved?.values.operation !== lastCamOperation(project)) refreshRibbon()
+  }
+  dialog.addEventListener('close', close)
+  dialog.showModal()
+  dialog.scrollTop = 0
+  if (saved && report) {
+    preview(saved.job, report)
+    if (operation === 'play') el('cam-play').click()
+  }
+}

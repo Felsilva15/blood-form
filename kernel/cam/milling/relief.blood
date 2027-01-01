@@ -1,0 +1,112 @@
+namespace bloodform
+
+// Full-stock relief. Each height is the Z of a horizontal protected tile.
+// A deeper level only adds obstacles, so every feed and plunge follows
+// material already cleared down to the previous level on the same row.
+priv const RELIEF_LIMIT:str="Relief exceeds the level, row or move budget"
+
+@derive(Copy)
+priv struct ReliefSpan { lo:f64,hi:f64 }
+
+// Positive depth magnitudes sort in numeric order by their raw bits.
+// Include each requested finish plane exactly and limit intermediate bites.
+priv fn relief_levels(job:CamJob,op:CamOp,mut levels:Vec<f64>) -> str {
+    let depths:Vec<f64>=[]
+    for z in op.heights {
+        if !z.is_finite() || z>0.0 || z< -job.stock.depth || z< -job.tool.flute {
+            return "Relief Z must lie between zero and the reachable stock bottom"
+        }
+        if z<0.0 { depths.push(-z) }
+    }
+    if depths.is_empty() { return "Relief removes no stock" }
+    depths.sort_by_key { d => d.to_bits() }
+    let previous=0.0f64
+    for depth in depths {
+        if depth==previous { continue }
+        let count=((depth-previous)/op.step_down).ceil()
+        if count>1024.0 || count<1.0 || count.to_u64()+levels.len()>1024 { return RELIEF_LIMIT }
+        for k in 1..count.to_u64() {
+            levels.push(-(previous+(depth-previous)*k.to_f64()/count))
+        }
+        levels.push(-depth)
+        previous=depth
+    }
+    ""
+}
+
+// Dilate the obstacles by the cutter disk, then intersect them with the
+// horizontal tool-centre line. In a column all forbidden spans share the
+// tile's X extent, so its nearest raised tile determines both endpoints.
+priv fn relief_obstacles(op:CamOp,stock:CamStock,y:f64,z:f64,r:f64) -> Vec<ReliefSpan> {
+    let spans:Vec<ReliefSpan>=[]
+    let dx=stock.width/op.columns.to_f64()
+    let dy=stock.length/op.rows.to_f64()
+    let limit=r+1e-7
+    for i in 0..op.columns {
+        let nearest=limit
+        for j in 0..op.rows {
+            if op.heights[j*op.columns+i]<=z { continue }
+            let bottom=j.to_f64()*dy
+            let gap=(std.num.clamp(y,bottom,bottom+dy)-y).abs()
+            nearest=std.num.min(nearest,gap)
+            if nearest==0.0 { break }
+        }
+        if nearest>=limit { continue }
+        let pad=((limit-nearest)*(limit+nearest)).sqrt()
+        let lo=i.to_f64()*dx-pad
+        let hi=(i+1).to_f64()*dx+pad
+        // Intervals arrive by column, not left endpoint. A wider later
+        // interval can subsume several earlier ones. Merge back to the gap.
+        while !spans.is_empty() && lo<=spans[spans.len()-1].hi {
+            let last=spans.pop() ?? { break }
+            lo=std.num.min(lo,last.lo)
+            hi=std.num.max(hi,last.hi)
+        }
+        spans.push(ReliefSpan {lo,hi})
+    }
+    spans
+}
+
+priv fn relief_row(job:CamJob,op:CamOp,index:u64,y:f64,z:f64,mut path:CamPath) -> bool {
+    let r=0.5*job.tool.diameter
+    let obstacles=relief_obstacles(op,job.stock,y,z,r)
+    let x= -r
+    for k in 0..(obstacles.len()+1) {
+        let end=if k==obstacles.len() { job.stock.width+r } else { obstacles[k].lo }
+        if end-x>1e-7 {
+            if !cam_emit(mut path,index,"rapid",x,y,job.clearance,0.0) ||
+                !cam_emit(mut path,index,"plunge",x,y,z,job.tool.plunge) ||
+                !cam_emit(mut path,index,"cut",end,y,z,job.tool.feed) ||
+                !cam_emit(mut path,index,"rapid",end,y,job.clearance,0.0) { return false }
+        }
+        if k<obstacles.len() { x=obstacles[k].hi }
+    }
+    true
+}
+
+priv fn cam_relief(job:CamJob,op:CamOp,index:u64,mut path:CamPath) -> str {
+    if op.columns==0 || op.columns>64 || op.rows==0 || op.rows>64 ||
+        op.heights.len()!=op.columns*op.rows { return "Relief requires 1..64 columns and rows of Z heights" }
+    if op.x!=0.0 || op.y!=0.0 || op.z!=0.0 || op.width!=0.0 || op.length!=0.0 ||
+        op.depth!=0.0 || !op.points.is_empty() { return "Relief uses only the full stock height grid and step sizes" }
+    if !op.step_down.is_finite() || !op.step_over.is_finite() ||
+        op.step_down<=0.0 || op.step_over<=0.0 || op.step_over>job.tool.diameter {
+        return "Relief requires positive steps and step_over at most the cutter diameter"
+    }
+    let levels:Vec<f64>=[]
+    let error=relief_levels(job,op,mut levels)
+    if error!="" { return error }
+    let rows=(job.stock.length/op.step_over).ceil()
+    if rows>4096.0 || rows<1.0 || rows.to_u64()*levels.len()*op.heights.len()>8000000 {
+        return RELIEF_LIMIT
+    }
+    for z in levels {
+        let before=path.moves.len()
+        for j in 0..rows.to_u64() {
+            let y=job.stock.length*(j.to_f64()+0.5)/rows
+            if !relief_row(job,op,index,y,z,mut path) { return RELIEF_LIMIT }
+        }
+        if before==path.moves.len() { return "Relief level inaccessible at this cutter size and step_over" }
+    }
+    ""
+}

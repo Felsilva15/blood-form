@@ -1,0 +1,107 @@
+namespace bloodform
+
+priv fn cam_relief_job() -> CamJob {
+    let op=CamOp {kind:"relief",columns:3,rows:3,step_down:1.0,step_over:1.0,
+        heights:[-2.5,-2.5,-2.5,-2.5,0.0,-2.5,-1.25,-2.5,-2.5]}
+    CamJob {machine:"mill",stock:CamStock {width:12.0,length:6.0,depth:3.0},
+        tool:CamTool {diameter:2.0,flute:3.0,feed:120.0,plunge:40.0},
+        clearance:4.0,resolution:0.125,operations:[op]}
+}
+
+// Independent segment-to-tile oracle. For a horizontal row, the swept
+// axis has an X interval and a point Y. Test the closest pair, including
+// intervening obstacles that neither endpoint of the move would touch.
+priv fn cam_relief_no_gouge(q:CamJob,p:CamPath) {
+    let op:view CamOp=q.operations[0]
+    let dx=q.stock.width/op.columns.to_f64()
+    let dy=q.stock.length/op.rows.to_f64()
+    for i in 1..p.moves.len() {
+        let a:view CamMove=p.moves[i-1]
+        let b:view CamMove=p.moves[i]
+        if b.kind=="rapid" { assert b.z==q.clearance; continue }
+        assert a.y==b.y && (a.z==b.z || a.x==b.x)
+        for k in 0..op.heights.len() {
+            if op.heights[k]<=b.z { continue }
+            let x0=(k%op.columns).to_f64()*dx
+            let y0=(k/op.columns).to_f64()*dy
+            let sx=std.num.max(0.0,std.num.max(x0-std.num.max(a.x,b.x),std.num.min(a.x,b.x)-x0-dx))
+            let sy=std.num.max(0.0,std.num.max(y0-b.y,b.y-y0-dy))
+            assert sx*sx+sy*sy>=0.25*q.tool.diameter*q.tool.diameter-1e-10
+        }
+    }
+}
+
+test "CAM relief splits rows at raised tiles and compensates for neighbouring corners" {
+    let q=cam_relief_job()
+    let p=cam_path(q)
+    let r=CamResult {}
+    assert cam_relief(q,q.operations[0],0,mut p)==""
+    cam_relief_no_gouge(q,p)
+    assert cam_simulate(q,p,mut r)==""
+    let left=false
+    let right=false
+    let level=0.0f64
+    for i in 1..p.moves.len() {
+        let a:view CamMove=p.moves[i-1]
+        let b:view CamMove=p.moves[i]
+        if b.kind!="cut" { continue }
+        assert b.z<=level && level-b.z<=1.0+1e-10
+        level=b.z
+        if b.y==1.5 && b.z== -2.5 {
+            let d=0.75f64.sqrt()
+            if (std.num.max(a.x,b.x)-4.0+d).abs()<1e-5 { left=true }
+            if (std.num.min(a.x,b.x)-8.0-d).abs()<1e-5 { right=true }
+        }
+    }
+    assert left && right && level== -2.5
+    assert r.heights[24*r.columns+48]==0.0
+    assert r.heights[43*r.columns+5]== -1.25
+    assert r.heights[43*r.columns+91]== -2.5
+}
+
+test "CAM relief roughs a full level at bounded spacing and refuses unreachable enclosed slots" {
+    let q=cam_relief_job()
+    q.operations[0]=CamOp {kind:"relief",columns:1,rows:1,heights:[-2.0],step_down:0.75,step_over:1.7}
+    let p=cam_path(q)
+    let r=CamResult {}
+    assert cam_relief(q,q.operations[0],0,mut p)==""
+    assert cam_simulate(q,p,mut r)==""
+    assert r.removed==144.0
+    for value in r.heights { assert value== -2.0 }
+    // Diameter 2 cannot enter a 1.2 mm wide channel between two tall walls.
+    q.operations[0]=CamOp {kind:"relief",columns:10,rows:1,step_down:1.0,step_over:1.0,
+        heights:[0.0,0.0,0.0,0.0,-1.0,0.0,0.0,0.0,0.0,0.0]}
+    p=cam_path(q)
+    assert cam_relief(q,q.operations[0],0,mut p)!=""
+}
+
+test "CAM relief rejects malformed grids, invalid heights and unbounded work" {
+    let q=cam_relief_job()
+    for op in [
+        CamOp {kind:"relief",columns:2,rows:1,step_down:1.0,step_over:1.0,heights:[-1.0]},
+        CamOp {kind:"relief",columns:0,rows:1,step_down:1.0,step_over:1.0},
+        CamOp {kind:"relief",columns:1,rows:1,step_down:1.0,step_over:1.0,heights:[std.f64.NAN]},
+        CamOp {kind:"relief",columns:1,rows:1,step_down:1.0,step_over:1.0,heights:[0.1]},
+        CamOp {kind:"relief",columns:1,rows:1,step_down:1.0,step_over:1.0,heights:[-3.1]},
+        CamOp {kind:"relief",columns:1,rows:1,step_down:1.0,step_over:1.0,heights:[0.0]},
+        CamOp {kind:"relief",columns:1,rows:1,step_down:1.0,step_over:2.1,heights:[-1.0]},
+        CamOp {kind:"relief",columns:1,rows:1,step_down:1e-30,step_over:1.0,heights:[-1.0]},
+        CamOp {kind:"relief",columns:1,rows:1,step_down:1.0,step_over:1e-30,heights:[-1.0]},
+        CamOp {kind:"relief",columns:1,rows:1,step_down:1.0,step_over:1.0,heights:[-1.0],depth:0.5}
+    ] {
+        let p=cam_path(q)
+        assert cam_relief(q,op,0,mut p)!=""
+    }
+}
+
+test "CAM relief reports unreachable remnants even with accessible stock at the same level" {
+    let q=cam_relief_job()
+    q.operations[0]=CamOp {kind:"relief",columns:10,rows:1,step_down:1.0,step_over:1.0,
+        heights:[-1.0,0.0,0.0,0.0,-1.0,0.0,0.0,0.0,0.0,0.0]}
+    let r=CamResult {}
+    assert cam_run(q,mut r)==""
+    assert r.rest_mm3>6.0 && r.rest_mm3<8.0
+    assert r.max_rest==1.0
+    q.operations.push(CamOp {kind:"face",depth:2.0,step_down:2.0,step_over:1.0})
+    assert cam_run(q,mut r)!=""
+}

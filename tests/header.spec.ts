@@ -113,10 +113,10 @@ test('project actions, ribbon tabs and commands occupy separate rows above the c
   await expect(tab(page, 'Model')).toHaveAttribute('aria-selected', 'true')
 })
 
-test('all part and assembly categories fit a single command row at desktop widths', async ({ page }) => {
+test('all workspace categories fit a single command row at desktop widths', async ({ page }) => {
   const tools = page.locator('#tools')
-  for (const mode of ['Model', 'Assemble'] as const) {
-    if (mode === 'Assemble') await switchWorkspace(page, mode)
+  for (const mode of ['Model', 'Assemble', 'Manufacturing'] as const) {
+    if (mode !== 'Model') await switchWorkspace(page, mode)
     for (const name of await tools.getByRole('tab').allTextContents()) {
       await tab(page, name).click()
       const group = tools.getByRole('tabpanel', { name, exact: true })
@@ -231,31 +231,72 @@ test('Assemble returns to instance commands without switching workspaces', async
 test('the first tool opens the only workspace picker and supports keyboard navigation', async ({ page }) => {
   const picker = workspacePicker(page)
   const menu = page.locator('#menu')
+  const choices = page.getByRole('button', { name: /^(Model|Assemble|Manufacturing)$/ })
+  const active = menu.getByRole('button', { pressed: true })
   await expect(page.locator('#tools button').first()).toHaveAccessibleName('Switch workspace')
-  await expect(page.getByRole('button', { name: /^(Model|Assemble)$/ })).toHaveCount(0)
+  await expect(choices).toHaveCount(0)
   await expect(picker.locator('strong')).toBeVisible()
   await expect(picker.locator('strong')).toHaveText('Design')
   await picker.press('Enter')
   await expect(menu.locator('.workspace-heading')).toHaveText('Design')
-  await expect(menu.getByRole('button', { name: 'Model', exact: true })).toHaveAttribute(
-    'aria-pressed',
-    'true',
-  )
+  await expect(choices).toHaveText(['Model', 'Assemble', 'Manufacturing'])
+  await expect(active).toHaveAccessibleName('Model')
   await page.keyboard.press('Home')
   await page.keyboard.press('ArrowDown')
   await expect(menu.getByRole('button', { name: 'Assemble', exact: true })).toBeFocused()
   await page.keyboard.press('Enter')
   await expect(menu).toBeHidden()
+  await expect(picker.locator('strong')).toHaveText('Design')
   await expect(picker.locator('span')).toHaveText('Assemble')
   await expect(picker).toBeFocused()
-  await expect(page.getByRole('button', { name: /^(Model|Assemble)$/ })).toHaveCount(0)
+  await expect(choices).toHaveCount(0)
   await picker.press('Enter')
-  await expect(menu.getByRole('button', { name: 'Assemble', exact: true })).toHaveAttribute(
-    'aria-pressed',
-    'true',
-  )
+  await expect(active).toHaveAccessibleName('Assemble')
+  await page.keyboard.press('Home')
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('ArrowDown')
+  await expect(menu.getByRole('button', { name: 'Manufacturing', exact: true })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(menu).toBeHidden()
+  await expect(picker).toBeFocused()
+  await expect(picker.locator('strong')).toHaveText('Manufacturing')
+  await expect(picker.locator('span')).toHaveText('Manufacturing')
+  await expect(picker).toHaveAccessibleDescription('Manufacturing')
+  await expect(picker).toHaveAttribute('title', 'Manufacturing')
+  await expect(page.locator('#tools').getByRole('tab')).toHaveText([
+    'Milling',
+    'Turning',
+    'Sheet Cutting',
+    'Simulation',
+    'Inspect',
+    'View',
+  ])
+  await expect(tab(page, 'Milling')).toHaveAttribute('aria-selected', 'true')
+  await expect(command(page, 'Create toolpath')).toBeEnabled()
+  await tab(page, 'Milling').focus()
+  for (const [name, action] of [
+    ['Turning', 'Turn'],
+    ['Sheet Cutting', 'Sheet cut'],
+    ['Simulation', 'Review toolpath'],
+  ]) {
+    await page.keyboard.press('ArrowRight')
+    await expect(tab(page, name)).toBeFocused()
+    await expect(tab(page, name)).toHaveAttribute('aria-selected', 'true')
+    await expect(command(page, action)).toBeVisible()
+    await expect(command(page, 'Pocket')).toHaveCount(0)
+  }
+  await expect(command(page, 'Create toolpath')).toHaveCount(0)
+  await page.setViewportSize({ width: 390, height: 740 })
+  expect(await picker.evaluate((button) => button.scrollWidth <= button.clientWidth)).toBe(true)
+  await picker.press('Enter')
+  await expect(menu.locator('.workspace-heading')).toHaveText('Manufacturing')
+  await expect(active).toHaveAccessibleName('Manufacturing')
   await page.keyboard.press('Escape')
   await expect(picker).toBeFocused()
+  await switchWorkspace(page, 'Model')
+  await expect(picker.locator('strong')).toHaveText('Design')
+  await expect(tab(page, 'Model')).toHaveAttribute('aria-selected', 'true')
+  await expect(command(page, 'Create toolpath')).toHaveCount(0)
 })
 
 test('feature history scrolls independently of the filter, parts and details', async ({ page }) => {
@@ -355,6 +396,8 @@ test('compact layouts keep search, scrollable commands and footer controls reach
   await expect(measure).toHaveAttribute('aria-pressed', 'true')
   await page.keyboard.press('Escape')
   await switchWorkspace(page, 'Assemble')
+  await switchWorkspace(page, 'Manufacturing')
+  await expect(command(page, 'Create toolpath')).toBeInViewport()
   await switchWorkspace(page, 'Model')
   await rename.click()
   await expect(page.getByRole('dialog')).toBeVisible()

@@ -1,0 +1,63 @@
+namespace bloodform
+
+test "mill bore wipes the center and reaches four tangencies without exceeding the diameter" {
+    let path=mill_test_path(CamOp {kind:"bore",x:10.0,y:16.0,width:10.0,depth:4.0,step_down:4.0,step_over:2.0})
+    let edges=0u64
+    let center=false
+    let inner=false
+    for b in path.moves {
+        if b.z!= -4.0 { continue }
+        let x=b.x-10.0
+        let y=b.y-16.0
+        let radius=(x*x+y*y).sqrt()
+        assert radius<=3.0000001
+        if radius<1e-7 { center=true }
+        if radius>0.5 && radius<=2.0000001 { inner=true }
+        if x.abs()>=2.9999999 || y.abs()>=2.9999999 { edges+=1 }
+    }
+    assert center && inner && edges>=4
+}
+
+test "mill drill pecks each hole independently and clears the stock before traversing" {
+    let points:Vec<XY>=[XY {x:5.0,y:3.0},XY {x:12.0,y:22.0}]
+    let path=mill_test_path(CamOp {kind:"drill",points,depth:5.0,step_down:2.0})
+    let count=0u64
+    for b in path.moves {
+        if b.kind=="plunge" {
+            assert b.z== -std.num.min((count%3+1).to_f64()*2.0,5.0)
+            if count<3 { assert b.x==5.0 && b.y==3.0 } else { assert b.x==12.0 && b.y==22.0 }
+            count+=1
+        } else { assert b.kind=="start" || b.kind=="rapid" }
+    }
+    assert count==6
+    let one=mill_test_path(CamOp {kind:"drill",x:2.0,y:2.0,depth:2.0,step_down:8.0})
+    assert one.moves.len()==4 && one.moves[2].z== -2.0
+}
+
+test "mill avoids a duplicate final peck for decimal step ratios" {
+    let path=mill_test_path(CamOp {kind:"drill",x:5.0,y:16.0,depth:0.07,step_down:0.01})
+    let count=0u64
+    for b in path.moves {
+        if b.kind=="plunge" { count+=1 }
+    }
+    assert count==7
+}
+
+test "mill very fine concentric bore leaves no bridge where adjacent rings used different chord counts" {
+    let job=mill_test_job()
+    job.tool.diameter=0.01
+    let points:Vec<XY>=[]
+    let op=CamOp {kind:"bore",x:3.0,y:3.0,width:5.01,step_over:0.005}
+    assert mill_bore(job,op,mut points)==""
+    // Interior witness 2.072 mm from the bore centre at 40 degrees.
+    let distance=1e6f64
+    for i in 1..points.len() {
+        let dx=points[i].x-points[i-1].x
+        let dy=points[i].y-points[i-1].y
+        let u=4.5872440861425225-points[i-1].x
+        let v=4.331855927270509-points[i-1].y
+        let t=std.num.clamp((u*dx+v*dy)/(dx*dx+dy*dy),0.0,1.0)
+        distance=std.num.min(distance,((u-dx*t)*(u-dx*t)+(v-dy*t)*(v-dy*t)).sqrt())
+    }
+    assert distance<=job.tool.diameter/2.0
+}

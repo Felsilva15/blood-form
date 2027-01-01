@@ -1,0 +1,62 @@
+namespace bloodform
+
+priv fn cam_xy_side(p:XY,base:XY,normal:XY,r:f64) -> f64 {
+    (p.x-base.x)*normal.x+(p.y-base.y)*normal.y+r
+}
+
+priv fn cam_xy_push_vertex(mut polygon:Vec<XY>,p:XY) {
+    if polygon.is_empty() || cam_xy_distinct(polygon[polygon.len()-1],p) { polygon.push(p) }
+}
+
+// A disk fits inside a convex boundary exactly when its center satisfies
+// every wall half-plane shifted inwards by its radius. Clipping, rather
+// than simply translating vertices, allows a short wall to disappear.
+priv fn cam_xy_clip_pocket(loop_points:[XY],base:XY,normal:XY,r:f64) -> Vec<XY> {
+    let polygon:Vec<XY>=[]
+    let a=loop_points[loop_points.len()-1]
+    let da=cam_xy_side(a,base,normal,r)
+    for b in loop_points {
+        let db=cam_xy_side(b,base,normal,r)
+        if (da<0.0 && db>0.0) || (da>0.0 && db<0.0) {
+            let t=da/(da-db)
+            cam_xy_push_vertex(mut polygon,XY {x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t})
+        }
+        if db<=0.0 { cam_xy_push_vertex(mut polygon,b) }
+        a=b
+        da=db
+    }
+    if polygon.len()>1 && !cam_xy_distinct(polygon[0],polygon[polygon.len()-1]) {
+        let _=polygon.pop() ?? { return [] }
+    }
+    polygon
+}
+
+priv fn cam_xy_pocket_inset(stock:CamStock,points:[XY],r:f64) -> Vec<XY> {
+    let normals:Vec<XY>=[]
+    if points.len()<3 || points.len()>256 || !cam_xy_normals(points,mut normals) { return [] }
+    let inset:Vec<XY>=[]
+    for p in points {
+        if !cam_xy_fits(stock,p,0.0) { return [] }
+        inset.push(p)
+    }
+    for i in 0..points.len() {
+        inset=cam_xy_clip_pocket(inset,points[i],normals[i],r)
+        if inset.len()<3 { return [] }
+    }
+    // Verify the resulting vertices against the original wall supports.
+    // Reject collapsed or nearly collinear center regions in any direction.
+    let area=0.0f64
+    let perimeter=0.0f64
+    let o=inset[0]
+    for i in 0..inset.len() {
+        let a=inset[i]
+        let b=inset[(i+1)%inset.len()]
+        for j in 0..points.len() {
+            if cam_xy_side(a,points[j],normals[j],r)>1e-8 { return [] }
+        }
+        area+=(a.x-o.x)*(b.y-o.y)-(a.y-o.y)*(b.x-o.x)
+        perimeter+=((a.x-b.x)*(a.x-b.x)+(a.y-b.y)*(a.y-b.y)).sqrt()
+    }
+    if area.abs()<=CAM_XY_EPS*perimeter { return [] }
+    inset
+}

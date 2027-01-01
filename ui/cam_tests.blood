@@ -1,0 +1,178 @@
+namespace workbench
+
+test "CAM opens from the Manufacturing workspace and command search and respects active edits" {
+    let s=State {region_name:"ribbon",has_part:true}
+    assert !ribbon(s).contains("data-act=\"cam\"")
+    assert workspace_menu(s).contains("Manufacturing")
+    s.manufacturing_open=true
+    s.manufacturing=true
+    assert ribbon(s).contains("data-context=\"Milling\"")
+    assert !ribbon(s).contains("data-ribbon=\"Manufacturing\"")
+    let commands=search(s)
+    assert commands.contains("data-act=\"cam\"")
+    for tab in ["Milling","Turning","Sheet Cutting"] {
+        s.ribbon_tab=tab.clone()
+        let html=ribbon(s)
+        assert html.contains("data-act=\"cam\"")
+        assert html.contains("data-context=\"$tab\"")
+        assert cam_capability(cam_operation(s))==tab
+        for item in cam_choices() {
+            let action="data-act=\"cam-${item.key}\""
+            assert html.contains(action)==(cam_capability(item.key)==tab)
+            assert commands.contains(action)
+        }
+    }
+    s.ribbon_tab="Simulation"
+    assert ribbon(s).contains("data-act=\"cam-review\"")
+    assert !ribbon(s).contains("data-act=\"cam\"")
+    assert cam_simulation_commands(s).contains("disabled")
+    assert cam_simulation_commands(s).contains("Generate a toolpath")
+    s.cam_last="groove"
+    assert cam_simulation_commands(s).contains("Turning · Grooving")
+    assert !cam_simulation_commands(s).contains("disabled")
+    s.preview=true
+    assert cam_simulation_commands(s).contains("disabled")
+    assert !search(s).contains("data-act=\"cam\"")
+    s.preview=false
+    s.assembly=true
+    assert !ribbon(s).contains("data-ribbon=\"Milling\"")
+    assert !search(s).contains("data-act=\"cam\"")
+}
+
+test "CAM supports blank stock and shows no stale report before simulation" {
+    let s=State {region_name:"cam"}
+    let html=panel(s)
+    assert html.contains("id=\"cam-form\"") && html.contains("value=\"pocket\" selected")
+    assert !html.contains("value=\"relief\"")
+    assert html.contains("Generate toolpath") && html.contains("Simulation only")
+    assert !html.contains("cam-download") && !html.contains("cam-canvas")
+    s.values.insert("operation","pocket")
+    s.values.insert("stock_width","")
+    s.region_name="cam-job"
+    assert panel(s).contains("error")
+}
+
+priv fn cam_sample(operation:str) -> State {
+    let s=State {region_name:"cam-job"}
+    s.values.insert("operation",operation.clone())
+    if operation=="relief" {
+        s.cam_box=.Some(CamBounds {min:[-13.2,1.0,-2.0],max:[18.4,17.0,5.0]})
+    }
+    for field in cam_fields(s,operation) {
+        s.values.insert(field.key.clone(),"${field.initial}")
+    }
+    s
+}
+
+test "CAM job declarations isolate operations and request part replay only for relief" {
+    for key in ["relief","face","drill","pocket","turn","sheet"] {
+        let s=cam_sample(key)
+        s.values.insert("points","15,10\n45,10\n45,30\n15,30")
+        s.values.insert("feed","300.25")
+        let request=std.json.decode<CamRequest>(panel(s))?
+        let job=request.job
+        assert request.part==(key=="relief") && job.operations.len()==1
+        assert (job.tool.lookup("feed") ?? 0.0)==300.25
+        let op=job.operations[0].clone()
+        if key=="turn" {
+            assert job.machine=="lathe" && !job.stock.lookup("width").is_some()
+            assert (job.stock.lookup("radius") ?? 0.0)==16.0
+            assert op.kind=="turn" && (op.x ?? 0.0)==12.0 && (op.length ?? 0.0)==30.0
+        } else if key=="sheet" {
+            assert job.machine=="laser" && !job.tool.lookup("flute").is_some()
+            assert op.kind=="cutout" && op.points.len()==4 && op.points[2].y==30.0
+            assert !op.step_down.is_some()
+        } else {
+            assert job.machine=="mill" && op.kind==key && op.points.is_empty()
+            assert op.step_over.is_some()==(key!="drill")
+            assert op.x.is_some()==(key=="pocket" || key=="drill")
+            assert op.width.is_some()==(key=="pocket")
+            if request.part {
+                assert (job.stock.lookup("width") ?? 0.0)==32.0
+                assert (job.stock.lookup("depth") ?? 0.0)==8.0
+                assert (op.columns ?? 0)==32 && (op.rows ?? 0)==16
+                assert !op.depth.is_some()
+            }
+        }
+    }
+}
+
+test "Turning exposes only lathe operations and uses axial pecks and signed groove stations" {
+    for key in ["turn-face","groove","turn-drill"] {
+        let s=cam_sample(key)
+        let request=std.json.decode<CamRequest>(panel(s))?
+        let op=request.job.operations[0].clone()
+        assert request.job.machine=="lathe" && !request.part
+        assert (op.length ?? 0.0)>0.0 && (op.step_down ?? 0.0)>0.0 && !op.depth.is_some()
+        if key=="groove" {
+            assert op.kind=="groove" && (op.z ?? 0.0)== -18.0 && (op.x ?? 0.0)==10.0
+        } else {
+            assert op.kind==if key=="turn-face" { "face" } else { "drill" }
+            assert !op.z.is_some() && !op.x.is_some()
+        }
+        s.region_name="cam"
+        let html=panel(s)
+        assert html.contains("value=\"turn\"") && html.contains("value=\"$key\" selected")
+        assert !html.contains("value=\"sheet\"") && !html.contains("value=\"pocket\"")
+        if key=="groove" { assert html.contains("max=\"0\"") }
+    }
+}
+
+test "Sheet cutting scopes laser jobs and accepts two endpoints for an open trace only" {
+    for key in ["sheet","sheet-profile","sheet-trace"] {
+        let s=cam_sample(key)
+        s.values.insert("points","10,5\n45,15")
+        if key!="sheet-trace" {
+            assert panel(s).contains("3 to 256")
+            s.values.insert("points","10,5\n45,15\n10,25")
+        }
+        let request=std.json.decode<CamRequest>(panel(s))?
+        assert request.job.machine=="laser" && !request.job.tool.lookup("flute").is_some()
+        let op=request.job.operations[0].clone()
+        let expected=match key { "sheet"=>"cutout","sheet-profile"=>"profile",_=>"trace" }
+        assert op.kind==expected && !op.step_down.is_some()
+        s.region_name="cam"
+        let html=panel(s)
+        assert html.contains("value=\"sheet-trace\"") && html.contains("value=\"$key\" selected")
+        assert !html.contains("value=\"turn\"") && !html.contains("value=\"drill\"")
+    }
+}
+
+test "CAM rejects a malformed form without sending a partial job" {
+    let s=cam_sample("relief")
+    s.values.insert("rows","4.5")
+    assert panel(s).contains("whole numbers")
+    s.cam_box=.None
+    assert panel(s).contains("solid part")
+    s=cam_sample("sheet")
+    s.values.insert("points","1,2\n3,4\n5,6,7")
+    assert panel(s).contains("X,Y pairs")
+    s=cam_sample("turn")
+    s.values.insert("length","not a number")
+    assert panel(s).contains("Turn length")
+    s=cam_sample("pocket")
+    s.assembly=true
+    assert panel(s).contains("error")
+    s.region_name="cam"
+    s.query="<b>bad</b>"
+    assert panel(s).contains("&lt;b&gt;bad&lt;/b&gt;")
+}
+
+test "CAM preview counts moves after the initial position and reports kernel quantities" {
+    let s=State {region_name:"cam-preview",cam_summary:.Some(CamSummary {
+        moves:18,cut_mm:182.5,rapid_mm:72.3,feed_minutes:0.75,removed:154.25,remaining:845.75
+    })}
+    let html=panel(s)
+    for text in ["cam-canvas","cam-download","cam-job-download","cam-play","cam-step","cam-position",
+        "max=\"17\"","value=\"17\"","182.5 mm","0.75 min","154.25 mm³","845.75 mm³"] {
+        assert html.contains(text)
+    }
+    s.region_name="cam-position"
+    s.cam_move=.Some(CamPosition {index:4,total:17,kind:"cut",x:15.0,y:8.0,z: -3.0})
+    let output=panel(s)
+    assert output.contains("4 / 17") && output.contains("Cut") && output.contains("Z -3")
+    s.region_name="cam-play"
+    assert panel(s)=="Play"
+    s.playback="playing"
+    assert panel(s)=="Pause"
+}

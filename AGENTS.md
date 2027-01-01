@@ -1,11 +1,11 @@
 # BloodForm engineering requirements
 
-The CAD kernel and workbench UI must be written in Blood and compiled from
-source with the Blood compiler. Neither package may be replaced by a host-side
+Both the CAD/CAM kernel and the workbench UI must be written in Blood and compiled
+from source with the Blood compiler. Neither package may be replaced by a host-side
 implementation. These requirements remain in force unless the project
 owner explicitly changes or withdraws them.
 
-## CAD kernel
+## CAD and CAM kernel
 
 Implement and maintain the entire kernel in original Blood source under
 `kernel/`. This requirement applies to every build, preview, export, agent
@@ -15,7 +15,9 @@ The kernel must evaluate all new geometry and make all geometric decisions.
 Its responsibilities include geometric primitives, intersections, Boolean
 operations, topology, sketch and constraint solving, curve and surface
 evaluation, feature evaluation, tessellation, mass properties, and CAD format
-conversion.
+conversion. CAM responsibilities include deriving machining targets from CAD
+history, generating toolpaths, simulating stock removal, checking fixture
+clearance and machine travel, and generating and verifying motion previews.
 
 ### Implementation restrictions
 

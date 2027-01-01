@@ -162,7 +162,7 @@ priv fn permit(s:State) -> str {
         _ => {}
     }
     if s.busy { return "Stop the agent request before editing." }
-    if key=="apply" || key=="discard" || key=="close-studio" || key=="close-assembly" { return "ok" }
+    if key=="apply" || key=="discard" || key=="close-studio" || key=="close-assembly" || key=="close-manufacturing" { return "ok" }
     if !s.preview { return "ok" }
     if s.mode=="Plane" && s.tool_id==60 && (key=="one-side" || key=="symmetric") { return "ok" }
     if key=="clear-corners" && (s.mode=="Corner radii" || s.mode=="Edit" || s.mode=="Extrude") { return "ok" }

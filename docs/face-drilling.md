@@ -15,10 +15,10 @@ Keep the full opening inside one face. The seat and blind bore must fit in the m
 
 Open **Cross-drilled slide** from the Body gallery. Double-click **Right counterbore** to change the seat depth or its position. In **Parameters**, change the named value `pilot` to resize both holes and keep the counterbore diameter proportional. **Reversible latch keeper** uses two blind countersinks from opposite sides.
 
-The [Blood feature](../kernel/face_drill.blood) stores a one-based `reference` and the generating feature's `face` code. Its `shell_kind` is 25. The `open_face` value selects a plain hole (0), counterbore (1) or countersink (2). The dimensions are `width` for bore diameter, `offset_x` and `offset_y` for position, `depth` for a blind cut, `length` for seat diameter, `thickness` for counterbore depth, and `angle` for the countersink angle.
+The [Blood feature](../kernel/cad/features/face_drill.blood) stores a one-based `reference` and the generating feature's `face` code. Its `shell_kind` is 25. The `open_face` value selects a plain hole (0), counterbore (1) or countersink (2). The dimensions are `width` for bore diameter, `offset_x` and `offset_y` for position, `depth` for a blind cut, `length` for seat diameter, `thickness` for counterbore depth, and `angle` for the countersink angle.
 
 ## Measurement and export
 
-The [drilled solid evaluator](../kernel/drilled.blood) retains cylindrical and conical supports for eligible rectangular blocks and round blanks with parallel, separate drillings. It integrates volume, area and center of mass and uses the same supports for point queries and STEP export. A countersink and bore share a circular boundary. A counterbore has an annular shoulder.
+The [drilled solid evaluator](../kernel/cad/solid/drilled.blood) retains cylindrical and conical supports for eligible rectangular blocks and round blanks with parallel, separate drillings. It integrates volume, area and center of mass and uses the same supports for point queries and STEP export. A countersink and bore share a circular boundary. A counterbore has an annular shoulder.
 
 Other histories, including intersecting drill axes and many sketch-based extrusions, use the faceted boundary. STL always uses triangles. These features do not choose screw fits, tapping allowances or drill tip geometry.

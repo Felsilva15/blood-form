@@ -1,0 +1,83 @@
+namespace bloodform
+
+priv struct CamGrid {
+    nx:u64,ny:u64,dx:f64,dy:f64,r:f64
+    heights:Vec<f64>,inside:Vec<f64>,outside:Vec<f64>
+    budget:u64=32000000
+}
+
+priv fn cam_cell(x:f64,pitch:f64,limit:u64) -> u64 {
+    std.num.clamp(x/pitch,0.0,limit.to_f64()).to_u64()
+}
+
+// Distance to the axis segment changes by at most the distance travelled
+// within the cell. Shrinking and growing the radius by the half diagonal
+// bounds the true removal for the entire cell, even for overlapping cuts.
+priv fn cam_sample(s:CamSweep,mut g:CamGrid) -> bool {
+    let margin=0.5*(g.dx*g.dx+g.dy*g.dy).sqrt()+1e-8
+    let inner=g.r-margin
+    let outer=g.r+margin
+    let col=cam_cell(s.x0-outer,g.dx,g.nx)
+    let row=cam_cell(s.y0-outer,g.dy,g.ny)
+    let end_col=cam_cell(s.x1+outer,g.dx,g.nx-1)+1
+    let end_row=cam_cell(s.y1+outer,g.dy,g.ny-1)+1
+    let work=(end_col-col)*(end_row-row)
+    if work>g.budget { return false }
+    g.budget-=work
+    for j in row..end_row {
+        let y=(j.to_f64()+0.5)*g.dy
+        for i in col..end_col {
+            let k=j*g.nx+i
+            let d2=cam_axis_distance2(s,(i.to_f64()+0.5)*g.dx,y)
+            if d2>outer*outer { continue }
+            if s.z<g.outside[k] { g.outside[k]=s.z }
+            if d2<=g.r*g.r && s.z<g.heights[k] { g.heights[k]=s.z }
+            if inner>0.0 && d2<=inner*inner && s.z<g.inside[k] { g.inside[k]=s.z }
+        }
+    }
+    true
+}
+
+// Compensate accumulation over up to 65536 nonnegative depths. Round the
+// envelope outward to cover the last few ulps from cell area and sums.
+priv fn cam_depth_sum(values:[f64]) -> f64 {
+    let sum=0.0f64
+    let correction=0.0f64
+    for height in values {
+        let term= -height-correction
+        let next=sum+term
+        correction=(next-sum)-term
+        sum=next
+    }
+    sum
+}
+
+priv fn cam_grid_report(move g:CamGrid,stock:CamStock,mut result:CamResult) {
+    let cell=g.dx*g.dy
+    let total=stock.width*stock.length*stock.depth
+    result.removed=std.num.min(total,cam_depth_sum(g.heights)*cell)
+    result.removed_min=std.num.min(result.removed,cam_depth_sum(g.inside)*cell*(1.0-1e-14))
+    result.removed_max=std.num.min(total,cam_depth_sum(g.outside)*cell*(1.0+1e-14))
+    result.remaining=total-result.removed
+    result.columns=g.nx
+    result.rows=g.ny
+    result.heights=move g.heights
+}
+
+// Cross-check the finished stock against the requested tile tops. A level
+// with usable rows may still have narrow areas that the cutter cannot enter.
+priv fn cam_relief_rest(stock:CamStock,op:CamOp,mut report:CamResult) -> str {
+    if report.columns<op.columns || report.rows<op.rows { return "Use a finer resolution for this relief" }
+    let target=cam_depth_sum(op.heights)*stock.width*stock.length/op.heights.len().to_f64()
+    report.rest_mm3=std.num.max(0.0,target-report.removed)
+    for j in 0..report.rows {
+        let row=(2*j+1)*op.rows/(2*report.rows)
+        for i in 0..report.columns {
+            let col=(2*i+1)*op.columns/(2*report.columns)
+            let rest=report.heights[j*report.columns+i]-op.heights[row*op.columns+col]
+            if rest< -1e-8 { return "Simulated cut below protected relief" }
+            report.max_rest=std.num.max(report.max_rest,rest)
+        }
+    }
+    ""
+}

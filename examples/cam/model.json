@@ -1,0 +1,9 @@
+{
+  "machine": "mill",
+  "stock": { "width": 32, "length": 24, "depth": 8 },
+  "tool": { "diameter": 4, "flute": 10, "feed": 320, "plunge": 80 },
+  "clearance": 4,
+  "operations": [
+    { "kind": "relief", "columns": 32, "rows": 24, "step_down": 2, "step_over": 2 }
+  ]
+}

@@ -13,7 +13,7 @@ The web has a rectangular footprint and a right-triangular side profile. Its tal
 | Along | `offset_x` | Move the footprint center along the run in mm |
 | Offset | `offset_y` | Move across the run in mm, positive 90° from Direction |
 
-The [Blood kernel](../kernel/rib.blood) stores the rib as `shell_kind: 9` with the source feature's one-based `reference` and local `face` code. The rib follows changes to that face. Suppressing its source or source profile deactivates the rib. Remove dependent ribs before deleting the source. The slope and three upright faces can support later sketches.
+The [Blood kernel](../kernel/cad/features/rib.blood) stores the rib as `shell_kind: 9` with the source feature's one-based `reference` and local `face` code. The rib follows changes to that face. Suppressing its source or source profile deactivates the rib. Remove dependent ribs before deleting the source. The slope and three upright faces can support later sketches.
 
 The entire footprint must lie on the same planar support. A hole, recess, gap, or second coplanar feature under the footprint prevents the operation. Other material must not intrude into the web. Length, height and thickness each range from 0.01 through 10,000 mm. The perimeter of a curved cap uses the evaluated facets. This command supports a single straight web with constant thickness. Curved paths, draft, edge blends and automatic extension to adjacent walls are unavailable.
 

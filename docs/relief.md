@@ -15,6 +15,6 @@ The selected sketches stay editable. Double-click a sketch to change the outline
 
 ## Project records
 
-The [Blood kernel](../kernel/relief.blood) uses `shell_kind: 10`, one-based sketch links in `profiles`, travel in `depth`, and `cut: true` for Deboss. The [face checks](../kernel/face_merge.blood) test the surviving support fragments, actual material change and end faces. A face reference uses the profile's position in the link list. Reordering sketch rows preserves these links.
+The [Blood kernel](../kernel/cad/features/relief.blood) uses `shell_kind: 10`, one-based sketch links in `profiles`, travel in `depth`, and `cut: true` for Deboss. The [face checks](../kernel/cad/topology/face_merge.blood) test the surviving support fragments, actual material change and end faces. A face reference uses the profile's position in the link list. Reordering sketch rows preserves these links.
 
 The [gallery cases](../kernel/gallery/relief.blood) add two rectangular marks to a plate and recess an L-shaped profile in a side wall. Their expected volume changes are +192 mm³ and −48 mm³.

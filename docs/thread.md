@@ -27,4 +27,4 @@ The kernel must recognize a coaxial turned part with a straight cylindrical band
 
 The cutter uses 64 intervals per turn. Before cutting, the kernel checks the clearance to adjacent shoulders, the root chord against the opposite wall and the available space between turns. The resulting solid, measurements, STEP and STL use the same faceted boundary. This tool takes custom dimensions. It does not assign a nominal thread standard or tolerance class.
 
-See the [Blood implementation](../kernel/thread.blood), [hand and wall checks](../tests/thread.test.ts) and [offline editing tests](../tests/thread.spec.ts).
+See the [Blood implementation](../kernel/cad/solid/thread.blood), [hand and wall checks](../tests/thread.test.ts) and [offline editing tests](../tests/thread.spec.ts).

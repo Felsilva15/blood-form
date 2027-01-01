@@ -17,7 +17,7 @@ Try **Anticlastic panel** in the gallery. Select **Panel** and measure at U = V 
 
 ## Scope and precision
 
-The [kernel](../kernel/feature_curvature.blood) uses first and second rational derivatives of the evaluated curve or sheet. It computes the surface shape operator in an orthonormal tangent basis, including when the parameter axes are skew. A fitted offset reports the curvature of the fitted surface. The result applies to one sample. It does not establish the smallest radius across a whole part.
+The [kernel](../kernel/cad/analysis/feature_curvature.blood) uses first and second rational derivatives of the evaluated curve or sheet. It computes the surface shape operator in an orthonormal tangent basis, including when the parameter axes are skew. A fitted offset reports the curvature of the fitted surface. The result applies to one sample. It does not establish the smallest radius across a whole part.
 
 The kernel compares adjacent limits at internal joins. Sharp corners, discontinuous bending and singular tangents produce an undefined result. Domain endpoints use the interior limit. Curvature magnitudes below 10⁻¹² mm⁻¹ are treated as zero. Suppressed guides and sheets, solid faces and closed planar profiles are outside this command's scope.
 

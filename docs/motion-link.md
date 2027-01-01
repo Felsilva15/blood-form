@@ -34,4 +34,4 @@ A driven mate may supply the input to a later link. Requiring earlier drivers pr
 
 V1 projects use the existing one-based `driver` reference and `ratio` and `drive_zero` fields. A motion link adds `link_source` and `link_target`. Both identify a coordinate using 1 for spin, 2 for travel and 3 for cross travel. The authored `spin`, `travel` or `cross_travel` is the output at input zero. Each reference is local to the current assembly. The ratio must be nonzero. The same ±10,000 numeric bounds apply as for other motion mates.
 
-The [solver](../kernel/motion_link.blood) computes the resolved coordinate before applying the neutral joint transform and parent placement. Project files retain links. STEP, STL and drawings carry the solved pose. Motion links describe a kinematic relation without modeling forces, backlash or contact.
+The [solver](../kernel/cad/assembly/motion/motion_link.blood) computes the resolved coordinate before applying the neutral joint transform and parent placement. Project files retain links. STEP, STL and drawings carry the solved pose. Motion links describe a kinematic relation without modeling forces, backlash or contact.

@@ -1,0 +1,96 @@
+namespace bloodform
+
+test "CAM lathe preserves small bore volumes in large blanks without subtractive cancellation" {
+    let job=turn_test_job([CamOp {kind:"drill",length:1.0,step_down:1.0}])
+    job.stock.radius=10000.0
+    job.stock.depth=10000.0
+    let p=cam_path(job)
+    let r=CamResult {}
+    assert cam_lathe(job,mut p,mut r)==""
+    assert (r.removed-PI).abs()<1e-12
+}
+
+test "CAM lathe merges equal neighboring radii and preserves earlier relief through a longer cut" {
+    let job=turn_test_job([CamOp {kind:"turn",x:6.0,length:0.3,step_down:1.0},
+        CamOp {kind:"turn",x:8.0,z:-0.3,length:0.1,step_down:1.0},
+        CamOp {kind:"turn",x:8.0,z:-0.4,length:0.2,step_down:1.0},
+        CamOp {kind:"turn",x:7.0,length:0.6,step_down:1.0}])
+    let p=cam_path(job)
+    let r=CamResult {}
+    assert cam_lathe(job,mut p,mut r)==""
+    assert r.bands.len()==3 && r.bands[0].outer==6.0 && r.bands[1].outer==7.0
+    assert (r.bands[1].length-0.3).abs()<1e-12 && (r.bands[2].z+0.6).abs()<1e-12
+    assert (r.removed-34.5*PI).abs()<1e-10
+}
+
+test "CAM lathe restarts from the prior stock and mirrors the occupied span for a second chucking" {
+    let first=turn_test_job([CamOp {kind:"face",length:2.0,step_down:2.0},
+        CamOp {kind:"turn",z:-2.0,x:6.0,length:6.0,step_down:2.0},
+        CamOp {kind:"drill",z:-2.0,length:18.0,step_down:12.0}])
+    let path=cam_path(first)
+    let a=CamResult {}
+    assert cam_lathe(first,mut path,mut a)==""
+    let second=turn_test_job([CamOp {kind:"bore",z:-2.0,x:3.0,length:6.0,step_down:1.0}])
+    second.bands=a.bands.clone()
+    let p=cam_path(second)
+    let b=CamResult {}
+    assert cam_lathe(second,mut p,mut b)==""
+    assert (b.removed-48.0*PI).abs()<1e-10
+    assert (a.remaining-b.remaining-b.removed).abs()<1e-9
+    let last=turn_test_job([CamOp {kind:"face",length:1.0,step_down:1.0}])
+    last.bands=b.bands.clone()
+    last.flip=true
+    let q=cam_path(last)
+    let r=CamResult {}
+    assert cam_lathe(last,mut q,mut r)==""
+    assert r.bands.len()==3
+    assert r.bands[0].z== -1.0 && r.bands[0].length==9.0 && r.bands[0].outer==10.0 && r.bands[0].inner==0.0
+    assert r.bands[1].z== -10.0 && r.bands[1].length==12.0 && r.bands[1].inner==1.0
+    assert r.bands[2].z== -22.0 && r.bands[2].length==6.0 && r.bands[2].inner==3.0 && r.bands[2].outer==6.0
+    assert (r.removed-100.0*PI).abs()<1e-10 && (b.remaining-r.remaining-r.removed).abs()<1e-9
+}
+
+test "CAM lathe rejects malformed or disconnected transferred stock and stops at its actual end" {
+    let job=turn_test_job([CamOp {kind:"face",length:1.0,step_down:1.0}])
+    let p=cam_path(job)
+    let r=CamResult {}
+    job.flip=true
+    assert cam_lathe(job,mut p,mut r)!=""
+    let first=CamBand {z:0.0,length:10.0,outer:8.0,inner:3.0}
+    for b in [CamBand {z:-10.0,length:0.0,outer:10.0,inner:0.0},
+        CamBand {z:-10.0,length:-1.0,outer:10.0,inner:0.0},
+        CamBand {z:-10.0,length:2.0,outer:11.0,inner:0.0},
+        CamBand {z:-10.0,length:2.0,outer:5.0,inner:-1.0},
+        CamBand {z:-10.0,length:2.0,outer:5.0,inner:5.0},
+        CamBand {z:-10.0,length:2.0,outer:5.0,inner:6.0},
+        CamBand {z:-10.0,length:2.0,outer:3.0,inner:0.0},
+        CamBand {z:-10.0,length:2.0,outer:10.0,inner:8.0},
+        CamBand {z:-10.0,length:22.0,outer:8.0,inner:0.0},
+        CamBand {z:-9.0,length:8.0,outer:8.0,inner:0.0},
+        CamBand {z:-11.0,length:8.0,outer:8.0,inner:0.0}] {
+        job.bands=[first,b]
+        assert cam_lathe(job,mut p,mut r)!=""
+    }
+    job.flip=false
+    job.bands=[CamBand {z:1.0,length:2.0,outer:10.0,inner:0.0}]
+    assert cam_lathe(job,mut p,mut r)!=""
+    job.bands=[first]
+    job.operations=[CamOp {kind:"turn",x:6.0,length:11.0,step_down:1.0}]
+    assert cam_lathe(job,mut p,mut r)!=""
+    job.bands=Vec.filled<CamBand>(1025,first)
+    assert cam_lathe(job,mut p,mut r)!=""
+    assert p.moves.len()==1
+}
+
+test "CAM lathe refuses surface arrays and caps even otherwise contiguous transferred sections" {
+    let job=turn_test_job([CamOp {kind:"turn",x:9.0,length:5.0,step_down:1.0,columns:1,rows:1,heights:[0.0]}])
+    let path=cam_path(job)
+    let r=CamResult {}
+    assert cam_lathe(job,mut path,mut r)!=""
+    job.operations=[CamOp {kind:"face",length:1.0,step_down:1.0}]
+    for i in 0..1025u64 {
+        job.bands.push(CamBand {z:-0.01*i.to_f64(),length:0.01,outer:10.0,inner:0.0})
+    }
+    assert cam_lathe(job,mut path,mut r)!=""
+    assert path.moves.len()==1
+}

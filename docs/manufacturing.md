@@ -1,0 +1,115 @@
+# BloodForm CAM
+
+Plan a machining job, inspect the motion and estimate the remaining material. The workbench and command line use the same [Blood kernel](../kernel/cam/) for toolpaths, stock calculations, checks and motion previews.
+
+**Simulation only.** The preview contains inert comments. No hardware driver, spindle command or machine-ready post is provided. The checks apply to the ideal geometry and motion described below. They do not certify a physical setup.
+
+## Create a toolpath in the workbench
+
+1. Finish any active feature edit. Open the **Design** picker at the top left and choose **Manufacturing**. Model and Manufacturing share the active part and camera.
+2. Choose a tab and select an operation directly, or select **Create toolpath** to browse operations for that tab.
+   - **Milling** opens by default. Use **Part relief** on the active solid. The workbench suggests stock dimensions from its bounding box and adds material above the part. **Face**, **Pocket** and **Drill** work on rectangular stock.
+   - **Turning** offers **Turn**, **Face**, **Groove** and **Center drill** on round stock. X measures radius and Z starts at the front of the bar.
+   - **Sheet Cutting** offers **Sheet cut** for an opening, **Profile** for an outside contour and **Trace** for an open laser path.
+3. Check the stock, tool and cut settings in millimetres. Select **Generate toolpath**. Editing an input clears the preview until you generate again.
+4. Use **Play** or drag the slider to inspect individual moves and coordinates. Dashed lines show rapid travel. Playback advances by move index. Feed time excludes rapid travel. For part relief, **Excess stock** and **Max excess** estimate how much material remains above the target and its largest sampled height.
+5. Choose **Job JSON** to save the operation settings or **Download report** for the complete motion list, stock result and comment-only preview. A relief job also needs the original part when run from the command line.
+
+The **Simulation** tab lets you reopen, play or download the last successful toolpath for the current document revision. Its settings stay in memory for this session and are separate from the saved CAD history. The dialog plans one operation at a time. Use the command line for jobs with multiple operations, fixtures or travel limits.
+
+## Run a job
+
+Run `pnpm kernel` from the repository root to build and check the WebAssembly module. After that, run any of these examples.
+
+```sh
+pnpm --silent cam examples/cam/plate.json > plate-report.json
+pnpm --silent cam examples/cam/shaft.json > shaft-report.json
+pnpm --silent cam examples/cam/sheet.json > sheet-report.json
+pnpm --silent cam examples/cam/relief.json > relief-report.json
+```
+
+Open the report as JSON or inspect the preview with Node.
+
+```sh
+node -p 'require("./shaft-report.json").preview'
+```
+
+The CLI exits unsuccessfully and writes a diagnostic to stderr if any operation fails. An invalid job produces no partial program. The browser host exposes [planCam and camTarget](../src/engine.ts) on the engine returned by `startEngine`.
+
+## How a job runs
+
+The [API](../kernel/cam/api.blood) accepts a job and optional part history. The [job runner](../kernel/cam/job.blood) validates the setup and dispatches operations. All planners use the same [motion records](../kernel/cam/motion.blood).
+
+| Code | Responsibility |
+| --- | --- |
+| [Milling](../kernel/cam/milling/) | Plan depth passes, pockets, holes and relief cuts. [Part replay](../kernel/cam/model.blood) can supply the relief heights. |
+| [Turning](../kernel/cam/turning/) | Plan radial and axial passes against the stock left by earlier operations. |
+| [Sheet cutting](../kernel/cam/sheet_cutting/) | Plan through-cuts and check kerf clearance. Milling and sheet cutting share [planar paths](../kernel/cam/planar/). |
+| [Simulation](../kernel/cam/simulation/) | Track milled and cut stock on a height grid and turned stock as annular bands. Check travel and milling fixture clearance. |
+| [Post-processing](../kernel/cam/post/) | Write the comment-only preview and read it back to check the motion. |
+
+## Specify the setup
+
+Use millimetres, minutes and mm/min. Stock runs from Z zero down to `-stock.depth`. Each job has one set of tool dimensions and feeds. The `operations` array sets machining order. Every operation ends at clearance. The feed-time estimate excludes rapid time, acceleration, tool changes and dwell.
+
+| Field | Meaning |
+| --- | --- |
+| `machine` | `mill`, `lathe`, `laser` or `plasma` |
+| `stock` | `width`, `length` and `depth` for a block or sheet. Use `radius` and `depth` for a bar. |
+| `tool` | `diameter`, `feed` and `plunge`. Supply `flute` for a mill or lathe. |
+| `clearance` | Positive distance above Z zero. Also sets the lathe's radial clearance. |
+| `travel` | Optional box bounding the programmed reference point, including the initial position. Specify minimum `x`, `y`, `z` and positive `width`, `length`, `height`. |
+| `fixtures` | Up to 64 boxes in the same format for milling only. Contact with any fixture rejects the plan. |
+| `resolution` | Target spacing for the block or sheet simulation. Omit it for approximately 64 cells on the longer side. Smaller positive values give finer sampling. |
+
+Jobs accept 1–128 operations and up to 50,000 position records. Inputs are limited to 1 MiB and reports to 16 MiB. Stock dimensions, tool sizes, feeds, clearance and positive pass sizes range from 0.001 to 100,000 in their respective units. The kernel rejects unknown keys and unsupported operations. The JSON API also rejects duplicate keys in raw job text.
+
+## Milling
+
+The origin is the lower-left corner of the top face. X increases along width, Y along length. The starting point is (0, 0, clearance). The tool is a vertical flat-ended, center-cutting cylinder. Use positive `depth` from the original top and a positive maximum `step_down`. In a point list each point has `x` and `y`. Do not repeat a polygon's first point at the end.
+
+| Operation | Additional inputs and behavior |
+| --- | --- |
+| `face` | `step_over`. Raster the whole top face with one cutter radius of center overtravel at each X end. |
+| `pocket` | `step_over` and either lower-left `x`, `y`, `width`, `length` or strictly convex polygon `points`. Finish the inset boundary. A circular cutter leaves rounded corners. |
+| `profile` | Strictly convex `points`. Compensate to the outside using mitered corners. The whole tool must fit inside the stock. |
+| `slot`, `trace` | Two centerline points for a slot or two or more for a trace. No lateral compensation. |
+| `drill` | One center `x`, `y` or up to 1,024 distinct centers in `points`. Each peck retracts fully. The ideal hole is flat-bottomed. |
+| `bore` | Center `x`, `y`, finished diameter `width` and `step_over` up to a tool radius. Concentric inscribed polygons leave at most 0.01 mm of radial chord error. |
+
+### Relief from a part
+
+Use a single `relief` operation with `step_down`, `step_over`, `columns` and `rows`. For a saved BloodForm part, adapt the stock and tool in [model.json](../examples/cam/model.json), then run the job with the part as a second argument.
+
+```sh
+pnpm --silent cam examples/cam/model.json examples/cam/raised-land.bloodform > model-report.json
+```
+
+The kernel replays the part history, checks closed boundaries, centers its bounding box in XY and aligns its bottom with the stock bottom. Each target cell protects the highest point of every intersecting face, including contact along a cell boundary. This conservatively preserves thin features. Supported inputs include planar extrusions, polygonal sections, simple round cuts and faceted edge fillets and chamfers on prisms. Whole-block rounds, circular rim finishes, curved additive solids and assemblies are unavailable.
+
+For an explicit target, supply `heights` as in [relief.json](../examples/cam/relief.json). Use one absolute Z per tile in row-major order, X fastest, with 1–64 rows and columns. The cutter runs horizontal passes at descending levels around the protected tiles. A narrow channel can retain stock. Inspect `rest_mm3` for estimated excess volume and `max_rest` for the largest excess height at a simulation sample. Both are estimates. Choose a simulation grid at least as fine as the target in both directions.
+
+## Turning
+
+X is a nonnegative **radius**. Y is zero. The start is (stock radius + clearance, 0, clearance). Each rapid runs on a line outside the original cylinder. The listing alone converts X to diameter. All operations take positive `length` toward negative Z and a maximum `step_down`.
+
+| Operation | How to specify the cut |
+| --- | --- |
+| `face` | Remove `length` from the current front. Each pass feeds to X zero. |
+| `turn` | Set `x` to the final outside radius and `z` to the front station. |
+| `groove` | Set the floor radius `x` and front wall `z`. The blade spans one tool diameter toward negative Z. |
+| `drill` | Set `z` to the exposed front and use the tool diameter for the hole. |
+| `bore` | Set the final inside radius `x` and start `z`. Requires an open pilot hole through the entire cut. |
+
+The model assumes square shoulders, point tools for turning, facing and boring, a flat drill and an ideal groove blade. The remaining `bands` contain front `z`, axial `length`, `inner` and `outer` radii. Pass them to the next lathe job to continue from that stock. Use `flip: true` with the bands to bring their back end to Z zero. Adjacent annuli must overlap, and gaps or disconnected sections are refused. Volume changes apply only to the current job. The model does not include nose radii, holders, jaw engagement, threads or parting.
+
+## Sheet cutting
+
+[The sheet job](../examples/cam/sheet.json) uses `diameter` as the kerf width. List inner `cutout` contours before the surrounding `profile`. Both require strictly convex polygons. An open `trace` follows its centerline. The planner rejects overlapping kerfs and work inside a previously released outline. There is a limit of 2,048 position records. Both laser and plasma use an ideal through-cut, with `plunge` representing the simulated pierce rate. Z describes the swept material. Physical focus, standoff, power, heat and movement of loose pieces are outside the model.
+
+## Reading the results
+
+- `path.moves` starts with the assumed position. Each later record has a zero-based operation index, motion kind, absolute endpoint and feed. `rapid_mm`, `cut_mm` and `feed_minutes` summarize travel, including plunges in feed travel.
+- `removed` and `remaining` are cubic millimetres. Turning integrates annular sections analytically. Milling and sheet cutting sample the deepest sweep at each grid cell's center. The grid records absolute Z. Shrinking and expanding the sweep by half a cell diagonal gives lower and upper removal estimates in `removed_min` and `removed_max`. Overlapping sweeps count once. The grid is limited to 512 cells per axis and 65,536 cells overall.
+- Milling fixture checks use continuous segment sweeps with a vertical cylinder extending upward indefinitely at cutter diameter. They are independent of the stock grid. No holder assembly, table, spindle, controller-specific rapid interpolation or workholding retention is modeled.
+- `preview` renders metric motion blocks as comments. The kernel parses the blocks back and checks axes and feeds against the planned motion. Controller-specific output, machine dynamics, adaptive engagement control, live tooling, and four- and five-axis paths are unavailable.

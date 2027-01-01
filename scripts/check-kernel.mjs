@@ -23,15 +23,24 @@ const compiled = new WebAssembly.Module(readFileSync('src/bloodform.wasm'))
 assert.deepEqual(WebAssembly.Module.imports(compiled), [
   { module: 'env', name: 'cad_receive', kind: 'function' },
 ])
-const functions = WebAssembly.Module.exports(compiled).filter((entry) => entry.kind === 'function')
-for (const name of ['cad_gallery_count', 'cad_gallery_run', 'cad_gallery_batch']) {
-  assert(
-    functions.some((entry) => entry.name === name),
-    'Missing Blood gallery entry point ' + name,
-  )
+const functions = new Set(
+  WebAssembly.Module.exports(compiled)
+    .filter((entry) => entry.kind === 'function')
+    .map((entry) => entry.name),
+)
+for (const name of [
+  'cad_build',
+  'cad_cam_plan',
+  'cad_cam_model',
+  'cad_cam_part',
+  'cad_gallery_count',
+  'cad_gallery_run',
+  'cad_gallery_batch',
+]) {
+  assert(functions.has(name), 'Missing Blood kernel entry point ' + name)
 }
 assert(
   !/from\s+['"](?!\.\/project\.ts)/.test(file('src/engine.ts')),
   'Only the declaration of the project format belongs in the transport adapter.',
 )
-console.log('Blood kernel verified · output-only ABI')
+console.log('Blood CAD and CAM kernel verified · output-only ABI')

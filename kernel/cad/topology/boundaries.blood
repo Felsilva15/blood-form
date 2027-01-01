@@ -70,15 +70,36 @@ priv fn boundary_code(set:EdgeSet,owner:u32,a:Point,b:Point) -> u64 {
     0
 }
 
+// At a circular corner a radial setback d moves the chord plane by
+// d*cos(half-chord angle). Taper each chord by that amount so both ends
+// meet the straight chamfers exactly at the original tangent stations.
+priv fn chamfer_projection(walls:[Plane],source:Feature,code:u64) -> f64 {
+    if source.dress!=1 || source.fillet_continuity!=1 || source.end_radius!=0.0 ||
+        (code%100!=65 && code%100!=66) { return 0.0 }
+    let key=edge_ref(source,(code-401)/100).edge
+    if key<201 || key-201>=walls.len() { return 0.0 }
+    let i=key-201
+    let a=walls[i].n
+    let b=walls[(i+walls.len()-1)%walls.len()].n
+    let half=dot(a,unit(add(a,b))).acos()/FILLET_CHORDS.to_f64()
+    half.cos()
+}
+
 // The same code covers every chord of the exposed arc at a fillet's end.
-// Snapshot the support lines first, before clipping mutates their faces.
-priv fn trim_boundary(mut faces:Vec<Polygon>,walls:[Plane],owner:u32,edit:EdgeEdit,op:Finish) -> u32 {
-    let items=boundaries(faces,walls,owner)
+priv fn trim_boundary(mut faces:Vec<Polygon>,walls:[Plane],owner:u32,edit:EdgeEdit,op:Finish,
+    items:[Boundary],source:Feature) -> u32 {
+    let scale=if op.rounded { 0.0 } else { chamfer_projection(walls,source,edit.code) }
     let found=false
     for item in items {
         if item.owner.to_u64()!=edit.parent || item.code!=edit.code { continue }
         found=true
-        if !dress_line(mut faces,item.n,item.support,item.point,op) { return 22 }
+        if scale>0.0 {
+            if op.distance>source.radius { return 22 }
+            let raw=add(item.n,times(item.support,scale))
+            let n=unit(raw)
+            let h=dot(n,item.point)-op.distance*scale/norm(raw)
+            if !trim_corner(mut faces,Plane {n,h},op.owner) { return 22 }
+        } else if !dress_line(mut faces,item.n,item.support,item.point,op) { return 22 }
     }
     if !found { return 21 }
     let parent=edit.parent.to_u32()+128*((edit.code-401)/100).to_u32()

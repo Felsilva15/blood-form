@@ -1,0 +1,40 @@
+namespace bloodform
+
+priv fn cam_example() -> str {
+    r#"{"machine":"mill","stock":{"width":20,"length":12,"depth":5},"clearance":3,"tool":{"diameter":2,"flute":6,"feed":300,"plunge":50},"operations":[{"kind":"drill","x":4,"y":7,"step_down":2,"depth":3}]}"#
+}
+
+test "CAM exported planner is atomic, even on a short buffer" {
+    let data=std.bytes.of_str(cam_example())
+    let out:Vec<u8>=[91,92]
+    let n=cam_plan(data,mut out)
+    assert n>20 && out[0]==91 && out[1]==92
+    out=Vec.filled<u8>(n.to_u64(),0)
+    assert cam_plan(data,mut out)==n
+    let job=std.json.decode<CamResult>(out.to_str()?)?
+    assert job.path.moves.len()==6
+    assert job.path.moves[0].kind=="start" && job.path.moves[5].z==3.0
+    assert job.removed_min<=3.0*PI && job.removed_max>=3.0*PI
+    assert job.cut_mm==11.0 && job.preview.contains("(G1 X4 Y7 Z-3 F50)")
+}
+
+test "CAM job rejects ambiguous input, unavailable strategies and partial paths" {
+    let job=std.json.decode<CamJob>(cam_example())?
+    job.operations.push(CamOp {kind:"swarf",depth:2.0,step_down:1.0})
+    let out=cam_request(std.json.encode(job))
+    assert out.contains("error") && out.contains("unavailable") && !out.contains("moves")
+    job.operations.pop()?
+    job.stock.radius=1.0
+    assert cam_request(std.json.encode(job)).contains("error")
+    job.stock.radius=0.0
+    job.operations[0].columns=3
+    assert cam_request(std.json.encode(job)).contains("error")
+    job.operations[0].columns=0
+    job.clearance=0.0
+    assert cam_request(std.json.encode(job)).contains("error")
+    for raw in [r#"{"feed":20,"feeds":30}"#,r#"{"machine":"mill","machine":"lathe"}"#,
+        r#"{"operations":[{"kind":"drill","stepDown":1}]}"#,r#"{"fixtures":[{"widht":0}]}"#] {
+        assert !cam_keys(std.json.Value.parse(raw)?,"job")
+    }
+    assert cam_keys(std.json.Value.parse(cam_example())?,"job")
+}

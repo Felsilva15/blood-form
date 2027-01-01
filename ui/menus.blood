@@ -55,29 +55,6 @@ priv fn file_menu(s:State) -> str {
     out.push(nested_menu("appearance","Appearance",Submenu { icon:"settings",body:preferences(s) }))
     out
 }
-priv fn workspace_option(s:State,assembly:bool) -> str {
-    let key=if assembly { "assembly" } else { "studio" }
-    let open=if assembly { s.assembly_open } else { s.studio_open }
-    let active=open && s.assembly==assembly
-    let mark=if active { glyph("tick") } else if !open { glyph("plus") } else { "" }
-    control("class=\"menu-item workspace-option\" data-choice=\"$key\" aria-pressed=\"$active\"",workspace_name(assembly),
-        Control { kind:.Item,lead:glyph(workspace_icon(assembly)),tail:mark })
-}
-
-priv fn workspace_menu(s:State) -> str {
-    // Keep the two navigation choices first in keyboard order.
-    let out="<strong class=\"workspace-heading\">Design</strong>"
-    out.push(workspace_option(s,false))
-    out.push(workspace_option(s,true))
-    for assembly in [false,true] {
-        if (assembly && !s.assembly_open) || (!assembly && !s.studio_open) { continue }
-        let key=if assembly { "assembly" } else { "studio" }
-        let label=workspace_name(assembly)
-        out.push(control("class=\"workspace-close\" data-choice=\"close-$key\" title=\"Close $label\" aria-label=\"Close $label\"","",
-            Control { kind:.Item,lead:glyph("close") }))
-    }
-    out
-}
 
 // Insert, the Solid menu and search share the same action IDs.
 priv fn primitives(buttons:bool) -> str {

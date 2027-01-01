@@ -1,0 +1,103 @@
+namespace bloodform
+
+test "CAM relief directly clips translated planar CAD, protecting features smaller than a tile" {
+    let stock=CamStock {width:12.0,length:8.0,depth:6.0}
+    let features:Vec<Feature>=[
+        Feature {width:10.4,length:7.4,x:20.0,y:10.0,z:3.0,depth:2.0},
+        Feature {width:4.6,length:4.6,x:20.0,y:10.0,z:6.0,depth:2.0,cut:true},
+        Feature {width:0.04,length:0.04,x:23.1,y:10.2,z:5.0,depth:2.0}
+    ]
+    let h:Vec<f64>=[]
+    assert cam_model_heights(features,stock,12,8,mut h)==""
+    assert h.len()==96
+    assert h[0]== -4.0 && h[95]== -4.0
+    assert h[4*12+5]== -5.0 && h[4*12+8]== -4.0
+    assert h[4*12+9]== -2.0 && h[3*12+9]== -4.0
+}
+
+test "CAM relief clips the highest point of an inclined face within each grid cell" {
+    let stock=CamStock {width:12.0,length:8.0,depth:6.0}
+    let h:Vec<f64>=[]
+    let f=Feature {width:12.0,length:8.0,sketch:true}
+    let sloped=Feature {profile:1,depth:3.0,draft:45.0}
+    assert cam_model_heights([f,sloped],stock,12,8,mut h)==""
+    assert h.len()==96
+    assert (h[4*12]-(-5.0)).abs()<1e-7
+    assert (h[4*12+1]-(-4.0)).abs()<1e-7
+    assert (h[4*12+5]-(-3.0)).abs()<1e-7
+}
+
+test "CAM relief refuses missing, out of stock and unsupported model inputs atomically" {
+    let stock=CamStock {width:12.0,length:8.0,depth:6.0}
+    let h:Vec<f64>=[123.0]
+    assert cam_model_heights([],stock,4,4,mut h)!=""
+    for f in [Feature {width:20.0},Feature {depth:7.0,width:4.0,length:4.0},
+        Feature {width:4.0,length:4.0,shape:1},Feature {width:4.0,length:4.0,sketch:true}] {
+        assert cam_model_heights([f.clone()],stock,4,4,mut h)!=""
+    }
+    assert cam_model_heights([Feature {}],stock,0,0,mut h)!=""
+    assert h.len()==1 && h[0]==123.0
+}
+
+
+test "CAM relief protects the edge around a circular cut and clears its center" {
+    let stock=CamStock {width:12.0,length:8.0,depth:6.0}
+    let h:Vec<f64>=[]
+    let rows:Vec<Feature>=[Feature {width:12.0,length:8.0,depth:5.0},
+        Feature {shape:1,width:4.0,z:6.0,depth:4.0,cut:true}]
+    assert cam_model_heights(rows,stock,12,8,mut h)==""
+    assert h.len()==96 && h[4*12+5]== -4.0 && h[4*12+4]== -1.0
+}
+
+test "CAM relief preserves pocket corner material and follows a chamfer on a filleted block" {
+    let stock=CamStock {width:40.0,length:32.0,depth:13.0}
+    let rows:Vec<Feature>=[
+        Feature {width:40.0,length:32.0,depth:12.0},
+        Feature {width:20.0,length:16.0,depth:6.0,cut:true,reference:1}
+    ]
+    for ref in [2u64,1u64] {
+        let finish=Feature {dress:1,reference:ref,edge:201,radius:4.0}
+        for edge in 202..205u64 { finish.extra_edges.push(EdgeRef {reference:ref,edge}) }
+        rows.push(move finish)
+    }
+    let chamfer=Feature {dress:2,reference:1,edge:1,bevel:2.0}
+    for edge in 2..5u64 { chamfer.extra_edges.push(EdgeRef {reference:1,edge}) }
+    for edge in [465u64,565,665,765] { chamfer.extra_edges.push(EdgeRef {reference:4,edge}) }
+    rows.push(move chamfer)
+    let h:Vec<f64>=[]
+    assert cam_model_heights(rows,stock,40,32,mut h)==""
+    assert h.len()==1280
+    // Source corners are (4,4) and (14,12) in stock coordinates. The
+    // outer tile misses the part. The inner tile touches the pocket wall
+    // even though its centre is inside the pocket.
+    assert h[0]== -13.0 && h[9*40+11]== -1.0
+    assert h[16*40+20]== -7.0
+    assert (h[31*40+20]+2.0).abs()<1e-7
+    // Tile (38,30) reaches the bevel at radius sqrt(8) from (36,28).
+    assert (h[30*40+38]-(1.0-8.0f64.sqrt())).abs()<1e-7
+    let job=CamJob {machine:"mill",stock,clearance:4.0,
+        tool:CamTool {diameter:4.0,flute:14.0,feed:300.0,plunge:80.0},
+        operations:[CamOp {kind:"relief",columns:40,rows:32,heights:move h,step_down:2.0,step_over:1.0}]}
+    let report=CamResult {}
+    assert cam_run(job,mut report)==""
+    assert report.removed>0.0
+    cam_relief_no_gouge(job,report.path)
+}
+
+test "CAM relief keeps analytic rounds and invalid finish references unavailable" {
+    let stock=CamStock {width:40.0,length:32.0,depth:13.0}
+    let block=Feature {width:40.0,length:32.0,depth:12.0}
+    let h:Vec<f64>=[123.0]
+    for finish in [Feature {dress:1,reference:1,edge:300,radius:2.0},
+        Feature {dress:1,reference:1,edge:201,radius:60.0},
+        Feature {dress:2,reference:2,edge:465,bevel:1.0}] {
+        assert cam_model_heights([block.clone(),finish.clone()],stock,8,8,mut h)!=""
+    }
+    let cut=Feature {shape:1,width:12.0,depth:6.0,cut:true,reference:1}
+    let rim=Feature {dress:1,reference:2,edge:301,radius:1.0}
+    let mixed=Feature {dress:1,reference:1,edge:201,radius:1.0,
+        extra_edges:[EdgeRef {reference:2,edge:301}]}
+    assert cam_model_heights([block.clone(),cut.clone(),mixed],stock,8,8,mut h)!=""
+    assert cam_model_heights([block,cut,rim],stock,8,8,mut h)!=""
+    assert h.len()==1 && h[0]==123.0
+}

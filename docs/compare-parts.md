@@ -17,6 +17,6 @@ A moved part can show large additions and removals even when the net change is z
 
 ## Scope
 
-The [Blood comparison](../kernel/compare_parts.blood) replays two solid histories and measures their overlap. It uses analytic volumes for supported spherical pairs and parallel straight turned sections. All other comparisons use the faceted boundary for both the original volumes and their intersection. Small curvature changes can fall below the tessellation resolution. Equal volumes alone cannot establish geometric identity or a manufacturing tolerance. Assemblies have separate [clearance and interference](interference.md) commands.
+The [Blood comparison](../kernel/cad/analysis/compare_parts.blood) replays two solid histories and measures their overlap. It uses analytic volumes for supported spherical pairs and parallel straight turned sections. All other comparisons use the faceted boundary for both the original volumes and their intersection. Small curvature changes can fall below the tessellation resolution. Equal volumes alone cannot establish geometric identity or a manufacturing tolerance. Assemblies have separate [clearance and interference](interference.md) commands.
 
 The compiled method `compareParts(reference, current)` returns six volumes in the order above and a representation flag. A value of 1 indicates analytic evaluation and 0 indicates faceted evaluation. Both inputs must produce valid closed bodies. See the [compiled tests](../tests/compare-parts.test.ts) and the [offline workflow](../tests/compare-parts.spec.ts).

@@ -8,13 +8,13 @@ In **Design → Model**, select a single planar face. Press **/** and search for
 
 ## What stays linked
 
-The [Blood operation](../kernel/direct_face.blood) moves each corner along the intersection of its stationary neighbors. It preserves neighboring plane positions and face references. Select the new **Edited face** to support another sketch or direct edit. Suppressing the target plane deactivates the replacement and dependent face edits. Restoring the target rebuilds them.
+The [Blood operation](../kernel/cad/features/direct_face.blood) moves each corner along the intersection of its stationary neighbors. It preserves neighboring plane positions and face references. Select the new **Edited face** to support another sketch or direct edit. Suppressing the target plane deactivates the replacement and dependent face edits. Restoring the target rebuilds them.
 
 A project stores the source feature in `reference` and its face code in `face`. Move uses `shell_kind: 11` and signed `thickness`. Replace uses `shell_kind: 12` and a one-based target link in `reference_b`.
 
 ## Limits
 
-Use one convex solid with identifiable planar faces or a [vertical prism](../kernel/edit_prism.blood) with a single concave perimeter and up to 96 full-height straight walls. For example, **Sloped return rail** replaces an L-shaped cap with an inclined plane. Each end is triangulated independently to keep diagonals inside the new perimeter. Curved surfaces, holes, multiple bodies and ambiguous coplanar splits are unsupported. The edit must preserve every face, edge and corner. It cannot collapse a wall, introduce an intersection, or rotate the selected plane to a perpendicular destination.
+Use one convex solid with identifiable planar faces or a [vertical prism](../kernel/cad/features/edit_prism.blood) with a single concave perimeter and up to 96 full-height straight walls. For example, **Sloped return rail** replaces an L-shaped cap with an inclined plane. Each end is triangulated independently to keep diagonals inside the new perimeter. Curved surfaces, holes, multiple bodies and ambiguous coplanar splits are unsupported. The edit must preserve every face, edge and corner. It cannot collapse a wall, introduce an intersection, or rotate the selected plane to a perpendicular destination.
 
 The [gallery examples](../kernel/gallery/direct_face.blood) move a right wall outward 3 mm and replace a horizontal top with a three-point plane. The tilted result has 15 mm and 9 mm opposing walls and a volume of 11,520 mm³.
 
@@ -50,7 +50,7 @@ Select an edge or a complete rim in **Model**. Hold **Ctrl** or **Cmd** while se
 3. Press **V** to cycle through **Gap fill** options where adjacent offsets diverge. **Round** follows an arc, **Linear** bridges the ends with a straight segment and **Natural** extends the two lines until they meet. Try the four edges of a rectangular opening to see the difference.
 4. Right-click in the viewport or choose **OK** to accept. **Esc** cancels the preview. Double-click the feature in the tree to change its references or distance.
 
-The [Blood operation](../kernel/offset_edge.blood) adds selectable edges without changing the volume. Use **Press Pull** on a new planar region, start a sketch there or offset a new edge again. The gallery includes **Raised seal tray** and **Overhanging wear rail**. Save a `.bloodform` project to keep the editable regions. Neutral exports can merge coplanar faces.
+The [Blood operation](../kernel/cad/features/offset_edge.blood) adds selectable edges without changing the volume. Use **Press Pull** on a new planar region, start a sketch there or offset a new edge again. The gallery includes **Raised seal tray** and **Overhanging wear rail**. Save a `.bloodform` project to keep the editable regions. Neutral exports can merge coplanar faces.
 
 Choose up to 64 distinct exposed edges on planar faces or supported extrusion rims. Open offsets extend to the face boundary. Round corners and curved rims use sampled segments. Arbitrary freeform walls are unsupported. Keep the distance at least 0.01 mm and small enough to avoid crossing, collapsing a region or clipping a closed loop.
 
@@ -62,7 +62,7 @@ Choose a closed sketch to isolate the area inside its projected outline, includi
 
 Pick a region to start a sketch or use **Press Pull**. The split itself leaves the material and original mass properties intact. Keep the editable project for the separate face references. Neutral file exports can merge coplanar patches.
 
-The [operation](../kernel/face_split.blood) accepts up to 64 distinct supports. Every selected face must divide into two connected regions with a common edge. A tangent touch, a divider along a gap, a self-crossing projection or a direction parallel to the target is refused. Split one sketch or guide at a time. Separate cuts can be chained. Suppressing a linked tool disables the split and its dependents until the tool returns.
+The [operation](../kernel/cad/features/face_split.blood) accepts up to 64 distinct supports. Every selected face must divide into two connected regions with a common edge. A tangent touch, a divider along a gap, a self-crossing projection or a direction parallel to the target is refused. Split one sketch or guide at a time. Separate cuts can be chained. Suppressing a linked tool disables the split and its dependents until the tool returns.
 
 The [gallery examples](../kernel/gallery/face_split.blood) divide both caps of a clamping jaw and project an adjustable diamond around the opening of a magnetic catch.
 ## Draft faces
@@ -73,7 +73,7 @@ Select one or more planar walls in **Model** and search for **Draft faces**. Thi
 2. Enter a signed **Draft angle** strictly between −90° and 90°. Positive angles narrow a perpendicular wall along the pull. The angle sets the final release relative to the pull. Enter zero to straighten a previously tapered wall.
 3. Leave **Pull X**, **Pull Y** and **Pull Z** at zero to follow the neutral plane normal. Otherwise enter a direction pointing out of the neutral plane. Its magnitude has no effect. Reverse the direction to switch sides.
 
-Each drafted plane keeps its original intersection with the neutral plane. The kernel [solves the new walls together](../kernel/neutral_draft.blood) before trimming their shared edges. Pick a **Drafted wall** to attach a sketch or another operation. The parameter names are `angle` for the release and `thickness` for the offset.
+Each drafted plane keeps its original intersection with the neutral plane. The kernel [solves the new walls together](../kernel/cad/features/neutral_draft.blood) before trimming their shared edges. Pick a **Drafted wall** to attach a sketch or another operation. The parameter names are `angle` for the release and `thickness` for the offset.
 
 Choose up to 64 walls on a convex solid with at most 129 planar supports or on a single concave vertical prism with up to 96 full-height straight walls. In **Tapered corner stop**, raise the L-shaped cap first and draft the end wall last. The draft preserves the 600 mm² footprint while reducing the top to 500 mm². Edit the original draft entry to change the angle on a concave part. The resulting tapered part is outside the straight-prism input limits.
 

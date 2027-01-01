@@ -9,7 +9,7 @@ Open the two solids in separate tabs. In the target tab, press **/**, choose [Co
 
 The project stores `seam_kind` (1 for a fillet or 2 for a chamfer), `seam_size` and an optional `seam_opposite` on the Combine row. Both sizes are in mm and can use parameter expressions. Remove an expression before removing its field. Sharp seams omit all three fields. Existing projects open with their original sharp edges.
 
-[Saved finishes](../kernel/saved_seam.blood) retain the contact geometry for STEP export, point measurements, volume, surface area and centroid. Whole-body moves, mirrors and uniform scale retain those supports. Later material edits and retained copies use the resulting faceted boundary. The [point query](../kernel/wire_query.blood) measures to the limited arcs and straight edges of the cross section, then includes the ends of an extrusion or revolves the meridian for a sphere pair.
+[Saved finishes](../kernel/cad/features/finishes/saved_seam.blood) retain the contact geometry for STEP export, point measurements, volume, surface area and centroid. Whole-body moves, mirrors and uniform scale retain those supports. Later material edits and retained copies use the resulting faceted boundary. The [point query](../kernel/cad/analysis/wire_query.blood) measures to the limited arcs and straight edges of the cross section, then includes the ends of an extrusion or revolves the meridian for a sphere pair.
 
 ## Standalone operation
 
@@ -36,9 +36,9 @@ The **Unequal crescent tips** example rounds the two vertical edges of a crescen
 
 ## Geometry
 
-The [cylinder construction](../kernel/seam_finish.blood) intersects the offset circles to find the rolling center. It offsets both walls outward on a union and inward on an intersection. A cut offsets the stock inward and the tool outward. Projecting the center back onto each circle gives the contact points. Circular segments and the chord polygon give signed area and first moments. The [wire exporter](../kernel/fillet_prism_wire.blood) shares edges between both caps and the cylindrical or planar walls.
+The [cylinder construction](../kernel/cad/features/finishes/seam_finish.blood) intersects the offset circles to find the rolling center. It offsets both walls outward on a union and inward on an intersection. A cut offsets the stock inward and the tool outward. Projecting the center back onto each circle gives the contact points. Circular segments and the chord polygon give signed area and first moments. The [wire exporter](../kernel/cad/features/finishes/fillet_prism_wire.blood) shares edges between both caps and the cylindrical or planar walls.
 
-For [spheres](../kernel/ball_join.blood), the corresponding section revolves around the center line. Blood integrates the signed volume, first moment and surface area along the meridian. A fillet introduces a toroidal band. Depending on the two setback circles, a chamfer can produce a cylindrical wall, a cone or a planar annulus. The [STEP writer](../kernel/ball_join_step.blood) preserves both spherical supports and the intervening surface.
+For [spheres](../kernel/cad/solid/ball_join.blood), the corresponding section revolves around the center line. Blood integrates the signed volume, first moment and surface area along the meridian. A fillet introduces a toroidal band. Depending on the two setback circles, a chamfer can produce a cylindrical wall, a cone or a planar annulus. The [STEP writer](../kernel/cad/exchange/step/ball_join_step.blood) preserves both spherical supports and the intervening surface.
 
 Read volume, area and centroid from `part.analytic`. The preview, STL and inertia use the triangulated boundary. Try **Blended spheres**, **Rounded spherical scoop** and **Tapered sphere bridge** to compare the three surface types.
 

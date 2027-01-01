@@ -1,0 +1,63 @@
+namespace workbench
+
+// Manufacturing uses the current part history and camera. Assemble alone
+// displays placed occurrences instead of the part being edited.
+priv struct Workspace {
+    key:str,label:str,icon:str,opened:bool
+}
+
+priv fn workspaces(s:State) -> Vec<Workspace> {
+    [
+        Workspace {key:"studio",label:"Model",icon:"cad-design",opened:s.studio_open},
+        Workspace {key:"assembly",label:"Assemble",icon:"cad-assembly",opened:s.assembly_open},
+        Workspace {key:"manufacturing",label:"Manufacturing",icon:"cad-sweep",opened:s.manufacturing_open}
+    ]
+}
+
+priv fn current_workspace(s:State) -> Workspace {
+    let options=workspaces(s)
+    let index:u64=if s.assembly { 1 } else if s.manufacturing { 2 } else { 0 }
+    options[index].clone()
+}
+
+priv fn workspace_heading(workspace:Workspace) -> str {
+    if workspace.key=="manufacturing" { workspace.label.clone() } else { "Design" }
+}
+
+priv fn workspace_menu(s:State) -> str {
+    let selected=current_workspace(s)
+    let options=workspaces(s)
+    let out="<strong class=\"workspace-heading\">${workspace_heading(selected)}</strong>"
+    // Keep all navigation choices ahead of the close buttons for arrow keys.
+    for item in options {
+        let active=item.opened && item.key==selected.key
+        let mark=if active { glyph("tick") } else if !item.opened { glyph("plus") } else { "" }
+        out.push(control("class=\"menu-item workspace-option\" data-choice=\"${item.key}\" aria-pressed=\"$active\"",item.label,
+            Control {kind:.Item,lead:glyph(item.icon),tail:mark}))
+    }
+    for item in options {
+        if !item.opened { continue }
+        out.push(control("class=\"workspace-close\" data-choice=\"close-${item.key}\" title=\"Close ${item.label}\" aria-label=\"Close ${item.label}\"","",
+            Control {kind:.Item,lead:glyph("close")}))
+    }
+    out
+}
+
+priv fn workspace_after_close(s:State) -> str {
+    if current_workspace(s).key!=s.name { return "stay" }
+    for item in workspaces(s) {
+        if item.opened && item.key!=s.name { return item.key.clone() }
+    }
+    "closed"
+}
+
+test "closing Manufacturing returns to the open design and can leave all workspaces closed" {
+    let s=State {manufacturing:true,manufacturing_open:true,name:"manufacturing",region_name:"workspace-next"}
+    assert workspace_after_close(s)=="studio"
+    s.studio_open=false
+    assert workspace_after_close(s)=="assembly"
+    s.assembly_open=false
+    assert workspace_after_close(s)=="closed"
+    s.name="studio"
+    assert workspace_after_close(s)=="stay"
+}

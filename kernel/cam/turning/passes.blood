@@ -1,0 +1,70 @@
+namespace bloodform
+
+// All rapid traverses use one of two corridors wholly outside even
+// the original stock. Never diagonal from beside the bar into a bore.
+priv fn lathe_rapid(job:CamJob,i:u64,mut p:CamPath,x:f64,z:f64) -> bool {
+    let last=p.moves.len()-1
+    let above=x==p.moves[last].x && x>=job.stock.radius+job.clearance
+    let ahead=z==p.moves[last].z && z>=job.clearance
+    (above || ahead) && cam_emit(mut p,i,"rapid",x,0.0,z,0.0)
+}
+
+priv fn lathe_axial(job:CamJob,i:u64,mut p:CamPath,x:f64,z:f64,inside:bool) -> bool {
+    let safe=job.stock.radius+job.clearance
+    let r=if inside { 0.0 } else { safe }
+    let feed=job.tool.feed
+    if !lathe_rapid(job,i,mut p,x,job.clearance) ||
+        !cam_emit(mut p,i,"cut",x,0.0,z,feed) ||
+        !cam_emit(mut p,i,"cut",r,0.0,z,feed) { return false }
+    if !inside { return lathe_rapid(job,i,mut p,safe,job.clearance) }
+    cam_emit(mut p,i,"cut",0.0,0.0,job.clearance,feed) &&
+        lathe_rapid(job,i,mut p,safe,job.clearance)
+}
+
+priv fn lathe_peck(job:CamJob,i:u64,mut p:CamPath,z:f64,drill:bool) -> bool {
+    let safe=job.stock.radius+job.clearance
+    if drill {
+        if !lathe_rapid(job,i,mut p,0.0,job.clearance) ||
+            !cam_emit(mut p,i,"plunge",0.0,0.0,z,job.tool.plunge) { return false }
+    } else {
+        if !lathe_rapid(job,i,mut p,safe,z) ||
+            !cam_emit(mut p,i,"cut",0.0,0.0,z,job.tool.feed) { return false }
+    }
+    cam_emit(mut p,i,"cut",0.0,0.0,job.clearance,job.tool.feed) &&
+        lathe_rapid(job,i,mut p,safe,job.clearance)
+}
+
+// Blade spans [z-width,z]. Advance at most one blade per station and
+// overlap the final slot so neither side of the groove is overcut.
+priv fn lathe_groove(job:CamJob,i:u64,mut p:CamPath,c:LatheCut,x:f64) -> bool {
+    let safe=job.stock.radius+job.clearance
+    let width=job.tool.diameter
+    let z=c.front
+    while true {
+        if !lathe_rapid(job,i,mut p,safe,z) ||
+            !cam_emit(mut p,i,"plunge",x,0.0,z,job.tool.plunge) ||
+            !cam_emit(mut p,i,"cut",safe,0.0,z,job.tool.feed) { return false }
+        if z-width<=c.back+LATHE_EPS { break }
+        z=std.num.max(c.back+width,z-width)
+    }
+    lathe_rapid(job,i,mut p,safe,job.clearance)
+}
+
+priv fn lathe_passes(job:CamJob,i:u64,mut path:CamPath,c:LatheCut) -> bool {
+    let op:view CamOp=job.operations[i]
+    let end_cut=op.kind=="face" || op.kind=="drill"
+    let start=if end_cut { c.front } else { c.initial }
+    let goal=if end_cut { c.back } else { c.target }
+    let amount=(goal-start).abs()
+    let count=((amount-LATHE_EPS)/op.step_down).ceil().to_u64()
+    if count==0 || count>CAM_MOVE_LIMIT { return false }
+    for k in 0..count {
+        let d=(k+1).to_f64()*op.step_down
+        let value=if k+1==count { goal } else if goal>start { start+d } else { start-d }
+        let ok=if end_cut { lathe_peck(job,i,mut path,value,op.kind=="drill") }
+            else if op.kind=="groove" { lathe_groove(job,i,mut path,c,value) }
+            else { lathe_axial(job,i,mut path,value,c.back,op.kind=="bore") }
+        if !ok { return false }
+    }
+    true
+}

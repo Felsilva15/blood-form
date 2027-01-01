@@ -1,0 +1,66 @@
+namespace bloodform
+
+// Each kerf is a chain of planar capsules. A proper intersection has
+// opposite endpoint signs on both supporting lines. Otherwise the closest
+// pair includes an endpoint, including collinear and parallel segments.
+priv fn sheet_straddles(a:CamSweep,b:CamSweep) -> bool {
+    let p=a.u*(b.y-a.y)-a.v*(b.x-a.x)
+    let q=p+a.u*b.v-a.v*b.u
+    (p<0.0 && q>0.0) || (p>0.0 && q<0.0)
+}
+
+priv fn sheet_intersects(a:CamSweep,b:CamSweep,width:f64) -> bool {
+    let d=width+1e-8
+    if a.x1+d<b.x0 || b.x1+d<a.x0 || a.y1+d<b.y0 || b.y1+d<a.y0 { return false }
+    if sheet_straddles(a,b) && sheet_straddles(b,a) { return true }
+    cam_axis_distance2(a,b.x,b.y)<=d*d || cam_axis_distance2(a,b.x+b.u,b.y+b.v)<=d*d ||
+        cam_axis_distance2(b,a.x,a.y)<=d*d || cam_axis_distance2(b,a.x+a.u,a.y+a.v)<=d*d
+}
+
+// Closed profiles and cutouts are convex. Once a complete loop releases
+// a piece, new operations cannot depend on the position of its interior.
+// A non-crossing chain is wholly inside or outside, so one sample suffices.
+priv fn sheet_released(path:CamPath,p:XY) -> bool {
+    let inside=false
+    let start=XY {x:0.0,y:0.0}
+    for i in 1..path.moves.len() {
+        let a:view CamMove=path.moves[i-1]
+        let b:view CamMove=path.moves[i]
+        if b.kind=="plunge" {
+            start=XY {x:b.x,y:b.y}
+            inside=false
+        } else if b.kind=="cut" {
+            if (a.y>p.y)!=(b.y>p.y) && p.x<a.x+(b.x-a.x)*((p.y-a.y)/(b.y-a.y)) { inside=!inside }
+            if b.x==start.x && b.y==start.y && inside { return true }
+        }
+    }
+    false
+}
+
+priv fn sheet_check(path:CamPath,candidate:CamPath,closed:bool,width:f64) -> str {
+    let last=candidate.moves.len()-2
+    let first:view CamMove=candidate.moves[2]
+    if sheet_released(path,XY {x:first.x,y:first.y}) { return "Cut inner details before releasing the surrounding contour" }
+    for i in 3..(last+1) {
+        let edge=cam_sweep(candidate.moves[i-1],candidate.moves[i])
+        if i>3 {
+            let prev=cam_sweep(candidate.moves[i-2],candidate.moves[i-1])
+            if edge.u*prev.u+edge.v*prev.v<0.0 &&
+                (edge.u*prev.v-edge.v*prev.u).abs()<=1e-9*(edge.span2*prev.span2).sqrt() {
+                return "Sheet path reverses over a cut"
+            }
+        }
+        for j in 3..(i-1) {
+            if closed && j==3 && i==last { continue }
+            if sheet_intersects(edge,cam_sweep(candidate.moves[j-1],candidate.moves[j]),width) {
+                return "Sheet path crosses itself or has insufficient clearance between cuts"
+            }
+        }
+        for j in 1..path.moves.len() {
+            if path.moves[j].kind=="cut" && sheet_intersects(edge,cam_sweep(path.moves[j-1],path.moves[j]),width) {
+                return "Overlapping sheet kerfs"
+            }
+        }
+    }
+    ""
+}

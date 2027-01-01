@@ -4,7 +4,7 @@
 
 **BloodForm** is a parametric CAD workbench that runs locally in your browser. Change a sketch dimension and BloodForm updates the dependent features and every linked instance in the assembly.
 
-BloodForm is an independent, experimental community project. Its CAD kernel, test gallery and [BloodUI](https://github.com/withden/blood-ui) interface are written in [Blood](https://blood-lang.org/) and compiled to WebAssembly.
+BloodForm is an independent, experimental community project. Its CAD and CAM kernel, test gallery and [BloodUI](https://github.com/withden/blood-ui) interface are written in [Blood](https://blood-lang.org/) and compiled to WebAssembly. The [Manufacturing workspace](docs/manufacturing.md) lets you create and simulate toolpaths offline.
 
 [Quick start](#quick-start) · [Kernel gallery](#kernel-gallery) · [Modeling](#modeling) · [Files and exports](#files-and-exports) · [Controls](#controls) · [Limitations](#limitations) · [Development](#development)
 
@@ -65,14 +65,15 @@ For free-form modeling, filter by **Patch solids** to inspect **Domed block** an
 
 ## Modeling
 
-Open **Design**, the first icon in the modeling toolbar, to switch between **Model** and **Assemble** in the same document. **Home → New assembly** starts a separate blank document. Choose **Insert** to [add parts from open tabs](docs/assembly-components.md). Try **Journal and thrust washers** in the gallery to see a shaft, a bearing and two copies of one washer.
+Open **Design**, the first icon in the modeling toolbar, to switch between **Model**, **Assemble** and **Manufacturing** in the same document. **Home → New assembly** starts a separate blank document. Choose **Insert** to [add parts from open tabs](docs/assembly-components.md). Try **Journal and thrust washers** in the gallery to see a shaft, a bearing and two copies of one washer.
 
 Select a ribbon tab to change the commands below it. The first tab returns to the current mode’s tools. Hover over a tool for details or press **/** to search the full command list.
 
 - In **Model**, use **Regions** to define closed contours and **Bodies** to choose which solid to edit. [**Insert**](docs/insert.png) adds solids and forms. **Modify** edits faces and bodies. **Construct** creates references and guides for **Surface** tools.
 - **Sheet Metal** creates and unfolds stock. **Weldments** creates members and exports cut lists. **Mold** applies plastic rules to housings, ribs and bosses.
+- Under **Design → Manufacturing**, choose **Milling**, **Turning** or **Sheet Cutting** and select **Create toolpath**. Use **Milling → Part relief** for the active solid. After generating a path, open **Simulation** to [review motion and remaining stock](docs/manufacturing.md).
 - In **Assemble**, **Components** manages source links and patterns. **Motion** sets up linkages and checks joint travel.
-- Both modes include **Drawings** for sheets and PDF export, **Inspect** for measurements, **Manage** for configurations and file exchange, and **View** for camera and display settings.
+- Model and Assemble include **Drawings** for sheets and PDF export, **Inspect** for measurements, **Manage** for configurations and file exchange, and **View** for camera and display settings.
 
 The file controls are at the top left. Click **+** at the bottom left to add a numbered **Part Studio**. **Home → New assembly** opens an assembly tab. Each project has its own history and camera. Use the pencil on the active tab to rename it. The browser restores open projects and the active tab on reload. **File → Save project** downloads the active project only.
 
@@ -180,6 +181,8 @@ In **Mitered guide window**, **Distance** sets the axial drop and **Second dista
 
 Selectable edges turn orange on hover. They include hole rims, pocket openings, floor edges, upright corners, sharp chamfer boundaries, and exposed ends of prism fillets. Smooth tangent seams have no selectable edge.
 
+To chamfer the top of a block with four rounded uprights, select all four straight sides and the four corner arcs in one **Chamfer** feature. You can pick them in any order. On a circular corner, a 1 mm equal setback reduces a 3 mm top radius to 2 mm. Keep the distance at or below the smallest selected corner radius.
+
 ## Files and exports
 
 ### Import a model
@@ -260,13 +263,17 @@ Review the [feature coverage table](docs/coverage.md) for operation-specific lim
 
 ## Development
 
+For an experimental [CAM simulation](docs/manufacturing.md), build the kernel with `pnpm kernel` and run `pnpm --silent cam examples/cam/shaft.json`. The command prints motion, remaining stock and an inert NC preview. Milling, turning and sheet cutting examples are in [examples/cam](examples/cam/).
+
 Run `pnpm blood:review` to read the latest commit in a [syntax-highlighted Blood viewer](tools/blood-syntax/). The guide also covers GitHub diffs in Chrome and the VS Code grammar.
 
-The [engineering requirements](AGENTS.md) define the responsibilities of the Blood packages and the browser host. External CAD projects are for reference only.
+The [engineering requirements](AGENTS.md) define the responsibilities of the Blood packages and the browser host. CAD, CAM and the gallery share [one kernel package](kernel/package.blood). External CAD and CAM projects are for reference only.
 
 | Component | Responsibilities |
 | --- | --- |
-| [CAD kernel](kernel/) | Profile construction, feature evaluation, solid operations, topology, assembly placement, measurements, sectioning, and file conversion |
+| [Shared kernel code](kernel/shared/) | Points, vectors, bounds, polygon geometry, tolerances and decimal formatting |
+| [CAD](kernel/cad/) | Profile construction, feature evaluation, solid operations, topology, assembly placement, measurements, sectioning, and file conversion |
+| [CAM](kernel/cam/) | [Milling](kernel/cam/milling/), [turning](kernel/cam/turning/), [sheet cutting](kernel/cam/sheet_cutting/), [stock simulation and checks](kernel/cam/simulation/), and [motion previews](kernel/cam/post/) |
 | [Test gallery](kernel/gallery/) | Case definitions, geometry checks, expected rejections, file validation and project serialization. The [BloodUI gallery](ui/gallery.blood) handles filtering, selection, camera controls and download commands. |
 | [Workbench UI](ui/) | [Home](ui/home.blood), [sample projects](ui/home_samples.blood), [Ribbon](ui/ribbon.blood), [Browser](ui/browser.blood), commands, interaction modes, menus, inspectors, the agent panel, the [DOM adapter](ui/dom.blood), and [theme tokens](ui/theme.blood) |
 | [TypeScript host](src/) | Browser events, file access, local storage, viewport rendering, and picking |
@@ -279,7 +286,7 @@ After editing Blood source, rebuild the affected package with `pnpm kernel` or `
 | --- | --- |
 | `pnpm build` | Checks, tests, and compiles both Blood packages, verifies their WebAssembly interfaces, type-checks the host, and produces `dist/BloodForm.html` and `dist/KernelGallery.html` |
 | `pnpm gallery` | Rebuilds both Blood packages and the offline gallery |
-| `pnpm test` | Runs the model and export tests against the compiled kernel |
+| `pnpm test` | Runs CAD, export and CAM simulation tests against the compiled kernel |
 | `pnpm ui` | Runs the Playwright suite against the built workbench and tests the local agent with an isolated CLI |
 | `pnpm verify` | Runs the full build, model tests, and browser tests |
 | `pnpm artwork` | Regenerates the logo PNGs and workbench screenshots from a completed build |

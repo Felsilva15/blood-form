@@ -1,0 +1,38 @@
+namespace bloodform
+
+// Clamp checks use the continuous move and never consult the sampled stock.
+// The cutter and shank are one vertical cylinder extending upward indefinitely.
+// In XY the nearest pair is an intersection, an endpoint against the box,
+// or a box corner against the finite segment. Contact counts as a hit.
+priv fn cam_clamp_hit(s:CamSweep,box:CamBox,r:f64) -> bool {
+    let limit=r+1e-8
+    let right=box.x+box.width
+    let top=box.y+box.length
+    if s.z>box.z+box.height+1e-8 || s.x1+limit<box.x || s.x0-limit>right ||
+        s.y1+limit<box.y || s.y0-limit>top { return false }
+    // Separating axes of the segment and rectangle: X, Y, and the segment normal.
+    if s.x1>=box.x && s.x0<=right && s.y1>=box.y && s.y0<=top {
+        let cross=s.u*(box.y+0.5*box.length-s.y)-s.v*(box.x+0.5*box.width-s.x)
+        if 2.0*cross.abs()<=s.u.abs()*box.length+s.v.abs()*box.width { return true }
+    }
+    for t in [0.0f64,1.0] {
+        let x=s.x+t*s.u
+        let y=s.y+t*s.v
+        let dx=x-std.num.clamp(x,box.x,right)
+        let dy=y-std.num.clamp(y,box.y,top)
+        if dx*dx+dy*dy<=limit*limit { return true }
+    }
+    for x in [box.x,right] {
+        for y in [box.y,top] {
+            if cam_axis_distance2(s,x,y)<=limit*limit { return true }
+        }
+    }
+    false
+}
+
+priv fn cam_valid_box(b:CamBox) -> bool {
+    for v in [b.x,b.y,b.z,b.width,b.length,b.height] {
+        if !v.is_finite() || v.abs()>100000.0 { return false }
+    }
+    b.width>0.0 && b.length>0.0 && b.height>0.0
+}

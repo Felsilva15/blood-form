@@ -14,7 +14,7 @@ Try **Balance beam with sliding weights** in the Inspection gallery. The aluminu
 
 ## Calculation and precision
 
-The [Blood evaluator](../kernel/inertia.blood) uses signed volume integrals from the closed faceted boundary, including cavities. It rotates each member's tensor into the world axes and applies the parallel-axis theorem about the combined center. After finding the principal axes, the evaluator projects them back into each member’s frame to compute the moments. This avoids subtracting large, nearly equal world terms when an assembly contains a long tilted member. Each unsuppressed placement contributes its own mass at its solved pose. Nested assemblies retain their member densities. Overlapping material counts once per placement.
+The [Blood evaluator](../kernel/cad/analysis/inertia.blood) uses signed volume integrals from the closed faceted boundary, including cavities. It rotates each member's tensor into the world axes and applies the parallel-axis theorem about the combined center. After finding the principal axes, the evaluator projects them back into each member’s frame to compute the moments. This avoids subtracting large, nearly equal world terms when an assembly contains a long tilted member. Each unsuppressed placement contributes its own mass at its solved pose. Nested assemblies retain their member densities. Overlapping material counts once per placement.
 
 The report uses the faceted boundary for every term, so its mass and center for curved stock can differ from the analytic values in Mass properties. The display rounds to four decimals.
 

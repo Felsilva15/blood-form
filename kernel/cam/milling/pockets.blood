@@ -1,0 +1,84 @@
+namespace bloodform
+
+// A face pass enters outside the stock. For pockets, inset the path by the
+// tool radius and finish the full boundary, including the strips missed by
+// round tool ends between reversing rows. The four inside corners retain R.
+priv fn mill_raster(job:CamJob,op:CamOp,mut points:Vec<XY>) -> str {
+    let face=op.kind=="face"
+    if op.step_over<=0.0 || op.step_over>job.tool.diameter { return "Expected 0 < step_over <= tool diameter" }
+    if face {
+        if op.x!=0.0 || op.y!=0.0 || op.width!=0.0 || op.length!=0.0 { return "Facing uses the entire stock" }
+    } else if op.width-job.tool.diameter<=CAM_XY_EPS || op.length-job.tool.diameter<=CAM_XY_EPS ||
+        op.x<0.0 || op.y<0.0 || op.x+op.width>job.stock.width || op.y+op.length>job.stock.length {
+        return "Pocket must fit on stock and be wider and longer than the cutter"
+    }
+    let r=job.tool.diameter*0.5
+    let x0=if face { -r } else { op.x+r }
+    let x1=if face { job.stock.width+r } else { op.x+op.width-r }
+    let y0=if face { 0.0 } else { op.y+r }
+    let y1=if face { job.stock.length } else { op.y+op.length-r }
+    let intervals=((y1-y0)/op.step_over).ceil()
+    if intervals>24999.0 { return CAM_XY_LIMIT }
+    let n=intervals.to_u64()
+    for i in 0..(n+1) {
+        let y=if i==n { y1 } else { y0+(y1-y0)*i.to_f64()/intervals }
+        points.push(XY {x:if i%2==0 { x0 } else { x1 },y})
+        points.push(XY {x:if i%2==0 { x1 } else { x0 },y})
+    }
+    if !face {
+        let end=points[points.len()-1].x
+        let other=if end==x0 { x1 } else { x0 }
+        points.push(XY {x:end,y:y0})
+        points.push(XY {x:other,y:y0})
+        points.push(XY {x:other,y:y1})
+        points.push(XY {x:end,y:y1})
+    }
+    ""
+}
+
+// Scan mid-rows, counting only one edge per vertex via a half-open Y test.
+// Each connecting chord lies inside the convex inset. A final loop clears
+// the margins where the nearest row would end short of an oblique wall.
+priv fn mill_polygon_pocket(job:CamJob,op:CamOp,mut points:Vec<XY>) -> str {
+    if op.x!=0.0 || op.y!=0.0 || op.width!=0.0 || op.length!=0.0 {
+        return "Specify a rectangular pocket or polygon points, not both"
+    }
+    if op.step_over<=0.0 || op.step_over>job.tool.diameter { return "Expected 0 < step_over <= tool diameter" }
+    let inset=cam_xy_pocket_inset(job.stock,op.points,job.tool.diameter*0.5)
+    if inset.is_empty() { return "Pocket needs 3 to 256 strictly convex vertices on stock and room for the cutter" }
+    let low=inset[0].y
+    let high=low
+    for p in inset {
+        low=std.num.min(low,p.y)
+        high=std.num.max(high,p.y)
+    }
+    let rows=((high-low)/op.step_over).ceil()
+    if rows<1.0 || rows>24999.0 { return CAM_XY_LIMIT }
+    for i in 0..rows.to_u64() {
+        let y=low+(high-low)*(i.to_f64()+0.5)/rows
+        let left=job.stock.width
+        let right=0.0f64
+        for j in 0..inset.len() {
+            let a=inset[j]
+            let b=inset[(j+1)%inset.len()]
+            if (a.y>y)==(b.y>y) { continue }
+            let x=a.x+(b.x-a.x)*((y-a.y)/(b.y-a.y))
+            left=std.num.min(left,x)
+            right=std.num.max(right,x)
+        }
+        if right<=left { return "Degenerate pocket scanline" }
+        points.push(XY {x:if i%2==0 { left } else { right },y})
+        points.push(XY {x:if i%2==0 { right } else { left },y})
+    }
+    let end=points[points.len()-1]
+    let first=0u64
+    let best=1e30f64
+    for j in 0..inset.len() {
+        let dx=inset[j].x-end.x
+        let dy=inset[j].y-end.y
+        let d=dx*dx+dy*dy
+        if d<best { first=j; best=d }
+    }
+    for j in 0..(inset.len()+1) { points.push(inset[(j+first)%inset.len()]) }
+    ""
+}

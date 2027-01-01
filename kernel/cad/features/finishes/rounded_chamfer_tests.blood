@@ -1,0 +1,54 @@
+namespace bloodform
+
+priv fn rounded_box_edges(reference:u64,radius:f64) -> Feature {
+    Feature {dress:1,reference,radius,edge:201,extra_edges:[
+        EdgeRef {reference,edge:202},EdgeRef {reference,edge:203},EdgeRef {reference,edge:204}]}
+}
+
+priv fn rounded_box_bevel(picks:[u64],distance:f64) -> Feature {
+    let bevel=Feature {dress:2,bevel:distance}
+    for i in 0..picks.len() {
+        let edge=picks[i]
+        let reference=if edge>=401 { 4u64 } else { 1u64 }
+        if i==0 { bevel.edge=edge; bevel.reference=reference }
+        else { bevel.extra_edges.push(EdgeRef {reference,edge}) }
+    }
+    bevel
+}
+
+test "a chamfer around the eight edges of a rounded cap uses the whole original perimeter" {
+    for radius in [3.0f64,5.0] {
+        let fs:Vec<Feature>=[Feature {width:60.0,length:60.0,depth:26.0},
+            Feature {width:36.0,length:36.0,depth:16.0,cut:true,reference:1},
+            rounded_box_edges(2,5.0),rounded_box_edges(1,radius)]
+        let raw=History {}
+        assert replay(fs,mut raw)==0
+        let volume=volume_of(raw.model.faces)
+        let distance=1.0
+        // A section at inset t has the same straight lengths and radius R-t.
+        // Integrate its area loss through the bevel using 32 chords per quadrant.
+        let straight=4.0*(60.0-2.0*radius)
+        let circle=64.0*(PI/64.0).sin()
+        let removed=distance*distance*(straight/2.0+circle*(radius-distance/3.0))
+        for picks in [[3u64,4,665,765,1,2,465,565],[465u64,565,665,765,1,2,3,4],[1u64,2,3,4,465,565,665,765]] {
+            let finished=History {}
+            let part=fs.clone()
+            part.push(rounded_box_bevel(picks,distance))
+            assert replay(part,mut finished)==0
+            assert (volume-volume_of(finished.model.faces)-removed).abs()<1e-6
+            assert watertight(finished)
+        }
+    }
+}
+
+test "a rounded chamfer rejects an unavailable cap and a distance beyond the corner radius" {
+    let fs:Vec<Feature>=[Feature {width:60.0,length:60.0,depth:26.0},
+        Feature {width:36.0,length:36.0,depth:16.0,cut:true,reference:1},
+        rounded_box_edges(2,5.0),rounded_box_edges(1,3.0),
+        rounded_box_bevel([3,4,665,765,1,2,465,565],3.5)]
+    let h=History {}
+    assert replay(fs,mut h)==522
+    fs[4]=rounded_box_bevel([3,4,667],1.0)
+    let missing=History {}
+    assert replay(fs,mut missing)==521
+}

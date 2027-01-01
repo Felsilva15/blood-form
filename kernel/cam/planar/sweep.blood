@@ -1,0 +1,25 @@
+namespace bloodform
+
+// A flat vertical cutter moving either axially or at fixed Z sweeps a
+// capsule in XY. All points of that footprint reach the lower tip Z.
+priv struct CamSweep {
+    x:f64,y:f64,u:f64,v:f64,span2:f64
+    x0:f64,x1:f64,y0:f64,y1:f64,z:f64
+}
+
+priv fn cam_sweep(a:CamMove,b:CamMove) -> CamSweep {
+    let u=b.x-a.x
+    let v=b.y-a.y
+    CamSweep {x:a.x,y:a.y,u,v,span2:u*u+v*v,
+        x0:std.num.min(a.x,b.x),x1:std.num.max(a.x,b.x),
+        y0:std.num.min(a.y,b.y),y1:std.num.max(a.y,b.y),z:std.num.min(a.z,b.z)}
+}
+
+priv fn cam_axis_distance2(s:CamSweep,x:f64,y:f64) -> f64 {
+    let dx=x-s.x
+    let dy=y-s.y
+    let t=if s.span2==0.0 { 0.0 } else { std.num.clamp((dx*s.u+dy*s.v)/s.span2,0.0,1.0) }
+    dx-=t*s.u
+    dy-=t*s.v
+    dx*dx+dy*dy
+}

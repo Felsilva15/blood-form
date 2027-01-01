@@ -1,0 +1,226 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct CamBounds { min:Vec<f64>,max:Vec<f64> }
+
+priv struct CamChoice { key:str,label:str,icon:str,help:str }
+
+priv fn cam_choices() -> Vec<CamChoice> {
+    [
+        CamChoice {key:"relief",label:"Part relief",icon:"cad-surface",help:"Mill a relief from the active part"},
+        CamChoice {key:"face",label:"Face",icon:"cad-plane",help:"Face the top of rectangular stock"},
+        CamChoice {key:"pocket",label:"Pocket",icon:"cad-pocket",help:"Mill a rectangular pocket"},
+        CamChoice {key:"drill",label:"Drill",icon:"cad-hole",help:"Peck drill at a specified point"},
+        CamChoice {key:"turn",label:"Turn",icon:"cad-revolve",help:"Turn a bar to an outside radius"},
+        CamChoice {key:"turn-face",label:"Face",icon:"cad-plane",help:"Face the end of a bar"},
+        CamChoice {key:"groove",label:"Groove",icon:"cad-slot",help:"Cut an external groove"},
+        CamChoice {key:"turn-drill",label:"Center drill",icon:"cad-hole",help:"Peck drill along the bar axis"},
+        CamChoice {key:"sheet",label:"Sheet cut",icon:"cad-regions",help:"Laser cut a convex opening"},
+        CamChoice {key:"sheet-profile",label:"Profile",icon:"cad-polygon",help:"Laser cut outside a convex profile"},
+        CamChoice {key:"sheet-trace",label:"Trace",icon:"cad-polyline",help:"Follow an open line with the laser"}
+    ]
+}
+
+priv fn cam_capability(key:str) -> str {
+    match key {
+        "turn" | "turn-face" | "groove" | "turn-drill"=>"Turning"
+        "sheet" | "sheet-profile" | "sheet-trace"=>"Sheet Cutting"
+        _=>"Milling"
+    }
+}
+
+// Command search spans all capabilities. A ribbon tab shows just its own tools.
+priv fn cam_commands(s:State,capability:str) -> str {
+    let searching=capability.is_empty()
+    let ready=!s.preview && s.final_view
+    let title=if searching { "Create toolpath · Manufacturing (CAM)" } else { "Create toolpath" }
+    let start=ribbon_action("cam",title,Caption {icon:"cad-sweep",help:"Create and simulate a CAM toolpath"},ready)
+    let tools=""
+    for item in cam_choices() {
+        let group=cam_capability(item.key)
+        if !searching && group!=capability { continue }
+        let enabled=ready && (item.key!="relief" || s.has_part)
+        if searching && !enabled { continue }
+        let label=if searching { "${item.label} · CAM $group" } else { item.label.clone() }
+        tools.push(ribbon_action("cam-${item.key}",label,Caption {icon:item.icon.clone(),help:item.help.clone()},enabled))
+    }
+    if searching { "${start}${tools}" } else { "${command_group("Setup",start)}${command_group(capability,tools)}" }
+}
+
+priv fn cam_simulation_commands(s:State) -> str {
+    let ready=!s.cam_last.is_empty() && !s.preview && s.final_view
+    let status=if s.preview || !s.final_view { "Finish editing to review a toolpath." }
+        else if !ready { "Generate a toolpath<span class=\"cam-sources\"> in Milling, Turning or Sheet Cutting</span>." }
+        else { "${cam_capability(s.cam_last)} · ${cam_operation_name(s.cam_last)}" }
+    let playback=ribbon_action("cam-review","Review toolpath",Caption {icon:"cad-inspect",help:"Review the last generated toolpath"},ready)
+    playback.push(ribbon_action("cam-play","Play",Caption {icon:"play",help:"Play the last generated toolpath"},ready))
+    let files=ribbon_action("cam-job-download","Job JSON",Caption {icon:"file",help:"Download the toolpath settings"},ready)
+    files.push(ribbon_action("cam-download","Download report",Caption {icon:"download",help:"Download the moves and stock simulation"},ready))
+    "${command_group("Playback",playback)}${command_group("Export",files)}<span class=\"cam-status\">$status</span>"
+}
+
+priv fn cam_operation(s:State) -> str {
+    if s.values.lookup("operation") is .Some(key) { return key }
+    let initial=match s.ribbon_tab {
+        "Turning"=>"turn"
+        "Sheet Cutting"=>"sheet"
+        _=>if s.cam_box.is_some() { "relief" } else { "pocket" }
+    }
+    if !s.cam_last.is_empty() && cam_capability(s.cam_last)==cam_capability(initial) {
+        return s.cam_last.clone()
+    }
+    initial
+}
+
+// Use the kernel's bounds only to prefill editable stock dimensions. The
+// kernel replays the document and checks that the part fits before planning.
+priv struct CamField { key:str,label:str,initial:f64,unit:str="mm" }
+
+priv fn cam_fields(s:State,key:str) -> Vec<CamField> {
+    let group=cam_capability(key)
+    let turn=group=="Turning"
+    let sheet=group=="Sheet Cutting"
+    let width=60.0f64
+    let length=40.0f64
+    let depth=if sheet { 2.0f64 } else { 10.0f64 }
+    if key=="relief" {
+        let .Some(bounds)=s.cam_box else { return [] }
+        if bounds.min.len()!=3 || bounds.max.len()!=3 { return [] }
+        width=(bounds.max[0]-bounds.min[0]).ceil()
+        length=(bounds.max[1]-bounds.min[1]).ceil()
+        depth=(bounds.max[2]-bounds.min[2]).ceil()+1.0
+        if width<=0.0 || length<=0.0 || depth<=1.0 { return [] }
+    }
+    let fields:Vec<CamField>=[]
+    if turn {
+        fields.push(CamField {key:"stock_radius",label:"Stock radius",initial:16.0})
+        fields.push(CamField {key:"stock_depth",label:"Bar length",initial:60.0})
+    } else {
+        fields.push(CamField {key:"stock_width",label:"Stock width",initial:width})
+        fields.push(CamField {key:"stock_length",label:"Stock length",initial:length})
+        fields.push(CamField {key:"stock_depth",label:if sheet { "Thickness" } else { "Stock depth" },initial:depth})
+    }
+    fields.push(CamField {key:"clearance",label:"Clearance",initial:4.0})
+    let tool_label=if sheet { "Kerf width" } else if key=="groove" { "Blade width" } else { "Tool diameter" }
+    fields.push(CamField {key:"diameter",label:tool_label,initial:if sheet { 1.0 } else { 4.0 }})
+    if !sheet {
+        fields.push(CamField {key:"flute",label:if turn { "Tool reach" } else { "Flute length" },initial:if turn { 35.0 } else { std.num.max(depth,12.0) }})
+    }
+    fields.push(CamField {key:"feed",label:"Feed",initial:if sheet { 1200.0 } else if turn { 180.0 } else { 320.0 },unit:"mm/min"})
+    fields.push(CamField {key:"plunge",label:if sheet { "Pierce" } else { "Plunge" },initial:if sheet { 50.0 } else { 80.0 },unit:"mm/min"})
+    if sheet { return fields }
+    if turn {
+        let step=match key { "turn-face"=>"Axial step", "turn-drill"=>"Peck depth", _=>"Radial step" }
+        fields.push(CamField {key:"step_down",label:step,initial:if key=="turn-drill" { 4.0 } else { 2.0 }})
+        if key=="groove" {
+            fields.push(CamField {key:"z",label:"Front wall Z",initial: -18.0})
+            fields.push(CamField {key:"x",label:"Floor radius",initial:10.0})
+            fields.push(CamField {key:"length",label:"Groove width",initial:6.0})
+        } else if key=="turn-face" {
+            fields.push(CamField {key:"length",label:"Face allowance",initial:3.0})
+        } else if key=="turn-drill" {
+            fields.push(CamField {key:"length",label:"Hole depth",initial:24.0})
+        } else {
+            fields.push(CamField {key:"x",label:"Final radius",initial:12.0})
+            fields.push(CamField {key:"length",label:"Turn length",initial:30.0})
+        }
+        return fields
+    }
+    fields.push(CamField {key:"step_down",label:"Step down",initial:2.0})
+    if key!="drill" { fields.push(CamField {key:"step_over",label:"Step over",initial:2.0}) }
+    if key=="relief" {
+        let pitch=std.num.max(width,length)/32.0
+        fields.push(CamField {key:"columns",label:"Grid columns",initial:(width/pitch).ceil(),unit:""})
+        fields.push(CamField {key:"rows",label:"Grid rows",initial:(length/pitch).ceil(),unit:""})
+    } else {
+        fields.push(CamField {key:"depth",label:"Cut depth",initial:if key=="face" { 1.0 } else { 5.0 }})
+        if key=="pocket" || key=="drill" {
+            fields.push(CamField {key:"x",label:if key=="pocket" { "Start X" } else { "Center X" },initial:if key=="pocket" { 15.0 } else { 30.0 }})
+            fields.push(CamField {key:"y",label:if key=="pocket" { "Start Y" } else { "Center Y" },initial:if key=="pocket" { 10.0 } else { 20.0 }})
+        }
+        if key=="pocket" {
+            fields.push(CamField {key:"width",label:"Pocket width",initial:30.0})
+            fields.push(CamField {key:"length",label:"Pocket length",initial:20.0})
+        }
+    }
+    fields
+}
+
+priv fn cam_number(s:State,item:CamField) -> str {
+    let grid=item.unit.is_empty()
+    let range=if grid { "min=\"1\" max=\"64\" step=\"1\"" }
+        else if item.key=="z" { "max=\"0\" step=\"any\"" }
+        else if item.key=="x" || item.key=="y" { "min=\"0\" step=\"any\"" }
+        else { "min=\"0.001\" step=\"any\"" }
+    let attrs="name=\"${item.key}\" type=\"number\" $range required"
+    let current=s.values.lookup(item.key) ?? "${item.initial}"
+    let field=entry(item.label,Entry {attrs,value:current})
+    let unit=if grid { "" } else { " <small>${item.unit}</small>" }
+    "<label><span>${label_text(item.label)}$unit</span>$field</label>"
+}
+
+priv fn cam_operation_name(key:str) -> str {
+    match key {
+        "relief"=>"Part relief · Active model"
+        "face"=>"Face milling"
+        "pocket"=>"Pocket milling"
+        "drill"=>"Peck drilling"
+        "turn"=>"Outside turning"
+        "turn-face"=>"Facing"
+        "groove"=>"Grooving"
+        "turn-drill"=>"Center drilling"
+        "sheet"=>"Laser cutout"
+        "sheet-profile"=>"Laser outside profile"
+        "sheet-trace"=>"Laser open trace"
+        _=>""
+    }
+}
+
+priv fn cam_dialog(s:State) -> str {
+    let key=cam_operation(s)
+    let group=cam_capability(key)
+    let options=""
+    for item in cam_choices() {
+        if cam_capability(item.key)!=group { continue }
+        if item.key=="relief" && !s.cam_box.is_some() { continue }
+        options.push(option(item.key,cam_operation_name(item.key),key==item.key))
+    }
+    let out=heading("Create toolpath")
+    out.push("<div class=\"cam-layout\"><form id=\"cam-form\">")
+    let selector=select_control("operation",options,SelectInput {label:"Operation",attrs:" id=\"cam-operation\" name=\"operation\""})
+    out.push("<label class=\"cam-operation\"><span>${label_text("Operation")}</span>$selector</label>")
+    let note=match key {
+        "relief"=>"Uses the active part. Supports planar extrusions, circular cuts and faceted fillets and chamfers."
+        "turn"=>"Round stock. X is the radius and Z starts at the front of the bar."
+        "turn-face"=>"Remove the face allowance from the front of the bar in axial steps."
+        "groove"=>"Measure Z from the front of the bar. The groove extends toward negative Z."
+        "turn-drill"=>"Peck drill along the bar axis from the front face at Z zero."
+        "sheet"=>"Enter a convex opening on a blank sheet. The kernel compensates for kerf."
+        "sheet-profile"=>"Enter a convex outline. The laser cuts outside the profile to allow for kerf."
+        "sheet-trace"=>"Enter at least two points. The laser follows the open line without a kerf offset."
+        _=>"Blank stock. Measure X and Y from the lower left of the top face."
+    }
+    out.push("<p class=\"cam-note\">$note</p>")
+    out.push("<fieldset class=\"cam-fields\"><legend>Stock</legend>")
+    for item in cam_fields(s,key) {
+        if item.key=="diameter" {
+            let title=if group=="Sheet Cutting" { "Laser" } else { "Tool and feeds" }
+            out.push("</fieldset><fieldset class=\"cam-fields\"><legend>$title</legend>")
+        }
+        if item.key=="step_down" { out.push("</fieldset><fieldset class=\"cam-fields\"><legend>Cut settings</legend>") }
+        out.push(cam_number(s,item))
+    }
+    out.push("</fieldset>")
+    if group=="Sheet Cutting" {
+        let label=match key { "sheet-trace"=>"Trace points","sheet-profile"=>"Profile vertices",_=>"Cutout vertices" }
+        let points=if key=="sheet-trace" { "10,10\n30,30\n50,10" } else { "15,10\n45,10\n45,30\n15,30" }
+        let input=entry(label,Entry {attrs:"name=\"points\" rows=\"4\" required maxlength=\"8192\" spellcheck=\"false\"",
+            multiline:true,value:s.values.lookup("points") ?? points})
+        out.push("<label class=\"cam-points\"><span>$label · X,Y per line (mm)</span>$input</label>")
+    }
+    out.push("<div role=\"alert\" id=\"cam-error\">${escape(s.query)}</div><div class=\"group\">")
+    out.push(push_button("type=\"button\" id=\"cancel\"","Close"))
+    out.push(control("id=\"cam-generate\" type=\"submit\" class=\"primary\"","Generate toolpath",Control {variant:.Default}))
+    out.push("</div></form><section class=\"cam-preview\" aria-label=\"Toolpath preview\">${cam_preview(s)}</section></div>")
+    out
+}

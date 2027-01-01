@@ -101,6 +101,10 @@ priv struct State {
     comparison:Vec<f64>=[]
     body_measures:Vec<BodyVolume>=[]
     inertia:Option<InertiaReport> = .None
+    cam_box:Option<CamBounds> = .None
+    cam_last:str = ""
+    cam_summary:Option<CamSummary> = .None
+    cam_move:Option<CamPosition> = .None
     link_tabs:Vec<LinkTab>=[]
     document_name:str = ""
     clipboard_count:u32 = 0
@@ -173,6 +177,8 @@ priv struct State {
     ribbon_tab:str = ""
     studio_open:bool = true
     assembly_open:bool = true
+    manufacturing_open:bool = false
+    manufacturing:bool = false
     assembly: bool = false
     tool_id: i32 = -1
     projected:Vec<Corner> = []
@@ -241,6 +247,12 @@ priv fn preview_name(s:State) -> str {
 
 priv fn panel(s:State) -> str {
     match s.region_name {
+        "cam"=>cam_dialog(s)
+        "cam-operation"=>cam_operation(s)
+        "cam-job"=>cam_job(s)
+        "cam-preview"=>cam_preview(s)
+        "cam-position"=>cam_position(s)
+        "cam-play"=>cam_play(s)
         "offset-key"=>offset_edge_key(s)
         "offset-gap"=>offset_edge_gap(s)
         "fill-mode"=>fill_mode(s)
@@ -352,6 +364,7 @@ priv fn panel(s:State) -> str {
         "save-copy"=>save_copy(s)
         "landing" => landing(s)
         "clear-local" => clear_local(s)
+        "workspace-next" => workspace_after_close(s)
         "close-workspace" => close_workspace(s)
         "edge" => edge_label(s,s.edge_source,s.tool_id.to_u32())
         "menu" => popup(s)

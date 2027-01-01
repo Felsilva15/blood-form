@@ -22,7 +22,7 @@ In the gallery, open **Tapered die insert**, select **Die pull**, then run **Dra
 
 ## Geometry and limits
 
-The [Blood kernel](../kernel/draft_analysis.blood) rebuilds the part and checks the closed boundary. It includes all material surfaces, including caps, bores and enclosed cavities. Suppressed features follow normal history evaluation. For each outward unit normal `n` and unit pull `d`, the signed angle is `atan2(n · d, |n × d|)`. Each triangle contributes its actual area once. Comparisons allow 0.000000001° of angular roundoff, and perpendicular caps stay at ±90°.
+The [Blood kernel](../kernel/cad/analysis/draft_analysis.blood) rebuilds the part and checks the closed boundary. It includes all material surfaces, including caps, bores and enclosed cavities. Suppressed features follow normal history evaluation. For each outward unit normal `n` and unit pull `d`, the signed angle is `atan2(n · d, |n × d|)`. Each triangle contributes its actual area once. Comparisons allow 0.000000001° of angular roundoff, and perpendicular caps stay at ±90°.
 
 The report always uses the faceted boundary. Curved surfaces, including tapered circular profiles, can produce different areas or angles than their smooth equivalents. The check is local to each triangle and does not test visibility, clearance, interference or undercuts. It covers the current part only.
 
@@ -30,4 +30,4 @@ The report always uses the faceted boundary. Curved surfaces, including tapered 
 
 `engine.draftAnalysis(features, options)` returns the unit direction, tolerance, total faceted area and three bands named `positive`, `neutral` and `negative`. Each band contains `area`, `percent`, `facets`, `minimum` and `maximum`. Empty bands have zero facets and no meaningful angle range. Pass either `axis` (0 for X, 1 for Y, 2 for Z) or `reference` (one-based feature index). Both may be omitted for positive Z. The other options are `reverse` and `tolerance`.
 
-The `cad_draft_analysis` export accepts those fields alongside `features` in a JSON request of up to 1 MiB. It returns JSON byte length on success, the required size for a short buffer or a negative status on error. The [native](../kernel/draft_analysis_tests.blood), [compiled](../tests/draft-analysis.test.ts) and [offline](../tests/draft-analysis.spec.ts) tests cover signed areas, invalid input, linked axes, suppression, rotations, openings and the read-only workflow.
+The `cad_draft_analysis` export accepts those fields alongside `features` in a JSON request of up to 1 MiB. It returns JSON byte length on success, the required size for a short buffer or a negative status on error. The [native](../kernel/cad/analysis/draft_analysis_tests.blood), [compiled](../tests/draft-analysis.test.ts) and [offline](../tests/draft-analysis.spec.ts) tests cover signed areas, invalid input, linked axes, suppression, rotations, openings and the read-only workflow.

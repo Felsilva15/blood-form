@@ -1,0 +1,224 @@
+.cam-status {
+  margin-inline: 10px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.3;
+  min-width: min(180px, 50cqi);
+  text-wrap: balance;
+}
+@container commands (max-width: 490px) {
+  .cam-sources {
+    display: none;
+  }
+  .cam-status {
+    min-width: 110px;
+    margin-inline: 5px;
+    font-size: 11px;
+  }
+}
+dialog:has(.cam-layout) {
+  width: min(980px, 95vw);
+  max-width: 95vw;
+  max-height: 94dvh;
+  padding: 20px;
+}
+.cam-layout {
+  display: grid;
+  grid-template-columns: 328px minmax(0, 1fr);
+  gap: 22px;
+}
+#cam-form {
+  min-width: 0;
+  max-height: calc(94dvh - 82px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 3px 8px 0 3px;
+}
+#cam-form label,
+.cam-fields {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  font-size: 12px;
+}
+.cam-operation {
+  grid-template-columns: auto 1fr;
+  align-items: center;
+}
+.cam-operation select {
+  margin-left: 8px;
+}
+.cam-note,
+.cam-preview p {
+  margin: 7px 0 0;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.cam-fields {
+  border: 0;
+  border-top: 1px solid var(--line);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 14px 0 0;
+  padding: 8px 0 0;
+  gap: 8px 12px;
+}
+.cam-fields legend {
+  padding: 0 8px 0 0;
+  font-weight: 600;
+}
+.cam-fields span {
+  color: var(--muted);
+}
+.cam-fields small {
+  font-size: 11px;
+  float: right;
+}
+.cam-fields input {
+  height: 30px;
+  font-variant-numeric: tabular-nums;
+}
+.cam-points {
+  margin-top: 12px;
+}
+.cam-points textarea {
+  resize: vertical;
+  font:
+    12px/1.5 ui-monospace,
+    monospace;
+  width: 100%;
+  padding: 6px;
+}
+#cam-error:not(:empty) {
+  margin-top: 10px;
+  color: var(--danger);
+}
+#cam-form .group {
+  position: sticky;
+  bottom: 0;
+  margin: 6px 0 0;
+  padding: 10px 0 2px;
+  background: var(--dialog-bg);
+}
+.cam-preview {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 10px;
+}
+.cam-view {
+  flex: 1;
+  min-height: 240px;
+  position: relative;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--control-radius);
+  background: var(--work);
+}
+#cam-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 8px;
+  text-align: center;
+  padding: 24px;
+  color: var(--muted);
+}
+#cam-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.cam-key,
+.cam-controls,
+.cam-downloads {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.cam-key {
+  position: absolute;
+  top: 10px;
+  left: 12px;
+  font-size: 11px;
+}
+.cam-key span::before {
+  content: '';
+  display: inline-block;
+  width: 15px;
+  vertical-align: middle;
+  border-top: 2px solid var(--axis-z);
+  margin-right: 5px;
+}
+.cam-key .rapid::before {
+  border-top: 2px dashed var(--brand-ink);
+}
+.cam-key .plunge::before {
+  border-color: var(--axis-y);
+}
+#cam-step {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  height: 24px;
+  padding: 0;
+}
+#cam-play {
+  min-width: 56px;
+  background: var(--soft);
+}
+#cam-position {
+  font:
+    12px/1.4 ui-monospace,
+    monospace;
+  color: var(--muted);
+}
+#cam-results {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 20px;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+#cam-results .stat {
+  margin: 0;
+  font-size: 12px;
+  flex-wrap: wrap;
+}
+.cam-downloads {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+@media (max-width: 840px) {
+  .cam-layout {
+    grid-template-columns: 1fr;
+    gap: 16px;
+  }
+  dialog:has(.cam-layout) {
+    width: min(550px, 96vw);
+    padding: 15px;
+  }
+  #cam-form {
+    max-height: none;
+    overflow: visible;
+    padding: 0;
+  }
+  #cam-form .group {
+    position: static;
+  }
+  .cam-view {
+    min-height: clamp(210px, 55vw, 320px);
+  }
+  .cam-view:has(#cam-empty) {
+    min-height: 140px;
+  }
+  #cam-empty {
+    padding: 12px;
+  }
+  #cam-results .stat {
+    display: grid;
+    gap: 2px;
+  }
+}

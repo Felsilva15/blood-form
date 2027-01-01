@@ -1,8 +1,5 @@
 namespace bloodform
 
-@derive(Copy, std.Json)
-pub struct XY { x: f64, y: f64 }
-
 // Work in the unit bounding box. The user can change feature width and
 // length independently without losing the original sketch coordinates.
 priv fn unit_path(path: [XY]) -> Vec<XY> {

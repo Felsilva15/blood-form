@@ -39,4 +39,4 @@ In **Model**, press **/** and select **Scale by axis**. Enter a positive multipl
 
 **Replace** updates the complete part. **Keep original** turns the scaled copy into a tool for **Join**, **Cut** or **Intersect**. Each factor can range from 0.000001 to 10,000. The result must remain a valid solid within the modeling bounds.
 
-The [kernel](../kernel/bodies.blood) transforms boundary planes and all earlier Boolean partitions together so subsequent cuts meet the scaled faces. Equal factors retain eligible analytic solids. Different factors use faceted curves for measurements and exchange. The [gallery](../kernel/gallery/axis_scale.blood) demonstrates an oval tube and a tray inset from a copy of its own stock.
+The [kernel](../kernel/cad/features/bodies.blood) transforms boundary planes and all earlier Boolean partitions together so subsequent cuts meet the scaled faces. Equal factors retain eligible analytic solids. Different factors use faceted curves for measurements and exchange. The [gallery](../kernel/gallery/axis_scale.blood) demonstrates an oval tube and a tray inset from a copy of its own stock.

@@ -57,7 +57,10 @@ checkLine('let raw = r#"// $value"#', { $value: 'string.quoted.double.raw' })
 // Carry the TextMate state across lines, as the editor does. An unterminated
 // scope can turn the remainder of an otherwise valid file into a single color.
 const cwd = new URL('../../../', import.meta.url)
-const files = globSync(['kernel/*.blood', 'ui/*.blood', 'ui/src/**/*.blood'], { cwd })
+const files = globSync(['kernel/**/*.blood', 'ui/*.blood', 'ui/src/**/*.blood'], { cwd })
+for (const area of ['cad', 'cam', 'shared', 'gallery']) {
+  assert.ok(files.some((file) => file.startsWith(`kernel/${area}/`)), `No kernel/${area} sources`)
+}
 assert.ok(files.includes('ui/commands.blood'))
 for (const file of files) {
   let state = tm.INITIAL

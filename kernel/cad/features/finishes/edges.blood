@@ -156,6 +156,8 @@ priv fn convex_cap(mut faces:Vec<Polygon>,move cap:Vec<Point>,plane:Plane,owner:
     true
 }
 
+priv const FILLET_CHORDS:u64=32
+
 // Chord planes are tangent to the inscribed regular arc at the mid-angles.
 // The endpoints land on both incident faces at the exact tangent locations.
 priv fn dress_line(mut faces:Vec<Polygon>,a:Point,b:Point,p:Point,op:Finish) -> bool {
@@ -166,7 +168,7 @@ priv fn dress_line(mut faces:Vec<Polygon>,a:Point,b:Point,p:Point,op:Finish) -> 
     let angle = cosine.acos()
     let center = sub(p,times(bisector,op.distance/cosine))
     let tangent = unit(sub(b,a))
-    let segments:u64 = if op.rounded { 32 } else { 1 }
+    let segments:u64 = if op.rounded { FILLET_CHORDS } else { 1 }
     let half = angle/segments.to_f64()
     for k in 0..segments {
         let theta = (2.0*k.to_f64()+1.0)*half-angle
@@ -182,13 +184,23 @@ priv fn dress_prism(mut faces:Vec<Polygon>,fs:[Feature],edits:[EdgeEdit],mut edg
     let corners = faces[0].pts.clone()
     let bottom = faces[1].pts[0].z
     let count = edges.walls.len()
+    let group=fs.len()
+    let picks:Vec<Boundary>=[]
     for edit in edits {
         let id=edit.feature
         let f: view Feature = fs[id]
+        // Every pick in one feature refers to the same input solid. A side
+        // bevel can remove an adjacent end arc before its turn in the list.
+        if group!=id {
+            group=id
+            if f.edge>=401 || (for ref in f.extra_edges { if ref.edge>=401 { break true } } else { false }) {
+                picks=boundaries(faces,edges.walls,owner)
+            }
+        }
         let failure = (id.to_u32()+1)*100
         let op = Finish { owner:packed(edit),distance:edge_size(f),rounded:f.dress==1,order:f.fillet_continuity }
         if edit.code>=401 {
-            let status=trim_boundary(mut faces,edges.walls,owner,edit,op)
+            let status=trim_boundary(mut faces,edges.walls,owner,edit,op,picks,fs[edit.parent])
             if status!=0 { return failure+status }
             continue
         }

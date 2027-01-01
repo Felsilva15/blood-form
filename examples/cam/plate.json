@@ -1,0 +1,17 @@
+{
+  "machine": "mill",
+  "stock": { "width": 60, "length": 40, "depth": 10 },
+  "tool": { "diameter": 4, "flute": 12, "feed": 320, "plunge": 80 },
+  "clearance": 6,
+  "resolution": 0.25,
+  "fixtures": [{ "x": 59, "y": 14, "z": -3, "width": 8, "length": 12, "height": 8 }],
+  "operations": [
+    { "kind": "pocket", "x": 15, "y": 10, "width": 30, "length": 20, "step_down": 2, "step_over": 2, "depth": 5 },
+    {
+      "kind": "drill",
+      "points": [{ "x": 6, "y": 6 }, { "x": 54, "y": 6 }, { "x": 54, "y": 34 }, { "x": 6, "y": 34 }],
+      "depth": 10,
+      "step_down": 4
+    }
+  ]
+}

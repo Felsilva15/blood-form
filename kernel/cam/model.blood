@@ -1,0 +1,122 @@
+namespace bloodform
+
+// Local edge finishes on prisms use the replayed facets as their CAD
+// boundary. Whole-block rounds and circular rims can have analytic faces
+// beyond those facets, so exclude them even in a mixed selection.
+priv fn cam_faceted_finish(f:Feature) -> bool {
+    if f.dress>2 || f.shape!=0 { return false }
+    for i in 0..(f.extra_edges.len()+1) {
+        let code=edge_ref(f,i).edge
+        if code>=300 && code<401 { return false }
+    }
+    true
+}
+
+// A circular drilled removal is inscribed and may leave extra material.
+// A polygonal approximation of an additive cylinder could cut it short.
+priv fn cam_planar_source(f:Feature) -> bool {
+    if f.hidden { return true }
+    if f.form!=0 || f.shell_kind!=0 || f.datum>6 ||
+        f.sketch_op!=0 || !f.corner_radii.is_empty() ||
+        !f.profiles.is_empty() || f.transform!=0 { return false }
+    if f.dress!=0 { return cam_faceted_finish(f) }
+    if f.radius!=0.0 { return false }
+    f.shape==0 || f.shape==3 || f.shape==4 || (f.shape==1 && f.cut && !f.sketch)
+}
+
+// Clip the complete face against a tile, retaining even line and point
+// contacts. A sample at the centre would miss a thin rib or a slope's peak.
+priv fn cam_tile_clip(points:[Point],axis:Point,limit:f64) -> Vec<Point> {
+    let out:Vec<Point>=[]
+    if points.is_empty() { return out }
+    let a=points[points.len()-1]
+    let da=dot(a,axis)-limit
+    for b in points {
+        let db=dot(b,axis)-limit
+        if (da>0.0)!=(db>0.0) { out.push(add(a,times(sub(b,a),da/(da-db)))) }
+        if db<=0.0 { out.push(b) }
+        a=b
+        da=db
+    }
+    out
+}
+
+priv fn cam_tile_top(f:Polygon,x:f64,y:f64,dx:f64,dy:f64) -> f64 {
+    let a=cam_tile_clip(f.pts,vec(-1.0,0.0,0.0),-x+TOL)
+    let b=cam_tile_clip(a,vec(1.0,0.0,0.0),x+dx+TOL)
+    let c=cam_tile_clip(b,vec(0.0,-1.0,0.0),-y+TOL)
+    let tile=cam_tile_clip(c,vec(0.0,1.0,0.0),y+dy+TOL)
+    let z= -1e30f64
+    for p in tile { z=std.num.max(z,p.z) }
+    z
+}
+
+priv fn cam_raster_model(faces:[Polygon],box:Bounds,stock:CamStock,columns:u64,rows:u64,mut heights:Vec<f64>) -> str {
+    let dx=stock.width/columns.to_f64()
+    let dy=stock.length/rows.to_f64()
+    let x0=(box.lo.x+box.hi.x-stock.width)*0.5
+    let y0=(box.lo.y+box.hi.y-stock.length)*0.5
+    let grid=Vec.filled<f64>(columns*rows,-stock.depth)
+    let budget=4000000u64
+    for f in faces {
+        let b=empty_box()
+        for p in f.pts { grow(mut b,p) }
+        let left=cam_cell(b.lo.x-x0-TOL,dx,columns-1)
+        let right=cam_cell(b.hi.x-x0+TOL,dx,columns-1)+1
+        let first=cam_cell(b.lo.y-y0-TOL,dy,rows-1)
+        let last=cam_cell(b.hi.y-y0+TOL,dy,rows-1)+1
+        let cost=(last-first)*(right-left)*f.pts.len()
+        if cost>budget { return "Model exceeds relief projection budget" }
+        budget-=cost
+        for j in first..last {
+            for i in left..right {
+                let peak=cam_tile_top(f,x0+i.to_f64()*dx,y0+j.to_f64()*dy,dx,dy)
+                let z=std.num.min(0.0,peak-box.lo.z-stock.depth)
+                let key=j*columns+i
+                if z>grid[key] { grid[key]=z }
+            }
+        }
+    }
+    heights=move grid
+    ""
+}
+
+priv fn cam_model_heights(features:[Feature],stock:CamStock,columns:u64,rows:u64,mut heights:Vec<f64>) -> str {
+    if columns==0 || rows==0 || columns>64 || rows>64 || stock.radius!=0.0 ||
+        !cam_size(stock.width) || !cam_size(stock.length) || !cam_size(stock.depth) {
+        return "Expected rectangular stock and a 1..64 by 1..64 relief grid"
+    }
+    if features.is_empty() || features.len()>128 { return "Expected a part history with 1..128 features" }
+    let fs:Vec<Feature>=[]
+    let links:Vec<BoundDimension>=[]
+    if resolve_dimensions(features,mut fs,mut links)!=0 { return "Invalid part dimensions" }
+    for f in fs {
+        if !cam_planar_source(f) { return "Model relief supports planar extrusions, faceted edge finishes and simple circular cuts" }
+    }
+    let h=History {}
+    if replay_resolved(fs,mut h)!=0 || !h.inactive.is_empty() || h.model.faces.is_empty() {
+        return "Expected a valid solid model without inactive features"
+    }
+    let box=empty_box()
+    let count=0u64
+    for face in h.model.faces {
+        count+=face.pts.len()
+        if count>100000 { return "Model too large for relief machining" }
+        for p in face.pts {
+            if !query_point(p) { return "Invalid part geometry" }
+            grow(mut box,p)
+        }
+    }
+    let span=sub(box.hi,box.lo)
+    if span.x>stock.width+TOL || span.y>stock.length+TOL || span.z>stock.depth+TOL {
+        return "Model does not fit stock"
+    }
+    // Independently check kernel incidence before clipping the original
+    // polygons. No viewport buffers or host-supplied triangles enter here.
+    let body=tessellate(h.model.faces)
+    let mesh=Incidence {}
+    let shells:Vec<Shell>=[]
+    if !boundary_shells(body.mesh.vertices,body.mesh.indices,[],mut mesh,mut shells) ||
+        shells.is_empty() || volume_of(h.model.faces)<=0.0 { return "Expected a closed part" }
+    cam_raster_model(h.model.faces,box,stock,columns,rows,mut heights)
+}

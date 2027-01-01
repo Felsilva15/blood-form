@@ -1,0 +1,82 @@
+namespace bloodform
+
+test "mill pocket respects cutter radius and finishes a complete wall loop at every depth" {
+    let path=mill_test_path(CamOp {kind:"pocket",x:4.0,y:4.0,width:18.0,length:13.0,depth:3.0,step_down:2.0,step_over:2.0})
+    let loops=0u64
+    let last=0.0f64
+    for i in 1..path.moves.len() {
+        let a:view CamMove=path.moves[i-1]
+        let b:view CamMove=path.moves[i]
+        if b.z>=0.0 { continue }
+        assert b.x>=6.0 && b.x<=20.0 && b.y>=6.0 && b.y<=15.0
+        if b.kind=="plunge" { last=b.y }
+        if b.kind=="cut" && b.x!=a.x && b.y!=last {
+            assert (b.y-last).abs()<=2.0 || (b.y-last).abs()==9.0
+            last=b.y
+        }
+        if b.x==a.x && (b.y-a.y).abs()==9.0 { loops+=1 }
+    }
+    assert loops==4
+}
+
+test "mill convex pocket reaches sloped walls tangentially and closes all three sides" {
+    let p=XY {x:2.0,y:2.0}
+    let q=XY {x:26.0,y:2.0}
+    let r=XY {x:2.0,y:26.0}
+    for reverse in [false,true] {
+        let path=mill_test_path(CamOp {kind:"pocket",depth:2.0,step_down:2.0,step_over:3.0,
+            points:if reverse { [p,r,q] } else { [p,q,r] }})
+        let hypotenuse=28.0-2.0*2.0f64.sqrt()
+        let legs=hypotenuse-8.0
+        let perimeter=0.0f64
+        let last=4.0f64
+        for i in 1..path.moves.len() {
+            let a:view CamMove=path.moves[i-1]
+            let b:view CamMove=path.moves[i]
+            if b.z>=0.0 { continue }
+            assert b.x>=4.0-1e-7 && b.y>=4.0-1e-7 && b.x+b.y<=hypotenuse+1e-7
+            if b.kind!="cut" { continue }
+            let dx=(b.x-a.x).abs()
+            let dy=(b.y-a.y).abs()
+            if i+5==path.moves.len() { assert dx<1e-7 && dy<=1.5 }
+            if i+4>=path.moves.len() {
+                perimeter+=(dx*dx+dy*dy).sqrt()
+            } else if dy<1e-7 {
+                assert b.y-last<=3.0000001
+                last=b.y
+            }
+        }
+        assert hypotenuse-4.0-last<=3.0000001
+        assert (perimeter-legs*(2.0+2.0f64.sqrt())).abs()<1e-7
+    }
+}
+
+test "mill pocket may lose a short bevel during the tool radius inset" {
+    let path=mill_test_path(CamOp {kind:"pocket",depth:2.0,step_down:2.0,step_over:2.0,
+        points:[XY {x:0.0,y:0.0},XY {x:15.5,y:0.0},XY {x:16.0,y:0.5},
+            XY {x:16.0,y:16.0},XY {x:0.0,y:16.0}]})
+    let corner=false
+    for b in path.moves {
+        if b.z>=0.0 { continue }
+        assert b.x>=2.0-1e-7 && b.x<=14.0+1e-7 && b.y>=2.0-1e-7 && b.y<=14.0+1e-7
+        if (b.x-14.0).abs()<1e-7 && (b.y-2.0).abs()<1e-7 { corner=true }
+    }
+    assert corner
+}
+
+test "mill convex pockets reject collapsed insets, non-convex paths and conflicting fields" {
+    let job=mill_test_job()
+    let a=XY {x:0.0,y:0.0}
+    let b=XY {x:16.0,y:0.0}
+    let c=XY {x:16.0,y:16.0}
+    let d=XY {x:0.0,y:16.0}
+    let cases:Vec<Vec<XY>>=[[a,b,XY {x:16.0,y:4.0},XY {x:0.0,y:4.0}],
+        [a,b,XY {x:16.0,y:3.5},XY {x:0.0,y:3.5}],
+        [a,b,c,XY {x:8.0,y:6.0},d],[a,c,b,d],[a,b,c,a],[a,b,c,d,XY {x: -1.0,y:8.0}]]
+    for points in cases {
+        let path=cam_path(job)
+        assert cam_mill(job,CamOp {kind:"pocket",points:points.clone(),depth:1.0,step_down:1.0,step_over:2.0},1,mut path)!=""
+    }
+    let path=cam_path(job)
+    assert cam_mill(job,CamOp {kind:"pocket",points:[a,b,c,d],width:16.0,length:16.0,depth:1.0,step_down:1.0,step_over:2.0},1,mut path)!=""
+}

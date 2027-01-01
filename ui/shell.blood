@@ -77,7 +77,7 @@ priv fn shell() -> str {
 }
 
 priv fn close_workspace(s:State) -> str {
-    let label=workspace_name(s.assembly)
+    let label=current_workspace(s).label
     let out = "${heading("Close $label?")}<p>Closing this view will discard the current preview. Your accepted changes will stay in the design.</p>"
     out.push("<div class=\"group\">")
     out.push(push_button("id=\"keep-editing\"","Keep editing"))
@@ -97,10 +97,10 @@ priv fn clear_local(s:State) -> str {
 }
 
 priv fn landing(s:State) -> str {
-    "${heading(s.name)}<p>Open Design in the top bar and choose Model or Assemble.</p>"
+    "${heading(s.name)}<p>Open Design in the top bar and choose Model, Assemble or Manufacturing.</p>"
 }
 
-test "the workspace picker remains available after closing both workspaces" {
+test "the workspace picker remains available after closing all workspaces" {
     let s=State { region_name:"ribbon",assembly_open:false,studio_open:false }
     assert ribbon(s).contains("data-menu=\"workspaces\"")
     assert !ribbon(s).contains("ribbon-menus")

@@ -1,0 +1,12 @@
+{
+  "machine": "lathe",
+  "stock": { "radius": 16, "depth": 60 },
+  "tool": { "diameter": 4, "flute": 35, "feed": 180, "plunge": 60 },
+  "clearance": 4,
+  "operations": [
+    { "kind": "turn", "x": 12, "length": 30, "step_down": 2 },
+    { "kind": "groove", "x": 10, "z": -18, "length": 6, "step_down": 1 },
+    { "kind": "drill", "length": 24, "step_down": 6 },
+    { "kind": "bore", "x": 4, "length": 16, "step_down": 1 }
+  ]
+}

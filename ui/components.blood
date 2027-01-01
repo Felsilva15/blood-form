@@ -145,6 +145,7 @@ priv fn search(s:State) -> str {
         out.push(button("parameters","Parameters",Caption { icon:"sliders", help:"Link feature dimensions with expressions" }))
         out.push(button("history","Rollback history",Caption { icon:"history", help:"Preview earlier geometry" }))
         out.push(button("dependencies","Show dependencies",Caption { icon:"links", help:"Inspect feature references" }))
+        out.push(cam_commands(s,""))
     }
     if !s.preview {
         out.push(button("import-model","Import model",import_caption()))

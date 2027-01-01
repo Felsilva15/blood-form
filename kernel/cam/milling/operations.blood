@@ -1,0 +1,30 @@
+namespace bloodform
+
+priv fn mill_centerline(job:CamJob,op:CamOp,mut points:Vec<XY>) -> str {
+    if op.kind=="pocket" && !op.points.is_empty() { return mill_polygon_pocket(job,op,mut points) }
+    if op.kind=="face" || op.kind=="pocket" || op.kind=="bore" {
+        if !op.points.is_empty() { return "Unexpected points on area operation" }
+        if op.kind=="bore" { return mill_bore(job,op,mut points) }
+        return mill_raster(job,op,mut points)
+    }
+    cam_xy_contour(job,op,mut points)
+}
+
+priv fn cam_mill(job:CamJob,op:CamOp,index:u64,mut path:CamPath) -> str {
+    if op.z!=0.0 || op.depth<=0.0 || op.depth>job.stock.depth || op.depth>job.tool.flute || op.step_down<=0.0 {
+        return "Mill from Z zero with positive step_down and depth within stock and flute length"
+    }
+    // 0.07 / 0.01 rounds above seven. If the last nominal step already
+    // reaches the requested depth, use that exact depth without an extra peck.
+    let levels=(op.depth/op.step_down).ceil()
+    if levels>1.0 && (levels-1.0)*op.step_down>=op.depth { levels-=1.0 }
+    if levels<1.0 || levels>25000.0 { return CAM_XY_LIMIT }
+    if op.kind=="drill" {
+        if op.width!=0.0 || op.length!=0.0 || op.step_over!=0.0 { return "Drill uses the tool diameter" }
+        return mill_drill(job,op,index,levels.to_u64(),mut path)
+    }
+    let points:Vec<XY>=[]
+    let error=mill_centerline(job,op,mut points)
+    if error!="" { return error }
+    cam_xy_repeat(job,op,index,points,levels.to_u64(),mut path)
+}

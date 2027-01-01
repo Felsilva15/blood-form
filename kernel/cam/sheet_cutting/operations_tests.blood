@@ -1,0 +1,136 @@
+namespace bloodform
+
+priv fn sheet_test_job(move ops:Vec<CamOp>) -> CamJob {
+    CamJob {machine:"laser",stock:CamStock {width:40.0,length:32.0,depth:2.0},clearance:5.0,
+        tool:CamTool {diameter:1.0,flute:2.0,feed:500.0,plunge:100.0},operations:move ops,resolution:0.2}
+}
+
+priv fn sheet_test_run(job:CamJob,mut path:CamPath) -> str {
+    for i in 0..job.operations.len() {
+        let error=cam_sheet(job,job.operations[i],i,mut path)
+        if !error.is_empty() { return error }
+    }
+    ""
+}
+
+priv fn sheet_test_outer() -> CamOp {
+    CamOp {kind:"profile",points:[XY {x:4.0,y:4.0},XY {x:36.0,y:4.0},
+        XY {x:36.0,y:28.0},XY {x:4.0,y:28.0}]}
+}
+
+priv fn sheet_test_hole() -> CamOp {
+    CamOp {kind:"cutout",points:[XY {x:12.0,y:10.0},XY {x:12.0,y:22.0},
+        XY {x:28.0,y:22.0},XY {x:28.0,y:10.0}]}
+}
+
+test "sheet inner opening and perimeter preserve both drawing dimensions and cut through only the kerf" {
+    let job=sheet_test_job([sheet_test_hole(),sheet_test_outer()])
+    let path=cam_path(job)
+    assert sheet_test_run(job,mut path)==""
+    assert path.moves.len()==15 && path.moves[14].z==5.0
+    let lengths=[0.0f64,0.0f64]
+    for i in 1..path.moves.len() {
+        let a:view CamMove=path.moves[i-1]
+        let b:view CamMove=path.moves[i]
+        if b.kind=="rapid" { assert b.z==5.0; continue }
+        assert b.z== -2.0
+        if b.op==0 {
+            assert (b.x==12.5 || b.x==27.5) && (b.y==10.5 || b.y==21.5)
+        } else {
+            assert (b.x==3.5 || b.x==36.5) && (b.y==3.5 || b.y==28.5)
+        }
+        if b.kind=="plunge" { assert b.feed==100.0 && a.z==5.0; continue }
+        assert b.kind=="cut" && b.feed==500.0 && a.z==b.z
+        lengths[b.op]+=(b.x-a.x).abs()+(b.y-a.y).abs()
+    }
+    assert lengths[0]==52.0 && lengths[1]==116.0
+    let result=CamResult {}
+    assert cam_simulate(job,path,mut result)==""
+    // A square-cornered loop sweeps perimeter * kerf less the four
+    // round outer corners. The loose inner island is still material.
+    let sweep=(168.0-2.0*(4.0-3.141592653589793)*0.25)*2.0
+    assert result.removed_min<=sweep && result.removed_max>=sweep
+    assert result.heights[80*result.columns+100]==0.0
+}
+
+test "sheet plasma trace uses the stated open centerline and a single pierce" {
+    let job=sheet_test_job([CamOp {kind:"trace",points:[XY {x:2.0,y:2.0},
+        XY {x:17.0,y:4.0},XY {x:16.0,y:16.0}]}])
+    job.machine="plasma"
+    let path=cam_path(job)
+    assert sheet_test_run(job,mut path)==""
+    assert path.moves.len()==6 && path.moves[2].kind=="plunge"
+    assert path.moves[2].x==2.0 && path.moves[2].y==2.0
+    assert path.moves[3].x==17.0 && path.moves[3].y==4.0
+    assert path.moves[4].x==16.0 && path.moves[4].y==16.0
+}
+
+test "sheet refuses invalid operation fields, collapsed compensation and open or crossing profiles" {
+    let a=XY {x:4.0,y:4.0}
+    let b=XY {x:28.0,y:4.0}
+    let c=XY {x:28.0,y:16.0}
+    let d=XY {x:4.0,y:16.0}
+    for op in [
+        CamOp {kind:"drill",points:[a,b]},
+        CamOp {kind:"profile",points:[a,b]},
+        CamOp {kind:"trace",depth:2.0,points:[a,b]},
+        CamOp {kind:"trace",points:[a,b,c,a]},
+        CamOp {kind:"trace",points:[a,c,b,d]},
+        CamOp {kind:"trace",points:[a,b,a,c]},
+        CamOp {kind:"profile",points:[a,c,b,d]},
+        CamOp {kind:"profile",points:[a,b,c,XY {x:0.0,y:16.0}]},
+        CamOp {kind:"cutout",points:[a,b,XY {x:28.0,y:5.0},XY {x:4.0,y:5.0}]},
+        CamOp {kind:"cutout",points:[a,b,c,XY {x:20.0,y:8.0},d]}] {
+        let job=sheet_test_job([op.clone()])
+        let path=cam_path(job)
+        assert sheet_test_run(job,mut path)!=""
+    }
+}
+
+test "sheet rejects inner cuts after part release and touching or crossing kerfs" {
+    let line=CamOp {kind:"trace",points:[XY {x:10.0,y:8.0},XY {x:28.0,y:8.0}]}
+    let cross=CamOp {kind:"trace",points:[XY {x:16.0,y:3.0},XY {x:16.0,y:11.0}]}
+    let tangent=CamOp {kind:"trace",points:[XY {x:12.0,y:9.0},XY {x:18.0,y:9.0}]}
+    let cases:Vec<Vec<CamOp>>=[[sheet_test_outer(),sheet_test_hole()],
+        [line.clone(),cross],[line,tangent],[sheet_test_hole(),sheet_test_hole()]]
+    for ops in cases {
+        let job=sheet_test_job(ops.clone())
+        let path=cam_path(job)
+        assert sheet_test_run(job,mut path)!=""
+    }
+}
+
+test "sheet oblique cutout follows the inward kerf offset for either winding" {
+    let a=XY {x:3.0,y:3.0}
+    let b=XY {x:23.0,y:3.0}
+    let c=XY {x:3.0,y:23.0}
+    for reverse in [false,true] {
+        let job=sheet_test_job([CamOp {kind:"cutout",points:if reverse { [a,c,b] } else { [a,b,c] }}])
+        let path=cam_path(job)
+        assert sheet_test_run(job,mut path)==""
+        let oblique=0u64
+        for i in 3..6u64 {
+            let p:view CamMove=path.moves[i-1]
+            let q:view CamMove=path.moves[i]
+            assert q.x>=3.5-1e-7 && q.y>=3.5-1e-7
+            assert q.x+q.y<=26.0-0.5*2.0f64.sqrt()+1e-7
+            if (p.x-q.x).abs()>1e-7 && (p.y-q.y).abs()>1e-7 {
+                assert (q.x+q.y-26.0+0.5*2.0f64.sqrt()).abs()<1e-7
+                oblique+=1
+            }
+        }
+        assert oblique==1
+    }
+}
+
+test "sheet rejects the loss of a short wall and bounds pairwise clearance work" {
+    let short=CamOp {kind:"cutout",points:[XY {x:4.0,y:4.0},XY {x:15.9,y:4.0},
+        XY {x:16.0,y:4.1},XY {x:16.0,y:16.0},XY {x:4.0,y:16.0}]}
+    let job=sheet_test_job([short])
+    let path=cam_path(job)
+    assert sheet_test_run(job,mut path)!="" && path.moves.len()==1
+    let vertices:Vec<XY>=[]
+    for i in 0..257u64 { vertices.push(XY {x:1.0+0.1*i.to_f64(),y:8.0}) }
+    assert cam_sheet(job,CamOp {kind:"trace",points:move vertices},0,mut path)!=""
+    assert path.moves.len()==1
+}

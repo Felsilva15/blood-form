@@ -1,0 +1,89 @@
+namespace bloodform
+
+// X is a radius. Z decreases from the original front of the blank.
+// Rectangular radial sections are exact for square shoulders and ideal
+// point tools. Facing and drilling end at the axis, never across it.
+priv const LATHE_EPS:f64=1e-9
+priv const LATHE_MIN:f64=0.001
+
+@derive(Copy)
+priv struct LatheCut { front:f64,back:f64,initial:f64,target:f64 }
+
+priv fn lathe_join(mut bands:Vec<CamBand>,row:CamBand) -> bool {
+    if row.length+LATHE_EPS<LATHE_MIN || row.outer-row.inner+LATHE_EPS<LATHE_MIN { return false }
+    if !bands.is_empty() {
+        let i=bands.len()-1
+        let prev=bands[i]
+        // Annuli must overlap with positive area, including at a step
+        // where a blind bore and a groove end on the same plane.
+        let overlap=std.num.min(row.outer,prev.outer)-std.num.max(row.inner,prev.inner)
+        if overlap+LATHE_EPS<LATHE_MIN { return false }
+        if row.outer==prev.outer && row.inner==prev.inner {
+            bands[i].length=prev.z-(row.z-row.length)
+            return true
+        }
+    }
+    bands.push(row)
+    true
+}
+
+// Split the stock at both limits. Existing relief in a wider cut remains
+// empty. Only the portion intersected by a pass changes radius.
+priv fn lathe_apply(op:CamOp,c:LatheCut,bands:[CamBand],mut next:Vec<CamBand>,mut removed:f64) -> bool {
+    for row in bands {
+        let end=row.z-row.length
+        let z=std.num.min(c.front,row.z)
+        let back=std.num.max(c.back,end)
+        if z-back<=LATHE_EPS {
+            if !lathe_join(mut next,row) { return false }
+            continue
+        }
+        if row.z-z>LATHE_EPS && !lathe_join(mut next,CamBand {z:row.z,length:row.z-z,outer:row.outer,inner:row.inner}) { return false }
+        // Integrate just the removed shell. Subtracting two total
+        // volumes loses narrow bores on a large blank.
+        if op.kind=="face" { removed+=PI*(z-back)*(row.outer-row.inner)*(row.outer+row.inner) }
+        else {
+            let part=CamBand {z,length:z-back,outer:row.outer,inner:row.inner}
+            if op.kind=="drill" || op.kind=="bore" { part.inner=std.num.max(part.inner,c.target) }
+            else { part.outer=std.num.min(part.outer,c.target) }
+            let od=(row.outer-part.outer)*(row.outer+part.outer)
+            let id=(part.inner-row.inner)*(part.inner+row.inner)
+            removed+=PI*part.length*(od+id)
+            if !lathe_join(mut next,part) { return false }
+        }
+        if back-end>LATHE_EPS && !lathe_join(mut next,CamBand {z:back,length:back-end,outer:row.outer,inner:row.inner}) { return false }
+    }
+    !next.is_empty()
+}
+
+// Prior setup stock must already be ordered, connected and within
+// the blank. On reversal the actual back plane, not the end of the
+// original blank, becomes the new datum. No chuck geometry is implied.
+priv fn lathe_stock(job:CamJob,mut bands:Vec<CamBand>) -> bool {
+    if job.bands.is_empty() {
+        if job.flip { return false }
+        bands.push(CamBand {z:0.0,length:job.stock.depth,outer:job.stock.radius,inner:0.0})
+        return true
+    }
+    if job.bands.len()>1024 || job.bands[0].z>0.0 { return false }
+    let end=job.bands[0].z
+    for b in job.bands {
+        if !b.z.is_finite() || !b.length.is_finite() || !b.inner.is_finite() || !b.outer.is_finite() ||
+            b.outer>job.stock.radius || b.inner<0.0 || (b.inner!=0.0 && b.inner<LATHE_MIN) ||
+            b.length+LATHE_EPS<LATHE_MIN || (b.z-end).abs()>LATHE_EPS { return false }
+        end=b.z-b.length
+        if end< -job.stock.depth-LATHE_EPS { return false }
+    }
+    for i in 0..job.bands.len() {
+        let index=if job.flip { job.bands.len()-1-i } else { i }
+        let b=job.bands[index]
+        let front=if job.flip { end-(b.z-b.length) } else { b.z }
+        let back=if job.flip { end-b.z } else { b.z-b.length }
+        let z=if bands.is_empty() { front } else {
+            let prev=bands[bands.len()-1]
+            prev.z-prev.length
+        }
+        if !lathe_join(mut bands,CamBand {z,length:z-back,outer:b.outer,inner:b.inner}) { return false }
+    }
+    true
+}

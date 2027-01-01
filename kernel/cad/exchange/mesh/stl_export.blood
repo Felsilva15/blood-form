@@ -1,16 +1,5 @@
 namespace bloodform
 
-@export("cad_snap")
-pub fn snap(value: f64, pitch: f64) -> f64 {
-    if pitch <= 0.0 { return value }
-    (value / pitch).round() * pitch
-}
-
-@export("cad_distance")
-pub fn distance(x: f64, y: f64, z: f64) -> f64 {
-    (x * x + y * y + z * z).sqrt()
-}
-
 priv fn word(mut out: [u8], at: u64, bits: u32) {
     out[at] = bits.to_u8()
     out[at + 1] = (bits >> 8).to_u8()
@@ -99,75 +88,4 @@ priv fn encode_stl(v: [f64], ids: [u32], mut out: [u8]) -> u32 {
         if !facet(rounded, ids[3 * n..3 * n + 3], mut out[at..at + 50]) { return 0 }
     }
     bytes.to_u32()
-}
-
-// A DXF bulge is tan(sweep / 4). Keep exact quarter circles between
-// tangent points; a capsule has no straight segment between two of them.
-priv fn write_outline(f: Feature, p: Pose, mut out: str) {
-    let m = Mesh {}
-    ring(mut m, f, p, 0.0, 0.0)
-    let vertices = m.vertices.len() / 3
-    let rounded = f.shape == 2 || (f.shape == 0 && f.radius > 0.0)
-    let count = if rounded { vertices - 4 * (QUARTER - 1) } else { vertices }
-    out.push("0\nLWPOLYLINE\n100\nAcDbEntity\n8\n0\n100\nAcDbPolyline\n90\n$count\n70\n1\n")
-    let i: u64 = 0
-    let k: u64 = 0
-    let corner: u64 = 0
-    let r = if f.shape == 2 { f.length / 2.0 } else { f.radius }
-    for _ in 0..count {
-        out.push("10\n${m.vertices[i * 3]}\n20\n${m.vertices[i * 3 + 1]}\n")
-        if rounded && i == k {
-            out.push("42\n0.41421356237309503\n")
-            let side = if corner % 2 == 0 { f.width } else { f.length }
-            corner += 1
-            i += QUARTER
-            k = if side > 2.0 * r { i + 1 } else { i }
-        } else { i += 1 }
-    }
-}
-
-priv fn dxf_circle(p:Pose,r:f64,mut out:str) {
-    out.push("0\nCIRCLE\n100\nAcDbEntity\n8\n0\n100\nAcDbCircle\n10\n${p.x}\n20\n${p.y}\n40\n$r\n")
-}
-
-// DXF uses a vector from the center to the major endpoint and the ratio
-// of the two radii. The major direction can be the rotated local Y axis.
-priv fn dxf_ellipse(f:Feature,p:Pose,mut out:str) {
-    let (s,c)=p.angle.sin_cos()
-    let a=std.num.max(f.width,f.length)/2.0
-    let ratio=std.num.min(f.width,f.length)/(2.0*a)
-    let x=if f.width>f.length { a*c } else { -a*s }
-    let y=if f.width>f.length { a*s } else { a*c }
-    out.push("0\nELLIPSE\n100\nAcDbEntity\n8\n0\n100\nAcDbEllipse\n10\n${p.x}\n20\n${p.y}\n30\n0.0\n")
-    out.push("11\n$x\n21\n$y\n31\n0.0\n40\n$ratio\n41\n0.0\n42\n${2.0*PI}\n")
-}
-
-// Export the nominal sketch, before edge bevel and boolean evaluation.
-priv fn sketch(f: Feature) -> str { sketch_at(f,[]) }
-
-priv fn dxf_header() -> str {
-    "0\nSECTION\n2\nHEADER\n9\n$$ACADVER\n1\nAC1015\n9\n$$INSUNITS\n70\n4\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n"
-}
-
-priv fn sketch_at(f: Feature,stations:[Pose]) -> str {
-    let out=dxf_header()
-    let count=if stations.is_empty() { f.nx*f.ny } else { stations.len() }
-    for n in 0..count {
-        let p=if stations.is_empty() { placement(f,n) } else { stations[n] }
-        if f.shape==8 || circular_profile(f) {
-            dxf_circle(p,f.width/2.0,mut out)
-            if f.shape==8 { dxf_circle(p,f.length/2.0,mut out) }
-        } else if f.shape==5 {
-            dxf_ellipse(f,p,mut out)
-        } else {
-            write_outline(f, p, mut out)
-        }
-    }
-    out.push("0\nENDSEC\n0\nEOF\n")
-    out
-}
-
-@export("cad_dxf")
-pub fn dxf(data: [u8], mut out: [u8]) -> u32 {
-    profile_file(data,.Dxf,mut out)
 }

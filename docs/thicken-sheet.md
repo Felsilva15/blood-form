@@ -28,4 +28,4 @@ The kernel uses 24 subdivisions along each parameter direction with additional k
 
 - Use one sheet and a thickness magnitude from 0.01 to 10,000 mm. A planar profile must fit the standard linear extrusion limits.
 - Straight profiles preserve their planar edges. Single circular cylinders and supported coaxial operations retain analytic measurements and exact cylindrical STEP faces. Other curved walls use the standard extrusion facets.
-- The [Blood implementation](../kernel/thicken_sheet.blood) resolves an editable feature with `shell_kind` 15, a one-based sheet `reference` and signed `thickness`. A `cut` or `intersect` flag selects the corresponding Boolean operation. The linked sheet stays in the project.
+- The [Blood implementation](../kernel/cad/surfaces/thicken_sheet.blood) resolves an editable feature with `shell_kind` 15, a one-based sheet `reference` and signed `thickness`. A `cut` or `intersect` flag selects the corresponding Boolean operation. The linked sheet stays in the project.

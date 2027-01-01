@@ -110,7 +110,12 @@ export function menu(
   btn: HTMLElement,
   v: Viewport,
   run: Run,
-  workspaces: { studio_open: boolean; assembly_open: boolean },
+  workspaces: {
+    studio_open: boolean
+    assembly_open: boolean
+    manufacturing_open: boolean
+    manufacturing: boolean
+  },
 ) {
   const kind = btn.dataset.menu!
   const open = btn.getAttribute('aria-expanded') === 'true'

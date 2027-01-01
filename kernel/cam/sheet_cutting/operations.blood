@@ -1,0 +1,44 @@
+namespace bloodform
+
+priv fn sheet_centerline(job:CamJob,op:CamOp,mut points:Vec<XY>) -> str {
+    if op.x!=0.0 || op.y!=0.0 || op.z!=0.0 || op.width!=0.0 || op.length!=0.0 ||
+        op.depth!=0.0 || op.step_down!=0.0 || op.step_over!=0.0 ||
+        op.columns!=0 || op.rows!=0 || !op.heights.is_empty() {
+        return "Sheet operations take only kind and points"
+    }
+    if op.points.len()<2 || op.points.len()>256 { return "Expected 2 to 256 sheet vertices" }
+    if op.kind=="cutout" {
+        points=cam_xy_pocket_inset(job.stock,op.points,job.tool.diameter*0.5)
+        if points.len()!=op.points.len() {
+            return "Cutout must be strictly convex and retain every wall after kerf compensation"
+        }
+        let first=points[0]
+        points.push(first)
+        return ""
+    }
+    if op.kind=="trace" {
+        if !cam_xy_distinct(op.points[0],op.points[op.points.len()-1]) { return "Sheet trace must be open" }
+    } else if op.kind!="profile" { return "Sheet operation unavailable" }
+    cam_xy_contour(job,op,mut points)
+}
+
+priv fn cam_sheet(job:CamJob,op:CamOp,index:u64,mut path:CamPath) -> str {
+    let points:Vec<XY>=[]
+    let issue=sheet_centerline(job,op,mut points)
+    if !issue.is_empty() { return issue }
+    // Keep the pairwise clearance checks bounded across the entire sheet.
+    if path.moves.len()+points.len()+2>2048 { return "Sheet exceeds 2048 moves" }
+    // Use through-depth stock sweeps for both pierce and cutting. These
+    // Z values describe material removal, never torch height or focus.
+    let candidate=cam_path(job)
+    let pass=CamOp {kind:op.kind.clone(),depth:job.stock.depth}
+    let error=cam_xy_repeat(job,pass,index,points,1,mut candidate)
+    if !error.is_empty() { return error }
+    let conflict=sheet_check(path,candidate,op.kind!="trace",job.tool.diameter)
+    if !conflict.is_empty() { return conflict }
+    for i in 1..candidate.moves.len() {
+        let m:view CamMove=candidate.moves[i]
+        if !cam_emit(mut path,index,m.kind,m.x,m.y,m.z,m.feed) { return "Sheet move unavailable" }
+    }
+    ""
+}

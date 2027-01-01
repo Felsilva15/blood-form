@@ -133,7 +133,6 @@ pub struct Feature {
     constraints: Vec<SketchConstraint> = []
 }
 
-priv const PI: f64 = 3.141592653589793
 @derive(Copy)
 priv struct Pose { x: f64, y: f64, angle: f64 }
 @derive(Copy)

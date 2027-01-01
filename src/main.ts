@@ -40,6 +40,7 @@ import {
   type Feature,
 } from './project'
 import { drawingPlotDialog } from './drawing-plot'
+import { camDialog, lastCamOperation } from './cam-dialog'
 import { drawingDimensions, drawingSheetEditor } from './drawing-sheets'
 import { configurationEditor } from './configurations'
 import { Viewport } from './viewport'
@@ -502,9 +503,10 @@ function navigateHome(action: string) {
   }
 }
 
-const tabs = { studio_open: true, assembly_open: true }
+type Workspace = 'studio' | 'assembly' | 'manufacturing'
+const tabs = { studio_open: true, assembly_open: true, manufacturing_open: false, manufacturing: false }
 function updateWorkspaceVisibility() {
-  const closed = !tabs.studio_open && !tabs.assembly_open
+  const closed = !tabs.studio_open && !tabs.assembly_open && !tabs.manufacturing_open
   main.hidden = closed || homePage !== 'editor'
   el('landing').hidden = !closed || homePage !== 'editor'
   if (closed) el('landing').innerHTML = render('landing', { name: v.project.name })
@@ -513,8 +515,10 @@ function updateWorkspaceVisibility() {
   el('status').hidden = closed
   document.querySelector<HTMLButtonElement>('footer .agent-toggle')!.disabled = closed
 }
-function closeTab(assembly: boolean) {
-  if (assembly === v.assembly && pending) {
+function closeTab(name: Workspace) {
+  const view = { ...tabs, name, assembly: v.assembly }
+  const next = render('workspace-next', view) as Workspace | 'stay' | 'closed'
+  if (next !== 'stay' && pending) {
     if (
       (pending.edgeIndex !== undefined && v.selected < 0) ||
       pending.exploded ||
@@ -523,20 +527,20 @@ function closeTab(assembly: boolean) {
     )
       finish(false)
     else {
-      dialog.innerHTML = render('close-workspace', { assembly })
+      dialog.innerHTML = render('close-workspace', view)
       el('keep-editing').onclick = () => dialog.close()
       el('discard-close').onclick = () => {
         dialog.close()
         finish(false)
-        closeTab(assembly)
+        closeTab(name)
       }
       dialog.showModal()
       return
     }
   }
-  if (assembly) tabs.assembly_open = false
-  else tabs.studio_open = false
-  if (assembly === v.assembly && (tabs.studio_open || tabs.assembly_open)) return workspace(!assembly, false)
+  tabs[`${name}_open`] = false
+  if (next !== 'stay' && next !== 'closed') return workspace(next, false)
+  if (name === 'manufacturing') tabs.manufacturing = false
   updateWorkspaceVisibility()
 }
 function rememberDisclosure(section: HTMLDetailsElement) {
@@ -570,6 +574,7 @@ function drawRibbon(focusTab = false) {
     ...context(),
     ...tabs,
     ribbon_tab: ribbonTab,
+    cam_last: lastCamOperation(v.project),
     has_part: !!v.part,
     values: { grid: String(v.showGrid), dims: String(v.dims) },
   })
@@ -585,7 +590,10 @@ function drawRibbon(focusTab = false) {
       ?.focus({ preventScroll: true })
 }
 function refresh() {
-  if (v.assembly) tabs.assembly_open = true
+  if (v.assembly) {
+    tabs.assembly_open = true
+    tabs.manufacturing = false
+  } else if (tabs.manufacturing) tabs.manufacturing_open = true
   else tabs.studio_open = true
   document.title = v.project.name + ' — BloodForm'
   drawProjectTabs()
@@ -1156,6 +1164,7 @@ function changeProject(action: string, index: number, confirmed = false, incomin
   ribbonTab = ''
   insight = undefined
   tabs.studio_open = tabs.assembly_open = true
+  tabs.manufacturing = tabs.manufacturing_open = false
   searchTree().value = ''
   v.hidden = next.hidden
   v.revealed = next.revealed
@@ -1755,12 +1764,19 @@ function reorder(delta: number) {
   v.resetVisibility()
   commit(doc, j)
 }
-function workspace(assembly: boolean, chosen = true) {
+function workspace(name: Workspace, chosen = true) {
   ribbonTab = ''
-  if (!main.hidden && v.assembly === assembly) return drawRibbon()
+  const assembly = name === 'assembly'
+  if (!main.hidden && v.assembly === assembly) {
+    // Model and Manufacturing share the same part and camera.
+    if (tabs.manufacturing === (name === 'manufacturing')) return drawRibbon()
+    tabs.manufacturing = name === 'manufacturing'
+    return tool('Select')
+  }
   insight = undefined
   searchTree().value = ''
   show({ doc: v.project, assembly, index: -1 }, true)
+  tabs.manufacturing = name === 'manufacturing'
   v.orient('Isometric', true)
   // For a single saved project remember explicit workspace choices. Closing
   // a panel can reveal the other workspace without changing that choice.
@@ -2744,6 +2760,7 @@ function run(act: string, i = v.selected, add = false) {
       ![
         'assembly',
         'studio',
+        'manufacturing',
         'open',
         'import-model',
         'save',
@@ -2920,6 +2937,32 @@ function run(act: string, i = v.selected, add = false) {
         }
         return
       }
+      case 'cam':
+      case 'cam-relief':
+      case 'cam-face':
+      case 'cam-pocket':
+      case 'cam-drill':
+      case 'cam-turn':
+      case 'cam-turn-face':
+      case 'cam-groove':
+      case 'cam-turn-drill':
+      case 'cam-sheet':
+      case 'cam-sheet-profile':
+      case 'cam-sheet-trace':
+      case 'cam-review':
+      case 'cam-play':
+      case 'cam-job-download':
+      case 'cam-download':
+        return camDialog(
+          dialog,
+          engine,
+          v.project,
+          v.part?.box,
+          cmd.slice(4),
+          ribbonTab,
+          download,
+          drawRibbon,
+        )
       case 'access-analysis':
         return accessibilityDialog()
       case 'draft-analysis':
@@ -3428,13 +3471,15 @@ function run(act: string, i = v.selected, add = false) {
         state.origin = !state.origin
         return refresh()
       case 'close-studio':
-        return closeTab(false)
+        return closeTab('studio')
       case 'close-assembly':
-        return closeTab(true)
+        return closeTab('assembly')
+      case 'close-manufacturing':
+        return closeTab('manufacturing')
       case 'studio':
-        return workspace(false)
       case 'assembly':
-        return workspace(true)
+      case 'manufacturing':
+        return workspace(cmd)
       case 'insert':
         if (v.assembly) begin('Insert')
         return

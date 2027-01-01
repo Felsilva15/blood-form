@@ -157,40 +157,43 @@ priv fn view_commands(s:State) -> str {
     "${command_group("Views",angles)}${command_group("Camera",camera)}${command_group("Visibility",visibility)}"
 }
 
-priv fn workspace_name(assembly:bool) -> str {
-    if assembly { "Assemble" } else { "Model" }
-}
-
-priv fn workspace_icon(assembly:bool) -> str {
-    if assembly { "cad-assembly" } else { "cad-design" }
-}
-
-// A category only changes the command row. Design owns the document's active mode.
+// A category only changes the command row within the active workspace.
 priv fn ribbon(s:State) -> str {
-    let closed=!s.studio_open && !s.assembly_open
-    let label=if closed { "Open" } else { workspace_name(s.assembly) }
-    let out=control("class=\"workspace-picker\" data-menu=\"workspaces\" aria-label=\"Switch workspace\" aria-description=\"Design · $label\" title=\"Design · $label\"",
-        label,Control { kind:.Trigger,lead:"${glyph(workspace_icon(s.assembly))}<strong>Design</strong>",wrap:true,tail:glyph("down") })
+    let closed=!s.studio_open && !s.assembly_open && !s.manufacturing_open
+    let workspace=current_workspace(s)
+    let label=if closed { "Open" } else { workspace.label.clone() }
+    let heading=workspace_heading(workspace)
+    let title=if heading==label { heading.clone() } else { "$heading · $label" }
+    let out=control("class=\"workspace-picker\" data-menu=\"workspaces\" aria-label=\"Switch workspace\" aria-description=\"$title\" title=\"$title\"",
+        label,Control { kind:.Trigger,lead:"${glyph(workspace.icon)}<strong>$heading</strong>",wrap:true,tail:glyph("down") })
     if closed { return out }
     let sketch=!s.assembly && s.mode=="Sketch"
-    let base=if sketch { "Sketch" } else { label }
+    let manufacturing=workspace.key=="manufacturing"
+    let base=if sketch { "Sketch" } else if manufacturing { "Milling" } else { label }
     let categories:Vec<str>=[base.clone()]
     if !sketch {
-        if s.assembly {
-            categories.push("Components")
-            categories.push("Motion")
+        if manufacturing {
+            categories.push("Turning")
+            categories.push("Sheet Cutting")
+            categories.push("Simulation")
+            categories.push("Inspect")
         } else {
-            categories.push("Insert")
-            categories.push("Modify")
-            categories.push("Construct")
-            categories.push("Surface")
-            categories.push("Sheet Metal")
-            categories.push("Weldments")
-            categories.push("Mold")
+            if s.assembly {
+                categories.push("Components")
+                categories.push("Motion")
+            } else {
+                categories.push("Insert")
+                categories.push("Modify")
+                categories.push("Construct")
+                categories.push("Surface")
+                categories.push("Sheet Metal")
+                categories.push("Weldments")
+                categories.push("Mold")
+            }
+            categories.push("Drawings")
+            categories.push("Inspect")
+            categories.push("Manage")
         }
-        categories.push("Drawings")
-        categories.push("Inspect")
-        categories.push("Manage")
         categories.push("View")
     }
     let active=base.clone()
@@ -214,6 +217,8 @@ priv fn ribbon(s:State) -> str {
         "Sheet Metal"=>sheet_ribbon(s)
         "Weldments"=>weld_ribbon(s)
         "Mold"=>mold_ribbon(s)
+        "Milling" | "Turning" | "Sheet Cutting"=>cam_commands(s,active)
+        "Simulation"=>cam_simulation_commands(s)
         "Components"=>component_ribbon(s)
         "Motion"=>motion_ribbon(s)
         "Drawings"=>drawing_ribbon(s)

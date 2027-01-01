@@ -13,6 +13,6 @@ The plane acts on the full solid at the trim's position in history. It must cut 
 
 The new cap is planar and accepts sketches. Later edits such as through cuts, additions and transforms rebuild on the retained material. Moving the construction plane regenerates the trim. Suppressing the plane deactivates its dependent trim. Suppressing the trim alone restores the uncut model.
 
-The [Blood implementation](../kernel/trim_body.blood) operates on the faceted boundary. Trimming a round part can change its volume slightly compared with analytic evaluation. Splitting curved faces with an arbitrary curved sheet and linking the two output documents to future source changes remain unavailable.
+The [Blood implementation](../kernel/cad/solid/trim_body.blood) operates on the faceted boundary. Trimming a round part can change its volume slightly compared with analytic evaluation. Splitting curved faces with an arbitrary curved sheet and linking the two output documents to future source changes remain unavailable.
 
 A version 1 feature uses `shell_kind: 23`, a one-based plane `reference` and `open_face` of 1 for negative or 2 for positive. A history can have up to 128 rows including the trim.

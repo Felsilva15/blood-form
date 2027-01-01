@@ -1,0 +1,79 @@
+namespace bloodform
+
+// Typed JSON decoding allows extra members. For a machining job, dropping
+// an unfamiliar setting (especially a fixture or a limit) is ambiguous.
+priv fn cam_keys(value:std.json.Value,group:str) -> bool {
+    let allowed=match group {
+        "job"=>" machine stock tool clearance operations fixtures resolution bands flip travel "
+        "stock"=>" width length depth radius "
+        "tool"=>" diameter flute feed plunge "
+        "operations"=>" kind x y z width length depth step_down step_over points columns rows heights "
+        "points"=>" x y "
+        "fixtures" | "travel"=>" x y z width length height "
+        "bands"=>" z length outer inner "
+        _=>{ return false }
+    }
+    let .Object {keys,values}=value else { return false }
+    if keys.len()>16 { return false }
+    for i in 0..keys.len() {
+        let key=keys.get(i).clone()
+        if key.is_empty() || key.contains(" ") || !allowed.contains(" $key ") { return false }
+        for j in 0..i { if keys.get(j)==key { return false } }
+        if key=="stock" || key=="tool" || key=="travel" {
+            if !cam_keys(values.get(i),key) { return false }
+        } else if key=="operations" || key=="points" || key=="fixtures" || key=="bands" {
+            let .List {items}=values.get(i) else { return false }
+            for k in 0..items.len() {
+                if !cam_keys(items.get(k),key) { return false }
+            }
+        }
+    }
+    true
+}
+
+priv fn cam_size(x:f64) -> bool { x>=0.001 && x<=100000.0 }
+
+priv fn cam_beam(job:CamJob) -> bool { job.machine=="laser" || job.machine=="plasma" }
+
+priv fn cam_validate(job:CamJob) -> str {
+    let stock=job.stock
+    let tool=job.tool
+    if !cam_size(stock.depth) || !cam_size(job.clearance) ||
+        !cam_size(tool.diameter) || (!cam_beam(job) && !cam_size(tool.flute)) ||
+        !cam_size(tool.feed) || !cam_size(tool.plunge) {
+        return "Stock depth, clearance, tool dimensions and feed rates must be in [0.001, 100000]"
+    }
+    if job.machine=="mill" || cam_beam(job) {
+        if cam_beam(job) && (tool.flute!=0.0 || !job.fixtures.is_empty()) {
+            return "Sheet cutting does not support flutes or fixtures"
+        }
+        if stock.radius!=0.0 || !cam_size(stock.width) || !cam_size(stock.length) {
+            return "Rectangular stock requires width and length, without radius"
+        }
+        if job.flip || !job.bands.is_empty() { return "Stock bands and flip are available only for turning" }
+    } else if job.machine=="lathe" {
+        if !cam_size(stock.radius) || stock.width!=0.0 || stock.length!=0.0 {
+            return "Lathe stock requires radius and depth only"
+        }
+        if !job.fixtures.is_empty() || job.resolution!=0.0 { return "Lathe fixtures and grid resolution unavailable" }
+    } else { return "Machine unavailable" }
+    if job.operations.is_empty() || job.operations.len()>128 { return "Supply 1 to 128 operations" }
+    for op in job.operations {
+        if op.kind=="relief" && job.operations.len()!=1 { return "Relief requires a dedicated setup" }
+        if op.kind!="relief" && (op.rows!=0 || op.columns!=0 || !op.heights.is_empty()) {
+            return "A height map is valid only for relief machining"
+        }
+        for x in [op.x,op.y,op.z,op.width,op.length,op.depth,op.step_down,op.step_over] {
+            if !x.is_finite() || x.abs()>100000.0 { return "Operation dimension outside supported range" }
+        }
+        for x in [op.width,op.length,op.depth,op.step_down,op.step_over] {
+            if x!=0.0 && !cam_size(x) { return "Use dimensions of at least 0.001 mm" }
+        }
+        for p in op.points {
+            if !p.x.is_finite() || !p.y.is_finite() || p.x.abs()>100000.0 || p.y.abs()>100000.0 {
+                return "Invalid path vertex"
+            }
+        }
+    }
+    ""
+}

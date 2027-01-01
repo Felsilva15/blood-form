@@ -8,7 +8,7 @@ Use 4 to 64 different planar sheets. The sewing tolerance is 10⁻⁸ mm. A gap,
 
 Try **Six-panel tooling blank**. Three sketches on perpendicular planes generate pairs of sheets with opposite offsets. The assembled boundary measures 20 × 12 × 8 mm. An 8 × 6 mm through-window leaves 1,536 mm³.
 
-The [history operation](../kernel/linked_sew.blood) uses `shell_kind` 16 and stores one-based panel references in `profiles`. It checks and orients the entire boundary before creating a solid. Every triangle belongs to the sewing feature. Each source panel defines its own planar support.
+The [history operation](../kernel/cad/surfaces/linked_sew.blood) uses `shell_kind` 16 and stores one-based panel references in `profiles`. It checks and orients the entire boundary before creating a solid. Every triangle belongs to the sewing feature. Each source panel defines its own planar support.
 
 ## Closed spline shells
 
@@ -16,7 +16,7 @@ Select 4 to 32 outward-facing spline sheets and choose **Sew sheets**. You can c
 
 Try **Parabolic wedge**. A 6 × 8 mm triangular floor, a quadratic roof cut along an oblique boundary and three walls enclose 120 mm³. Change a roof pole without moving the corresponding walls to see the seam check reject the edit. Undo or cancel to keep the last valid solid.
 
-Each wire segment needs one neighbor traversing the same spline in reverse. The [boundary matcher](../kernel/trimmed_sew.blood) compares the entire lifted edge after degree and knot refinement. Gaps, T-junctions, opposite-facing panels and duplicated uses fail. Use **Surface continuity** to inspect a suspected gap. Each panel of a general trimmed shell must admit a one-to-one planar projection. The matcher allows up to 1,024 directed segments and 6,144 display triangles. Crossings between faces are checked on that mesh, so features smaller than a facet may escape the check.
+Each wire segment needs one neighbor traversing the same spline in reverse. The [boundary matcher](../kernel/cad/topology/trimmed_sew.blood) compares the entire lifted edge after degree and knot refinement. Gaps, T-junctions, opposite-facing panels and duplicated uses fail. Use **Surface continuity** to inspect a suspected gap. Each panel of a general trimmed shell must admit a one-to-one planar projection. The matcher allows up to 1,024 directed segments and 6,144 display triangles. Crossings between faces are checked on that mesh, so features smaller than a facet may escape the check.
 
 Volume, surface area and centroid come from integration over the retained spline domains. STEP writes each shared 3D boundary once. The tessellation supplies display and STL triangles. Keep a project file for the original links and edit history.
 

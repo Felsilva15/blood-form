@@ -163,17 +163,25 @@ priv fn option(value:str, text:str, selected:bool) -> str {
     "<option data-bui=\"select-item\" value=\"${escape(action_id(v,i))}\"$yes>${node_text(v,i)}</option>"
 }
 priv struct SelectLabel { text:str, name:str }
-priv fn select_field(key:str, label:SelectLabel, items:str) -> str {
+priv struct SelectInput { label:str,attrs:str="" }
+priv fn select_control(key:str,items:str,input:SelectInput) -> str {
     let v=widget()
-    blood_ui.components.select.select_trigger(mut v,"select",label.name,"",false,blood_ui.styles.theme.tokens(.Light),key.clone(),|_rect| key.clone())
+    blood_ui.components.select.select_trigger(mut v,"select",input.label,"",false,blood_ui.styles.theme.tokens(.Light),key.clone(),|_rect| key.clone())
     let i=action_node(v)
-    "<label class=\"pair\">${label_text(label.text)}<select data-bui=\"select\" data-key=\"${action_id(v,i)}\" aria-label=\"${node_text(v,i)}\">$items</select></label>"
+    "<select data-bui=\"select\" data-key=\"${action_id(v,i)}\" aria-label=\"${node_text(v,i)}\"${input.attrs}>$items</select>"
+}
+priv fn select_field(key:str, label:SelectLabel, items:str) -> str {
+    let select=select_control(key,items,SelectInput {label:label.name.clone()})
+    "<label class=\"pair\">${label_text(label.text)}$select</label>"
+}
+priv fn range_input(id:str,label:str,start:u64,end:u64,count:u64) -> str {
+    let state=blood_ui.primitives.slider.new(start.to_i64(),end.to_i64(),1,count.to_i64())
+    let v=widget()
+    blood_ui.components.slider.slider(mut v,id,label,state,210.0,blood_ui.styles.theme.tokens(.Light),|n| "$n")
+    "<input data-bui=\"slider\" id=\"$id\" type=\"range\" aria-label=\"${copy_text(v,0)}\" min=\"${state.min}\" max=\"${state.max}\" step=\"${state.step}\" value=\"${copy_text(v,1)}\">"
 }
 priv fn slider(count:u64, end:u64) -> str {
-    let state=blood_ui.primitives.slider.new(0,end.to_i64(),1,count.to_i64())
-    let v=widget()
-    blood_ui.components.slider.slider(mut v,"rollback","History position",state,210.0,blood_ui.styles.theme.tokens(.Light),|n| "$n")
-    "<input data-bui=\"slider\" id=\"history-range\" type=\"range\" aria-label=\"${copy_text(v,0)}\" min=\"${state.min}\" max=\"${state.max}\" step=\"${state.step}\" value=\"${copy_text(v,1)}\">"
+    range_input("history-range","History position",0,end,count)
 }
 priv fn disclosure(attrs:str, title:str, opened:bool) -> str {
     let v=widget()
