@@ -5,6 +5,7 @@ namespace bloodform
 priv fn cam_keys(value:std.json.Value,group:str) -> bool {
     let allowed=match group {
         "job"=>" version origin tools machine stock tool clearance operations fixtures resolution bands flip travel review near "
+        "pilot"=>" profile job features file "
         "replay"=>" job features path checkpoint revision "
         "batch"=>" entries "
         "entries"=>" job features "

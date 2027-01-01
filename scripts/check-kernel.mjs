@@ -31,6 +31,7 @@ const functions = new Set(
 for (const name of [
   'cad_build',
   'cad_cam_plan',
+  'cad_cam_pilot',
   'cad_cam_replay',
   'cad_cam_frame',
   'cad_cam_batch',

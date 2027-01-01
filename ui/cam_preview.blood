@@ -74,6 +74,20 @@ priv fn cam_preview(s:State) -> str {
     } else {
         out.push("<div id=\"cam-empty\">${glyph("cad-sweep")}<strong>Toolpath preview</strong><p>Generate a toolpath to inspect each move and see how much stock remains.</p></div></div>")
     }
+    if s.cam_review is .Some(review) && s.query!="historical" && review.setup.job.machine=="mill" {
+        out.push(disclosure("class=\"review-details\"","Reference machine · BF-XYZ-1",false))
+        out.push("<p class=\"cam-note\">XYZ simulation only. Model all holders first. Files contain inert events and cannot control a machine.</p>")
+        out.push(push_button("type=\"button\" id=\"pilot-export\"","Export axis simulation"))
+        out.push(push_button("type=\"button\" id=\"pilot-verify\"","Verify saved file"))
+        out.push("<input hidden type=\"file\" id=\"pilot-file\" accept=\".bfsim,.txt\"><p role=\"status\" id=\"pilot-status\"></p></details>")
+    }
     out.push("<p class=\"cam-note\">Simulation only. JSON files contain no machine commands.</p>")
     out
+}
+
+priv fn pilot_feedback(s:State) -> str {
+    let loads=value(s,"loads")
+    let events=value(s,"events")
+    let drift=value(s,"drift")
+    "BF-XYZ-1 · $events events · $loads tool loads · maximum drift $drift mm. Physical use unqualified."
 }

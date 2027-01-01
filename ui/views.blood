@@ -259,6 +259,7 @@ priv fn panel(s:State) -> str {
         "cam-manager"=>setup_manager(s)
         "cam-job"=>cam_job(s)
         "cam-preview"=>cam_preview(s)
+        "pilot-feedback"=>pilot_feedback(s)
         "cam-sheet"=>setup_sheet(s)
         "cam-position"=>cam_position(s)
         "cam-play"=>cam_play(s)

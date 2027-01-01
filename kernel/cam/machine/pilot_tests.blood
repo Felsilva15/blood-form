@@ -1,0 +1,60 @@
+namespace bloodform
+
+priv fn pilot_plate() -> CamJob {
+    let job=std.json.decode<CamJob>(setup_drills()) ?? CamJob {machine:"",stock:CamStock {},tool:CamTool {diameter:0.0,feed:0.0,plunge:0.0},clearance:0.0}
+    job.tool.stickout=12.0
+    job.tool.holder_diameter=10.0
+    job.tool.holder_length=24.0
+    job.review=true
+    job
+}
+
+test "CAM machine pilot reconstructs gauge positions across a two-tool job" {
+    let job=pilot_plate()
+    let request=PilotRequest {profile:"BF-XYZ-1",job:std.json.encode(job)}
+    let result=pilot_evaluate(request)
+    assert !result.contains("error")
+    assert result.contains("PARK") && result.contains("LOAD") && result.contains("MOTION")
+}
+
+test "CAM machine pilot rejects head contact above a holder" {
+    let job=pilot_plate()
+    job.fixtures=[CamBox {x:15.0,y:3.0,z:42.0,width:2.0,length:2.0,height:3.0}]
+    let plan=CamResult {}
+    assert cam_run(job,mut plan)==""
+    assert pilot_evaluate(PilotRequest {profile:"BF-XYZ-1",job:std.json.encode(job)}).contains("spindle")
+}
+
+test "CAM machine pilot rejects changed origin, tool, units, feed, order and missing motion" {
+    let job=pilot_plate()
+    let req=PilotRequest {profile:"BF-XYZ-1",job:std.json.encode(job)}
+    let accepted=std.json.decode<PilotResult>(pilot_evaluate(req))?
+    assert !accepted.qualified && accepted.loads==2 && accepted.drift<=1e-7
+    req.file=.Some(accepted.file.clone())
+    assert pilot_evaluate(req)==std.json.encode(accepted)
+    for bad in ["(ABS MM SEC)","(ORIGIN 0 0 0)","(LOAD 74 36)","(LOWER 6)","(EXTRA)","(MOTION 0 0 start 100 0 39 9)"] {
+        let text=""
+        for line in accepted.file.split("\n") {
+            if line.is_empty() { continue }
+            let w=line.split(" ")
+            if w[0]==bad.split(" ")[0] || (bad=="(EXTRA)" && line=="(END)") { text.push("$bad\n") }
+            else { text.push("$line\n") }
+        }
+        req.file=.Some(move text)
+        assert pilot_evaluate(req).contains("error")
+    }
+    req.profile="unknown"
+    assert pilot_evaluate(req).contains("Unknown machine")
+}
+
+test "CAM machine pilot checks spindle travel, exchange clearance and missing assemblies" {
+    let job=pilot_plate()
+    job.travel=.None
+    job.origin.x=449.0
+    assert pilot_evaluate(PilotRequest {profile:"BF-XYZ-1",job:std.json.encode(job)}).contains("limit")
+    job.origin.x=100.0
+    job.tool.holder_diameter=0.0
+    job.tool.holder_length=0.0
+    job.tool.stickout=0.0
+    assert pilot_evaluate(PilotRequest {profile:"BF-XYZ-1",job:std.json.encode(job)}).contains("holder")
+}

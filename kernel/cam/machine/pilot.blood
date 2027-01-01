@@ -1,0 +1,73 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct PilotRequest {
+    profile:str,job:str,features:Vec<Feature> = []
+    @std.Json(omit_empty) file:Option<str> = .None
+}
+
+// Deliberately inert laboratory format for one simulated Cartesian machine.
+// The spindle face moves in XYZ. Tool tip + holder length + stickout is
+// the programmed gauge position. Exchange is vertical over the last point.
+@derive(std.Json)
+priv struct PilotResult {
+    profile:str="BF-XYZ-1",revision:str,file:str=""
+    events:u64=0,loads:u64=0,drift:f64=0.0
+    qualified:bool=false
+    limits:str="Simulation only. Fixed XYZ frame. No physical controller, spindle drive, retention, tool changer or machine dynamics."
+}
+
+priv fn pilot_fail(message:str) -> str {
+    std.json.encode(CamError {error:message.clone()})
+}
+
+priv fn pilot_post(job:CamJob,path:CamPath,revision:str) -> str {
+    let o=job.origin
+    let file="(BF-XYZ-1 $revision)\n(ABS MM MIN)\n(ORIGIN ${cam_word(o.x)} ${cam_word(o.y)} ${cam_word(o.z)})\n"
+    let last=0u64
+    for i in 0..path.moves.len() {
+        let m:view CamMove=path.moves[i]
+        let tool=cam_tool(job,if i==0 { path.moves[1].op } else { m.op })
+        let length=tool.holder_length+tool.stickout
+        if i==0 || last!=tool.id {
+            let prev:view CamMove=path.moves[if i==0 { 0u64 } else { i-1 }]
+            file.push("(PARK ${cam_word(prev.x+o.x)} ${cam_word(prev.y+o.y)} 250)\n")
+            file.push("(LOAD ${tool.id} ${cam_word(length)})\n")
+            file.push("(LOWER ${cam_word(prev.z+o.z+length)})\n")
+            last=tool.id
+        }
+        file.push("(MOTION $i ${m.op} ${m.kind} ${cam_word(m.x+o.x)} ${cam_word(m.y+o.y)} ${cam_word(m.z+o.z+length)} ${cam_word(m.feed)})\n")
+        if file.len()>8000000 { return "" }
+    }
+    file.push("(END)\n")
+    file
+}
+
+priv fn pilot_evaluate(req:PilotRequest) -> str {
+    if req.profile!="BF-XYZ-1" { return pilot_fail("Unknown machine profile") }
+    if req.job.len()>1048576 || req.features.len()>128 { return pilot_fail("Pilot input exceeds limits") }
+    let job=std.json.decode<CamJob>(req.job) ?? { return pilot_fail("Invalid job") }
+    if job.machine!="mill" || !job.review || job.version!=1 {
+        return pilot_fail("Use a version 1 mill setup with review enabled")
+    }
+    let text=cam_request_for(req.job,req.features)
+    let plan=std.json.decode<CamResult>(text) ?? { return pilot_fail("Cannot read simulation") }
+    let .Some(sheet)=plan.setup else { return text }
+    let packet=PilotResult {revision:sheet.revision.clone()}
+    if req.file is .Some(given) { packet.file=given.clone() }
+    else { packet.file=pilot_post(job,plan.path,sheet.revision) }
+    if packet.file.is_empty() || packet.file.len()>8000000 { return pilot_fail("Invalid pilot file length") }
+    let why=pilot_interpret(job,plan.path,mut packet)
+    if !why.is_empty() { return pilot_fail(why) }
+    std.json.encode(packet)
+}
+
+@export("cad_cam_pilot")
+pub fn cam_pilot(data:[u8],mut out:[u8]) -> i32 {
+    if data.len()>16777216 { return -12 }
+    let raw=data.to_str() ?? { return -13 }
+    let req=std.json.decode<PilotRequest>(raw) ?? { return -13 }
+    let tree=std.json.Value.parse(raw) ?? { return -13 }
+    if !cam_keys(tree,"pilot") { return -13 }
+    cam_write(pilot_evaluate(req),mut out)
+}

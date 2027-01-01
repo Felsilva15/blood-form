@@ -455,6 +455,7 @@ type Kernel = {
   cad_clearance(p: number, n: number, first: number, second: number, out: number, size: number): number
   cad_accessibility(p: number, n: number, out: number, size: number): number
   cad_cam_plan(p: number, n: number, out: number, size: number): number
+  cad_cam_pilot: Kernel['cad_cam_plan']
   cad_cam_batch: Kernel['cad_cam_plan']
   cad_cam_replay: Kernel['cad_cam_plan']
   cad_cam_frame: Kernel['cad_cam_plan']
@@ -1548,6 +1549,21 @@ export async function startEngine(wasm: BufferSource) {
   }
   return {
     build,
+    pilotCam(job: CamJob | string, features: Feature[] = [], file?: string, profile = 'BF-XYZ-1') {
+      return camOutput<{
+        file: string
+        revision: string
+        events: number
+        loads: number
+        profile: string
+        drift: number
+        qualified: boolean
+        limits: string
+      }>(
+        { profile, job: typeof job === 'string' ? job : JSON.stringify(job), features, file },
+        e.cad_cam_pilot,
+      )
+    },
     batchCam(raw: string): { reports: CamPlan[] } {
       return camOutput(raw, e.cad_cam_batch)
     },
