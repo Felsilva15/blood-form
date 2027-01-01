@@ -109,6 +109,25 @@ priv fn cam_crest_piece(g:CamGrid,field:CamCrestField,i:u64,j:u64,p:CamWindow,z:
     state
 }
 
+// Clip in window-local coordinates so subtracting two large stock
+// positions cannot change a small selected width. Form tile and cell
+// boundaries from the same normalized fraction. A coincident decimal
+// window edge can round differently after division, scaling and addition.
+// Snap just that last-bit ambiguity (two binary64 relative epsilons),
+// never a general geometric tolerance: real thin strips affect the peak.
+priv fn cam_crest_edges(span:f64,count:u64,start:f64,size:f64) -> Vec<f64> {
+    let eps=4.440892098500626e-16f64
+    let end=start+size
+    let edges:Vec<f64>=[]
+    for i in 0..(count+1) {
+        let p=span*(i.to_f64()/count.to_f64())
+        if p-start<=eps*p { edges.push(0.0) }
+        else if end-p<=eps*end { edges.push(size) }
+        else { edges.push(p-start) }
+    }
+    edges
+}
+
 priv fn cam_crest_review(job:CamJob,path:CamPath,g:CamGrid,mut report:CamResult) {
     if !job.review || !report.surface.is_some() || job.operations.len()!=1 { return }
     let op:view CamOp=job.operations[0]
@@ -119,32 +138,34 @@ priv fn cam_crest_review(job:CamJob,path:CamPath,g:CamGrid,mut report:CamResult)
     let refined=cam_crest_refine(path,cam_tool(job,0),g,mut field,mut budget)
     let result=CamCrestBounds {area:window.width*window.length,scallop:op.scallop,
         columns:op.columns,rows:op.rows,refined}
-    let dx=job.stock.width/op.columns.to_f64()
-    let dy=job.stock.length/op.rows.to_f64()
+    let tiles_x=cam_crest_edges(job.stock.width,op.columns,window.x,window.width)
+    let tiles_y=cam_crest_edges(job.stock.length,op.rows,window.y,window.length)
+    let cells_x=cam_crest_edges(job.stock.width,g.nx,window.x,window.width)
+    let cells_y=cam_crest_edges(job.stock.length,g.ny,window.y,window.length)
     let map:Vec<u8>=[]
     let digits="0123456"
     for y in 0..op.rows {
-        let bottom=std.num.max(window.y,dy*y.to_f64())
-        let top=std.num.min(window.y+window.length,dy*(y+1).to_f64())
+        let bottom=tiles_y[y]
+        let top=tiles_y[y+1]
         for x in 0..op.columns {
-            let left=std.num.max(window.x,dx*x.to_f64())
-            let right=std.num.min(window.x+window.width,dx*(x+1).to_f64())
+            let left=tiles_x[x]
+            let right=tiles_x[x+1]
             let z=std.num.min(0.0,op.heights[y*op.columns+x]+op.allowance)
             let state=0u64
             if left<right && bottom<top {
-                let col=cam_cell(left-TOL,g.dx,g.nx)
-                let row=cam_cell(bottom-TOL,g.dy,g.ny)
-                let end_col=cam_cell(right+TOL,g.dx,g.nx-1)+1
-                let end_row=cam_cell(top+TOL,g.dy,g.ny-1)+1
+                let col=cam_cell(window.x+left-TOL,g.dx,g.nx)
+                let row=cam_cell(window.y+bottom-TOL,g.dy,g.ny)
+                let end_col=cam_cell(window.x+right+TOL,g.dx,g.nx-1)+1
+                let end_row=cam_cell(window.y+top+TOL,g.dy,g.ny-1)+1
                 for j in row..end_row {
-                    let y0=std.num.max(bottom,g.dy*j.to_f64())
-                    let y1=std.num.min(top,g.dy*(j+1).to_f64())
+                    let y0=std.num.max(bottom,cells_y[j])
+                    let y1=std.num.min(top,cells_y[j+1])
                     if y0>=y1 { continue }
                     for i in col..end_col {
-                        let x0=std.num.max(left,g.dx*i.to_f64())
-                        let x1=std.num.min(right,g.dx*(i+1).to_f64())
+                        let x0=std.num.max(left,cells_x[i])
+                        let x1=std.num.min(right,cells_x[i+1])
                         if x0>=x1 { continue }
-                        let piece=CamWindow {x:x0,y:y0,width:x1-x0,length:y1-y0}
+                        let piece=CamWindow {x:window.x+x0,y:window.y+y0,width:x1-x0,length:y1-y0}
                         let status=cam_crest_piece(g,field,i,j,piece,z,mut result)
                         state=std.num.max(state,status)
                     }
