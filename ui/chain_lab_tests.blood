@@ -25,3 +25,17 @@ test "Chain preparation shows the directed contour and material review" {
     s.laboratory_result="{}"
     assert !chain_dialog(s).contains("data-lab=\"download\"")
 }
+
+test "Chain preparation only exports a job while its reviewed input is unchanged" {
+    let s=State {region_name:"lab-chain",query:"nested"}
+    let raw=chain_request(s)
+    assert raw.contains("islands")
+    s.laboratory_input=raw.clone()
+    s.query="job"
+    s.values.insert("request",raw.clone())
+    assert chain_request(s).contains("error")
+    s.laboratory_result=r#"{"points":[],"orientation":"ccw","closed":true,"area":1,"length":4,"report":{"removed":3,"feed_minutes":1,"cut_mm":2,"warnings":[]},"job":"{\"machine\":\"mill\"}"}"#
+    assert chain_request(s)==r#"{"machine":"mill"}"#
+    s.values.insert("request","$raw ")
+    assert chain_request(s).contains("error")
+}

@@ -18,12 +18,16 @@ priv fn cam_region_walls(stock:CamStock,loop_points:[XY],diameter:f64,mut walls:
         if !cam_xy_fits(stock,p,0.0) { return "Region boundary outside stock" }
     }
     if !simple(loop_points) { return "Region has a repeated, straight or intersecting edge" }
+    // Short chords on a strictly convex ring cannot form a neck. Check
+    // the eroded interior separately for rings that must be entered.
+    let normals:Vec<XY>=[]
+    let convex=cam_xy_normals(loop_points,mut normals)
     let start=walls.len()
     for i in 0..n {
         let edge=cam_wall(loop_points[i],loop_points[(i+1)%n])
         if edge.span2<CAM_XY_EPS*CAM_XY_EPS { return "Degenerate region edge" }
         for j in 0..walls.len() {
-            if j>=start && (j+1==start+i || (j==start && i+1==n)) { continue }
+            if j>=start && (convex || j+1==start+i || (j==start && i+1==n)) { continue }
             // Be conservative about tight necks and short line segments.
             // Never discard an inaccessible branch and call the part done.
             if sheet_intersects(edge,walls[j],diameter) {
@@ -109,6 +113,14 @@ priv fn cam_region_loops(stock:CamStock,op:CamOp,diameter:f64,mut walls:Vec<CamS
             }
         }
         if loops[k].parent==0 { return "Ambiguous island hierarchy" }
+    }
+    for ring in loops {
+        if ring.level%2!=0 { continue }
+        let normals:Vec<XY>=[]
+        if cam_xy_normals(ring.wire,mut normals) &&
+            cam_xy_pocket_inset(stock,ring.wire,diameter*0.5).len()<3 {
+            return "Region unreachable with this cutter"
+        }
     }
     ""
 }

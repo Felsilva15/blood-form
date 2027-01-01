@@ -64,13 +64,13 @@ For a fixture check, import the [cylindrical locator](../examples/cam/cylindrica
 
 Open each command in **Simulation**. Run the example and inspect these results.
 
-| Command and request                          | Check                                                                                                                                                                      |
-| -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Nest sheets](../examples/cam/panels.json)   | Two panels, utilization and dashed remnants. Try the [beam job](../examples/cam/beam-panels.json) for pierces.                                                             |
-| [Wire EDM](../examples/cam/taper-wire.json)  | Compare both guides across three passes. Each pass unthreads at its final cut to preserve the tab. The next starts separately.                                             |
-| [Chain](../examples/cam/chain.json)          | The shuffled lines and arc form a closed counterclockwise boundary.                                                                                                        |
-| [Mesh](../examples/cam/inspection-port.json) | The mesh keeps both port openings. The two reach estimates overlap. This checks access only.                                                                               |
-| [Probe](../examples/cam/probe.json)          | Two readings show +0.03 deviation. No offset is applied.                                                                                                                   |
-| [Process](../examples/cam/process.json)      | Review **Tray**, **Mounts**, tools, warnings and unclassified samples. Select **Acknowledge simulation → Save report**. Confirm `approved` is true for that revision only. |
+| Command and request                          | Check                                                                                                                                                                                               |
+| -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Nest sheets](../examples/cam/panels.json)   | Two panels, utilization and dashed remnants. Try the [beam job](../examples/cam/beam-panels.json) for pierces.                                                                                      |
+| [Wire EDM](../examples/cam/taper-wire.json)  | Compare both guides across three passes. Each pass unthreads at its final cut to preserve the tab. The next starts separately.                                                                      |
+| [Chain](../examples/cam/chain.json)          | The lines and arc close counterclockwise. Choose [Nested example](../examples/cam/chain-islands.json) and [save the result in Job setup](chain-preparation.md#preserve-an-island-and-clear-a-well). |
+| [Mesh](../examples/cam/inspection-port.json) | The mesh keeps both port openings. The two reach estimates overlap. This checks access only.                                                                                                        |
+| [Probe](../examples/cam/probe.json)          | Two readings show +0.03 deviation. No offset is applied.                                                                                                                                            |
+| [Process](../examples/cam/process.json)      | Review **Tray**, **Mounts**, tools, warnings and unclassified samples. Select **Acknowledge simulation → Save report**. Confirm `approved` is true for that revision only.                          |
 
 For a second **Process** run, open the edited P2 plate first. Simulate and acknowledge the example, then select **Use open part**. This clears acknowledgment. Recheck targets and simulate again. Acknowledgment grants no production authority. [Sheet and wire checks](../tests/cam-specialty.test.ts) · [Mesh checks](../tests/cam-inspection.test.ts) · [Probe and process checks](../tests/cam-inspect.spec.ts)

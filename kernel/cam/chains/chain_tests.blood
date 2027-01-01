@@ -52,8 +52,9 @@ test "CAM chain clockwise contours resolve inside and outside compensation" {
         for m in r.report.path.moves {
             if m.kind=="cut" { left=std.num.min(left,m.x) }
         }
-        if kind=="inside" { assert (left-8.0).abs()<1e-7 }
-        else { assert (left-4.0).abs()<1e-7 }
+        assert (r.margin ?? 0.0)==q.tolerance
+        if kind=="inside" { assert (left-8.05).abs()<1e-7 }
+        else { assert (left-3.95).abs()<1e-7 }
     }
 }
 
@@ -149,4 +150,56 @@ test "CAM chain refuses narrow winding reversed joints and cubic cusps" {
     assert cam_chain_request(std.json.encode(q)).contains("ambiguous")
     q.segments=[CamChainSegment {kind:"bezier",start:a,end:b,c1:.Some(a),c2:.Some(c)}]
     assert cam_chain_request(std.json.encode(q)).contains("tangent")
+}
+
+test "CAM chain checks outside compensation along a reentrant wall" {
+    let shape=[XY {x:6.0,y:6.0},XY {x:32.0,y:6.0},XY {x:32.0,y:14.0},XY {x:18.0,y:14.0},
+        XY {x:18.0,y:22.0},XY {x:6.0,y:22.0}]
+    let q=cam_chain_demo()
+    q.mode="outside"
+    q.step_over=0.0
+    q.segments=[]
+    for i in 0..shape.len() {
+        q.segments.push(CamChainSegment {kind:"line",start:shape[i],end:shape[(i+1)%shape.len()]})
+    }
+    let raw=cam_chain_request(std.json.encode(q))
+    assert !raw.contains("error")
+    let r=std.json.decode<CamChainResult>(raw)?
+    let corner=false
+    for m in r.report.path.moves {
+        if m.kind=="cut" && (m.x-20.0).abs()<1e-6 && (m.y-16.0).abs()<1e-6 { corner=true }
+    }
+    assert corner && cam_request(r.job)==std.json.encode(r.report)
+}
+
+test "CAM chain prepares nested island arcs before milling" {
+    let raw=r#"{
+  "mode": "region", "tolerance": 0.05,
+  "segments": [
+    {"kind":"line","start":{"x":56,"y":56},"end":{"x":4,"y":56}},
+    {"kind":"line","start":{"x":56,"y":4},"end":{"x":56,"y":56}},
+    {"kind":"line","start":{"x":4,"y":56},"end":{"x":4,"y":4}},
+    {"kind":"line","start":{"x":4,"y":4},"end":{"x":56,"y":4}}
+  ],
+  "islands": [
+    [
+      {"kind":"line","start":{"x":24,"y":24},"end":{"x":36,"y":24}},
+      {"kind":"line","start":{"x":36,"y":36},"end":{"x":24,"y":36}},
+      {"kind":"line","start":{"x":36,"y":24},"end":{"x":36,"y":36}},
+      {"kind":"line","start":{"x":24,"y":36},"end":{"x":24,"y":24}}
+    ],
+    [
+      {"kind":"arc","start":{"x":45,"y":30},"end":{"x":15,"y":30},"center":{"x":30,"y":30},"clockwise":false},
+      {"kind":"arc","start":{"x":15,"y":30},"end":{"x":45,"y":30},"center":{"x":30,"y":30},"clockwise":false}
+    ]
+  ],
+  "stock":{"width":60,"length":60,"depth":10},
+  "tool":{"diameter":4,"flute":12,"feed":240,"plunge":75},
+  "clearance":6, "depth":3, "step_down":3, "step_over":1, "resolution":0.25
+}"#
+    let review=cam_chain_request(raw)
+    assert !review.contains("error")
+    let r=std.json.decode<CamChainResult>(review)?
+    assert r.report.heights[120*240+80]==0.0 && r.report.heights[120*240+120]== -3.0
+    assert cam_request(r.job)==std.json.encode(r.report)
 }

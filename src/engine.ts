@@ -1817,6 +1817,17 @@ export async function startEngine(wasm: BufferSource) {
       return camOutput<{
         points: { x: number; y: number }[]
         closed: boolean
+        boundaries?: {
+          number: number
+          parent: number
+          level: number
+          orientation: 'cw' | 'ccw'
+          points: { x: number; y: number }[]
+          area: number
+          length: number
+        }[]
+        net_area?: number
+        margin?: number
         orientation: 'cw' | 'ccw' | 'open'
         length: number
         area: number

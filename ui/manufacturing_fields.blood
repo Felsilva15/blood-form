@@ -151,7 +151,7 @@ priv fn setup_parameters(job:SetupJob,op:SetupCut) -> str {
             if bore || pocket { out.push(setup_number("width",if pocket { "Pocket width" } else { "Bore diameter" },op.width)) }
             if pocket { out.push(setup_number("length","Pocket length",op.length)) }
         }
-        if pocket || key=="region" { out.push(setup_number("allowance","Wall allowance",op.allowance)) }
+        if pocket || key=="region" || key=="profile" { out.push(setup_number("allowance","Wall allowance",op.allowance)) }
         if key=="finish" { out.push(setup_number("lead","Entry and exit lead",op.lead ?? 0.0)) }
         if key=="adaptive" { out.push(setup_number("engagement","Engagement · °",op.engagement)) }
         if surface && key!="relief" { out.push(setup_number("allowance","Vertical allowance",op.allowance)) }

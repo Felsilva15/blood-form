@@ -37,10 +37,11 @@ export function camLab(
           values: fields,
           laboratory_part,
           laboratory_input: input,
-          laboratory_result: query === 'approve' ? result : '',
+          laboratory_result: query === 'approve' || query === 'job' ? result : '',
         })
         const parsed = JSON.parse(next)
         if (parsed.error) throw new Error(parsed.error)
+        if (query === 'job') return download('-' + command + '-job.json', next)
         if (query === 'export') return download('-' + command + '.json', next)
         show(next, query === 'run' || query === 'approve' ? JSON.stringify(evaluate(next)) : '')
       } catch (e) {

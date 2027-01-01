@@ -110,9 +110,9 @@ priv fn cam_validate(job:CamJob) -> str {
             return "Scallop control needs positive height and projected rows or paired guides"
         }
         if op.allowance!=0.0 && (!cam_size(op.allowance) ||
-            !((job.machine=="mill" && (op.kind=="region" || op.kind=="pocket" || op.kind=="finish" || op.kind=="adaptive" || op.kind=="rest" || (cam_surface(op.kind) && op.kind!="relief"))) ||
+            !((job.machine=="mill" && (op.kind=="profile" || op.kind=="region" || op.kind=="pocket" || op.kind=="finish" || op.kind=="adaptive" || op.kind=="rest" || (cam_surface(op.kind) && op.kind!="relief"))) ||
               (job.machine=="lathe" && op.kind=="turn-profile"))) {
-            return "Radial allowance requires a mill pocket, region, finishing surface or turning profile"
+            return "Radial allowance requires a mill profile, pocket, region, finishing surface or turning profile"
         }
         if op.section_limit!=0.0 && (!cam_size(op.section_limit) || job.machine!="lathe" ||
             (op.kind!="turn" && op.kind!="turn-profile")) {

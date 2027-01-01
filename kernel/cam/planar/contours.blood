@@ -61,7 +61,13 @@ priv fn cam_xy_contour(job:CamJob,op:CamOp,mut points:Vec<XY>) -> str {
     if op.width!=0.0 || op.length!=0.0 || op.step_over!=0.0 || op.x!=0.0 || op.y!=0.0 {
         return "This operation uses points and depth only"
     }
-    if op.kind=="profile" { return cam_xy_profile(job,op.points,job.tool.diameter*0.5,mut points) }
+    if op.kind=="profile" {
+        if job.machine=="mill" && op.points.len()>=3 && op.points.len()<=256 {
+            let normals:Vec<XY>=[]
+            if !cam_xy_normals(op.points,mut normals) { return cam_outside_finish(job,op,mut points) }
+        }
+        return cam_xy_profile(job,op.points,job.tool.diameter*0.5+op.allowance,mut points)
+    }
     if op.points.len()<2 || (op.kind=="slot" && op.points.len()!=2) {
         return "Slot needs two points and trace needs at least two"
     }

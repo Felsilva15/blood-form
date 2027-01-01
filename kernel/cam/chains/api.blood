@@ -2,19 +2,29 @@ namespace bloodform
 
 priv fn cam_chain_keys(value:std.json.Value,segment:bool) -> bool {
     let allowed=if segment { " kind start end center clockwise c1 c2 " }
-        else { " mode tolerance segments stock tool clearance depth step_down step_over resolution fixtures travel " }
+        else { " mode tolerance segments islands stock tool clearance depth step_down step_over resolution fixtures travel " }
     let .Object {keys,values}=value else { return false }
-    if keys.len()>12 { return false }
+    if keys.len()>13 { return false }
     for i in 0..keys.len() {
         let key=keys.get(i).clone()
         if key.is_empty() || key.contains(" ") || !allowed.contains(" $key ") { return false }
         for j in 0..i { if key==keys.get(j) { return false } }
-        if key=="segments" || key=="fixtures" {
+        if key=="islands" {
+            let .List {items}=values.get(i) else { return false }
+            if items.len()>15 { return false }
+            for j in 0..items.len() {
+                let .List {items:segments}=items.get(j) else { return false }
+                if segments.len()>128 { return false }
+                for k in 0..segments.len() {
+                    if !cam_chain_keys(segments.get(k),true) { return false }
+                }
+            }
+        } else if key=="segments" || key=="fixtures" {
             let .List {items}=values.get(i) else { return false }
             for k in 0..items.len() {
                 if key=="segments" {
                     if !cam_chain_keys(items.get(k),true) { return false }
-                } else if !cam_keys(items.get(k),"fixtures") { return false }
+                } else if !cam_keys(items.get(k),"workholding") { return false }
             }
         } else if key=="stock" || key=="tool" || key=="travel" {
             if !cam_keys(values.get(i),key) { return false }
@@ -32,22 +42,31 @@ priv fn cam_chain_plan(move input:CamChainInput,mut result:CamChainResult) -> st
     if input.mode!="inside" && input.mode!="outside" && input.mode!="trace" && input.mode!="region" {
         return "Choose trace, inside, outside or region"
     }
+    let nested=!input.islands.is_empty()
+    if nested && input.mode!="region" && input.mode!="inside" {
+        return "Inner chains require region or inside mode"
+    }
     if input.mode!="region" && input.step_over!=0.0 { return "Only a region uses a stepover" }
     let pieces:Vec<CamChainPiece>=[]
-    let ordered=cam_chain_order(input,mut pieces,mut result.closed)
+    let ordered=cam_chain_order(input.segments,input.tolerance,input.mode=="trace",mut pieces,mut result.closed)
     if !ordered.is_empty() { return ordered }
     let issue=cam_chain_measure(pieces,input.tolerance,mut result)
     if !issue.is_empty() { return issue }
     let op=CamOp {id:1,kind:"trace",points:result.points.clone(),depth:input.depth,
         step_down:input.step_down,step_over:input.step_over}
-    if input.mode=="trace" {
+    if nested {
+        op.kind=if input.mode=="region" { "region" } else { "finish" }
+        let error=cam_chain_nesting(input,pieces,mut op,mut result)
+        if !error.is_empty() { return error }
+    } else if input.mode=="trace" {
         if result.closed { op.points.push(result.points[0]) }
     } else {
+        if !cam_chain_guard(input.stock,pieces,mut op) { return "Chain error bound extends beyond stock" }
+        result.margin=.Some(op.allowance)
         let normals:Vec<XY>=[]
         let convex=cam_xy_normals(op.points,mut normals)
-        if !convex && input.mode!="region" { return "Inside and outside profiles require a strictly convex loop" }
         if convex && input.mode!="outside" {
-            let inset=cam_xy_pocket_inset(input.stock,op.points,0.5*input.tool.diameter)
+            let inset=cam_xy_pocket_inset(input.stock,op.points,0.5*input.tool.diameter+op.allowance)
             if inset.len()<3 { return "Region vanishes under cutter compensation or exceeds stock" }
             if input.mode=="inside" && inset.len()!=op.points.len() {
                 return "Inside profile loses a wall under cutter compensation"

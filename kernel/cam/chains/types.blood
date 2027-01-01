@@ -12,6 +12,7 @@ priv struct CamChainSegment {
 @derive(std.Json)
 priv struct CamChainInput {
     mode:str,tolerance:f64,segments:Vec<CamChainSegment>
+    @std.Json(omit_empty) islands:Vec<Vec<CamChainSegment>> = []
     stock:CamStock,tool:CamTool,clearance:f64
     depth:f64,step_down:f64,step_over:f64=0.0
     resolution:f64=0.0,fixtures:Vec<CamBox> = []
@@ -19,7 +20,15 @@ priv struct CamChainInput {
 }
 
 @derive(std.Json)
+priv struct CamChainBoundary {
+    number:u64,parent:u64=0,level:u64=0,orientation:str,points:Vec<XY>,length:f64,area:f64
+}
+
+@derive(std.Json)
 priv struct CamChainResult {
+    @std.Json(omit_empty) boundaries:Vec<CamChainBoundary> = []
+    @std.Json(omit_empty) net_area:Option<f64> = .None
+    @std.Json(omit_empty) margin:Option<f64> = .None
     points:Vec<XY> = [],closed:bool=false,orientation:str="open"
     length:f64=0.0,area:f64=0.0,job:str="",report:CamResult=CamResult {}
 }

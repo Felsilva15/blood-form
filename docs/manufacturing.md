@@ -12,7 +12,7 @@ For the main CAD-to-CAM example open [the linked plate](../examples/cam/linked-p
 
 | Workflow                                                                          | Where to begin                                                       | Scope                                                                           |
 | --------------------------------------------------------------------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| [Chain preparation](chain-preparation.md)                                         | Simulation → Chain                                                   | Directed lines, arcs and cubic curves to a reviewed planar job                  |
+| [Chain preparation](chain-preparation.md)                                         | Simulation → Chain                                                   | Lines, arcs, cubic curves and nested islands to a saved planar job              |
 | [Guided cuts](guided-strategies.md)                                               | Simulation → Guided cuts                                             | Inclined flank, conical edge breaks and backside access checks                  |
 | [Plate milling](linked-machining.md)                                              | Job setup → Part features                                            | Named pockets, islands and hole patterns from supported histories               |
 | [Surface work](surface-milling.md)                                                | Job setup or [drafted mold](../examples/cam/mold.bloodform)          | Ball and flat contact, sampled engagement, rest, flowlines and hybrid finishing |
@@ -139,14 +139,14 @@ Jobs accept 1–128 operations and up to 50,000 position records. Inputs are lim
 
 The origin is the lower-left corner of the top face. X increases along width, Y along length. The starting point is (0, 0, clearance). The default tool is a vertical flat-ended, center-cutting cylinder. See [surface milling](surface-milling.md) for ball cutters and varying Z. Use positive `depth` from the original top and a positive maximum `step_down`. In a point list each point has `x` and `y`. Do not repeat a polygon's first point at the end.
 
-| Operation       | Additional inputs and behavior                                                                                                                                          |
-| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `face`          | `step_over`. Raster the whole top face with one cutter radius of center overtravel at each X end.                                                                       |
-| `pocket`        | `step_over` and either lower-left `x`, `y`, `width`, `length` or strictly convex polygon `points`. Finish the inset boundary. A circular cutter leaves rounded corners. |
-| `profile`       | Strictly convex `points`. Compensate to the outside using mitered corners. The whole tool must fit inside the stock.                                                    |
-| `slot`, `trace` | Two centerline points for a slot or two or more for a trace. No lateral compensation.                                                                                   |
-| `drill`         | One center `x`, `y` or up to 1,024 distinct centers in `points`. Each peck retracts fully. The ideal hole is flat-bottomed.                                             |
-| `bore`          | Center `x`, `y`, finished diameter `width` and `step_over` up to a tool radius. Concentric inscribed polygons leave at most 0.01 mm of radial chord error.              |
+| Operation       | Additional inputs and behavior                                                                                                                                              |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `face`          | `step_over`. Raster the whole top face with one cutter radius of center overtravel at each X end.                                                                           |
+| `pocket`        | `step_over` and either lower-left `x`, `y`, `width`, `length` or strictly convex polygon `points`. Finish the inset boundary. A circular cutter leaves rounded corners.     |
+| `profile`       | One simple outline of 3–256 points. Convex profiles use exterior miters. Concave profiles need a continuous, nonintersecting offset. The full cutter must fit inside stock. |
+| `slot`, `trace` | Two centerline points for a slot or two or more for a trace. No lateral compensation.                                                                                       |
+| `drill`         | One center `x`, `y` or up to 1,024 distinct centers in `points`. Each peck retracts fully. The ideal hole is flat-bottomed.                                                 |
+| `bore`          | Center `x`, `y`, finished diameter `width` and `step_over` up to a tool radius. Concentric inscribed polygons leave at most 0.01 mm of radial chord error.                  |
 
 For [nested pockets and wall finishing](linked-machining.md#finish-a-nested-pocket), use `region` and `finish` with the same loops. The wall finish can use a checked entry and exit lead. For a stock-aware pass, compare `rest` and `adaptive` with [the fixed-step control](adaptive-clearing.md). The requested engagement is a target. Check measured peaks, re-entry and recutting.
 

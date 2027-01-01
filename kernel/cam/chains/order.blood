@@ -4,23 +4,23 @@ priv fn cam_chain_same(p:XY,q:XY) -> bool { p.x==q.x && p.y==q.y }
 
 // Edges are directed. Never turn a segment around, close a gap or snap
 // nearby coordinates. A loop starts at the lexicographically first joint.
-priv fn cam_chain_order(input:CamChainInput,mut out:Vec<CamChainPiece>,mut closed:bool) -> str {
-    let n=input.segments.len()
+priv fn cam_chain_order(segments:[CamChainSegment],tolerance:f64,allow_open:bool,mut out:Vec<CamChainPiece>,mut closed:bool) -> str {
+    let n=segments.len()
     if n==0 || n>128 { return "Expected 1 to 128 directed chain segments" }
     let next=Vec.filled<u64>(n,n)
     let entry=n
     let first=0u64
     for i in 0..n {
-        let s:view CamChainSegment=input.segments[i]
+        let s:view CamChainSegment=segments[i]
         if !cam_chain_coordinate(s.start) || !cam_chain_coordinate(s.end) || !cam_xy_distinct(s.start,s.end) {
             return "Segment endpoints must be finite and distinct"
         }
-        let p=input.segments[first].start
+        let p=segments[first].start
         if s.start.x<p.x || (s.start.x==p.x && s.start.y<p.y) { first=i }
         let source=false
         for j in 0..n {
             if i==j { continue }
-            let t:view CamChainSegment=input.segments[j]
+            let t:view CamChainSegment=segments[j]
             if cam_chain_same(s.start,t.start) || cam_chain_same(s.end,t.end) {
                 return "Chain branch or inconsistent direction"
             }
@@ -33,14 +33,14 @@ priv fn cam_chain_order(input:CamChainInput,mut out:Vec<CamChainPiece>,mut close
         }
     }
     closed=entry==n
-    if !closed && input.mode!="trace" { return "Expected a closed chain without gaps" }
+    if !closed && !allow_open { return "Expected a closed chain without gaps" }
     let start=if closed { first } else { entry }
     let index=start
     let seen=Vec.filled<bool>(n,false)
     for _ in 0..n {
         if index>=n || seen[index] { return "Multiple disconnected chains or loops" }
         seen[index]=true
-        let issue=cam_chain_flatten(input.segments[index],input.tolerance,mut out)
+        let issue=cam_chain_flatten(segments[index],tolerance,mut out)
         if !issue.is_empty() { return issue }
         index=next[index]
     }
