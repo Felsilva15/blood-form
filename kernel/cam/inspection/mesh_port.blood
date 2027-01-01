@@ -118,10 +118,13 @@ priv fn inspection_port(p:InspectionPort,remap:[u32],mesh:Mesh,mut report:Inspec
         result.uncut_end=length-result.from_b
     }
     result.overlap=std.num.max(0.0,covered-length)
-    result.complete=result.uncut<=TOL && result.overlap+TOL>=p.overlap
+    // A short axial interval can still contain an obstructed throat. Never
+    // spend transverse clearance tolerance to extend either tool's reach.
+    result.complete=covered>=length && result.overlap>=p.overlap
     for s in mut result.sections {
-        s.a=s.clearance>TOL && s.at<=result.from_a+TOL
-        s.b=s.clearance>TOL && length-s.at<=result.from_b+TOL
+        s.a=s.clearance>TOL && s.at<=result.from_a
+        s.b=s.clearance>TOL && length-s.at<=result.from_b
+        if !s.a && !s.b { result.complete=false }
     }
     if !result.complete { report.warnings.push("Port reach or requested overlap is incomplete.") }
     report.warnings.push("Centred straight cylinder only. Uncut is uncovered axial length. Wall finishing, holder and machine motion unchecked.")

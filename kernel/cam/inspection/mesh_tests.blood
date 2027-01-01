@@ -141,3 +141,21 @@ test "CAM mesh rejects folded overlapping faces and undeclared boundaries" {
     q.preserve=[]
     assert inspection_request(std.json.encode(q)).contains("boundary")
 }
+
+test "CAM mesh rejects any positive axial shortfall and a tangent throat" {
+    let q=inspection_duct(1.0)
+    let req=q.port.clone() ?? InspectionPort {rings:[],diameter:0.0,reach_a:0.0,reach_b:0.0,overlap:0.0}
+    req.overlap=0.0
+    q.port=.Some(req.clone())
+    for i in 0..q.vertices.len()/3 { q.vertices[3*i+2]*=0.01 }
+    let report=std.json.decode<InspectionReport>(inspection_request(std.json.encode(q)))?
+    let blocked=report.port ?? PortReport {}
+    assert blocked.sections[1].clearance==0.0 && !blocked.complete
+    q=inspection_duct(2.0)
+    req.reach_a=5.0
+    req.reach_b=5.0-1e-9
+    q.port=.Some(move req)
+    let short=std.json.decode<InspectionReport>(inspection_request(std.json.encode(q)))?
+    let port=short.port ?? PortReport {}
+    assert port.uncut>0.0 && !port.complete
+}

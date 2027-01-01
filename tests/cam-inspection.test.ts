@@ -73,3 +73,25 @@ test('invalid rings, repeated keys and unsupported settings cannot enter inspect
   q.indices[2] = 1024
   assert.throws(() => inspect(q), /index/)
 })
+
+test('a narrow obstructed port or insufficient overlap cannot pass through axial tolerance', () => {
+  const request = JSON.parse(load('port'))
+  request.port.overlap = 2 + 1e-9
+  assert.equal(inspect(request).port!.complete, false)
+  request.port.overlap = 0
+  request.port.diameter = 3.02
+  for (let i = 0; i < request.vertices.length; i += 3) {
+    if (request.vertices[i + 2] !== 5) {
+      request.vertices[i] *= 1500
+      request.vertices[i + 1] *= 1500
+    }
+    request.vertices[i + 2] *= 0.0002
+  }
+  const report = inspect(request)
+  const port = report.port!
+  assert.ok(port.uncut > 0 && port.uncut < 1e-8)
+  assert.ok(port.sections[1].clearance < -0.009)
+  assert.equal(port.sections[1].a || port.sections[1].b, false)
+  assert.equal(port.complete, false)
+  assert.ok(report.warnings.some((w) => w.includes('incomplete')))
+})
