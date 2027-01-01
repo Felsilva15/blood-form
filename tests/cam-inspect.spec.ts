@@ -71,3 +71,41 @@ test('a valid file from another simulation cannot replace an edited probe reques
   await editor.fill(JSON.stringify({ ...draft, feed: 40 }))
   await expect(error).toBeEmpty()
 })
+
+test('reuse the reviewed recipe on a changed open part without carrying approval', async ({ page }) => {
+  const plate = JSON.parse(await readFile('examples/cam/linked-plate.bloodform', 'utf8'))
+  plate.features[1].depth = 3
+  plate.features[2].dx = 44
+  await page.locator('#open').setInputFiles({
+    name: 'edited.bloodform',
+    mimeType: 'application/octet-stream',
+    buffer: Buffer.from(JSON.stringify(plate)),
+  })
+  await expect(page.locator('#doc-name')).toHaveText(plate.name)
+  await switchWorkspace(page, 'Manufacturing')
+  await page.locator('#tools').getByRole('tab', { name: 'Simulation' }).click()
+  await page.locator('[data-act=cam-process]').click()
+  await action(page, 'run')
+  await action(page, 'approve')
+  const result = page.locator('#lab-result')
+  await expect(result).toContainText('Simulation acknowledged')
+  const field = page.locator('#lab-form textarea')
+  const accepted = JSON.parse(await field.inputValue())
+  await expect(page.locator('[data-lab=part]')).toBeVisible({ timeout: 1500 })
+  await action(page, 'part')
+  await expect(result).toHaveCount(0)
+  const revised = JSON.parse(await field.inputValue())
+  expect(revised.approval).toBeFalsy()
+  expect(revised.features[1].depth).toBe(3)
+  expect(revised.features[2].dx).toBe(44)
+  expect(revised.tools).toEqual(accepted.tools)
+  await action(page, 'run')
+  await expect(result).toContainText('Review the resolved operations')
+  const pending = page.waitForEvent('download')
+  await action(page, 'download')
+  const review = JSON.parse(await readFile(await (await pending).path(), 'utf8'))
+  expect(review.revision).not.toEqual(accepted.approval)
+  expect(review.approved).toBe(false)
+  expect(review.report.heights[80 * 240 + 120]).toBe(-3)
+  expect(review.report.heights[24 * 240 + 32]).toBe(-10)
+})

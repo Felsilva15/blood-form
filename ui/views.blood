@@ -108,7 +108,7 @@ priv struct State {
     can_undo:bool=false
     can_redo:bool=false
     cam_box:Option<CamBounds> = .None
-    laboratory_input:str="",laboratory_result:str="",laboratory_error:str=""
+    laboratory_part:str="",laboratory_input:str="",laboratory_result:str="",laboratory_error:str=""
     cam_last:str = ""
     cam_summary:Option<CamSummary> = .None
     cam_review:Option<SetupReview> = .None

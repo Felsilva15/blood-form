@@ -12,6 +12,12 @@ In Manufacturing → Simulation → Process, simulate the example and inspect it
 4. To record a review, submit the exact preview inputs with `approval` set to the returned `revision`. The kernel runs the simulation again and accepts only a matching revision. An approved result still carries the same simulation limits.
 5. Change the tray depth to 3 mm and the hole pattern's `dx` to 44 mm. A previous approval must fail. Clear `approval` and preview again. Verify the new floor at Z = −3 mm and hole columns at X = 8 and 52 mm. Changing a tool's feed also invalidates the previous approval.
 
+## Reuse the recipe on the open part
+
+Open a single CAD part, then choose **Simulation → Process**. Open the recipe JSON or use the example. Select **Use open part** to copy the current feature history into the request. This replaces the previous history, removes any acknowledgment and clears its results. Tool names, operations, stock, workholding and offsets stay in the recipe. Check their suitability for the new part and select **Simulate**. The kernel resolves every enabled target again. Missing names, ambiguous targets and a mismatched blank stop the simulation.
+
+For a repeatable trial, change the linked plate's pocket depth to 3 mm and the hole spacing to 44 mm before copying. Check the floor and hole positions described above. The [browser test](../tests/cam-inspect.spec.ts) repeats that workflow offline. This is a snapshot. Later edits in the CAD document require copying the history again. Assemblies and empty documents cannot replace a recipe history.
+
 ## Input contract
 
 | Field                                        | Meaning                                                                                                                                                                                                                  |

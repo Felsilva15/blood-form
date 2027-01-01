@@ -2953,7 +2953,13 @@ function run(act: string, i = v.selected, add = false) {
       case 'cam-mesh':
         return camLab(dialog, cmd, engine.meshCam, download)
       case 'cam-process':
-        return camLab(dialog, cmd, engine.processCam, download)
+        return camLab(
+          dialog,
+          cmd,
+          engine.processCam,
+          download,
+          JSON.stringify({ features: v.project.features, assembly: v.assembly }),
+        )
       case 'cam-chain':
         return camLab(dialog, cmd, engine.chainCam, download)
       case 'cam-workcell':

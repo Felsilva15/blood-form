@@ -32,5 +32,41 @@ priv fn process_dialog(s:State) -> str {
         body.push(lab_messages(review.warnings))
         if !r.approved { body.push(cell_button("approve","Acknowledge simulation")) }
     }
-    cell_frame(s,"Process review","Simulate a CAD recipe and review the resolved tools before acknowledging it. Acknowledgment only records review of this simulation. Remove the approval field to preview a changed job. Feed and plunge use mm/min.",body)
+    cell_frame(s,"Process review","Use open part copies the current CAD history into this request and clears its acknowledgment. Check the stock, targets and tools, then simulate. Acknowledgment only records review of this simulation. Remove the approval field to preview a changed job. Feed and plunge use mm/min.",body)
+}
+
+// Copy only the authored history. Geometry, target binding and stock agreement
+// are checked on the next simulation, never by this editor.
+@derive(std.Json)
+priv struct ProcessPart { features:Vec<std.json.Value>,assembly:bool }
+
+priv fn process_part(s:State,raw:str) -> str {
+    let bad=r#"{"error":"Open a single part with 1 to 128 features to replace the recipe history."}"#
+    let part=std.json.decode<ProcessPart>(s.laboratory_part) ?? { return bad }
+    if part.assembly || part.features.is_empty() || part.features.len()>128 { return bad }
+    let invalid=r#"{"error":"Expected a process request with unique fields."}"#
+    let source=std.json.Value.parse(raw) ?? { return invalid }
+    let .Object {keys,values}=source else { return invalid }
+    if keys.len()>32 { return invalid }
+    let fields:Map<str,std.json.Value>=Map.new()
+    for i in 0..keys.len() {
+        let key=keys.get(i).clone()
+        for j in 0..i { if keys.get(j)==key { return invalid } }
+        if key!="features" && key!="approval" { fields.insert(key,values.get(i).clone()) }
+    }
+    fields.insert("features",std.json.Value.parse(std.json.encode(part.features)) ?? { return bad })
+    let text=std.json.encode(fields)
+    if text.len()>1048576 { return r#"{"error":"The combined process exceeds 1 MiB."}"# }
+    text
+}
+
+test "Process review copies only a single part and discards previous review" {
+    let s=State {region_name:"lab-process",laboratory_part:r#"{"features":[{"name":"New"}],"assembly":false}"#}
+    let raw=r#"{"features":[{"name":"Old"}],"approval":"old","units":"mm"}"#
+    let next=process_part(s,raw)
+    assert next.contains("New") && next.contains("mm")
+    assert !next.contains("approval") && !next.contains("Old")
+    assert process_part(s,r#"{"tools":[],"tools":[]}"#).contains("error")
+    s.laboratory_part=r#"{"features":[{}],"assembly":true}"#
+    assert process_part(s,raw).contains("error")
 }

@@ -8,6 +8,7 @@ export function camLab(
   command: string,
   evaluate: (input: string) => unknown,
   download: (suffix: string, content: string) => void,
+  laboratory_part = '',
 ) {
   const region = command.replace(/^cam-/, 'lab-')
   const sample = () => render(region, { query: 'open' })
@@ -34,6 +35,7 @@ export function camLab(
         const next = render(region, {
           query,
           values: fields,
+          laboratory_part,
           laboratory_input: input,
           laboratory_result: query === 'approve' ? result : '',
         })
