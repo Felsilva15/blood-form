@@ -60,3 +60,17 @@ external projects remain reference material only.
   APIs, file transport, and viewport rendering.
 - The optional local CLI agent may propose only declarative feature edits.
   The Blood kernel must evaluate all resulting geometry.
+
+## Mandatory commit format
+
+Every commit must follow [Conventional Commits 1.0.0](https://www.conventionalcommits.org/en/v1.0.0/).
+Use a type, optional scope, optional breaking marker, a colon and space, then a meaningful
+description. Use `feat` for a feature, `fix` for a fix and `!` or a `BREAKING CHANGE`
+footer for breaking changes. Separate the body and footer sections with blank lines.
+This applies to generated commits, reverts, merges, squashes and amendments as well.
+
+Enable the tracked hook with `git config --local core.hooksPath .githooks` in a new
+clone after checking for existing custom hooks. Do not bypass commit validation.
+Run `node scripts/check-commits.mjs --range <base> HEAD` for the entire proposed history
+before pushing. Keep the PR title suitable for the squash commit. Use the
+[commit skill](.agents/skills/conventional-commits/SKILL.md) when composing or repairing commits.
