@@ -1,0 +1,72 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct SetupCrest {
+    area:f64,scallop:f64,columns:u64,rows:u64,refined:bool
+    crest_min:f64,crest_max:f64,volume_min:f64,volume_max:f64
+    missed_min:f64,missed_max:f64,above_min:f64,above_max:f64
+    x:f64,y:f64,width:f64,length:f64,tiles:str
+}
+
+// Round the two ends separately so the displayed interval still
+// encloses the kernel result when there are only a few decimal places.
+priv fn setup_crest_interval(lo:f64,hi:f64) -> str {
+    "${(lo*100000.0).floor()/100000.0}–${(hi*100000.0).ceil()/100000.0}"
+}
+
+priv fn setup_crest_map(b:SetupCrest) -> str {
+    if b.columns==0 || b.rows==0 || b.columns>64 || b.rows>64 || b.tiles.len()!=b.columns*b.rows {
+        return "<p>Coverage map unavailable.</p>"
+    }
+    let colors=["#dce1e7","#8c9aab","#168678","#ffd57c","#c37a0d","#db82a8","#a22147"]
+    let labels=["Outside window","No cut requested","All touched","Possible excess","Excess","Possible miss","Missed stock"]
+    let legend=""
+    let svg="<svg role=\"img\" aria-label=\"Surface coverage by target tile\" viewBox=\"0 0 ${b.columns} ${b.rows}\" width=\"100%\" height=\"138\" shape-rendering=\"crispEdges\">"
+    for code in 0..colors.len() {
+        let path=""
+        for j in 0..b.rows {
+            let x=0u64
+            while x<b.columns {
+                let i=j*b.columns+x
+                if b.tiles.byte(i).to_u64()!=48+code { x+=1; continue }
+                let start=x
+                x+=1
+                while x<b.columns && b.tiles.byte(j*b.columns+x).to_u64()==48+code { x+=1 }
+                path.push("M$start ${b.rows-j-1}H$x v1H$start Z")
+            }
+        }
+        if path.is_empty() { continue }
+        svg.push("<path d=\"$path\" fill=\"${colors[code]}\"><title>${labels[code]}</title></path>")
+        legend.push("<span style=\"white-space:nowrap;margin-right:12px\"><b style=\"color:${colors[code]}\">■</b> ${labels[code]}</span> ")
+    }
+    "$svg</svg><p>$legend</p>"
+}
+
+priv fn setup_crest(b:SetupCrest) -> str {
+    let out="<h3>Surface coverage</h3><p>Selected area ${cam_measure(b.area)} mm². Heights exclude the intentional allowance.</p>"
+    out.push("<p><strong>Peak excess ${setup_crest_interval(b.crest_min,b.crest_max)} mm</strong><br>Excess volume ${setup_crest_interval(b.volume_min,b.volume_max)} mm³<br>Untouched area ${setup_crest_interval(b.missed_min,b.missed_max)} mm²</p>")
+    if b.scallop>0.0 {
+        out.push("<p>Area above ${b.scallop} mm scallop setting · ${setup_crest_interval(b.above_min,b.above_max)} mm²</p>")
+    }
+    if b.width>0.0 {
+        out.push("<p>Highest upper bound · X ${setup_crest_interval(b.x,b.x+b.width)}, Y ${setup_crest_interval(b.y,b.y+b.length)} mm</p>")
+    }
+    if !b.refined { out.push("<p>Corner checks reached the work limit. Bounds may be wider.</p>") }
+    out.push(setup_crest_map(b))
+    out.push("<p>${b.columns} × ${b.rows} target tiles, origin at lower left. Color shows the highest priority finding in each selected tile. Missed stock takes priority over excess. Refine stock resolution to narrow uncertain areas.</p>")
+    out.push("<p>Bounds apply to the projected tiles, including transitions. They do not establish a finish tolerance on the original CAD surface.</p>")
+    out
+}
+
+test "Manufacturing review shows coverage classes and rounds bounds outwards" {
+    let b=SetupCrest {area:20.0,scallop:0.05,columns:7,rows:1,refined:true,
+        crest_min:0.052346,crest_max:0.112342,volume_min:0.25,volume_max:1.5,
+        missed_min:0.0,missed_max:4.0,above_min:1.0,above_max:5.0,
+        x:2.0,y:3.0,width:0.25,length:0.25,tiles:"0123456"}
+    let html=setup_crest(b)
+    for part in ["Peak excess 0.05234–0.11235","Surface coverage by target tile","Possible miss","Missed stock","Area above 0.05"] {
+        assert html.contains(part)
+    }
+    b.tiles=""
+    assert setup_crest_map(b).contains("unavailable")
+}
