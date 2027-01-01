@@ -1,0 +1,76 @@
+namespace bloodform
+
+// These jobs have separate contracts for panel scheduling and wire
+// synchronization. Reject unknown and repeated fields at every level.
+priv fn specialty_keys(value:std.json.Value,group:str) -> bool {
+    let allowed=match group {
+        "nest"=>" process sheets parts zones spacing margin tab feed head cutter flute step_down kerf clearance units tool tools fixtures "
+        "tools"=>" id name process head feed cutter flute step_down kerf "
+        "fixtures"=>" id sheet x y width length "
+        "sheets"=>" id width length thickness "
+        "parts"=>" id width length thickness quantity grain sheet holes points "
+        "holes"=>" x y diameter "
+        "zones"=>" sheet x y width length "
+        "wire"=>" stock wire gap feed lower upper travel thread bottom top allowances tab max_taper "
+        "stock"=>" width length depth radius "
+        "travel"=>" x y width length "
+        "bottom" | "top" | "thread" | "points"=>" x y "
+        _=>{ return false }
+    }
+    let .Object {keys,values}=value else { return false }
+    if keys.len()>16 { return false }
+    for i in 0..keys.len() {
+        let key=keys.get(i).clone()
+        if group=="tools" && std.json.encode(values.get(i))=="null" { return false }
+        if key.is_empty() || key.contains(" ") || !allowed.contains(" $key ") { return false }
+        for j in 0..i { if keys.get(j)==key { return false } }
+        if key=="stock" || key=="travel" || key=="thread" {
+            if !specialty_keys(values.get(i),key) { return false }
+        } else if key=="tools" || key=="fixtures" || key=="sheets" || key=="parts" || key=="holes" || key=="zones" || key=="top" || key=="bottom" || key=="points" {
+            let .List {items}=values.get(i) else { return false }
+            for j in 0..items.len() {
+                if !specialty_keys(items.get(j),key) { return false }
+            }
+        }
+    }
+    true
+}
+
+priv fn nest_request(raw:str) -> str {
+    let invalid=r#"{"error":"Invalid panel job, duplicate key or unsupported field"}"#
+    let job=std.json.decode<PanelJob>(raw) ?? { return invalid }
+    let value=std.json.Value.parse(raw) ?? { return invalid }
+    if !specialty_keys(value,"nest") { return invalid }
+    let report=PanelReport {}
+    let resolution=panel_resolve(raw,value,mut job,mut report)
+    if !resolution.is_empty() { return std.json.encode(CamError {error:move resolution}) }
+    let issue=panel_generate(job,mut report)
+    if !issue.is_empty() { return std.json.encode(CamError {error:move issue}) }
+    std.json.encode(report)
+}
+
+@export("cad_cam_nest")
+pub fn cam_nest(data:[u8],mut out:[u8]) -> i32 {
+    if data.len()>1048576 { return -12 }
+    let raw=data.to_str() ?? { return -13 }
+    cam_write(nest_request(raw),mut out)
+}
+
+priv fn wire_request(raw:str) -> str {
+    let invalid=r#"{"error":"Invalid wire job, duplicate key or unsupported field"}"#
+    let job=std.json.decode<WireJob>(raw) ?? { return invalid }
+    let value=std.json.Value.parse(raw) ?? { return invalid }
+    if !specialty_keys(value,"wire") { return invalid }
+    if job.top.is_empty() { job.top=job.bottom.clone() }
+    let report=WireReport {}
+    let issue=wire_generate(job,mut report)
+    if !issue.is_empty() { return std.json.encode(CamError {error:move issue}) }
+    std.json.encode(report)
+}
+
+@export("cad_cam_wire")
+pub fn cam_wire(data:[u8],mut out:[u8]) -> i32 {
+    if data.len()>1048576 { return -12 }
+    let raw=data.to_str() ?? { return -13 }
+    cam_write(wire_request(raw),mut out)
+}

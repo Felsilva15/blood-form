@@ -1,0 +1,20 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct Reading { surface:u64,z:f64,gauge:f64,delta:f64,state:str }
+@derive(std.Json)
+priv struct MeasurementReview { records:Vec<Reading>,within:bool,qualified:bool,applied:bool }
+
+priv fn probe_dialog(s:State) -> str {
+    let body=""
+    if !s.laboratory_result.is_empty() {
+        let r=std.json.decode<MeasurementReview>(s.laboratory_result) ?? { return "Invalid report" }
+        let label=if r.within { "Within review limits" } else { "Outside review limits" }
+        body.push("<p>$label · No offset applied</p><ol>")
+        for m in r.records {
+            body.push("<li>Surface ${m.surface} · Z ${cam_measure(m.z)} · Gauge ${cam_measure(m.gauge)} · Error ${cam_measure(m.delta)} mm · ${escape(m.state)}</li>")
+        }
+        body.push("</ol>")
+    }
+    cell_frame(s,"Probe and tool setter","Simulation only. Set mode to probe or setter. Target a horizontal surface by its one-based position. The search stops at the specified Z. Positive bias extends the tip. Limit is the maximum deviation for review. No device is connected.",body)
+}

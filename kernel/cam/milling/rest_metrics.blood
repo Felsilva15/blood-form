@@ -1,0 +1,77 @@
+namespace bloodform
+
+@derive(Copy,std.Json)
+priv struct CamCutMeasure {
+    entries:u64=0,reentries:u64=0,cut_mm:f64=0.0
+    peak_degrees:f64=0.0,mean_degrees:f64=0.0,above_target_mm:f64=0.0
+    recut_mm2:f64=0.0,removed_mm3:f64=0.0
+}
+
+// The leading half circle sees the stock at the start of the stroke.
+// Within a straight +X stroke, earlier positions cannot have reached
+// its exact forward perimeter. Cell and angular sampling remain estimates.
+priv fn cam_scan_angles(g:CamGrid,row:Span,y:f64,z:f64,target:f64,probes:[XY],
+    mut budget:u64,mut load:CamCutMeasure) -> bool {
+    let distance=row.high-row.low
+    if distance<=0.0 { return true }
+    let count=std.num.max(1.0,(distance/g.dx).ceil()).to_u64()
+    let work=count*probes.len()
+    if work>budget { return false }
+    budget-=work
+    let step=distance/count.to_f64()
+    for i in 0..count {
+        let x=row.low+(i.to_f64()+0.5)*step
+        let angle=0.0f64
+        for q in probes {
+            let ix=cam_cell(x+q.x,g.dx,g.nx-1)
+            let iy=cam_cell(y+q.y,g.dy,g.ny-1)
+            if g.heights[iy*g.nx+ix]>z { angle+=7.5 }
+        }
+        load.peak_degrees=std.num.max(load.peak_degrees,angle)
+        load.mean_degrees+=angle*step
+        if angle>target { load.above_target_mm+=step }
+    }
+    true
+}
+
+// Each fresh cell defines an interval of tool centres covering it.
+// The widest such interval in a column contains all of its siblings.
+// Columns arrive in increasing X, so only trailing components can merge.
+// This counts new stock encounters even within one continuous stroke.
+priv fn cam_cut_footprint(g:CamGrid,row:Span,y:f64,z:f64,mut budget:u64,mut load:CamCutMeasure) -> bool {
+    let i0=cam_cell(row.low-g.r,g.dx,g.nx)
+    let i1=cam_cell(row.high+g.r,g.dx,g.nx-1)+1
+    let j0=cam_cell(y-g.r,g.dy,g.ny)
+    let j1=cam_cell(y+g.r,g.dy,g.ny-1)+1
+    let work=(i1-i0)*(j1-j0)
+    if work>budget { return false }
+    budget-=work
+    let area=g.dx*g.dy
+    let components:Vec<Span>=[]
+    for i in i0..i1 {
+        let x=(i.to_f64()+0.5)*g.dx
+        let dx=x-std.num.clamp(x,row.low,row.high)
+        let best= -1.0f64
+        for j in j0..j1 {
+            let dy=(j.to_f64()+0.5)*g.dy-y
+            if dx*dx+dy*dy>g.r*g.r { continue }
+            let depth=g.heights[j*g.nx+i]-z
+            if depth<=0.0 { load.recut_mm2+=area; continue }
+            load.removed_mm3+=depth*area
+            best=std.num.max(best,g.r*g.r-dy*dy)
+        }
+        if best<0.0 { continue }
+        let half=best.sqrt()
+        let a=Span {low:std.num.max(x-half,row.low),high:std.num.min(x+half,row.high)}
+        while !components.is_empty() && components[components.len()-1].high+TOL>=a.low {
+            let b=components.pop() ?? { return false }
+            a.low=std.num.min(a.low,b.low)
+            a.high=std.num.max(a.high,b.high)
+        }
+        components.push(a)
+    }
+    load.entries+=1
+    load.cut_mm+=row.high-row.low
+    load.reentries+=components.len()
+    true
+}

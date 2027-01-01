@@ -77,3 +77,92 @@ test "Manufacturing manager covers all process choices and preserves imported ba
     let c=std.json.decode<SetupDisplay>(panel(State {region_name:"cam-manager",query:"open",cam_plan:.Some(move job)}))?
     assert !c.part && c.job.operations[0].heights.len()==2
 }
+
+test "Manufacturing manager presents only compatible linked cut candidates" {
+    let query=r#"{"region_name":"cam-manager","query":"open","cam_targets":{"stock":{"width":60,"length":40,"depth":10},"targets":[{"target":"Tray","kind":"pocket","depth":5},{"target":"Mounts","kind":"drill","diameter":4,"depth":10,"count":4},{"target":"A & B","kind":"pocket","error":"Ambiguous cut name"}]}}"#
+    let s=std.json.decode<State>(query)?
+    let view=std.json.decode<SetupDisplay>(panel(s))?
+    assert view.html.contains("value=\"Tray\"") && !view.html.contains("value=\"Mounts\"")
+    assert view.html.contains("A &amp; B") && view.html.contains("Ambiguous cut name")
+    assert !view.part
+}
+
+
+test "Manufacturing manager recipe names are scoped, escaped and unique" {
+    let q=r#"{"region_name":"cam-manager","query":"store-recipe","cam_recipes":["Plate <4>"],"values":{"recipe_name":" Plate <4> "}}"#
+    let s=std.json.decode<State>(q)?
+    let view=std.json.decode<SetupDisplay>(panel(s))?
+    assert view.html.contains("Plate &lt;4&gt;") && !view.error.is_empty()
+}
+
+test "Manufacturing manager selects named cuts and leaves explicit parameters out" {
+    let query=r#"{"region_name":"cam-manager","query":"switch-target","values":{"target":"Tray","depth":"2","width":"11","allowance":"0.2"},"cam_targets":{"stock":{"width":100,"length":70,"depth":15},"targets":[{"target":"Tray","kind":"pocket","depth":5},{"target":"Mounts","kind":"drill","diameter":4,"depth":10,"count":4}]}}"#
+    let s=std.json.decode<State>(query)?
+    let view=std.json.decode<SetupDisplay>(panel(s))?
+    let op:view SetupCut=view.job.operations[0]
+    assert view.part && op.target=="Tray" && op.depth==0.0 && op.width==0.0 && op.x==0.0 && op.allowance==0.2 && op.step_down==2.0
+    assert !view.html.contains("name=\"depth\"")
+    s.cam_plan=.Some(view.job.clone())
+    s.query="use-stock"
+    s.values=Map.new()
+    let plate=std.json.decode<SetupDisplay>(panel(s))?
+    assert plate.job.stock.width==100.0 && plate.job.stock.depth==15.0
+    s.query="link-cut:1"
+    let holes=std.json.decode<SetupDisplay>(panel(s))?
+    assert holes.job.operations[1].target=="Mounts" && holes.job.operations[1].kind=="drill" && holes.part
+    s.cam_targets=.None
+    s.query="open"
+    let unresolved=std.json.decode<SetupDisplay>(panel(s))?
+    assert unresolved.html.contains("Review · Tray") && unresolved.job.operations[0].target=="Tray"
+    s.query="switch-target"
+    s.values.insert("target","")
+    let manual=std.json.decode<SetupDisplay>(panel(s))?
+    assert !manual.part && manual.job.operations[0].target.is_empty() && manual.job.operations[0].width>0.0
+}
+
+test "Manufacturing manager retains manual region loops and rejects malformed islands" {
+    let s=State {region_name:"cam-manager",query:"add"}
+    s.values.insert("kind","region")
+    let view=std.json.decode<SetupDisplay>(panel(s))?
+    assert view.job.operations[1].islands.len()==1 && view.html.contains("name=\"islands\"")
+    let loops=setup_islands("1,2\n3,4\n5,6\n\n7,8\n9,10\n1,2\n") ?? []
+    assert loops.len()==2 && loops[1][1].y==10.0
+    assert !setup_islands("3,4\n4,1").is_some()
+    assert !setup_islands("1,2\n3,4,5\n6,7").is_some()
+}
+
+test "Manufacturing manager can preserve an independent named operation recipe" {
+    let s=State {region_name:"cam-manager",query:"store-recipe"}
+    s.values.insert("recipe_name","  Through holes  ")
+    let view=std.json.decode<SetupDisplay>(panel(s))?
+    assert view.recipe=="Through holes" && view.error.is_empty()
+    s.cam_recipes=["Through holes"]
+    s.query="load-recipe"
+    s.values.insert("recipe_index","0")
+    let unavailable=std.json.decode<SetupDisplay>(panel(s))?
+    assert !unavailable.error.is_empty()
+    let job=setup_initial("mill")
+    job.operations=[setup_example("mill","pattern",17)]
+    s.cam_recipe=.Some(job.clone())
+    let loaded=std.json.decode<SetupDisplay>(panel(s))?
+    assert loaded.error.is_empty() && loaded.recipe=="Through holes" && loaded.job.operations[0].id==17
+    assert loaded.job.operations[0].points.len()==4 && loaded.selected==0
+    s.query="delete-recipe"
+    let deleted=std.json.decode<SetupDisplay>(panel(s))?
+    assert deleted.recipe=="Through holes" && deleted.job.operations[0].id==1
+}
+
+test "Manufacturing manager preserves inner loops with a finish allowance and optional entry lead" {
+    let s=State {region_name:"cam-manager",query:"add"}
+    s.values.insert("kind","finish-region")
+    let view=std.json.decode<SetupDisplay>(panel(s))?
+    assert view.job.operations[1].kind=="finish" && view.job.operations[1].step_over==0.0
+    assert view.job.operations[1].islands.len()==1 && view.html.contains("name=\"islands\"")
+    assert view.html.contains("name=\"lead\"") && view.html.contains("name=\"allowance\"")
+    let cut=setup_example("mill","finish-region",8)
+    cut.lead=.Some(1.5)
+    setup_link(mut cut,"Channel")
+    assert cut.points.is_empty() && cut.islands.is_empty() && cut.lead==.Some(1.5)
+    setup_link(mut cut,"")
+    assert cut.lead==.Some(1.5) && cut.width>0.0
+}

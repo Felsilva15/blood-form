@@ -1,0 +1,67 @@
+namespace bloodform
+
+priv fn cam_region_sample() -> str {
+    r#"{"machine":"mill","stock":{"width":40,"length":32,"depth":10},"clearance":5,"resolution":0.25,"tool":{"diameter":4,"flute":12,"feed":300,"plunge":70},"operations":[{"kind":"region","depth":3,"step_down":2,"step_over":1,"points":[{"x":2,"y":2},{"x":38,"y":2},{"x":38,"y":20},{"x":25,"y":20},{"x":25,"y":30},{"x":2,"y":30}],"islands":[[{"x":10,"y":10},{"x":16,"y":10},{"x":16,"y":16},{"x":10,"y":16}]]}]}"#
+}
+
+test "CAM region cuts both sides of an island, retracts through gaps and avoids concave corners" {
+    let response=cam_request(cam_region_sample())
+    assert !response.contains("error")
+    let result=std.json.decode<CamResult>(response)?
+    assert result.heights[52*160+24]== -3.0
+    assert result.heights[52*160+88]== -3.0
+    assert result.heights[52*160+52]==0.0
+    assert result.heights[96*160+120]==0.0
+    for i in 1..result.path.moves.len() {
+        let a:view CamMove=result.path.moves[i-1]
+        let b:view CamMove=result.path.moves[i]
+        if b.kind!="cut" { continue }
+        let left=std.num.min(a.x,b.x)
+        let right=std.num.max(a.x,b.x)
+        assert a.y==b.y
+        let dx=std.num.max(0.0,std.num.max(10.0-right,left-16.0))
+        let dy=std.num.max(0.0,std.num.max(10.0-b.y,b.y-16.0))
+        assert dx*dx+dy*dy>=4.0-1e-8
+        let u=std.num.max(0.0,25.0-right)
+        let v=std.num.max(0.0,20.0-b.y)
+        assert u*u+v*v>=4.0-1e-8
+    }
+}
+
+test "CAM region follows grouped CAD sketch and preserves the inner boundary at depth" {
+    let fs:Vec<Feature>=[
+        Feature {width:40.0,length:30.0,depth:10.0},
+        Feature {sketch:true,reference:1,width:32.0,length:24.0},
+        Feature {sketch:true,reference:1,width:8.0,length:8.0},
+        Feature {sketch:true,profiles:[2,3]},
+        Feature {name:"Valley",profile:4,cut:true,depth:3.0}
+    ]
+    let raw=r#"{"machine":"mill","stock":{"width":40,"length":30,"depth":10},"clearance":5,"resolution":0.25,"tool":{"diameter":4,"flute":12,"feed":300,"plunge":70},"operations":[{"kind":"pocket","target":"Valley","step_down":2,"step_over":1}]}"#
+    let response=cam_request_for(raw,fs)
+    assert !response.contains("error")
+    let result=std.json.decode<CamResult>(response)?
+    assert result.heights[60*160+80]==0.0
+    assert result.heights[60*160+40]== -3.0
+    fs[2].width=30.0
+    assert cam_request_for(raw,fs).contains("unreachable")
+}
+
+test "CAM region rejects touching, inverted, overlapping, nested and conflicting island definitions" {
+    let input=cam_region_sample()
+    for mode in 0..6u64 {
+        let job=std.json.decode<CamJob>(input)?
+        let shape=job.operations[0].islands[0].clone()
+        if mode==0 { job.operations[0].islands[0][0].x=2.0 }
+        if mode==1 { job.operations[0].islands[0][0].y=18.0 }
+        if mode==2 { job.operations[0].islands.push(move shape) }
+        if mode==3 { job.operations[0].islands.push([XY {x:12.0,y:12.0},XY {x:13.0,y:12.0},XY {x:13.0,y:13.0}]) }
+        if mode==4 { job.operations[0].kind="drill" }
+        if mode==5 { job.operations[0].points[0].y=40.0 }
+        let response=cam_request(std.json.encode(job))
+        assert response.contains("error") && !response.contains("moves")
+    }
+    for raw in [r#"{"operations":[{"islands":[[{"x":1,"y":2,"z":3}]]}]}"#,
+        r#"{"operations":[{"islands":[[{"x":1,"x":2,"y":3}]]}]}"#] {
+        assert !cam_keys(std.json.Value.parse(raw)?,"job")
+    }
+}

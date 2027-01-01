@@ -1,38 +1,111 @@
 namespace bloodform
 
-// Clamp checks use the continuous move and never consult the sampled stock.
-// The cutter and shank are one vertical cylinder extending upward indefinitely.
-// In XY the nearest pair is an intersection, an endpoint against the box,
-// or a box corner against the finite segment. Contact counts as a hit.
-priv fn cam_clamp_hit(s:CamSweep,box:CamBox,r:f64) -> bool {
-    let limit=r+1e-8
+// Exact XY distance from the swept axis to a disk or rectangle. For a
+// disk subtract its radius from the center distance. For a disjoint
+// rectangle the closest pair includes a corner or a segment endpoint.
+priv fn cam_clamp_distance(s:CamSweep,box:CamBox) -> f64 {
+    if box.shape is .Some(.cylinder) {
+        let r=0.5*box.width
+        return std.num.max(0.0,cam_axis_distance2(s,box.x+r,box.y+r).sqrt()-r)
+    }
     let right=box.x+box.width
     let top=box.y+box.length
-    if s.z>box.z+box.height+1e-8 || s.x1+limit<box.x || s.x0-limit>right ||
-        s.y1+limit<box.y || s.y0-limit>top { return false }
-    // Separating axes of the segment and rectangle: X, Y, and the segment normal.
     if s.x1>=box.x && s.x0<=right && s.y1>=box.y && s.y0<=top {
         let cross=s.u*(box.y+0.5*box.length-s.y)-s.v*(box.x+0.5*box.width-s.x)
-        if 2.0*cross.abs()<=s.u.abs()*box.length+s.v.abs()*box.width { return true }
+        if 2.0*cross.abs()<=s.u.abs()*box.length+s.v.abs()*box.width { return 0.0 }
     }
+    let d2=1e30f64
     for t in [0.0f64,1.0] {
         let x=s.x+t*s.u
         let y=s.y+t*s.v
         let dx=x-std.num.clamp(x,box.x,right)
         let dy=y-std.num.clamp(y,box.y,top)
-        if dx*dx+dy*dy<=limit*limit { return true }
+        d2=std.num.min(d2,dx*dx+dy*dy)
     }
     for x in [box.x,right] {
-        for y in [box.y,top] {
-            if cam_axis_distance2(s,x,y)<=limit*limit { return true }
-        }
+        for y in [box.y,top] { d2=std.num.min(d2,cam_axis_distance2(s,x,y)) }
     }
-    false
+    d2.sqrt()
 }
 
 priv fn cam_valid_box(b:CamBox) -> bool {
+    !b.shape.is_some() && !b.role.is_some() && !b.id.is_some() && cam_box_dimensions(b)
+}
+
+priv fn cam_box_dimensions(b:CamBox) -> bool {
     for v in [b.x,b.y,b.z,b.width,b.length,b.height] {
         if !v.is_finite() || v.abs()>100000.0 { return false }
     }
     b.width>0.0 && b.length>0.0 && b.height>0.0
+}
+
+priv fn cam_clearance(gap:f64,pair:str,at:u64,mut report:CamResult) {
+    if report.clearance_min<0.0 || gap<report.clearance_min {
+        report.clearance_min=gap
+        report.clearance_pair=pair.clone()
+        report.clearance_move=at
+        report.clearance_fixture=.None
+    }
+}
+
+// The capsule times the vertical interval is exact for axial or planar
+// cylindrical sweeps. It encloses every sloping move and ball tip, so a
+// positive gap remains conservative there and can reject close passes.
+priv fn cam_section_gap(axis:f64,radius:f64,bottom:f64,top:f64,box:CamBox) -> f64 {
+    let horizontal=std.num.max(0.0,axis-radius)
+    let vertical=std.num.max(0.0,std.num.max(box.z-top,bottom-(box.z+box.height)))
+    (horizontal*horizontal+vertical*vertical).sqrt()
+}
+
+priv fn cam_fixture_gap(s:CamSweep,high:f64,tool:CamTool,box:CamBox,number:u64,at:u64,mut report:CamResult) -> str {
+    let distance=cam_clamp_distance(s,box)
+    // With no assembly supplied, retain the conservative infinite shank.
+    let stop=if tool.holder_diameter==0.0 { 1e30 } else { high+tool.stickout }
+    let gap=cam_section_gap(distance,0.5*tool.diameter,s.z,stop,box)
+    if gap<=1e-8 { return "cutter or shank contact with ${cam_fixture_title(box,number)} (clearance <= 1e-8 mm)" }
+    cam_fixture_clearance(gap,"cutter or shank",box,number,at,mut report)
+    if tool.holder_diameter>0.0 {
+        let separation=cam_section_gap(distance,0.5*tool.holder_diameter,
+            s.z+tool.stickout,stop+tool.holder_length,box)
+        if separation<=1e-8 { return "holder contact with ${cam_fixture_title(box,number)} (clearance <= 1e-8 mm)" }
+        cam_fixture_clearance(separation,"holder",box,number,at,mut report)
+    }
+    ""
+}
+
+// Use the guaranteed-cleared depth of each cell (inside), never its
+// point sample. We enclose the cell in its circumdisk and search beyond
+// the swept holder by the warning distance. Ambiguous contact fails closed.
+priv fn cam_holder_stock(s:CamSweep,tool:CamTool,near:f64,at:u64,mut g:CamGrid,mut report:CamResult) -> str {
+    if tool.holder_diameter==0.0 { return "" }
+    let bottom=s.z+tool.stickout
+    let limit=near+1e-8
+    if bottom>limit { return "" }
+    let r=0.5*tool.holder_diameter+report.uncertainty+1e-8
+    let reach=r+limit
+    let i0=cam_cell(s.x0-reach,g.dx,g.nx)
+    let j0=cam_cell(s.y0-reach,g.dy,g.ny)
+    let i1=cam_cell(s.x1+reach,g.dx,g.nx-1)+1
+    let j1=cam_cell(s.y1+reach,g.dy,g.ny-1)+1
+    let work=(i1-i0)*(j1-j0)
+    if work>g.budget { return "holder clearance work limit exceeded" }
+    g.budget-=work
+    let closest=limit
+    for j in j0..j1 {
+        let y=(j.to_f64()+0.5)*g.dy
+        for i in i0..i1 {
+            let top=g.inside[j*g.nx+i]
+            let dz=std.num.max(0.0,bottom-top)
+            if dz>closest { continue }
+            let d=cam_axis_distance2(s,(i.to_f64()+0.5)*g.dx,y).sqrt()
+            let xy=std.num.max(0.0,d-r)
+            let gap=(xy*xy+dz*dz).sqrt()
+            if gap<=1e-8 {
+                return "holder / stock clearance unproven at cell $i,$j (limit 1e-8 mm, XY uncertainty ${report.uncertainty} mm)"
+            }
+            closest=std.num.min(closest,gap)
+        }
+    }
+    if closest<=near { cam_clearance(closest,"holder / stock lower bound",at,mut report) }
+    ""
 }

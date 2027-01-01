@@ -1,0 +1,83 @@
+namespace bloodform
+
+priv fn cam_plate_features() -> Vec<Feature> {
+    [
+        Feature {name:"Blank",width:60.0,length:40.0,depth:10.0,x:30.0,y:20.0},
+        Feature {name:"Tray",reference:1,cut:true,width:30.0,length:20.0,depth:5.0,x:30.0,y:20.0,radius:2.0},
+        Feature {name:"Mounts",reference:1,cut:true,shape:1,width:4.0,x:30.0,y:20.0,through:true,nx:2,ny:2,dx:48.0,dy:28.0}
+    ]
+}
+
+priv fn cam_plate_job() -> str {
+    r#"{"machine":"mill","stock":{"width":60,"length":40,"depth":10},"tool":{"diameter":4,"flute":12,"feed":320,"plunge":80},"clearance":6,"resolution":0.25,"operations":[{"kind":"pocket","target":"Tray","step_down":2,"step_over":2},{"kind":"drill","target":"Mounts","step_down":4}]}"#
+}
+
+test "CAM named pocket and hole pattern follow the part across edits and reorder" {
+    let fs=cam_plate_features()
+    let raw=cam_plate_job()
+    let result=cam_request_for(raw,fs)
+    assert !result.contains("error")
+    let plate=std.json.decode<CamResult>(result)?
+    let removed=(600.0-(4.0-PI)*4.0)*5.0+160.0*PI
+    assert plate.removed_min<=removed && plate.removed_max>=removed
+    assert plate.heights[80*240+120]== -5.0 && plate.heights[24*240+24]== -10.0
+    let reordered:Vec<Feature>=[fs[0].clone(),fs[2].clone(),fs[1].clone()]
+    assert result==cam_request_for(raw,reordered)
+    fs[1].depth=3.0
+    fs[2].dx=44.0
+    let edited=std.json.decode<CamResult>(cam_request_for(raw,fs))?
+    assert edited.heights[80*240+120]== -3.0
+    assert edited.heights[24*240+32]== -10.0 && edited.heights[24*240+22]==0.0
+}
+
+test "CAM named targets reject missing history, stale names, bad roles and changed stock" {
+    let raw=cam_plate_job()
+    assert cam_request(raw).contains("error")
+    for mode in 0..6u64 {
+        let fs=cam_plate_features()
+        if mode==0 { fs[2].hidden=true }
+        if mode==1 { fs[2].name="Moved" }
+        if mode==2 { fs[0].name="Tray" }
+        if mode==3 { fs[1].name="Mounts"; fs[2].name="Tray" }
+        if mode==4 { fs[2].width=3.0 }
+        if mode==5 { fs[0].width=62.0 }
+        let response=cam_request_for(raw,fs)
+        assert response.contains("error") && !response.contains("moves")
+    }
+}
+
+test "CAM named targets keep stock-local coordinates under a final translation from STEP" {
+    let fs=cam_plate_features()
+    fs.push(Feature {transform:1,x:42.0,y:20.0,z: -5.0})
+    let raw=cam_plate_job()
+    let translated=cam_request_for(raw,fs)
+    assert !translated.contains("error")
+    assert translated==cam_request_for(raw,cam_plate_features())
+    fs[3].angle=30.0
+    assert cam_request_for(raw,fs).contains("error")
+}
+
+test "CAM named target catalogue categorizes top-side face drills and refuses stepped seats" {
+    let fs:Vec<Feature>=[
+        Feature {name:"Block",width:40.0,length:30.0,depth:10.0},
+        Feature {name:"Pilot",shell_kind:25,face:1,reference:1,width:4.0,cut:true,depth:5.0,offset_x:5.0}
+    ]
+    let input=std.json.encode(CamDiscovery {features:fs.clone()})
+    let output:Vec<u8>=Vec.filled<u8>(8192,0)
+    let n=cam_targets(std.bytes.of_str(input),mut output)
+    assert n>0 && n<8192
+    let catalog=std.json.decode<CamCatalog>(output[0..n.to_u64()].to_str()?)?
+    assert catalog.targets.len()==1 && catalog.targets[0].kind=="drill"
+    assert !catalog.targets[0].through && catalog.targets[0].depth==5.0
+    let raw=r#"{"machine":"mill","stock":{"width":40,"length":30,"depth":10},"tool":{"diameter":4,"flute":12,"feed":320,"plunge":80},"clearance":6,"operations":[{"kind":"drill","target":"Pilot","step_down":2}]}"#
+    let report=std.json.decode<CamResult>(cam_request_for(raw,fs))?
+    assert report.path.moves[1].x==25.0 && report.path.moves[1].y==15.0
+    fs[1].open_face=1
+    fs[1].length=8.0
+    fs[1].thickness=1.5
+    assert cam_request_for(raw,fs).contains("Stepped seat")
+    fs[1].open_face=2
+    fs[1].thickness=0.0
+    fs[1].angle=90.0
+    assert cam_request_for(raw,fs).contains("Stepped seat")
+}

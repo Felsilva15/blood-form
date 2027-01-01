@@ -1,0 +1,46 @@
+namespace bloodform
+
+priv fn region_ring_request() -> str {
+    r#"{"machine":"mill","stock":{"width":60,"length":60,"depth":10},"clearance":5,"resolution":0.25,"tool":{"diameter":4,"flute":12,"feed":300,"plunge":70},"operations":[{"kind":"region","depth":3,"step_down":3,"step_over":1,"points":[{"x":2,"y":2},{"x":58,"y":2},{"x":58,"y":58},{"x":2,"y":58}],"islands":[[{"x":25,"y":25},{"x":25,"y":35},{"x":35,"y":35},{"x":35,"y":25}],[{"x":14,"y":14},{"x":46,"y":14},{"x":46,"y":46},{"x":14,"y":46}]]}]}"#
+}
+
+test "CAM ring pocket removes the nested recess and protects the annular island" {
+    let response=cam_request(region_ring_request())
+    assert !response.contains("error")
+    let report=std.json.decode<CamResult>(response)?
+    assert report.heights[120*240+120]== -3.0
+    assert report.heights[120*240+72]==0.0
+    assert report.heights[120*240+32]== -3.0
+}
+
+test "CAM ring pocket keeps wall stock then finishes three accessible loops with symmetric leads" {
+    let job=std.json.decode<CamJob>(region_ring_request())?
+    job.operations[0].allowance=0.5
+    let rough=cam_request(std.json.encode(job))
+    assert !rough.contains("error")
+    let before=std.json.decode<CamResult>(rough)?
+    assert before.heights[120*240+9]==0.0
+    assert before.heights[120*240+55]==0.0
+    assert before.heights[120*240+101]==0.0
+    let cut=job.operations[0].clone()
+    cut.kind="finish"
+    cut.step_over=0.0
+    cut.allowance=0.0
+    cut.lead=.Some(1.0)
+    job.operations.push(move cut)
+    let response=cam_request(std.json.encode(job))
+    assert !response.contains("error")
+    let report=std.json.decode<CamResult>(response)?
+    for column in [9u64,55,101] { assert report.heights[120*240+column]== -3.0 }
+    for column in [7u64,56,99] { assert report.heights[120*240+column]==0.0 }
+    let starts=0u64
+    for i in 1..report.path.moves.len() {
+        let a:view CamMove=report.path.moves[i-1]
+        let b:view CamMove=report.path.moves[i]
+        if a.op!=1 || a.kind!="plunge" { continue }
+        assert b.kind=="cut" && a.z==b.z
+        assert ((b.x-a.x).abs()+(b.y-a.y).abs()-1.0).abs()<1e-6
+        starts+=1
+    }
+    assert starts==3
+}

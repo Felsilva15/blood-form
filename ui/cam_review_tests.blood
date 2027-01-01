@@ -1,0 +1,59 @@
+namespace workbench
+
+test "Manufacturing review exports an escaped standalone setup sheet" {
+    let state=std.json.decode<State>(r#"{"region_name":"cam-sheet","document_name":"Plate <script>","cam_summary":{"moves":6,"cut_mm":5,"rapid_mm":6,"feed_minutes":0.1,"removed":30,"remaining":90},"cam_review":{"setup":{"job":{"machine":"mill","stock":{"width":10,"length":4,"depth":3},"tool":{"diameter":2,"flute":4,"feed":50,"plunge":25},"clearance":3,"operations":[{"kind":"drill","id":8,"target":"A & B"}]},"revision":"stock-test","frame":"Plate top","limits":"Simulation only"},"warnings":["Travel <unchecked>"],"removed_min":29,"removed_max":31}}"#)?
+    let html=panel(state)
+    assert html.contains("<!doctype html>") && html.contains("Plate &lt;script&gt;") && !html.contains("<script>")
+    assert html.contains("Travel &lt;unchecked&gt;") && html.contains("A &amp; B") && html.contains("stock-test")
+}
+
+
+test "Manufacturing review navigates tool events and checkpoint moves" {
+    let s=State {region_name:"cam-preview",query:"historical"}
+    let setup=SetupSheet {job:setup_initial("mill"),revision:"stock-v1-test",frame:"Stock coordinates"}
+    let r=SetupReview {
+        setup:move setup,comparison:"nominal operations",removed_min:27.0,removed_max:29.0,
+        clearance_min:0.1,clearance_pair:"holder / fixture 1",clearance_move:11,uncertainty:0.03,
+        tooling:[SetupEvent {op:0,at:0,tool_id:0,operation_id:1}],
+        checkpoints:[SetupCheckpoint {op:0,at:23,removed:28.0}],warnings:["Review holder <gap>"]
+    }
+    assert setup_navigation(r).contains("Final residuals")
+    r.comparison="unchecked"
+    assert !setup_navigation(r).contains("Final residuals")
+    s.cam_review=.Some(move r)
+    s.cam_summary=.Some(CamSummary {moves:24,cut_mm:20.0,rapid_mm:3.0,feed_minutes:0.3,removed:28.0,remaining:90.0})
+    let html=panel(s)
+    for needle in ["cam-prev","cam-next","cam-review-sheet","cam-display","cam-jump",
+        "Read-only review","holder / fixture 1","Review holder &lt;gap&gt;","value=\"1\"","value=\"11\"","value=\"23\"","28.0 mm³ removed"] {
+        assert html.contains(needle)
+    }
+    assert !html.contains("cam-review-export")
+    s.query="generate"
+    assert panel(s).contains("cam-review-export")
+    s.region_name="cam-position"
+    s.cam_move=.Some(CamPosition {index:5,total:23,kind:"cut",x:1.0,y:1.0,z: -2.0,op:.Some(1),tool_id:.Some(7)})
+    assert panel(s).contains("Operation 2 · Tool 7")
+}
+
+test "Manufacturing review requests evolving stock on save and generate" {
+    for action in ["generate","save","export"] {
+        let s=State {region_name:"cam-manager",query:action.clone()}
+        s.values.insert("near","0.25")
+        let result=std.json.decode<SetupDisplay>(panel(s))?
+        assert result.job.review && result.job.near==0.25
+        assert result.html.contains("cam-review-file") && result.html.contains("data-manager=\"open-review\"")
+    }
+}
+
+test "Manufacturing review accepts integer-valued decimal grid controls" {
+    let job=setup_initial("mill")
+    job.operations=[setup_example("mill","relief",1)]
+    let s=State {region_name:"cam-manager",query:"generate",cam_plan:.Some(move job)}
+    s.values.insert("columns","32.0")
+    s.values.insert("rows","24.0")
+    let result=std.json.decode<SetupDisplay>(panel(s))?
+    assert result.part && result.error=="" && result.job.operations[0].rows==24
+    s.values.insert("rows","24.5")
+    let bad=std.json.decode<SetupDisplay>(panel(s))?
+    assert !bad.error.is_empty()
+}

@@ -4,13 +4,19 @@ namespace bloodform
 // radius, with a stationary centerline at X=Y=0. Both span [-depth,0].
 @derive(Copy,std.Json)
 priv struct CamStock { width:f64=0.0,length:f64=0.0,depth:f64=0.0,radius:f64=0.0 }
-@derive(Copy,std.Json)
+@derive(std.Json)
 priv struct CamTool {
-    id:u64=0,diameter:f64,flute:f64=0.0,feed:f64,plunge:f64
+    id:u64=0,ball:bool=false,diameter:f64,flute:f64=0.0,feed:f64,plunge:f64
     stickout:f64=0.0,holder_diameter:f64=0.0,holder_length:f64=0.0
+    nose_radius:f64=0.0
 }
 @derive(Copy,std.Json)
-priv struct CamBox { x:f64,y:f64,z:f64,width:f64,length:f64,height:f64 }
+priv struct CamBox {
+    x:f64,y:f64,z:f64,width:f64,length:f64,height:f64
+    @std.Json(omit_empty) id:Option<u32> = .None
+    @std.Json(omit_empty) shape:Option<CamFixtureShape> = .None
+    @std.Json(omit_empty) role:Option<CamFixtureRole> = .None
+}
 @derive(std.Json)
 priv struct CuttingData {
     @std.Json(omit_empty) material:str=""
@@ -21,9 +27,18 @@ priv struct CamOp {
     @std.Json(omit_empty) cutting:Option<CuttingData> = .None
     id:u64=0,tool_id:u64=0,suppressed:bool=false
     kind:str
+    @std.Json(omit_empty) target:str=""
+    allowance:f64=0.0,engagement:f64=0.0,scallop:f64=0.0
+    section_limit:f64=0.0
+    @std.Json(omit_empty) profile:Vec<TurnStation> = []
+    @std.Json(omit_empty) transition:Option<f64> = .None
+    // Derived when binding CAD. The job reader rejects this input field.
+    @std.Json(omit_empty) target_radius:Option<f64> = .None
+    @std.Json(omit_empty) lead:Option<f64> = .None
     x:f64=0.0,y:f64=0.0,z:f64=0.0
     width:f64=0.0,length:f64=0.0,depth:f64=0.0
     step_down:f64=0.0,step_over:f64=0.0
+    @std.Json(omit_empty) islands:Vec<Vec<XY>> = []
     points:Vec<XY> = []
     columns:u64=0,rows:u64=0,heights:Vec<f64> = []
 }
@@ -37,6 +52,8 @@ priv struct CamJob {
     resolution:f64=0.0
     bands:Vec<CamBand> = []
     flip:bool=false
+    review:bool=false,near:f64=0.0
+    @std.Json(omit_empty) chuck:Option<CamChuck> = .None
     @std.Json(omit_empty) travel:Option<CamBox> = .None
 }
 
@@ -47,10 +64,53 @@ priv struct CamPath { moves:Vec<CamMove> = [] }
 @derive(Copy,std.Json)
 priv struct CamBand { z:f64,length:f64,outer:f64,inner:f64 }
 @derive(Copy,std.Json)
-priv struct CamToolEvent { op:u64, at:u64, tool_id:u64, operation_id:u64 }
+priv struct CamToolEvent { op:u64, at:u64, end_at:u64, tool_id:u64, operation_id:u64 }
+@derive(std.Json)
+priv struct CamCheckpoint {
+    op:u64,at:u64,removed:f64,key:str=""
+    heights:Vec<f64> = []
+}
+
+@derive(std.Json)
+priv struct CamChange {
+    at:u64,cells:Vec<u64>,z:f64
+    @std.Json(omit_empty) depths:Vec<f64> = []
+}
+
+@derive(std.Json)
+priv struct CamEngagement {
+    measured:CamCutMeasure=CamCutMeasure {},fixed:CamCutMeasure=CamCutMeasure {}
+    op:u64,passes:u64=0,entries:u64=0,skipped_mm:f64=0.0,cut_mm:f64=0.0
+    peak_degrees:f64=0.0,limited:bool=false
+}
+
+@derive(Copy,std.Json)
+priv struct CamHybridStats { steep:u64=0,shallow:u64=0,minimum_pitch:f64 }
+
+@derive(std.Json)
+priv struct CamSurfaceStats {
+    @std.Json(omit_empty) bounds:Option<CamCrestBounds> = .None
+    pitch:f64,cusp:f64
+    @std.Json(omit_empty) hybrid:Option<CamHybridStats> = .None
+}
+
 @derive(std.Json)
 priv struct CamResult {
+    @std.Json(omit_empty) surface:Option<CamSurfaceStats> = .None
+    @std.Json(omit_empty) engagement:Vec<CamEngagement> = []
+    @std.Json(omit_empty) setup:Option<CamSetupSheet> = .None
     tooling:Vec<CamToolEvent> = []
+    turning_changes:Vec<TurnFrame> = []
+    turning_bound:f64=0.0
+    @std.Json(omit_empty) turning_grip:Option<TurnGrip> = .None
+    checkpoints:Vec<CamCheckpoint> = []
+    changes:Vec<CamChange> = []
+    @std.Json(omit_empty) clearance_fixture:Option<CamFixtureContact> = .None
+    @std.Json(omit_empty) fixture_outlines:Vec<CamFixtureOutline> = []
+    clearance_min:f64= -1.0,clearance_pair:str="",clearance_move:u64=0
+    uncertainty:f64=0.0,warnings:Vec<str> = []
+    comparison:str="unchecked",residuals:Vec<f64> = []
+    overcut_mm3:f64=0.0,max_overcut:f64=0.0,unknown_cells:u64=0
     path:CamPath=CamPath {}
     columns:u64=0,rows:u64=0,heights:Vec<f64> = []
     bands:Vec<CamBand> = []

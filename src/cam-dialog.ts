@@ -41,11 +41,30 @@ export function camDialog(
     release = undefined
   }
 
-  function preview(job: CamJob, report: CamPlan) {
+  function preview(job: CamJob, report: CamPlan, attached = false, historical = false) {
     const { cut_mm, rapid_mm, feed_minutes, removed, remaining, rest_mm3, max_rest, path } = report
     const total = path.moves.length - 1
     const pane = dialog.querySelector<HTMLElement>('.cam-preview')!
-    pane.innerHTML = render('cam-preview', {
+    const {
+      setup,
+      tooling,
+      checkpoints,
+      clearance_min,
+      clearance_pair,
+      clearance_move,
+      uncertainty,
+      warnings,
+      comparison,
+      overcut_mm3,
+      max_overcut,
+      unknown_cells,
+      removed_min,
+      removed_max,
+    } = report
+    const details = {
+      document_name: historical ? 'Imported review' : project.name,
+      query: historical ? 'historical' : '',
+      name: new Date().toISOString(),
       cam_summary: {
         moves: path.moves.length,
         cut_mm,
@@ -56,17 +75,44 @@ export function camDialog(
         rest_mm3,
         max_rest,
       },
-    })
+      cam_review: setup
+        ? {
+            setup,
+            tooling,
+            engagement: report.engagement,
+            surface: report.surface,
+            turning_grip: report.turning_grip,
+            turning_bound: report.turning_bound,
+            checkpoints: checkpoints.map(({ op, at, removed }) => ({ op, at, removed })),
+            clearance_min,
+            clearance_pair,
+            clearance_move,
+            uncertainty,
+            warnings,
+            comparison,
+            overcut_mm3,
+            max_overcut,
+            unknown_cells,
+            removed_min,
+            removed_max,
+          }
+        : undefined,
+    }
+    pane.innerHTML = render('cam-preview', details)
     initIcons()
     const canvas = el('cam-canvas') as HTMLCanvasElement
     const slider = el('cam-step') as HTMLInputElement
     const play = el('cam-play')
     const position = el('cam-position')
+    const display = pane.querySelector<HTMLSelectElement>('#cam-display')
     const paint = () => {
       const index = slider.valueAsNumber
       const { kind, x, y, z } = path.moves[index]
-      position.textContent = render('cam-position', { cam_move: { index, total, kind, x, y, z } })
-      drawCamPreview(canvas, job, report, index)
+      const frame = setup ? engine.camFrame(job, report, index) : undefined
+      position.textContent = render('cam-position', {
+        cam_move: { index, total, kind, x, y, z, op: frame?.op, tool_id: frame?.tool.id },
+      })
+      drawCamPreview(canvas, job, report, index, frame, display?.value)
     }
     let timer: number | undefined
     function pause() {
@@ -95,6 +141,73 @@ export function camDialog(
         paint()
         if (slider.valueAsNumber === total) pause()
       }, 50)
+    }
+    if (display && setup) {
+      const jump = el('cam-jump') as HTMLSelectElement
+      function seek(at: number) {
+        pause()
+        slider.valueAsNumber = at
+        paint()
+      }
+      el('cam-prev').onclick = () => seek(slider.valueAsNumber - 1)
+      el('cam-next').onclick = () => seek(slider.valueAsNumber + 1)
+      display.onchange = () => seek(slider.valueAsNumber)
+      jump.onchange = () => {
+        if (jump.value) seek(Number(jump.value))
+        jump.value = ''
+      }
+      const packet = pane.querySelector<HTMLButtonElement>('#cam-review-export')
+      if (packet && !historical)
+        packet.onclick = () =>
+          download(
+            '-review.json',
+            JSON.stringify({
+              job: JSON.stringify(job),
+              features: attached ? project.features : [],
+              path,
+              revision: setup.revision,
+            }),
+          )
+      el('cam-review-sheet').onclick = () => download('-setup.html', render('cam-sheet', details))
+    }
+    const pilot = pane.querySelector<HTMLInputElement>('#pilot-file')
+    if (pilot) {
+      const note = el('pilot-status')
+      let selection = 0
+      const inspect = async (file?: File) => {
+        const current = ++selection
+        note.replaceChildren()
+        try {
+          if (file && file.size > 8000000) throw new Error('File exceeds 8 MB.')
+          const source = file
+            ? new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await file.arrayBuffer())
+            : undefined
+          if (current !== selection || !pilot.isConnected || !dialog.open) return
+          const result = engine.pilotCam(job, attached ? project.features : [], source)
+          note.innerHTML = render('pilot-feedback', {
+            query: file ? 'verified' : 'export',
+            values: {
+              loads: String(result.loads),
+              events: String(result.events),
+              drift: String(result.drift),
+            },
+          })
+          const receipt = note.querySelector<HTMLButtonElement>('#pilot-receipt')
+          if (receipt)
+            receipt.onclick = () =>
+              download('-axis-verification.json', JSON.stringify(result.receipt, null, 2))
+          if (!file) download('-axes.bfsim', result.file)
+        } catch (error) {
+          if (current === selection) note.textContent = error instanceof Error ? error.message : String(error)
+        } finally {
+          if (current === selection) pilot.value = ''
+        }
+      }
+      el('pilot-export').onclick = () => inspect()
+      el('pilot-verify').onclick = () => pilot.click()
+      pilot.onchange = () => {
+        if (pilot.files?.[0]) void inspect(pilot.files[0])
+      }
     }
     el('cam-download').onclick = () => saveReport(report)
     el('cam-job-download').onclick = () => saveJob(job)

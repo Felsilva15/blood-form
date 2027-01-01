@@ -1,0 +1,38 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct CamBatchEntry { job:str,features:Vec<Feature> = [] }
+@derive(std.Json)
+priv struct CamBatch { entries:Vec<CamBatchEntry> }
+
+// Bound both the number of independent simulations and the combined
+// response. Return the failing index without leaking successful prefixes.
+priv fn cam_batch_json(raw:str) -> str {
+    let bad=r#"{"error":"Supply a manifest of 1 to 16 job records"}"#
+    let v=std.json.Value.parse(raw) ?? { return bad }
+    if !cam_keys(v,"batch") { return bad }
+    let batch=std.json.decode<CamBatch>(raw) ?? { return bad }
+    if batch.entries.is_empty() || batch.entries.len()>16 { return bad }
+    let out=r#"{"reports":["#
+    for i in 0..batch.entries.len() {
+        let item:view CamBatchEntry=batch.entries[i]
+        if item.job.len()>1048576 || item.features.len()>128 { return bad }
+        let text=cam_request_for(item.job,item.features)
+        let err=std.json.decode<CamError>(text) ?? CamError {error:""}
+        if !err.error.is_empty() {
+            return std.json.encode(CamError {error:"Job ${i+1}: ${err.error}"})
+        }
+        if out.len()+text.len()+3>16777216 { return r#"{"error":"Batch report exceeds 16 MiB"}"# }
+        if i!=0 { out.push(",") }
+        out.push(text)
+    }
+    out.push("]}")
+    out
+}
+
+@export("cad_cam_batch")
+pub fn cam_batch(data:[u8],mut out:[u8]) -> i32 {
+    if data.len()>3145728 { return -12 }
+    let raw=data.to_str() ?? { return -13 }
+    cam_write(cam_batch_json(raw),mut out)
+}

@@ -1,0 +1,117 @@
+namespace bloodform
+
+priv fn cam_ramp_example() -> str {
+    r#"{"machine":"mill","stock":{"width":30,"length":16,"depth":8},"tool":{"diameter":4,"flute":10,"feed":240,"plunge":70},"clearance":4,"resolution":0.25,"review":true,"operations":[{"kind":"ramp","points":[{"x":5,"y":8},{"x":25,"y":8}],"depth":5,"step_down":5}]}"#
+}
+
+test "CAM slope flat cutter samples the deepest reachable point on a ramp" {
+    let response=cam_request(cam_ramp_example())
+    assert !response.contains("error")
+    let result=std.json.decode<CamResult>(response)?
+    let y=0.125f64
+    let x=10.125f64
+    let expected= -0.25*(x-5.0+(4.0-y*y).sqrt())
+    assert (result.heights[32*120+40]-expected).abs()<1e-8
+    assert result.heights[32*120+100]== -5.0 && result.heights[32*120+2]==0.0
+    // Integrate independent horizontal strips. The ramp is triangular
+    // over the linear travel with a full-depth terminal disk.
+    let volume=0.5*20.0*5.0*4.0+5.0*4.0*PI
+    assert result.removed_min<=volume && result.removed_max>=volume
+    let job=std.json.decode<CamJob>(cam_ramp_example())?
+    job.resolution=0.125
+    let fine=std.json.decode<CamResult>(cam_request(std.json.encode(job)))?
+    assert fine.removed_min<=volume && fine.removed_max>=volume
+    assert (fine.removed-volume).abs()<(result.removed-volume).abs()
+    assert (fine.removed-volume).abs()<1.0
+}
+
+test "CAM slope ball cutter follows the spherical envelope along a ramp" {
+    let raw=r#"{"machine":"mill","stock":{"width":30,"length":16,"depth":8},"tool":{"diameter":4,"flute":10,"feed":240,"plunge":70,"ball":true},"clearance":4,"resolution":0.25,"review":true,"operations":[{"kind":"ramp","points":[{"x":5,"y":8},{"x":25,"y":8}],"depth":5,"step_down":5}]}"#
+    let result=std.json.decode<CamResult>(cam_request(raw))?
+    assert result.heights.len()==120*64
+    for row in [32u64,34,38] {
+        let y=(row.to_f64()+0.5)*0.25-8.0
+        for col in [14u64,25,50,95,102] {
+            let x=(col.to_f64()+0.5)*0.25
+            let expected=0.0f64
+            for k in 0..10001u64 {
+                let t=k.to_f64()/10000.0
+                let dx=x-(5.0+20.0*t)
+                let gap=4.0-dx*dx-y*y
+                if gap>=0.0 { expected=std.num.min(expected,2.0-5.0*t-gap.sqrt()) }
+            }
+            assert (result.heights[row*120+col]-expected).abs()<1e-5
+        }
+    }
+}
+
+test "CAM slope helix stays inside its compensated wall and finishes at commanded depth" {
+    let raw=r#"{"machine":"mill","stock":{"width":30,"length":16,"depth":8},"tool":{"diameter":4,"flute":10,"feed":240,"plunge":70},"clearance":4,"resolution":0.25,"operations":[{"kind":"helix","x":15,"y":8,"width":12,"depth":5,"step_down":2}]}"#
+    let result=std.json.decode<CamResult>(cam_request(raw))?
+    assert result.path.moves.len()>128
+    let last=0.0f64
+    for m in result.path.moves {
+        if m.kind!="cut" { continue }
+        assert m.z<=last && m.z>= -5.0
+        let dx=m.x-15.0
+        let dy=m.y-8.0
+        assert (dx*dx+dy*dy-16.0).abs()<1e-6
+        last=m.z
+    }
+    assert last== -5.0
+    assert result.heights[32*120+60]==0.0
+}
+
+test "CAM slope parallel cuts protect a drafted mold, replay slopes and measure excess" {
+    let fs:Vec<Feature>=[Feature {sketch:true,width:20.0,length:12.0},Feature {profile:1,depth:5.0,draft:30.0}]
+    let raw=r#"{"machine":"mill","stock":{"width":22,"length":14,"depth":7},"tool":{"diameter":2,"flute":10,"feed":240,"plunge":70,"ball":true},"clearance":4,"resolution":0.25,"review":true,"operations":[{"kind":"parallel","columns":44,"rows":28,"step_over":0.75,"step_down":2}]}"#
+    let response=cam_request_for(raw,fs)
+    assert !response.contains("error")
+    let result=std.json.decode<CamResult>(response)?
+    assert result.unknown_cells==0 && result.max_overcut<1e-7 && result.rest_mm3>0.0
+    let slopes=0u64
+    for i in 1..result.path.moves.len() {
+        let a:view CamMove=result.path.moves[i-1]
+        let b:view CamMove=result.path.moves[i]
+        if b.kind=="cut" && b.z!=a.z { slopes+=1 }
+    }
+    assert slopes>10
+    let replay=CamReplayInput {job:raw,path:result.path.clone(),features:fs}
+    assert cam_replay_json(std.json.encode(replay))==response
+}
+
+test "CAM slope varied cell deltas reproduce the last cut and refuse malformed frames" {
+    let job=std.json.decode<CamJob>(cam_ramp_example())?
+    for ball in [false,true] {
+        job.tool.ball=ball
+        let raw=std.json.encode(job)
+        let result=std.json.decode<CamResult>(cam_request(raw))?
+        let req=CamDisplayRequest {job:raw,at:result.path.moves.len()-2,path:result.path.clone(),
+            columns:result.columns,rows:result.rows,changes:result.changes.clone(),checkpoints:result.checkpoints.clone()}
+        let frame=std.json.decode<CamDisplayFrame>(cam_frame_json(std.json.encode(req)))?
+        assert frame.heights==result.heights && frame.tool.ball==ball
+        req.changes[0].depths[0]= -9.0
+        assert cam_frame_json(std.json.encode(req)).contains("error")
+        req.changes[0].depths=[-1.0]
+        assert cam_frame_json(std.json.encode(req)).contains("error")
+    }
+}
+
+test "CAM slope gates unsafe motion classes dimensions and fixture crossings" {
+    let job=std.json.decode<CamJob>(cam_ramp_example())?
+    job.fixtures=[CamBox {x:10.0,y:7.5,z: -1.0,width:0.25,length:1.0,height:2.0}]
+    assert cam_request(std.json.encode(job)).contains("fixture")
+    job.fixtures=[]
+    job.operations[0].points[0]=job.operations[0].points[1]
+    assert cam_request(std.json.encode(job)).contains("distinct")
+    job.operations[0]=CamOp {kind:"helix",width:4.0,x:15.0,y:8.0,step_down:2.0,depth:4.0}
+    assert cam_request(std.json.encode(job)).contains("larger")
+    job.operations[0]=CamOp {kind:"pocket",width:12.0,length:8.0,depth:4.0,step_down:2.0,step_over:1.0}
+    let a=CamMove {kind:"cut",op:0,x:4.0,y:4.0,z: -1.0,feed:240.0}
+    let b=CamMove {kind:"cut",op:0,x:7.0,y:4.0,z: -2.0,feed:240.0}
+    assert cam_verify_move(job,a,b,job.tool).contains("invalid mill cut")
+    job.tool.ball=true
+    assert cam_request(std.json.encode(job)).contains("ball")
+    job.tool.flute=1.0
+    assert cam_request(std.json.encode(job)).contains("tool")
+}

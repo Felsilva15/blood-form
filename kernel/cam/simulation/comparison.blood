@@ -1,0 +1,95 @@
+namespace bloodform
+
+// Compare with the requested operations, independently of the moves.
+// Positive residuals are remaining material. Negative ones are overcut.
+// Unselected features of a CAD part are outside this comparison.
+priv fn cam_nominal_contains(op:CamOp,p:XY,r:f64) -> bool {
+    if op.kind=="face" { return true }
+    if op.kind=="region" || (op.kind=="finish" && !op.islands.is_empty()) { return cam_in_region(op,p) }
+    if op.kind=="pocket" || op.kind=="rest" || op.kind=="adaptive" || op.kind=="finish" {
+        if op.points.is_empty() {
+            let corner=if op.target_radius is .Some(value) { value } else { 0.0 }
+            let x=p.x-std.num.clamp(p.x,op.x+corner,op.x+op.width-corner)
+            let y=p.y-std.num.clamp(p.y,op.y+corner,op.y+op.length-corner)
+            return x*x+y*y<=corner*corner
+        }
+        let inside=false
+        for i in 0..op.points.len() {
+            let a=op.points[i]
+            let b=op.points[(i+1)%op.points.len()]
+            if (a.y>p.y)!=(b.y>p.y) && p.x<a.x+(b.x-a.x)*((p.y-a.y)/(b.y-a.y)) {
+                inside=!inside
+            }
+        }
+        return inside
+    }
+    if op.points.is_empty() {
+        let radius=if op.kind=="bore" { 0.5*op.width } else { r }
+        return (p.x-op.x)*(p.x-op.x)+(p.y-op.y)*(p.y-op.y)<=radius*radius
+    }
+    for center in op.points {
+        if (p.x-center.x)*(p.x-center.x)+(p.y-center.y)*(p.y-center.y)<=r*r { return true }
+    }
+    false
+}
+
+priv fn cam_compare_stock(job:CamJob,mut report:CamResult) {
+    if !job.review { return }
+    let n=report.heights.len()
+    report.unknown_cells=n
+    if job.machine!="mill" || n==0 { return }
+    let effort=0u64
+    for op in job.operations {
+        if op.suppressed { continue }
+        if op.kind!="face" && op.kind!="finish" && op.kind!="pocket" && op.kind!="rest" && op.kind!="adaptive" && op.kind!="drill" && op.kind!="bore" && !cam_surface(op.kind) && op.kind!="region" {
+            report.warnings.push("Target comparison unavailable for ${op.kind}. Material removal is still simulated.")
+            return
+        }
+        effort+=(1+op.points.len())*n
+        for loop_points in op.islands { effort+=loop_points.len()*n }
+        if effort>32000000 {
+            report.warnings.push("Target comparison unavailable at this resolution and feature count.")
+            return
+        }
+    }
+    let dx=job.stock.width/report.columns.to_f64()
+    let dy=job.stock.length/report.rows.to_f64()
+    let nominal=Vec.filled<f64>(n,0.0)
+    let relief=cam_surface(job.operations[0].kind)
+    for a in 0..job.operations.len() {
+        let op:view CamOp=job.operations[a]
+        if op.suppressed { continue }
+        let r=0.5*cam_tool(job,a).diameter
+        for j in 0..report.rows {
+            let y=(j.to_f64()+0.5)*dy
+            for i in 0..report.columns {
+                let k=j*report.columns+i
+                if relief {
+                    let row=(2*j+1)*op.rows/(2*report.rows)
+                    let col=(2*i+1)*op.columns/(2*report.columns)
+                    nominal[k]=op.heights[row*op.columns+col]
+                } else if nominal[k]> -op.depth && cam_nominal_contains(op,XY {x:(i.to_f64()+0.5)*dx,y},r) {
+                    nominal[k]= -op.depth
+                }
+            }
+        }
+    }
+    report.unknown_cells=0
+    report.comparison=if relief { "relief tiles" } else { "nominal operations" }
+    let uncut=0.0
+    let over=0.0
+    for k in 0..n {
+        let delta=report.heights[k]-nominal[k]
+        report.residuals.push(delta)
+        if delta>0.0 {
+            uncut+=delta
+            report.max_rest=std.num.max(report.max_rest,delta)
+        } else {
+            over-=delta
+            report.max_overcut=std.num.max(report.max_overcut,-delta)
+        }
+    }
+    // Keep the volume-integrated relief estimate from cam_relief_rest.
+    if !relief { report.rest_mm3=uncut*(dx*dy) }
+    report.overcut_mm3=over*(dx*dy)
+}

@@ -1,0 +1,85 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct CamReplayInput {
+    job:str,path:CamPath,revision:str=""
+    features:Vec<Feature> = []
+    @std.Json(omit_empty) checkpoint:Option<CamCheckpoint> = .None
+}
+
+// Never treat a caller-supplied checkpoint as authorization to bypass
+// verification. Validate it against a fresh plan (including its digest),
+// then recompute the remaining material from the supplied event stream.
+priv fn cam_resume_stock(job:CamJob,input:CamReplayInput,canonical:CamResult) -> str {
+    let n=canonical.heights.len()
+    let at=0u64
+    let initial=Vec.filled<f64>(n,0.0)
+    if input.checkpoint is .Some(saved) {
+        let found=false
+        for expected in canonical.checkpoints {
+            if saved.at!=expected.at { continue }
+            if saved.op!=expected.op || saved.removed!=expected.removed ||
+                saved.key!=expected.key || saved.heights!=expected.heights { break }
+            found=true
+            break
+        }
+        if !found { return "Stale or altered stock checkpoint" }
+        at=saved.at
+        initial=saved.heights.clone()
+    }
+    if job.machine=="lathe" {
+        let rebuilt=CamResult {bands:canonical.bands.clone()}
+        return cam_turning_review(job,input.path,mut rebuilt)
+    }
+    let nx=canonical.columns
+    let ny=canonical.rows
+    if nx==0 || ny==0 || nx*ny!=n { return "Missing replay grid" }
+    let g=CamGrid {nx,ny,dx:job.stock.width/nx.to_f64(),dy:job.stock.length/ny.to_f64(),r:0.0,
+        heights:move initial,inside:Vec.filled<f64>(n,0.0),outside:Vec.filled<f64>(n,0.0)}
+    for i in (at+1)..input.path.moves.len() {
+        let a:view CamMove=input.path.moves[i-1]
+        let b:view CamMove=input.path.moves[i]
+        if b.kind=="rapid" { continue }
+        let tool=cam_tool(job,b.op)
+        g.r=tool.diameter*0.5
+        if !cam_motion_sample(a,b,tool,mut g) { return "Replay work limit exceeded" }
+    }
+    if g.heights!=canonical.heights { return "Stock differs after motion replay" }
+    ""
+}
+
+priv fn cam_replay_json(raw:str) -> str {
+    let bad=r#"{"error":"Malformed replay or unsupported field"}"#
+    let input=std.json.decode<CamReplayInput>(raw) ?? { return bad }
+    let value=std.json.Value.parse(raw) ?? { return bad }
+    if !cam_keys(value,"replay") || input.job.len()>1048576 || input.path.moves.len()>CAM_MOVE_LIMIT ||
+        input.features.len()>128 { return bad }
+    let expected=cam_request_for(input.job,input.features)
+    let canonical=std.json.decode<CamResult>(expected) ?? { return bad }
+    if canonical.path.moves.is_empty() { return expected }
+    if !input.revision.is_empty() {
+        let .Some(sheet)=canonical.setup else { return bad }
+        if sheet.revision!=input.revision { return r#"{"error":"Stale review revision"}"# }
+    }
+    if input.path.moves.len()!=canonical.path.moves.len() {
+        return r#"{"error":"Incomplete motion or extra moves"}"#
+    }
+    for i in 0..input.path.moves.len() {
+        let a:view CamMove=input.path.moves[i]
+        let b:view CamMove=canonical.path.moves[i]
+        if a.op!=b.op || a.kind!=b.kind || a.x!=b.x || a.y!=b.y || a.z!=b.z || a.feed!=b.feed {
+            return std.json.encode(CamError {error:"Motion changed at move $i of operation ${b.op+1}"})
+        }
+    }
+    let job=std.json.decode<CamJob>(input.job) ?? { return bad }
+    let issue=cam_resume_stock(job,input,canonical)
+    if !issue.is_empty() { return std.json.encode(CamError {error:move issue}) }
+    expected
+}
+
+@export("cad_cam_replay")
+pub fn cam_replay(data:[u8],mut out:[u8]) -> i32 {
+    if data.len()>16777216 { return -12 }
+    let raw=data.to_str() ?? { return -13 }
+    cam_write(cam_replay_json(raw),mut out)
+}
