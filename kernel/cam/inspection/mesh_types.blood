@@ -1,0 +1,30 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct InspectionPort {
+    rings:Vec<Vec<u32>>,diameter:f64,reach_a:f64,reach_b:f64,overlap:f64
+}
+
+@derive(std.Json)
+priv struct InspectionInput {
+    vertices:Vec<f64>,indices:Vec<u32>
+    repair:bool=false,preserve:Vec<Vec<u32>> = []
+    @std.Json(omit_empty) port:Option<InspectionPort> = .None
+}
+
+@derive(Copy,std.Json)
+priv struct PortSection { at:f64,clearance:f64,a:bool=false,b:bool=false }
+@derive(std.Json)
+priv struct PortReport {
+    length:f64=0.0,from_a:f64=0.0,from_b:f64=0.0,overlap:f64=0.0
+    uncut:f64=0.0,uncut_start:f64=0.0,uncut_end:f64=0.0,complete:bool=false,sections:Vec<PortSection> = []
+}
+
+@derive(std.Json)
+priv struct InspectionReport {
+    vertices:Vec<f64> = [],indices:Vec<u32> = []
+    boundaries:Vec<Vec<u32>> = [],closed:bool=false,volume:f64=0.0
+    welded:u64=0,dropped:u64=0,flipped:u64=0,filled:u64=0
+    warnings:Vec<str> = []
+    @std.Json(omit_empty) port:Option<PortReport> = .None
+}

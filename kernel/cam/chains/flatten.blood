@@ -1,0 +1,89 @@
+namespace bloodform
+
+priv const CAM_CHAIN_LIMIT:str="Chain exceeds 256 chords or the subdivision limit"
+
+// The curve piece lies in the convex hull of a, p, q and b. Only its
+// chord a-b reaches the mill. Retain the two extra bounds while proving
+// that incident curve pieces meet solely at their shared endpoint.
+priv struct CamChainPiece { a:XY,p:XY,q:XY,b:XY,error:f64 }
+
+priv fn cam_chain_coordinate(p:XY) -> bool {
+    p.x.is_finite() && p.y.is_finite() && p.x.abs()<=100000.0 && p.y.abs()<=100000.0
+}
+
+priv fn cam_chain_cubic(a:XY,p:XY,q:XY,b:XY,tol:f64,depth:u64,mut out:Vec<CamChainPiece>) -> str {
+    if depth>16 || out.len()>=256 { return CAM_CHAIN_LIMIT }
+    let line=cam_wall(a,b)
+    if line.span2<=CAM_XY_EPS*CAM_XY_EPS { return "Collapsed cubic or cusp" }
+    let x=(p.x-a.x)*line.u+(p.y-a.y)*line.v
+    let y=(q.x-a.x)*line.u+(q.y-a.y)*line.v
+    // The control polygon projects monotonically onto the chord. A
+    // convex capsule containing its controls contains the entire cubic.
+    if x>0.0 && x<=y && y<line.span2 {
+        let error=std.num.max(cam_axis_distance2(line,p.x,p.y),cam_axis_distance2(line,q.x,q.y)).sqrt()
+        if error<=tol {
+            out.push(CamChainPiece {a,p,q,b,error})
+            return ""
+        }
+    }
+    let ap=cam_mix_xy(a,p,0.5)
+    let pq=cam_mix_xy(p,q,0.5)
+    let qb=cam_mix_xy(q,b,0.5)
+    let left=cam_mix_xy(ap,pq,0.5)
+    let right=cam_mix_xy(pq,qb,0.5)
+    let mid=cam_mix_xy(left,right,0.5)
+    let issue=cam_chain_cubic(a,ap,left,mid,tol,depth+1,mut out)
+    if !issue.is_empty() { return issue }
+    cam_chain_cubic(mid,right,qb,b,tol,depth+1,mut out)
+}
+
+priv fn cam_chain_arc(s:CamChainSegment,tol:f64,mut out:Vec<CamChainPiece>) -> str {
+    let .Some(center)=s.center else { return "Arc requires a center" }
+    let .Some(cw)=s.clockwise else { return "Arc requires an explicit clockwise flag" }
+    if !cam_chain_coordinate(center) || s.c1.is_some() || s.c2.is_some() { return "Unexpected arc controls" }
+    let radius=cam_length_xy(center,s.start)
+    if radius<=2.0*tol || (cam_length_xy(center,s.end)-radius).abs()>1e-8 {
+        return "Arc endpoints must share a radius larger than twice the tolerance"
+    }
+    let ax=s.start.x-center.x
+    let ay=s.start.y-center.y
+    let bx=s.end.x-center.x
+    let by=s.end.y-center.y
+    let sweep=(ax*by-ay*bx).atan2(ax*bx+ay*by)
+    if cw && sweep>=0.0 { sweep-=2.0*PI }
+    if !cw && sweep<=0.0 { sweep+=2.0*PI }
+    // R*(1-cos(theta/2)) <= R*theta²/8. Leave half the error budget
+    // for endpoint roundoff. Each piece spans at most a quarter turn.
+    let n=std.num.max(sweep.abs()*2.0/PI,sweep.abs()*(radius/(4.0*tol)).sqrt()).ceil()
+    if n<1.0 || n>256.0 || n.to_u64()+out.len()>256 { return CAM_CHAIN_LIMIT }
+    let first=ay.atan2(ax)
+    let scale=0.5/(0.5*sweep/n).cos()/(0.5*sweep/n).cos()
+    let a=s.start
+    for i in 1..(n.to_u64()+1) {
+        let angle=first+sweep*i.to_f64()/n
+        let b=if i==n.to_u64() { s.end } else {
+            XY {x:center.x+radius*angle.cos(),y:center.y+radius*angle.sin()}
+        }
+        // Intersection of the two endpoint tangents bounds a circular arc.
+        let p=XY {x:center.x+scale*(a.x+b.x-2.0*center.x),y:center.y+scale*(a.y+b.y-2.0*center.y)}
+        out.push(CamChainPiece {a,p,q:p,b,error:tol})
+        a=b
+    }
+    ""
+}
+
+priv fn cam_chain_flatten(s:CamChainSegment,tol:f64,mut out:Vec<CamChainPiece>) -> str {
+    if out.len()>=256 { return CAM_CHAIN_LIMIT }
+    if s.kind=="arc" { return cam_chain_arc(s,tol,mut out) }
+    if s.center.is_some() || s.clockwise.is_some() { return "Arc fields require a circular segment" }
+    if s.kind=="line" && s.c1.is_none() && s.c2.is_none() {
+        out.push(CamChainPiece {a:s.start,p:s.start,q:s.end,b:s.end,error:0.0})
+        return ""
+    }
+    if s.kind!="bezier" { return "Expected line, arc or bezier with matching controls" }
+    let .Some(p)=s.c1 else { return "Cubic requires c1" }
+    let .Some(q)=s.c2 else { return "Cubic requires c2" }
+    if !cam_chain_coordinate(p) || !cam_chain_coordinate(q) ||
+        !cam_xy_distinct(s.start,p) || !cam_xy_distinct(s.end,q) { return "Invalid cubic end tangent" }
+    cam_chain_cubic(s.start,p,q,s.end,tol,0,mut out)
+}

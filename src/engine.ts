@@ -549,6 +549,15 @@ type Kernel = {
   cad_clearance(p: number, n: number, first: number, second: number, out: number, size: number): number
   cad_accessibility(p: number, n: number, out: number, size: number): number
   cad_cam_plan(p: number, n: number, out: number, size: number): number
+  cad_cam_strategy: Kernel['cad_cam_plan']
+  cad_cam_guide: Kernel['cad_cam_plan']
+  cad_cam_channels: Kernel['cad_cam_plan']
+  cad_cam_nest: Kernel['cad_cam_plan']
+  cad_cam_wire: Kernel['cad_cam_plan']
+  cad_cam_probe: Kernel['cad_cam_plan']
+  cad_cam_mesh: Kernel['cad_cam_plan']
+  cad_cam_process: Kernel['cad_cam_plan']
+  cad_cam_chain: Kernel['cad_cam_plan']
   cad_cam_workcell: Kernel['cad_cam_plan']
   cad_cam_pilot: Kernel['cad_cam_plan']
   cad_cam_batch: Kernel['cad_cam_plan']
@@ -1645,6 +1654,235 @@ export async function startEngine(wasm: BufferSource) {
   }
   return {
     build,
+    strategyCam(raw: string) {
+      return camOutput<{
+        kind: string
+        qualified: boolean
+        moves: {
+          kind: string
+          center: { x: number; y: number; z: number }
+          pivot: { x: number; y: number; z: number }
+          b: number
+          c: number
+          seconds: number
+          error: number
+        }[]
+        seconds: number
+        maximum: number
+        minimum: number
+        width: number
+        sections: { at: number; actual: number; target: number; error: number }[]
+        warnings: string[]
+      }>(raw, e.cad_cam_strategy)
+    },
+    guideCam(raw: string) {
+      return camOutput<{
+        seconds: number
+        maximum: number
+        azimuth: number
+        pocket?: {
+          passes: number
+          pitch: number
+          width: number
+          length: number
+          inset: number
+          margin: number
+          low: number
+          crest: number
+        }
+        sections: { x: number; y: number; height: number; low: number; high: number }[]
+        qualified: boolean
+        moves: {
+          kind: string
+          center: { x: number; y: number; z: number }
+          pivot: { x: number; y: number; z: number }
+          b: number
+          c: number
+          seconds: number
+          error: number
+        }[]
+      }>(raw, e.cad_cam_guide)
+    },
+    camChannels(raw: string) {
+      return camOutput<{
+        seconds: number
+        parts: number
+        qualified: boolean
+        runs: {
+          id: number
+          channel: number
+          station: number
+          gauge: number
+          turret: number
+          assembly: number
+          steps: { at: number; x: number; y: number; z: number }[]
+        }[]
+        clearances: {
+          first: number
+          second: number
+          start: number
+          end: number
+          at: number
+          gap: number
+          pair: string
+        }[]
+        trace: {
+          id: number
+          channel: number
+          kind: string
+          start: number
+          end: number
+          main: number
+          sub: number
+          support: number
+          exposed: number
+          remaining: number
+          body: number
+          resource: string
+          moves: number
+          revision: string
+          removed: number
+          removed_max: number
+        }[]
+        bodies: {
+          id: number
+          owner: string
+          length: number
+          bands: CamBand[]
+          volume_min: number
+          volume_max: number
+        }[]
+        holes: {
+          body: number
+          x: number
+          radius: number
+          angle: number
+          removed: number
+          removed_max: number
+        }[]
+        warnings: string[]
+      }>(raw, e.cad_cam_channels)
+    },
+    nestCam(raw: string) {
+      return camOutput<{
+        snapshot?: {
+          units: 'mm'
+          job: string
+          revision: string
+          tool: { id: number; name: string; feed: number; head: number } & (
+            | { process: 'router'; cutter: number; flute: number; step_down: number }
+            | { process: 'laser' | 'plasma'; kerf: number }
+          )
+        }
+        placements: {
+          sheet: number
+          part: number
+          copy: number
+          x: number
+          y: number
+          width: number
+          length: number
+          rotated: boolean
+        }[]
+        moves: { sheet: number; part: number; copy: number; kind: string; x: number; y: number; z: number }[]
+        remnants: { sheet: number; x: number; y: number; width: number; length: number }[]
+        stock: {
+          sheet: number
+          columns: number
+          rows: number
+          heights: number[]
+          removed: number
+          removed_min: number
+          removed_max: number
+        }[]
+        utilization: number
+        cut_mm: number
+        feed_minutes: number
+        warnings: string[]
+      }>(raw, e.cad_cam_nest)
+    },
+    wireCam(raw: string) {
+      return camOutput<{
+        moves: { pass: number; kind: string; x: number; y: number; u: number; v: number }[]
+        passes: { allowance: number; offset: number; cut_mm: number }[]
+        cut_mm: number
+        feed_minutes: number
+        taper: number
+        warnings: string[]
+      }>(raw, e.cad_cam_wire)
+    },
+    probeCam(raw: string) {
+      return camOutput<{
+        within: boolean
+        qualified: boolean
+        applied: boolean
+        records: { surface: number; z: number; gauge: number; delta: number; state: string }[]
+        moves: CamPlan['path']['moves']
+      }>(raw, e.cad_cam_probe)
+    },
+    meshCam(raw: string) {
+      return camOutput<{
+        vertices: number[]
+        indices: number[]
+        boundaries: number[][]
+        closed: boolean
+        volume: number
+        welded: number
+        dropped: number
+        flipped: number
+        filled: number
+        warnings: string[]
+        port?: {
+          length: number
+          from_a: number
+          from_b: number
+          overlap: number
+          uncut: number
+          uncut_start: number
+          uncut_end: number
+          complete: boolean
+          sections: { at: number; clearance: number; a: boolean; b: boolean }[]
+        }
+      }>(raw, e.cad_cam_mesh)
+    },
+    processCam(raw: string) {
+      return camOutput<{
+        revision: string
+        approved: boolean
+        job: string
+        report: CamPlan
+        operations: {
+          name: string
+          tool: string
+          id: number
+          tool_id: number
+          target: string
+          kind: string
+        }[]
+      }>(raw, e.cad_cam_process)
+    },
+    chainCam(raw: string) {
+      return camOutput<{
+        points: { x: number; y: number }[]
+        closed: boolean
+        boundaries?: {
+          number: number
+          parent: number
+          level: number
+          orientation: 'cw' | 'ccw'
+          points: { x: number; y: number }[]
+          area: number
+          length: number
+        }[]
+        net_area?: number
+        margin?: number
+        orientation: 'cw' | 'ccw' | 'open'
+        length: number
+        area: number
+        job: string
+        report: CamPlan
+      }>(raw, e.cad_cam_chain)
+    },
     workcellCam(raw: string) {
       return camOutput<{
         lower: number

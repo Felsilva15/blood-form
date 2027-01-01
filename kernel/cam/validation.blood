@@ -4,6 +4,11 @@ namespace bloodform
 // an unfamiliar setting (especially a fixture or a limit) is ambiguous.
 priv fn cam_keys(value:std.json.Value,group:str) -> bool {
     let allowed=match group {
+        "guide"=>" mode radius reach holder length feed tolerance rewind avoid samples drum curve fixtures pitch scallop floor "
+        "samples"=>" x y floor "
+        "curve"=>" x y z i j k "
+        "probe"=>" mode units radius reach holder length clearance feed tolerance limit bias surfaces fixtures sites "
+        "sites"=>" x y expected stop surface "
         "index"=>" stock pitch radius reach holder length fixtures cuts "
         "cuts"=>" x y z b c depth points "
         "pilot"=>" profile job features file "
@@ -22,7 +27,7 @@ priv fn cam_keys(value:std.json.Value,group:str) -> bool {
         "operations"=>" cutting lead id tool_id suppressed kind target allowance engagement scallop profile section_limit x y z width length depth step_down step_over points islands columns rows heights transition "
         "cutting"=>" material feed plunge "
         "points"=>" x y "
-        "fixtures" | "travel"=>" x y z width length height "
+        "surfaces" | "fixtures" | "travel"=>" x y z width length height "
         "workholding"=>" x y z width length height id role shape "
         "bands"=>" z length outer inner "
         _=>{ return false }
@@ -45,7 +50,7 @@ priv fn cam_keys(value:std.json.Value,group:str) -> bool {
                     if !cam_keys(points.get(j),"points") { return false }
                 }
             }
-        } else if (key=="profile" && group=="operations") || key=="cuts" || key=="moves" || key=="tools" || key=="operations" || key=="points" || key=="fixtures" || key=="bands" {
+        } else if (key=="profile" && group=="operations") || key=="surfaces" || key=="sites" || key=="samples" || key=="curve" || key=="cuts" || key=="moves" || key=="tools" || key=="operations" || key=="points" || key=="fixtures" || key=="bands" {
             let .List {items}=values.get(i) else { return false }
             let child=if key=="fixtures" && group=="job" { "workholding" } else { key.clone() }
             for k in 0..items.len() {
@@ -105,9 +110,9 @@ priv fn cam_validate(job:CamJob) -> str {
             return "Scallop control needs positive height and projected rows or paired guides"
         }
         if op.allowance!=0.0 && (!cam_size(op.allowance) ||
-            !((job.machine=="mill" && (op.kind=="region" || op.kind=="pocket" || op.kind=="finish" || op.kind=="adaptive" || op.kind=="rest" || (cam_surface(op.kind) && op.kind!="relief"))) ||
+            !((job.machine=="mill" && (op.kind=="profile" || op.kind=="region" || op.kind=="pocket" || op.kind=="finish" || op.kind=="adaptive" || op.kind=="rest" || (cam_surface(op.kind) && op.kind!="relief"))) ||
               (job.machine=="lathe" && op.kind=="turn-profile"))) {
-            return "Radial allowance requires a mill pocket, region, finishing surface or turning profile"
+            return "Radial allowance requires a mill profile, pocket, region, finishing surface or turning profile"
         }
         if op.section_limit!=0.0 && (!cam_size(op.section_limit) || job.machine!="lathe" ||
             (op.kind!="turn" && op.kind!="turn-profile")) {

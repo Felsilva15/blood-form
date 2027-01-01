@@ -1,0 +1,97 @@
+namespace bloodform
+
+@derive(Copy,std.Json)
+priv struct ProbeSite { x:f64,y:f64,expected:f64,stop:f64,surface:u64 }
+@derive(std.Json)
+priv struct ProbeJob {
+    mode:str,units:str,radius:f64,reach:f64,holder:f64,length:f64,clearance:f64,feed:f64
+    tolerance:f64,limit:f64,bias:f64=0.0,surfaces:Vec<CamBox>,fixtures:Vec<CamBox> = [],sites:Vec<ProbeSite>
+}
+@derive(std.Json)
+priv struct Measurement { surface:u64,z:f64,gauge:f64,delta:f64,state:str }
+@derive(std.Json)
+priv struct ProbeReport {
+    records:Vec<Measurement> = [],moves:Vec<CamMove> = [],within:bool=true,applied:bool=false,qualified:bool=false
+}
+
+// Z is the commanded lowest tip. Positive length bias lowers the real
+// cutting end at a fixed nominal gauge. The holder stays at its true gauge.
+priv fn probe_sweep(job:ProbeJob,a:CamMove,b:CamMove,box:CamBox,contact:bool) -> str {
+    let axis=cam_sweep(a,b)
+    let d=cam_clamp_distance(axis,box)
+    let high=std.num.max(a.z,b.z)
+    if cam_section_gap(d,job.holder,axis.z+job.reach,high+job.reach+job.length,box)<=1e-7 {
+        return "Probe holder obstruction"
+    }
+    if !contact && cam_section_gap(d,job.radius,axis.z-job.bias,high+job.reach,box)<=1e-7 {
+        return if a.x!=b.x || a.y!=b.y { "Protected traverse obstructed" } else { "Unexpected contact on descent" }
+    }
+    ""
+}
+
+priv fn probe_run(job:ProbeJob,mut result:ProbeReport) -> str {
+    if (job.mode!="probe" && job.mode!="setter") || job.units!="mm" { return "Use a metric probe or tool setter" }
+    for v in [job.radius,job.reach,job.holder,job.length,job.feed,job.tolerance,job.limit] {
+        if !cam_size(v) { return "Invalid instrument dimensions or limits" }
+    }
+    if job.sites.is_empty() || job.sites.len()>128 || job.surfaces.len()>64 || job.fixtures.len()>64 ||
+        job.surfaces.is_empty() || job.radius>job.holder || job.limit>job.tolerance || job.tolerance>2.0 ||
+        !job.bias.is_finite() || job.bias.abs()>2.0 || job.reach+job.bias<=2.0*job.radius ||
+        !job.clearance.is_finite() || job.clearance.abs()>500.0 || job.feed>1000.0 { return "Invalid probe setup" }
+    let obstacles=job.surfaces.clone()
+    for box in job.fixtures { obstacles.push(box) }
+    for box in obstacles { if !cam_valid_box(box) { return "Invalid probe obstacle" } }
+    for i in 0..job.sites.len() {
+        let site=job.sites[i]
+        for v in [site.expected,site.stop,site.x,site.y] {
+            if !v.is_finite() || v.abs()>500.0 { return "Invalid measurement coordinate" }
+        }
+        if site.surface==0 || site.surface>job.surfaces.len() || site.stop>=site.expected ||
+            site.expected+job.tolerance>=job.clearance { return "Invalid contact window" }
+        let face=job.surfaces[site.surface-1]
+        let start=CamMove {op:i+1,kind:"traverse",x:site.x,y:site.y,z:job.clearance,feed:job.feed}
+        let z=face.z+face.height+job.bias
+        if site.x+job.radius<face.x || site.x-job.radius>face.x+face.width ||
+            site.y+job.radius<face.y || site.y-job.radius>face.y+face.length || z<site.stop {
+            return "Missed contact at site ${i+1}"
+        }
+        // Admit flat, fully supported contact only. Side and edge probing
+        // require a different contact model.
+        if site.x-job.radius<=face.x || site.x+job.radius>=face.x+face.width ||
+            site.y-job.radius<=face.y || site.y+job.radius>=face.y+face.length { return "Uncertain contact at target edge" }
+        let delta=z-site.expected
+        if z>=job.clearance || delta>job.tolerance+1e-8 { return "Early contact at site ${i+1}" }
+        let touch=CamMove {op:i+1,kind:job.mode.clone(),x:site.x,y:site.y,z,feed:job.feed}
+        for k in 0..obstacles.len() {
+            if i>0 {
+                let why=probe_sweep(job,result.moves[result.moves.len()-1],start,obstacles[k],false)
+                if !why.is_empty() { return why }
+            }
+            let why=probe_sweep(job,start,touch,obstacles[k],site.surface==k+1)
+            if !why.is_empty() { return why }
+        }
+        let state=if delta.abs()>job.tolerance+1e-8 { "out of tolerance" }
+            else if delta.abs()>job.limit+1e-8 { "offset limit" } else { "review" }
+        if state!="review" { result.within=false }
+        result.records.push(Measurement {surface:site.surface,z,gauge:z+job.reach+job.length,delta,state:state.clone()})
+        result.moves.push(start.clone())
+        result.moves.push(move touch)
+        let back=start
+        back.kind="retract"
+        result.moves.push(move back)
+    }
+    ""
+}
+
+@export("cad_cam_probe")
+pub fn cam_probe(data:[u8],mut out:[u8]) -> i32 {
+    if data.len()>1048576 { return -12 }
+    let raw=data.to_str() ?? { return -13 }
+    let tree=std.json.Value.parse(raw) ?? { return -13 }
+    if !cam_keys(tree,"probe") { return -13 }
+    let job=std.json.decode<ProbeJob>(raw) ?? { return -13 }
+    let report=ProbeReport {}
+    let reason=probe_run(job,mut report)
+    if !reason.is_empty() { return cam_write(std.json.encode(CamError {error:reason}),mut out) }
+    cam_write(std.json.encode(report),mut out)
+}
