@@ -108,6 +108,17 @@ export type CamOperation = Partial<CamGrid> & {
   step_over?: number
   points?: { x: number; y: number }[]
 }
+export type CamFixture = {
+  x: number
+  y: number
+  z: number
+  width: number
+  length: number
+  height: number
+  id?: number
+  shape?: 'box' | 'cylinder'
+  role?: 'clamp' | 'locator' | 'support'
+}
 export type CamJob = {
   review?: boolean
   near?: number
@@ -121,7 +132,7 @@ export type CamJob = {
   clearance: number
   operations: CamOperation[]
   resolution?: number
-  fixtures?: { x: number; y: number; z: number; width: number; length: number; height: number }[]
+  fixtures?: CamFixture[]
   bands?: CamBand[]
   flip?: boolean
   travel?: { x: number; y: number; z: number; width: number; length: number; height: number }
@@ -143,6 +154,14 @@ export type CamPlan = CamGrid & {
   checkpoints: CamCheckpoint[]
   changes: { at: number; cells: number[]; z: number }[]
   turning_changes: { at: number; bands: CamBand[] }[]
+  fixture_outlines?: { number: number; points: { x: number; y: number }[] }[]
+  clearance_fixture?: {
+    number: number
+    id: number
+    role: NonNullable<CamFixture['role']>
+    shape: NonNullable<CamFixture['shape']>
+    component: string
+  }
   clearance_min: number
   clearance_pair: string
   clearance_move: number
