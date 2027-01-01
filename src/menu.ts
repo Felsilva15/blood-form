@@ -116,6 +116,7 @@ export function menu(
     manufacturing_open: boolean
     manufacturing: boolean
   },
+  exchange = '',
 ) {
   const kind = btn.dataset.menu!
   const open = btn.getAttribute('aria-expanded') === 'true'
@@ -133,6 +134,7 @@ export function menu(
     selected: f ? 0 : -1,
     values: {
       material: v.project.material,
+      exchange,
       view: v.view,
       style: v.style,
       dims: String(v.dims),
