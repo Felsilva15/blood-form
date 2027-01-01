@@ -1,0 +1,128 @@
+namespace bloodform
+
+// Match each authored key against the typed record at the same location.
+// Reusing the decoded shape also checks nested CAD and constraint fields.
+// The folder is display metadata and never identifies a cutting target.
+priv fn cam_process_keys(raw:std.json.Value,typed:std.json.Value,group:str,depth:u64) -> bool {
+    if depth>24 { return false }
+    if raw is .Object {keys,values} {
+        if keys.len()>192 { return false }
+        if group=="operation" && !cam_keys(raw,"operations") { return false }
+        if group=="tool" && !cam_keys(raw,"tool") { return false }
+        for i in 0..keys.len() {
+            let key=keys.get(i).clone()
+            for j in 0..i { if keys.get(j)==key { return false } }
+            if group=="features" && key=="folder" {
+                let folder=std.json.decode<str>(std.json.encode(values.get(i))) ?? { return false }
+                if folder.len()>256 { return false }
+                continue
+            }
+            if group=="features" && key=="inch" {
+                let inch=std.json.decode<bool>(std.json.encode(values.get(i))) ?? { return false }
+                if inch { return false }
+                continue
+            }
+            if typed.get_view(key) is .Some(field) {
+                if !cam_process_keys(values.get(i),field,key,depth+1) { return false }
+            } else { return false }
+        }
+    } else if raw is .List {items} {
+        let .List {items:expected}=typed else { return false }
+        if items.len()!=expected.len() { return false }
+        for i in 0..items.len() {
+            if !cam_process_keys(items.get(i),expected.get(i),group,depth+1) { return false }
+        }
+    }
+    true
+}
+
+priv fn cam_process_name(name:str) -> bool {
+    !name.is_empty() && name.len()<=128 && name.trim()==name
+}
+
+priv fn cam_catalog_job(input:CamProcess,mut result:CamProcessReport) -> str {
+    if input.units!="mm" { return "Specify units as mm. Tool feed and plunge use mm/min." }
+    if input.tools.is_empty() || input.tools.len()>64 || input.operations.is_empty() || input.operations.len()>128 ||
+        input.features.is_empty() || input.features.len()>128 { return "Use 1..64 named tools, 1..128 operations and 1..128 features" }
+    let primary=input.tools[0].tool.clone()
+    primary.id=0
+    let job=CamJob {machine:"mill",version:1,review:true,origin:input.origin,stock:input.stock,
+        clearance:input.clearance,resolution:input.resolution,tool:primary,travel:input.travel,fixtures:input.fixtures.clone()}
+    for i in 0..input.tools.len() {
+        let row:view CamNamedTool=input.tools[i]
+        if !cam_process_name(row.name) || row.tool.id==0 { return "Each tool needs a name and positive ID" }
+        for j in 0..i {
+            if input.tools[j].name==row.name { return "Ambiguous tool name ${row.name}" }
+            if input.tools[j].tool.id==row.tool.id { return "Duplicate tool ID ${row.tool.id}" }
+        }
+        job.tools.push(row.tool.clone())
+    }
+    for i in 0..input.operations.len() {
+        let row:view CamNamedCut=input.operations[i]
+        if !cam_process_name(row.name) || !cam_process_name(row.tool) { return "Specify a unique operation name and a tool name" }
+        for j in 0..i {
+            if input.operations[j].name==row.name { return "Ambiguous operation name ${row.name}" }
+        }
+        let op=row.operation.clone()
+        if op.tool_id!=0 { return "Reference a named tool without an explicit tool_id" }
+        if op.suppressed || op.id==0 || !cam_process_name(op.target) { return "Use active operations with positive IDs and named CAD targets" }
+        if op.kind!="pocket" && op.kind!="finish" && op.kind!="rest" && op.kind!="adaptive" &&
+            op.kind!="drill" && op.kind!="bore" { return "Unsupported process operation ${op.kind}" }
+        for item in input.tools {
+            if item.name==row.tool { op.tool_id=item.tool.id }
+        }
+        if op.tool_id==0 { return "Operation ${row.name}: unknown tool ${row.tool}" }
+        job.operations.push(move op)
+    }
+    let issue=cam_validate(job)
+    if !issue.is_empty() { return issue }
+    // Save the unexpanded linked job. Rebinding after a CAD change must
+    // never reuse coordinates derived during the previous preview.
+    result.job=std.json.encode(job)
+    let linked=cam_bind_targets(mut job,input.features)
+    if !linked.is_empty() { return linked }
+    for i in 0..job.operations.len() {
+        let source:view CamNamedCut=input.operations[i]
+        let resolved:view CamOp=job.operations[i]
+        result.operations.push(CamProcessRow {name:source.name.clone(),tool:source.tool.clone(),
+            id:resolved.id,tool_id:resolved.tool_id,target:resolved.target.clone(),kind:resolved.kind.clone()})
+    }
+    let error=cam_run(job,mut result.report)
+    if !error.is_empty() { return error }
+    cam_review_keys(result.job,input.features,mut result.report)
+    ""
+}
+
+// Approval records review of a deterministic simulation, without granting
+// access or permission to run a machine. Rebuild every time and check both
+// the complete canonical input and the resulting report.
+priv fn cam_process_request(raw:str) -> str {
+    let invalid=r#"{"error":"Malformed process, duplicate key or unsupported field"}"#
+    let stale=r#"{"error":"Approval is stale. The CAD, tools, operations, setup or report changed. Preview and review again."}"#
+    let request=std.json.decode<CamProcess>(raw) ?? { return invalid }
+    let authored=std.json.Value.parse(raw) ?? { return invalid }
+    let approval=std.mem.take(mut request.approval)
+    let canonical=std.json.encode(request)
+    let expected=std.json.Value.parse(canonical) ?? { return invalid }
+    if !cam_process_keys(authored,expected,"process",0) { return invalid }
+    let stamp=std.enc.hex_32(std.hash.blake3(std.bytes.of_str(canonical)))
+    let prefix="process-v1-$stamp-"
+    if !approval.is_empty() && !approval.starts_with(prefix) { return stale }
+    let result=CamProcessReport {}
+    let issue=cam_catalog_job(request,mut result)
+    if !issue.is_empty() { return std.json.encode(CamError {error:move issue}) }
+    let review=std.enc.hex_32(std.hash.blake3(std.bytes.of_str(std.json.encode(result))))
+    result.revision="$prefix$review"
+    if !approval.is_empty() {
+        if approval!=result.revision { return stale }
+        result.approved=true
+    }
+    std.json.encode(result)
+}
+
+@export("cad_cam_process")
+pub fn cam_process(data:[u8],mut out:[u8]) -> i32 {
+    if data.len()>3145728 { return -12 }
+    let raw=data.to_str() ?? { return -13 }
+    cam_write(cam_process_request(raw),mut out)
+}

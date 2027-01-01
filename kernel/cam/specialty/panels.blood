@@ -1,0 +1,176 @@
+namespace bloodform
+
+priv fn panel_emit(p:PanelPlaced,kind:str,x:f64,y:f64,z:f64,mut report:PanelReport) -> bool {
+    if report.moves.len()>=CAM_MOVE_LIMIT { return false }
+    if kind=="cut" {
+        let a:view PanelMove=report.moves[report.moves.len()-1]
+        let dx=x-a.x
+        let dy=y-a.y
+        report.cut_mm+=(dx*dx+dy*dy).sqrt()
+    }
+    report.moves.push(PanelMove {sheet:p.sheet,part:p.part,copy:p.copy,kind:kind.clone(),x,y,z})
+    true
+}
+
+priv fn panel_cycle(job:PanelJob,p:PanelPlaced,line:[XY],z:f64,tab:bool,mut report:PanelReport) -> bool {
+    let a=line[0]
+    let b=line[line.len()-1]
+    let start=if tab { "tab" } else { "rapid" }
+    let entry=if job.process=="router" { "plunge" } else { "pierce" }
+    if !panel_emit(p,start,a.x,a.y,job.clearance,mut report) ||
+        !panel_emit(p,entry,a.x,a.y,z,mut report) { return false }
+    for i in 1..line.len() {
+        if !panel_emit(p,"cut",line[i].x,line[i].y,z,mut report) { return false }
+    }
+    panel_emit(p,"retract",b.x,b.y,job.clearance,mut report)
+}
+
+priv fn panel_world(p:PanelPlaced,part:PanelPart,point:XY) -> XY {
+    if p.rotated { return XY {x:p.x+part.length-point.y,y:p.y+point.x} }
+    XY {x:p.x+point.x,y:p.y+point.y}
+}
+
+priv fn panel_holes(job:PanelJob,station:CamJob,p:PanelPlaced,part:PanelPart,levels:u64,mut report:PanelReport) -> str {
+    for h in part.holes {
+        // A quarter-turn maps (u,v) to (length-v,u).
+        let center=panel_world(p,part,XY {x:h.x,y:h.y})
+        let x=center.x
+        let y=center.y
+        let points:Vec<XY>=[]
+        if job.process=="router" {
+            let op=CamOp {kind:"bore",x,y,width:h.diameter,step_over:0.5*job.cutter}
+            let error=mill_bore(station,op,mut points)
+            if !error.is_empty() { return error }
+        } else {
+            let r=0.5*(h.diameter-job.kerf)
+            let count=4*std.num.max(8u64,(0.25*PI*(r/0.02).sqrt()).ceil().to_u64())
+            for i in 0..count {
+                let phi=2.0*PI*i.to_f64()/count.to_f64()
+                points.push(XY {x:x+r*phi.cos(),y:y+r*phi.sin()})
+            }
+            points.push(XY {x:x+r,y})
+        }
+        for layer in 1..(levels+1) {
+            let z=if layer==levels { -part.thickness } else { -job.step_down*layer.to_f64() }
+            if !panel_cycle(job,p,points,z,false,mut report) { return CAM_XY_LIMIT }
+        }
+    }
+    ""
+}
+
+// The corner chains are open. Stop one cutter radius before a tab and
+// resume one radius after it, leaving the requested solid web at full
+// thickness. Each reference point must stay inside the reserved envelope,
+// including the extended miter of an acute corner.
+priv fn panel_boundary(job:PanelJob,station:CamJob,p:PanelPlaced,part:PanelPart,levels:u64,mut report:PanelReport) -> str {
+    let r=0.5*panel_width(job)
+    let gap=0.5*job.tab+r
+    let loop_points:Vec<XY>=[]
+    if part.points.is_empty() {
+        loop_points=[XY {x:p.x,y:p.y},XY {x:p.x+p.width,y:p.y},
+            XY {x:p.x+p.width,y:p.y+p.length},XY {x:p.x,y:p.y+p.length}]
+    } else {
+        for point in part.points { loop_points.push(panel_world(p,part,point)) }
+    }
+    let corners:Vec<XY>=[]
+    let issue=cam_xy_profile(station,loop_points,r,mut corners)
+    if !issue.is_empty() { return issue }
+    let reserve=std.num.min(job.margin,0.5*job.spacing)-0.5*job.head+CAM_XY_EPS
+    for q in corners {
+        if q.x<p.x-reserve || q.y<p.y-reserve || q.x>p.x+p.width+reserve || q.y>p.y+p.length+reserve {
+            return "Insufficient spacing or margin for the head at a compensated corner"
+        }
+    }
+    let normals:Vec<XY>=[]
+    if !cam_xy_normals(loop_points,mut normals) { return "Collapsed panel outline" }
+    let n=loop_points.len()
+    let starts:Vec<XY>=[]
+    let ends:Vec<XY>=[]
+    for k in 0..n {
+        let a=loop_points[k]
+        let b=loop_points[(k+1)%n]
+        let t=gap/cam_length_xy(a,b)
+        let q=cam_mix_xy(a,b,0.5-t)
+        let v=cam_mix_xy(a,b,0.5+t)
+        let normal=normals[k]
+        ends.push(XY {x:q.x+r*normal.x,y:q.y+r*normal.y})
+        starts.push(XY {x:v.x+r*normal.x,y:v.y+r*normal.y})
+    }
+    for layer in 1..(levels+1) {
+        let z=if layer==levels { -part.thickness } else { -job.step_down*layer.to_f64() }
+        for k in 0..n {
+            let start=starts[(k+n-1)%n]
+            if !panel_cycle(job,p,[start,corners[k],ends[k]],z,k!=0,mut report) { return CAM_XY_LIMIT }
+        }
+        let first=starts[n-1]
+        if !panel_emit(p,"tab",first.x,first.y,job.clearance,mut report) { return CAM_XY_LIMIT }
+    }
+    ""
+}
+
+// Rebuild one independent motion program per sheet. Endpoint containment
+// proves head-envelope containment over every linear move by convexity.
+// The normal mill and beam verifier supplies depth, motion and stock checks.
+priv fn panel_verify(job:PanelJob,station:CamJob,sheet:PanelSheet,begin:u64,mut report:PanelReport) -> str {
+    let path=cam_path(station)
+    for i in begin..report.moves.len() {
+        let m:view PanelMove=report.moves[i]
+        if m.sheet!=sheet.id || !cam_xy_fits(station.stock,XY {x:m.x,y:m.y},job.head*0.5-CAM_XY_EPS) {
+            return "Head exceeds the selected sheet envelope"
+        }
+        let kind=if m.kind=="cut" { "cut" } else if m.kind=="pierce" || m.kind=="plunge" { "plunge" } else { "rapid" }
+        let feed=if kind=="rapid" { 0.0 } else { job.feed }
+        if !cam_emit(mut path,0,kind,m.x,m.y,m.z,feed) { return CAM_XY_LIMIT }
+    }
+    let result=CamResult {}
+    let issue=cam_simulate(station,path,mut result)
+    if !issue.is_empty() { return issue }
+    if result.uncertainty*2.0>=std.num.min(panel_width(job),job.tab) {
+        report.warnings.push("Sheet ${sheet.id}: the stock cell diagonal can exceed a kerf or tab. Inspect volume bounds and programmed bridges.")
+    }
+    report.stock.push(PanelStock {sheet:sheet.id,columns:result.columns,rows:result.rows,
+        heights:move result.heights,removed:result.removed,removed_min:result.removed_min,removed_max:result.removed_max})
+    ""
+}
+
+priv fn panel_generate(job:PanelJob,mut report:PanelReport) -> str {
+    let error=panel_validate(job)
+    if !error.is_empty() { return error }
+    let fit=panel_layout(job,mut report)
+    if !fit.is_empty() { return fit }
+    let router=job.process=="router"
+    for sheet in job.sheets {
+        let begin=report.moves.len()
+        let stock=CamStock {width:sheet.width,length:sheet.length,depth:sheet.thickness}
+        let tool=CamTool {diameter:panel_width(job),flute:job.flute,feed:job.feed,plunge:job.feed}
+        let station=CamJob {machine:if router { "mill" } else { job.process.clone() },
+            tool,stock,clearance:job.clearance,operations:[CamOp {kind:"trace"}],
+            resolution:std.num.max(sheet.width,sheet.length)/192.0}
+        for holes in [true,false] {
+            for i in 0..report.placements.len() {
+                let p=report.placements[i]
+                if p.sheet!=sheet.id { continue }
+                for part in job.parts {
+                    if p.part!=part.id { continue }
+                    let levels=if router { (part.thickness/job.step_down).ceil().to_u64() } else { 1u64 }
+                    let issue=if holes { panel_holes(job,station,p,part,levels,mut report) }
+                        else { panel_boundary(job,station,p,part,levels,mut report) }
+                    if !issue.is_empty() { return issue }
+                    break
+                }
+            }
+        }
+        if report.moves.len()==begin { continue }
+        let issue=panel_verify(job,station,sheet,begin,mut report)
+        if !issue.is_empty() { return "Sheet ${sheet.id}: $issue" }
+    }
+    report.feed_minutes=report.cut_mm/job.feed
+    report.warnings.push("Simulation only. A tab holds each edge. Manual release, clamps and approach to each sheet are unchecked.")
+    if router {
+        if job.zones.is_empty() { report.warnings.push("Vacuum coverage unchecked. No zones declared.") }
+        report.warnings.push("Zones constrain placement only. Verify suction, spoilboard, fixture and cutter retention separately.")
+    } else {
+        report.warnings.push("Ideal through kerf only. Support hole slugs. Heat, pierce dwell, standoff and slug motion are unchecked.")
+    }
+    ""
+}

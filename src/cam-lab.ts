@@ -31,11 +31,16 @@ export function camLab(
       if (query === 'download' && result) return download('-' + command + '-review.json', result)
       const fields = Object.fromEntries(new FormData(form)) as Record<string, string>
       try {
-        const next = render(region, { query, values: fields, laboratory_input: input })
+        const next = render(region, {
+          query,
+          values: fields,
+          laboratory_input: input,
+          laboratory_result: query === 'approve' ? result : '',
+        })
         const parsed = JSON.parse(next)
         if (parsed.error) throw new Error(parsed.error)
-        if (query === 'export') download('-' + command + '.json', next)
-        show(next, query === 'run' ? JSON.stringify(evaluate(next)) : '')
+        if (query === 'export') return download('-' + command + '.json', next)
+        show(next, query === 'run' || query === 'approve' ? JSON.stringify(evaluate(next)) : '')
       } catch (e) {
         fail(e, fields)
       }
@@ -49,6 +54,8 @@ export function camLab(
       if (button) button.disabled = true
       const report = dialog.querySelector<HTMLElement>('#lab-result')
       if (report) report.hidden = true
+      const alert = form.querySelector<HTMLElement>('[role="alert"]')
+      if (alert) alert.textContent = ''
     }
     for (const button of dialog.querySelectorAll<HTMLButtonElement>('[data-lab]')) {
       button.onclick = (event) => {

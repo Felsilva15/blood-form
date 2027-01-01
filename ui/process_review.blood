@@ -1,0 +1,36 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct ProcessLine { name:str,tool:str,id:u64,tool_id:u64,target:str,kind:str }
+@derive(std.Json)
+priv struct ProcessEvidence { warnings:Vec<str>,removed:f64,removed_min:f64,removed_max:f64,unknown_cells:u64 }
+@derive(std.Json)
+priv struct ProcessReview { report:ProcessEvidence,approved:bool,revision:str,operations:Vec<ProcessLine> }
+
+priv fn process_acknowledge(s:State,raw:str) -> str {
+    let bad=r#"{"error":"Review an unchanged simulation before acknowledging it."}"#
+    if s.laboratory_input!=raw || s.laboratory_result.is_empty() { return bad }
+    let report=std.json.decode<ProcessReview>(s.laboratory_result) ?? { return bad }
+    if report.approved || report.revision.is_empty() { return bad }
+    let fields=std.json.decode<Map<str,std.json.Value>>(raw) ?? { return bad }
+    fields.insert("approval",std.json.Value.parse(std.json.encode(report.revision)) ?? { return bad })
+    std.json.encode(fields)
+}
+
+priv fn process_dialog(s:State) -> str {
+    let body=""
+    if !s.laboratory_result.is_empty() {
+        let r=std.json.decode<ProcessReview>(s.laboratory_result) ?? { return "Invalid review" }
+        let label=if r.approved { "Simulation acknowledged" } else { "Review the resolved operations" }
+        body.push("<p>$label</p><ol>")
+        for op in r.operations {
+            body.push("<li>${escape(op.name)} · ${escape(op.kind)} on ${escape(op.target)} · Tool ${op.tool_id} · ${escape(op.tool)}</li>")
+        }
+        body.push("</ol>")
+        let review=r.report
+        body.push("<p>Removed ${cam_measure(review.removed)} mm³ · range ${cam_measure(review.removed_min)} to ${cam_measure(review.removed_max)} mm³ · ${review.unknown_cells} unclassified samples</p>")
+        body.push(lab_messages(review.warnings))
+        if !r.approved { body.push(cell_button("approve","Acknowledge simulation")) }
+    }
+    cell_frame(s,"Process review","Simulate a CAD recipe and review the resolved tools before acknowledging it. Acknowledgment only records review of this simulation. Remove the approval field to preview a changed job. Feed and plunge use mm/min.",body)
+}

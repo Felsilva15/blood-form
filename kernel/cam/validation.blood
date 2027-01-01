@@ -8,6 +8,8 @@ priv fn cam_keys(value:std.json.Value,group:str) -> bool {
         "guide"=>" mode radius reach holder length feed tolerance rewind avoid samples drum curve fixtures "
         "samples"=>" x y floor "
         "curve"=>" x y z i j k "
+        "probe"=>" mode units radius reach holder length clearance feed tolerance limit bias surfaces fixtures sites "
+        "sites"=>" x y expected stop surface "
         "index"=>" stock pitch radius reach holder length fixtures cuts "
         "cuts"=>" x y z b c depth "
         "pilot"=>" profile job features file "
@@ -24,7 +26,7 @@ priv fn cam_keys(value:std.json.Value,group:str) -> bool {
         "origin"=>" x y z "
         "operations"=>" id tool_id suppressed kind target allowance engagement scallop profile section_limit x y z width length depth step_down step_over points islands columns rows heights "
         "points"=>" x y "
-        "fixtures" | "travel"=>" x y z width length height "
+        "surfaces" | "fixtures" | "travel"=>" x y z width length height "
         "bands"=>" z length outer inner "
         _=>{ return false }
     }
@@ -44,7 +46,7 @@ priv fn cam_keys(value:std.json.Value,group:str) -> bool {
                     if !cam_keys(points.get(j),"points") { return false }
                 }
             }
-        } else if (key=="profile" && group=="operations") || key=="samples" || key=="curve" || key=="cuts" || key=="moves" || key=="tools" || key=="operations" || key=="points" || key=="fixtures" || key=="bands" {
+        } else if (key=="profile" && group=="operations") || key=="surfaces" || key=="sites" || key=="samples" || key=="curve" || key=="cuts" || key=="moves" || key=="tools" || key=="operations" || key=="points" || key=="fixtures" || key=="bands" {
             let .List {items}=values.get(i) else { return false }
             for k in 0..items.len() {
                 if !cam_keys(items.get(k),key) { return false }

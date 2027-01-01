@@ -2,7 +2,7 @@ namespace workbench
 
 @derive(std.Json)
 priv struct GuideReview { seconds:f64,maximum:f64,azimuth:f64,moves:Vec<std.json.Value>,sections:Vec<GuideSample> }
-@derive(std.Json)
+@derive(Copy,std.Json)
 priv struct GuideSample { x:f64,y:f64,low:f64,high:f64,height:f64 }
 
 priv fn guide_dialog(s:State) -> str {

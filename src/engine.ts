@@ -484,6 +484,11 @@ type Kernel = {
   cad_cam_strategy: Kernel['cad_cam_plan']
   cad_cam_guide: Kernel['cad_cam_plan']
   cad_cam_channels: Kernel['cad_cam_plan']
+  cad_cam_nest: Kernel['cad_cam_plan']
+  cad_cam_wire: Kernel['cad_cam_plan']
+  cad_cam_probe: Kernel['cad_cam_plan']
+  cad_cam_mesh: Kernel['cad_cam_plan']
+  cad_cam_process: Kernel['cad_cam_plan']
   cad_cam_workcell: Kernel['cad_cam_plan']
   cad_cam_pilot: Kernel['cad_cam_plan']
   cad_cam_batch: Kernel['cad_cam_plan']
@@ -1658,6 +1663,95 @@ export async function startEngine(wasm: BufferSource) {
         }[]
         warnings: string[]
       }>(raw, e.cad_cam_channels)
+    },
+    nestCam(raw: string) {
+      return camOutput<{
+        placements: {
+          sheet: number
+          part: number
+          copy: number
+          x: number
+          y: number
+          width: number
+          length: number
+          rotated: boolean
+        }[]
+        moves: { sheet: number; part: number; copy: number; kind: string; x: number; y: number; z: number }[]
+        remnants: { sheet: number; x: number; y: number; width: number; length: number }[]
+        stock: {
+          sheet: number
+          columns: number
+          rows: number
+          heights: number[]
+          removed: number
+          removed_min: number
+          removed_max: number
+        }[]
+        utilization: number
+        cut_mm: number
+        feed_minutes: number
+        warnings: string[]
+      }>(raw, e.cad_cam_nest)
+    },
+    wireCam(raw: string) {
+      return camOutput<{
+        moves: { pass: number; kind: string; x: number; y: number; u: number; v: number }[]
+        passes: { allowance: number; offset: number; cut_mm: number }[]
+        cut_mm: number
+        feed_minutes: number
+        taper: number
+        warnings: string[]
+      }>(raw, e.cad_cam_wire)
+    },
+    probeCam(raw: string) {
+      return camOutput<{
+        within: boolean
+        qualified: boolean
+        applied: boolean
+        records: { surface: number; z: number; gauge: number; delta: number; state: string }[]
+        moves: CamPlan['path']['moves']
+      }>(raw, e.cad_cam_probe)
+    },
+    meshCam(raw: string) {
+      return camOutput<{
+        vertices: number[]
+        indices: number[]
+        boundaries: number[][]
+        closed: boolean
+        volume: number
+        welded: number
+        dropped: number
+        flipped: number
+        filled: number
+        warnings: string[]
+        port?: {
+          length: number
+          from_a: number
+          from_b: number
+          overlap: number
+          uncut: number
+          uncut_start: number
+          uncut_end: number
+          complete: boolean
+          sections: { at: number; clearance: number; a: boolean; b: boolean }[]
+        }
+      }>(raw, e.cad_cam_mesh)
+    },
+    processCam(raw: string) {
+      return camOutput<{
+        revision: string
+        approved: boolean
+        job: string
+        report: CamPlan
+        operations: {
+          name: string
+          tool: string
+          id: number
+          tool_id: number
+          target: string
+          kind: string
+        }[]
+      }>(raw, e.cad_cam_process)
     },
     workcellCam(raw: string) {
       return camOutput<{

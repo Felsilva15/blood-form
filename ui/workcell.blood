@@ -5,14 +5,29 @@ priv struct IndexReview { lower:f64,upper:f64,removed:f64,cuts:Vec<f64> }
 
 priv fn workcell_request(s:State) -> str {
     if s.query=="open" && s.region_name=="lab-guide" { return "{\n  \"mode\": \"guide\", \"radius\": 3, \"reach\": 16, \"holder\": 6, \"length\": 12,\n  \"feed\": 120, \"tolerance\": 0.01, \"rewind\": true, \"fixtures\": [],\n  \"samples\": [{\"x\":0,\"y\":4},{\"x\":0,\"y\":10,\"floor\":0}],\n  \"curve\": [\n    {\"x\": -8, \"y\": 0, \"z\": 2.5, \"i\": 0.5, \"j\": 0, \"k\": 0.8660254037844386},\n    {\"x\": 0, \"y\": 4, \"z\": 2.6, \"i\": 0, \"j\": 0.6, \"k\": 0.8},\n    {\"x\": 8, \"y\": 0, \"z\": 2.5, \"i\": -0.5, \"j\": 0, \"k\": 0.8660254037844386}\n  ]\n}\n" }
+    if s.query=="open" && s.region_name=="lab-probe" { return "{\n  \"mode\":\"probe\", \"units\":\"mm\",\n  \"radius\":1, \"reach\":10, \"holder\":4, \"length\":20,\n  \"clearance\":5, \"feed\":50, \"tolerance\":0.1, \"limit\":0.05,\n  \"surfaces\":[{\"x\":0,\"y\":0,\"z\":-5,\"width\":30,\"length\":10,\"height\":5.03}],\n  \"fixtures\":[],\n  \"sites\":[\n    {\"surface\":1,\"x\":3,\"y\":5,\"expected\":0,\"stop\":-0.2},\n    {\"surface\":1,\"x\":27,\"y\":5,\"expected\":0,\"stop\":-0.2}\n  ]\n}\n" }
+    if s.query=="open" && s.region_name=="lab-process" { return "{\n  \"units\": \"mm\",\n  \"stock\": {\n    \"width\": 60,\n    \"length\": 40,\n    \"depth\": 10\n  },\n  \"clearance\": 6,\n  \"resolution\": 0.25,\n  \"features\": [\n    {\n      \"name\": \"Blank\",\n      \"shape\": 0,\n      \"cut\": false,\n      \"through\": false,\n      \"hidden\": false,\n      \"width\": 60,\n      \"length\": 40,\n      \"depth\": 10,\n      \"radius\": 0,\n      \"bevel\": 0,\n      \"sides\": 6,\n      \"x\": 0,\n      \"y\": 0,\n      \"z\": 0,\n      \"angle\": 0,\n      \"reference\": 0,\n      \"nx\": 1,\n      \"ny\": 1,\n      \"dx\": 20,\n      \"dy\": 20,\n      \"polar\": false\n    },\n    {\n      \"name\": \"Tray\",\n      \"shape\": 0,\n      \"cut\": true,\n      \"through\": false,\n      \"hidden\": false,\n      \"width\": 30,\n      \"length\": 20,\n      \"depth\": 5,\n      \"radius\": 2,\n      \"bevel\": 0,\n      \"sides\": 6,\n      \"x\": 0,\n      \"y\": 0,\n      \"z\": 0,\n      \"angle\": 0,\n      \"reference\": 1,\n      \"nx\": 1,\n      \"ny\": 1,\n      \"dx\": 20,\n      \"dy\": 20,\n      \"polar\": false\n    },\n    {\n      \"name\": \"Mounts\",\n      \"shape\": 1,\n      \"cut\": true,\n      \"through\": true,\n      \"hidden\": false,\n      \"width\": 4,\n      \"length\": 40,\n      \"depth\": 10,\n      \"radius\": 0,\n      \"bevel\": 0,\n      \"sides\": 6,\n      \"x\": 0,\n      \"y\": 0,\n      \"z\": 0,\n      \"angle\": 0,\n      \"reference\": 1,\n      \"nx\": 2,\n      \"ny\": 2,\n      \"dx\": 48,\n      \"dy\": 28,\n      \"polar\": false\n    }\n  ],\n  \"tools\": [\n    {\n      \"name\": \"Drill 4\",\n      \"tool\": {\n        \"id\": 2,\n        \"diameter\": 4,\n        \"flute\": 14,\n        \"feed\": 240,\n        \"plunge\": 60\n      }\n    },\n    {\n      \"name\": \"End mill 4\",\n      \"tool\": {\n        \"id\": 1,\n        \"diameter\": 4,\n        \"flute\": 12,\n        \"feed\": 320,\n        \"plunge\": 80\n      }\n    }\n  ],\n  \"fixtures\": [\n    {\n      \"x\": 59,\n      \"y\": 14,\n      \"z\": -3,\n      \"width\": 8,\n      \"length\": 12,\n      \"height\": 8\n    }\n  ],\n  \"operations\": [\n    {\n      \"name\": \"Rough tray\",\n      \"tool\": \"End mill 4\",\n      \"operation\": {\n        \"id\": 1,\n        \"kind\": \"pocket\",\n        \"target\": \"Tray\",\n        \"step_down\": 2,\n        \"step_over\": 2\n      }\n    },\n    {\n      \"name\": \"Drill mounting holes\",\n      \"tool\": \"Drill 4\",\n      \"operation\": {\n        \"id\": 2,\n        \"kind\": \"drill\",\n        \"target\": \"Mounts\",\n        \"step_down\": 4\n      }\n    }\n  ]\n}\n" }
     if s.query=="open" { return "{\n  \"stock\": {\"width\": 20, \"length\": 20, \"depth\": 20},\n  \"pitch\": 0.5, \"radius\": 2.5, \"reach\": 24, \"holder\": 4, \"length\": 12,\n  \"fixtures\": [],\n  \"cuts\": [\n    {\"x\": 0, \"y\": 0, \"z\": 10, \"b\": 0, \"c\": 0, \"depth\": 20},\n    {\"x\": 10, \"y\": 0, \"z\": 0, \"b\": 90, \"c\": 0, \"depth\": 20}\n  ]\n}\n" }
     let text=if s.query=="import" { s.laboratory_input.clone() } else { value(s,"request") }
+    if s.region_name=="lab-process" && s.query=="approve" { return process_acknowledge(s,text) }
     let check=std.json.Value.parse(text) ?? { return "{\"error\":\"Invalid request JSON\"}" }
     if !(check is .Object) { return "{\"error\":\"Expected a JSON object\"}" }
+    if s.query=="import" {
+        let required=match s.region_name {
+            "lab-process"=>"features tools operations stock"
+            "lab-guide"=>"mode curve reach radius"
+            "lab-probe"=>"sites surfaces mode units"
+            _=>"stock cuts reach pitch"
+        }
+        for key in required.split(" ") {
+            if check.get_view(key).is_none() { return r#"{"error":"Check the imported file. This request belongs to a different simulation or lacks required fields."}"# }
+        }
+    }
     text
 }
 
 priv fn cell_button(key:str,label:str) -> str {
+    if key=="run" { return control("type=\"submit\" class=\"primary\" data-lab=\"run\"",label,Control {variant:.Default}) }
     push_button("type=\"button\" data-lab=\"$key\"",label)
 }
 

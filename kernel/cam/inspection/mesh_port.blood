@@ -1,0 +1,130 @@
+namespace bloodform
+
+priv fn inspection_center(vertices:[f64],ring:[u32]) -> Point {
+    let center=vec(0.0,0.0,0.0)
+    for k in ring { center=add(center,at3(vertices,k)) }
+    times(center,1.0/ring.len().to_f64())
+}
+
+// Every ordered ring edge and every corresponding axial edge must belong
+// to the repaired mesh. Verify one diagonal for each wall strip. The
+// resulting correspondence is tied to actual faces, not a second profile.
+priv fn inspection_wall(mesh:Mesh,rings:[Vec<u32>]) -> bool {
+    let n=rings[0].len()
+    if mesh.indices.len()!=6*(rings.len()-1)*n { return false }
+    let edges:Set<u64>=Set.new()
+    let used:Set<u32>=Set.new()
+    for i in 0..mesh.indices.len() {
+        let _=edges.insert(inspection_edge(mesh.indices[i],mesh.indices[next_use(i)]))
+    }
+    for k in 0..rings.len() {
+        if rings[k].len()!=n { return false }
+        for i in 0..n {
+            let a=rings[k][i]
+            let b=rings[k][(i+1)%n]
+            if !used.insert(a) || !edges.contains(inspection_edge(a,b)) { return false }
+            if k==0 { continue }
+            let c=rings[k-1][i]
+            let d=rings[k-1][(i+1)%n]
+            if !edges.contains(inspection_edge(a,c)) ||
+                edges.contains(inspection_edge(a,d))==edges.contains(inspection_edge(b,c)) { return false }
+        }
+    }
+    true
+}
+
+// On a strip bounded by parallel edges the signed clearance of a centred
+// axial cylinder is affine in the distance along the spindle. Clip each
+// side separately to retain the first collision even if the limiting
+// side changes between sections.
+priv fn inspection_depth(sections:[PortSection],margins:[Vec<f64>],reach:f64,reverse:bool) -> f64 {
+    let length=sections[sections.len()-1].at
+    let depth=std.num.min(length,reach)
+    for i in 0..sections.len() {
+        let k=if reverse { sections.len()-1-i } else { i }
+        if sections[k].clearance>TOL { continue }
+        if i==0 { return 0.0 }
+        let prev=if reverse { k+1 } else { k-1 }
+        let start=if reverse { length-sections[prev].at } else { sections[prev].at }
+        let span=(sections[k].at-sections[prev].at).abs()
+        for j in 0..margins[k].len() {
+            let a=margins[prev][j]
+            let b=margins[k][j]
+            if b<=TOL { depth=std.num.min(depth,start+span*(a-TOL)/(a-b)) }
+        }
+        break
+    }
+    depth
+}
+
+priv fn inspection_port(p:InspectionPort,remap:[u32],mesh:Mesh,mut report:InspectionReport) -> str {
+    if !cam_size(p.diameter) || !cam_size(p.reach_a) || !cam_size(p.reach_b) ||
+        (p.overlap!=0.0 && !cam_size(p.overlap)) { return "Invalid port cutter, reach or overlap" }
+    if report.boundaries.len()!=2 { return "Port needs exactly two open boundaries" }
+    let rings:Vec<Vec<u32>>=[]
+    for row in p.rings {
+        let ids:Vec<u32>=[]
+        if row.len()>64 || !inspection_remap(row,remap,mut ids) { return "Invalid port ring indices" }
+        rings.push(move ids)
+    }
+    if !inspection_wall(mesh,rings) { return "Rings do not follow the triangulated port walls" }
+    let v=mesh.vertices[..]
+    let start=inspection_center(v,rings[0])
+    let end=inspection_center(v,rings[rings.len()-1])
+    let length=norm(sub(end,start))
+    if length<0.001 { return "Port ends are coincident" }
+    let axis=unit(sub(end,start))
+    let result=PortReport {length}
+    let margins:Vec<Vec<f64>>=[]
+    let normals:Vec<Point>=[]
+    let n=rings[0].len()
+    for i in 0..rings.len() {
+        let row:view Vec<u32>=rings[i]
+        let center=inspection_center(v,row[..])
+        let at=dot(sub(center,start),axis)
+        if i>0 && at-result.sections[i-1].at<0.001-TOL { return "Port stations are out of order" }
+        let on_axis=add(start,times(axis,at))
+        let offsets:Vec<f64>=[]
+        let margin=1000000.0
+        for j in 0..n {
+            let a=at3(v,row[j])
+            let b=at3(v,row[(j+1)%n])
+            if (dot(sub(a,start),axis)-at).abs()>TOL || norm(sub(b,a))<=TOL {
+                return "Port stations must be planar and perpendicular to the spindle"
+            }
+            let normal=cross(axis,sub(b,a))
+            if norm(normal)<=TOL { return "Port edge parallel to the spindle" }
+            normal=unit(normal)
+            if dot(normal,sub(center,a))<0.0 { normal=times(normal,-1.0) }
+            if i==0 { normals.push(normal) }
+            else if norm(sub(normals[j],normal))>1e-12 { return "Twisted or folded port wall" }
+            for k in 0..n {
+                if k==j || k==(j+1)%n { continue }
+                if dot(normal,sub(at3(v,row[k]),a))<=TOL { return "Use strictly convex port stations" }
+            }
+            let gap=dot(normal,sub(on_axis,a))-p.diameter*0.5
+            offsets.push(gap)
+            margin=std.num.min(margin,gap)
+        }
+        result.sections.push(PortSection {at,clearance:margin})
+        margins.push(move offsets)
+    }
+    result.from_a=inspection_depth(result.sections,margins,p.reach_a,false)
+    result.from_b=inspection_depth(result.sections,margins,p.reach_b,true)
+    let covered=result.from_a+result.from_b
+    result.uncut=std.num.max(0.0,length-covered)
+    if result.uncut>0.0 {
+        result.uncut_start=result.from_a
+        result.uncut_end=length-result.from_b
+    }
+    result.overlap=std.num.max(0.0,covered-length)
+    result.complete=result.uncut<=TOL && result.overlap+TOL>=p.overlap
+    for s in mut result.sections {
+        s.a=s.clearance>TOL && s.at<=result.from_a+TOL
+        s.b=s.clearance>TOL && length-s.at<=result.from_b+TOL
+    }
+    if !result.complete { report.warnings.push("Port reach or requested overlap is incomplete.") }
+    report.warnings.push("Centred straight cylinder only. Uncut is uncovered axial length. Wall finishing, holder and machine motion unchecked.")
+    report.port=.Some(move result)
+    ""
+}
