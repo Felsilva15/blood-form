@@ -4,11 +4,12 @@ namespace bloodform
 // an unfamiliar setting (especially a fixture or a limit) is ambiguous.
 priv fn cam_keys(value:std.json.Value,group:str) -> bool {
     let allowed=match group {
-        "job"=>" version origin tools machine stock tool clearance operations fixtures resolution bands flip travel "
+        "job"=>" material version origin tools machine stock tool clearance operations fixtures resolution bands flip travel "
         "stock"=>" width length depth radius "
         "tool" | "tools"=>" id diameter flute feed plunge stickout holder_diameter holder_length "
         "origin"=>" x y z "
-        "operations"=>" id tool_id suppressed kind x y z width length depth step_down step_over points columns rows heights "
+        "cutting"=>" material feed plunge "
+        "operations"=>" cutting id tool_id suppressed kind x y z width length depth step_down step_over points columns rows heights "
         "points"=>" x y "
         "fixtures" | "travel"=>" x y z width length height "
         "bands"=>" z length outer inner "
@@ -20,7 +21,7 @@ priv fn cam_keys(value:std.json.Value,group:str) -> bool {
         let key=keys.get(i).clone()
         if key.is_empty() || key.contains(" ") || !allowed.contains(" $key ") { return false }
         for j in 0..i { if keys.get(j)==key { return false } }
-        if key=="origin" || key=="stock" || key=="tool" || key=="travel" {
+        if key=="cutting" || key=="origin" || key=="stock" || key=="tool" || key=="travel" {
             if !cam_keys(values.get(i),key) { return false }
         } else if key=="tools" || key=="operations" || key=="points" || key=="fixtures" || key=="bands" {
             let .List {items}=values.get(i) else { return false }
