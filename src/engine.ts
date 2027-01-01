@@ -93,6 +93,7 @@ export type CamOperation = Partial<CamGrid> & {
   suppressed?: boolean
   target?: string
   allowance?: number
+  lead?: number
   islands?: { x: number; y: number }[][]
   kind: string
   x?: number

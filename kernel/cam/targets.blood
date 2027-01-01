@@ -172,14 +172,13 @@ priv fn cam_bind_cut(fs:[Feature],h:History,i:u64,c:CamCandidate,origin:Point,to
         return ""
     }
     if grouped_sketch(s) {
-        if op.kind=="finish" { return "Island finishing unavailable" }
         let loops:Vec<RegionLoop>=[]
         if region_loops(s.profiles,fs,h.frames,mut loops)!=0 {
             return "Could not recover the sketch boundaries"
         }
         for row in loops {
-            if row.level>1 || !fs[i].profiles.is_empty() {
-                return "Select one complete region with single-level islands"
+            if !fs[i].profiles.is_empty() {
+                return "Select one complete region with its islands"
             }
             let source:view Feature=fs[row.key-1]
             if source.shape!=0 && source.shape!=3 && source.shape!=4 || source.radius!=0.0 {
@@ -195,7 +194,7 @@ priv fn cam_bind_cut(fs:[Feature],h:History,i:u64,c:CamCandidate,origin:Point,to
                 op.points=move wire
             } else { op.islands.push(move wire) }
         }
-        op.kind="region"
+        if op.kind!="finish" { op.kind="region" }
         return ""
     }
     let pose=placement(s,0)
@@ -215,8 +214,7 @@ priv fn cam_bind_cut(fs:[Feature],h:History,i:u64,c:CamCandidate,origin:Point,to
             op.points.push(XY {x:p.x,y:p.y})
         }
         let normals:Vec<XY>=[]
-        if !cam_xy_normals(op.points,mut normals) {
-            if op.kind=="finish" { return "Concave finishing unavailable" }
+        if op.kind!="finish" && !cam_xy_normals(op.points,mut normals) {
             op.kind="region"
         }
     }

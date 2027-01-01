@@ -151,3 +151,18 @@ test "Manufacturing manager can preserve an independent named operation recipe" 
     let deleted=std.json.decode<SetupDisplay>(panel(s))?
     assert deleted.recipe=="Through holes" && deleted.job.operations[0].id==1
 }
+
+test "Manufacturing manager preserves inner loops with a finish allowance and optional entry lead" {
+    let s=State {region_name:"cam-manager",query:"add"}
+    s.values.insert("kind","finish-region")
+    let view=std.json.decode<SetupDisplay>(panel(s))?
+    assert view.job.operations[1].kind=="finish" && view.job.operations[1].step_over==0.0
+    assert view.job.operations[1].islands.len()==1 && view.html.contains("name=\"islands\"")
+    assert view.html.contains("name=\"lead\"") && view.html.contains("name=\"allowance\"")
+    let cut=setup_example("mill","finish-region",8)
+    cut.lead=.Some(1.5)
+    setup_link(mut cut,"Channel")
+    assert cut.points.is_empty() && cut.islands.is_empty() && cut.lead==.Some(1.5)
+    setup_link(mut cut,"")
+    assert cut.lead==.Some(1.5) && cut.width>0.0
+}

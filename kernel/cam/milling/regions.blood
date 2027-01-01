@@ -68,32 +68,78 @@ priv fn cam_blocked_span(wall:CamSweep,y:f64,r:f64,mut blocked:Vec<Span>) -> boo
 
 priv fn cam_in_region(op:CamOp,p:XY) -> bool {
     if trim_location(op.points,p)!=1 { return false }
+    let inside=true
     for island in op.islands {
-        if trim_location(island,p)!= -1 { return false }
+        let side=trim_location(island,p)
+        if side==0 { return false }
+        if side==1 { inside=!inside }
     }
-    true
+    inside
+}
+
+// Boundaries are disjoint before classifying by containment. Keep the
+// original winding for direction but derive material from nesting depth.
+priv fn cam_region_loops(stock:CamStock,op:CamOp,diameter:f64,mut walls:Vec<CamSweep>,mut loops:Vec<RegionLoop>) -> str {
+    if op.x!=0.0 || op.y!=0.0 || op.width!=0.0 || op.length!=0.0 || op.islands.len()>15 {
+        return "A region needs one outer point loop and up to 15 inner loops"
+    }
+    let error=cam_region_walls(stock,op.points,diameter,mut walls)
+    if !error.is_empty() { return error }
+    loops.push(RegionLoop {key:1,wire:op.points.clone()})
+    for k in 0..op.islands.len() {
+        let issue=cam_region_walls(stock,op.islands[k],diameter,mut walls)
+        if !issue.is_empty() { return issue }
+        if trim_location(op.points,op.islands[k][0])!=1 { return "Island outside the pocket" }
+        loops.push(RegionLoop {key:k+2,wire:op.islands[k].clone()})
+    }
+    for k in 1..loops.len() {
+        let p=loops[k].wire[0]
+        let depth=1u64
+        for j in 1..loops.len() {
+            if j!=k && trim_location(loops[j].wire,p)==1 { depth+=1 }
+        }
+        loops[k].level=depth
+    }
+    for k in 1..loops.len() {
+        let p=loops[k].wire[0]
+        for j in 0..loops.len() {
+            if loops[j].level+1==loops[k].level && trim_location(loops[j].wire,p)==1 {
+                loops[k].parent=j+1
+                break
+            }
+        }
+        if loops[k].parent==0 { return "Ambiguous island hierarchy" }
+    }
+    ""
 }
 
 priv fn cam_region(job:CamJob,op:CamOp,index:u64,levels:u64,mut path:CamPath) -> str {
-    let diameter=job.tool.diameter
-    if op.step_over<=0.0 || op.step_over>diameter ||
-        op.x!=0.0 || op.y!=0.0 || op.width!=0.0 || op.length!=0.0 || op.islands.len()>15 {
-        return "Region needs points, up to 15 islands and a positive stepover up to the tool diameter"
+    if op.step_over<=0.0 || op.step_over>job.tool.diameter {
+        return "Region needs a positive stepover up to the tool diameter"
     }
+    let diameter=job.tool.diameter+2.0*op.allowance
     let walls:Vec<CamSweep>=[]
-    let error=cam_region_walls(job.stock,op.points,diameter,mut walls)
-    if !error.is_empty() { return error }
-    for k in 0..op.islands.len() {
-        let issue=cam_region_walls(job.stock,op.islands[k],diameter,mut walls)
-        if !issue.is_empty() { return issue }
-        if trim_location(op.points,op.islands[k][0])!=1 { return "Island outside the pocket" }
-        for j in 0..k {
-            if trim_location(op.islands[k],op.islands[j][0])!= -1 ||
-                trim_location(op.islands[j],op.islands[k][0])!= -1 {
-                return "Nested islands require separate operations"
-            }
+    let loops:Vec<RegionLoop>=[]
+    let issue=cam_region_loops(job.stock,op,diameter,mut walls,mut loops)
+    if !issue.is_empty() { return issue }
+    // Give each recess its own row spacing, even if a narrow nested
+    // pocket falls between two rows of the enclosing operation.
+    let budget=500000u64
+    for ring in loops {
+        if ring.level%2!=0 { continue }
+        let part=CamOp {kind:"region",depth:op.depth,step_down:op.step_down,
+            step_over:op.step_over,allowance:op.allowance,points:ring.wire.clone()}
+        for inner in loops {
+            if inner.parent==ring.key { part.islands.push(inner.wire.clone()) }
         }
+        let error=cam_region_rows(job,part,index,levels,walls,mut budget,mut path)
+        if !error.is_empty() { return "Boundary ${ring.key}: $error" }
     }
+    ""
+}
+
+priv fn cam_region_rows(job:CamJob,op:CamOp,index:u64,levels:u64,walls:[CamSweep],mut budget:u64,mut path:CamPath) -> str {
+    let diameter=job.tool.diameter+2.0*op.allowance
     let lo=op.points[0].y
     let hi=lo
     for p in op.points {
@@ -105,7 +151,8 @@ priv fn cam_region(job:CamJob,op:CamOp,index:u64,levels:u64,mut path:CamPath) ->
     hi-=r+CAM_XY_EPS
     if hi<=lo { return "Region unreachable with this cutter" }
     let rows=((hi-lo)/op.step_over).ceil()
-    if rows>10000.0 || rows*walls.len().to_f64()>500000.0 { return CAM_XY_LIMIT }
+    if rows>10000.0 || (rows+1.0)*walls.len().to_f64()>budget.to_f64() { return CAM_XY_LIMIT }
+    budget-=(rows.to_u64()+1)*walls.len()
     let count=path.moves.len()
     for i in 0..(rows.to_u64()+1) {
         let y=lo+(hi-lo)*i.to_f64()/rows
