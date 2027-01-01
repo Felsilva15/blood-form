@@ -1,0 +1,121 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct NestTool {
+    id:u64,name:str,process:str,feed:f64,head:f64
+    cutter:f64=0.0,flute:f64=0.0,step_down:f64=0.0,kerf:f64=0.0
+}
+@derive(std.Json)
+priv struct NestSnapshot { units:str,tool:NestTool,job:str,revision:str }
+@derive(Copy,std.Json)
+priv struct NestFixture { id:u64,sheet:u64,x:f64,y:f64,width:f64,length:f64 }
+
+priv fn nest_library_example() -> str {
+    r#"{
+  "units":"mm",
+  "process":"router",
+  "tool":"Straight 4",
+  "tools":[
+    {"id":1,"name":"Straight 4","process":"router","cutter":4,"flute":12,"step_down":3,"feed":300,"head":4},
+    {"id":2,"name":"Finish 3","process":"router","cutter":3,"flute":10,"step_down":2,"feed":240,"head":5},
+    {"id":3,"name":"Fine laser","process":"laser","kerf":0.5,"feed":900,"head":4},
+    {"id":4,"name":"Plasma 1","process":"plasma","kerf":1,"feed":600,"head":5}
+  ],
+  "sheets":[{"id":1,"width":120,"length":80,"thickness":6}],
+  "parts":[{"id":1,"width":40,"length":30,"thickness":6,"quantity":2,"grain":true,"holes":[{"x":12,"y":12,"diameter":10}]}],
+  "fixtures":[{"id":7,"sheet":1,"x":104,"y":50,"width":4,"length":4}],
+  "spacing":10,"margin":6,"tab":4
+}"#
+}
+
+priv fn nest_layout_key(key:str) -> bool {
+    key=="sheets" || key=="parts" || key=="zones" || key=="fixtures" ||
+        key=="spacing" || key=="margin" || key=="tab" || key=="clearance"
+}
+
+// Keep the library and selected process together. A layout import replaces
+// every placement input as a unit, including the incoming workholding.
+// Preserve the raw JSON values so an unused or unsupported field cannot
+// disappear before kernel validation through a typed decode/re-encode.
+priv fn nest_edit(s:State,input:str) -> str {
+    let checked=lab_request(input,"router")
+    if checked!=input { return checked }
+    let choice=value(s,"sheet_choice")
+    let transfer=s.query=="import-layout"
+    if s.query=="snapshot" {
+        let stale=r#"{"error":"Run simulation again before using fixed tool settings."}"#
+        if !choice.is_empty() || input!=s.laboratory_input { return stale.clone() }
+        let report=std.json.decode<NestDisplay>(s.laboratory_result) ?? { return stale.clone() }
+        let .Some(snap)=report.snapshot else { return stale.clone() }
+        return lab_request(snap.job,"router")
+    }
+    if choice.is_empty() && !transfer { return checked }
+    let bad=r#"{"error":"Select a named tool in a complete sheet library."}"#
+    let source=std.json.decode<NestRequest>(input) ?? { return bad.clone() }
+    if source.tools.is_empty() || source.tools.len()>64 { return bad.clone() }
+    let name=if choice.is_empty() { source.tool.clone() } else { choice.clone() }
+    let process=""
+    for t in source.tools {
+        if t.name!=name { continue }
+        if !process.is_empty() { return r#"{"error":"Ambiguous tool name. Use unique names."}"# }
+        process=t.process.clone()
+    }
+    if process.is_empty() { return bad.clone() }
+    let original=std.json.Value.parse(input) ?? { return bad.clone() }
+    if original.get_view("tool").is_none() { return bad.clone() }
+    let .Object {keys,values}=original else { return bad.clone() }
+    let out="{"
+    for i in 0..keys.len() {
+        let key=keys.get(i).clone()
+        if transfer && nest_layout_key(key) { continue }
+        if out.len()>1 { out.push(",\n") }
+        out.push("  ${std.json.encode(key)}: ")
+        if !choice.is_empty() && key=="tool" { out.push(std.json.encode(name)) }
+        else if !choice.is_empty() && key=="process" { out.push(std.json.encode(process)) }
+        else { out.push(std.json.encode(values.get(i))) }
+    }
+    if transfer {
+        let other=lab_request(s.laboratory_input,"router")
+        if other!=s.laboratory_input { return other }
+        let layout=std.json.Value.parse(other) ?? { return bad.clone() }
+        if layout.get_view("units") is .Some(units) && std.json.encode(units)!=r#""mm""# {
+            return r#"{"error":"Only layouts in mm can be imported."}"#
+        }
+        let .Object {keys:fields,values:data}=layout else { return bad.clone() }
+        for i in 0..fields.len() {
+            let key=fields.get(i).clone()
+            if nest_layout_key(key) { out.push(",\n  ${std.json.encode(key)}: ${std.json.encode(data.get(i))}") }
+        }
+    }
+    out.push("\n}")
+    lab_request(out,"router")
+}
+
+priv fn nest_picker(s:State,input:str) -> str {
+    let job=std.json.decode<NestRequest>(input) ?? { return "" }
+    if job.tools.is_empty() || job.tools.len()>64 { return "" }
+    let pending=value(s,"sheet_choice")
+    let choices=option("","Request · ${job.tool}",pending.is_empty())
+    for t in job.tools {
+        choices.push(option(t.name,"${t.name} · ${t.process} · ID ${t.id}",pending==t.name))
+    }
+    let html="<div class=\"lab-bar\">"
+    html.push("<label style=\"min-width:0;flex:1\">Sheet tool${setup_select("sheet_choice","Sheet tool",choices)}</label>")
+    html.push(lab_button("import-layout","Import layout"))
+    html.push("<input hidden type=\"file\" id=\"lab-layout\" accept=\".json,application/json\"></div>")
+    html.push("<span>Run to apply the tool and process. Import layout replaces sheets, parts, workholding and spacing. Export request saves the recipe.</span>")
+    html
+}
+
+priv fn nest_snapshot(snap:NestSnapshot) -> str {
+    let t:view NestTool=snap.tool
+    let html="<strong>${escape(t.name)} · ${escape(t.process)} · ID ${t.id}</strong>"
+    let cut=if t.process=="router" {
+        "Cutter Ø ${cam_measure(t.cutter)} mm · Flute ${cam_measure(t.flute)} mm · Step ${cam_measure(t.step_down)} mm"
+    } else { "Kerf ${cam_measure(t.kerf)} mm" }
+    html.push("<p>$cut · Head Ø ${cam_measure(t.head)} mm · ${cam_measure(t.feed)} mm/min</p>")
+    html.push(lab_button("snapshot","Use fixed settings"))
+    html.push("<p>Replace the library with these settings. Export the recipe first to keep every tool.</p>")
+    html.push("<code style=\"overflow-wrap:anywhere\">${escape(snap.revision)}</code>")
+    html
+}

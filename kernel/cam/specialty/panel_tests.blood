@@ -1,0 +1,128 @@
+namespace bloodform
+
+priv fn panel_demo() -> str {
+    r#"{"process":"router","sheets":[{"id":1,"width":120,"length":80,"thickness":6}],"parts":[{"id":1,"width":40,"length":30,"thickness":6,"quantity":2,"grain":true,"holes":[{"x":12,"y":12,"diameter":10}]}],"spacing":10,"margin":6,"tab":4,"cutter":4,"flute":12,"step_down":3,"feed":300,"head":4}"#
+}
+
+test "CAM specialty router lays out holes before retained boundaries and simulates every level" {
+    let raw=panel_demo()
+    let response=nest_request(raw)
+    assert !response.contains("error")
+    let result=std.json.decode<PanelReport>(response)?
+    assert result.placements.len()==2 && result.stock.len()==1
+    assert result.placements[0].x==6.0 && result.placements[1].x==56.0
+    assert !result.placements[1].rotated && !result.remnants.is_empty()
+    let area=2.0*(1200.0-25.0*PI)
+    assert (result.utilization-100.0*area/9600.0).abs()<1e-7
+    let tabs=0u64
+    let outer=false
+    let bores=0u64
+    for m in result.moves {
+        if m.kind=="tab" { tabs+=1; assert m.z==5.0 }
+        if m.kind=="plunge" {
+            assert m.z== -3.0 || m.z== -6.0
+            if m.y>6.0 && m.y<36.0 && (m.x==18.0 || m.x==68.0) {
+                assert !outer
+                bores+=1
+            } else { outer=true }
+        }
+    }
+    assert bores==4 && tabs==16
+    let g:view PanelStock=result.stock[0]
+    assert g.removed_min<=g.removed && g.removed<=g.removed_max
+    assert g.removed>2000.0 && g.heights.len()==g.columns*g.rows
+    assert result.cut_mm>500.0
+    assert nest_request(raw)==response
+}
+
+test "CAM specialty thickness assignment grain locking rotation and vacuum coverage" {
+    let job=std.json.decode<PanelJob>(panel_demo())?
+    job.sheets=[PanelSheet {id:4,width:44.0,length:60.0,thickness:6.0},
+        PanelSheet {id:2,width:80.0,length:60.0,thickness:9.0}]
+    job.parts[0].quantity=1
+    job.parts.push(PanelPart {id:7,width:15.0,length:30.0,thickness:9.0,sheet:2})
+    assert nest_request(std.json.encode(job)).contains("fit")
+    job.parts[0].grain=false
+    job.zones=[PanelRect {sheet:4,x:6.0,y:10.0,width:32.0,length:44.0},
+        PanelRect {sheet:2,x:10.0,y:10.0,width:50.0,length:35.0}]
+    let report=std.json.decode<PanelReport>(nest_request(std.json.encode(job)))?
+    assert report.stock.len()==2
+    let a=report.placements[1]
+    assert a.sheet==4 && a.rotated && a.width==30.0 && a.length==40.0 && a.y==10.0
+    assert report.placements[0].sheet==2
+    assert report.moves[1].x==a.x+18.0 && report.moves[1].y==a.y+12.0
+    job.zones[0].width=26.0
+    assert nest_request(std.json.encode(job)).contains("fit")
+}
+
+test "CAM specialty plasma and laser use distinct kerf geometry with through-depth pierces" {
+    let job=std.json.decode<PanelJob>(panel_demo())?
+    job.cutter=0.0
+    job.step_down=0.0
+    job.flute=0.0
+    job.kerf=1.0
+    for process in ["laser","plasma"] {
+        job.process=process.clone()
+        let report=std.json.decode<PanelReport>(nest_request(std.json.encode(job)))?
+        assert report.placements.len()==2 && report.moves.len()>30
+        let count=0u64
+        for m in report.moves {
+            assert m.kind!="plunge"
+            if m.kind=="pierce" { count+=1; assert m.z== -6.0 }
+        }
+        assert count==10
+        assert report.moves[1].x==22.5 && report.moves[1].y==18.0
+    }
+}
+
+test "CAM specialty rejects ambiguous tool data overlap invalid zones release and head interference" {
+    let job=std.json.decode<PanelJob>(panel_demo())?
+    job.head=13.0
+    assert nest_request(std.json.encode(job)).contains("head")
+    job.head=4.0
+    job.tab=0.0
+    assert nest_request(std.json.encode(job)).contains("tab")
+    job.tab=4.0
+    job.kerf=1.0
+    assert nest_request(std.json.encode(job)).contains("kerf")
+    job.kerf=0.0
+    job.parts[0].holes.push(PanelHole {x:15.0,y:12.0,diameter:10.0})
+    assert nest_request(std.json.encode(job)).contains("overlap")
+    job.parts[0].holes=[]
+    job.zones=[PanelRect {sheet:99,x:0.0,y:0.0,width:30.0,length:20.0}]
+    assert nest_request(std.json.encode(job)).contains("zone")
+    assert nest_request(r#"{"process":"router","process":"laser"}"#).contains("error")
+}
+
+test "CAM specialty convex panels carry a preserved tab per wall and exclude external bores" {
+    let raw=r#"{"process":"router","sheets":[{"id":2,"width":120,"length":80,"thickness":6}],"parts":[{"id":1,"width":40,"length":30,"thickness":6,"quantity":2,"grain":true,"holes":[{"x":12,"y":12,"diameter":10}],"points":[{"x":0,"y":0},{"x":40,"y":0},{"x":40,"y":18},{"x":28,"y":30},{"x":0,"y":30}]}],"spacing":10,"margin":6,"tab":4,"cutter":4,"flute":12,"step_down":3,"feed":300,"head":4}"#
+    let response=nest_request(raw)
+    let report=std.json.decode<PanelReport>(response)?
+    assert report.placements.len()==2
+    let tabs=0u64
+    for m in report.moves {
+        if m.kind=="tab" { tabs+=1 }
+    }
+    assert tabs==20
+    let expected=200.0*(1200.0-72.0-25.0*PI)/9600.0
+    assert (report.utilization-expected).abs()<1e-7
+    let request=std.json.decode<PanelJob>(raw)?
+    request.parts[0].holes[0]=PanelHole {x:34.0,y:24.0,diameter:8.0}
+    assert nest_request(std.json.encode(request)).contains("wall")
+}
+
+test "CAM specialty isolated material rectangles partition remaining sheet without overlap" {
+    let report=std.json.decode<PanelReport>(nest_request(panel_demo()))?
+    assert !report.remnants.is_empty()
+    for i in 0..report.remnants.len() {
+        let a=report.remnants[i]
+        for p in report.placements {
+            assert a.x>=p.x+p.width+10.0 || a.y>=p.y+p.length+10.0 ||
+                p.x>=a.x+a.width+10.0 || p.y>=a.y+a.length+10.0
+        }
+        for j in 0..i {
+            let b=report.remnants[j]
+            assert a.x>=b.x+b.width || a.y>=b.y+b.length || b.x>=a.x+a.width || b.y>=a.y+a.length
+        }
+    }
+}

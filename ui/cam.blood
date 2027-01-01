@@ -60,8 +60,14 @@ priv fn cam_simulation_commands(s:State) -> str {
     let index=ribbon_action("cam-workcell","Indexed cuts",Caption {icon:"cad-revolve",help:"Review a shared 3D stock across locked orientations"},true)
     index.push(ribbon_action("cam-strategy","Guided cuts",Caption {icon:"cad-surface",help:"Review inclined walls, backbores and edge breaks"},!s.preview && s.final_view))
     index.push(ribbon_action("cam-guide","Rotary motion",Caption {icon:"cad-inspect",help:"Check simultaneous ball contact and wrapped guides"},!s.preview && s.final_view))
+    let checks=ribbon_action("cam-probe","Probe",Caption {icon:"cad-inspect",help:"Simulate protected measurement and setter checks"},!s.preview && s.final_view)
+    checks.push(ribbon_action("cam-process","Process",Caption {icon:"cad-inspect",help:"Review named tools and operations before acknowledgment"},!s.preview && s.final_view))
     let channels=ribbon_action("cam-channels","Channels",Caption {icon:"cad-revolve",help:"Simulate two channels and a bar transfer"},!s.preview && s.final_view)
-    "${command_group("Playback",playback)}${command_group("Export",files)}<span class=\"cam-status\">$status</span>${command_group("Orientation",index)}${command_group("Schedule",channels)}"
+    let sheet=ribbon_action("cam-router","Nest sheets",Caption {icon:"cad-regions",help:"Lay out retained panels for router, laser or plasma"},!s.preview && s.final_view)
+    sheet.push(ribbon_action("cam-wire","Wire EDM",Caption {icon:"cad-polyline",help:"Review paired guides and retained wire cuts"},!s.preview && s.final_view))
+    sheet.push(ribbon_action("cam-chain","Chain",Caption {icon:"cad-polyline",help:"Prepare directed lines, arcs and curves for milling"},!s.preview && s.final_view))
+    sheet.push(ribbon_action("cam-mesh","Mesh",Caption {icon:"cad-surface",help:"Inspect mesh repairs, openings and opposing tool reach"},!s.preview && s.final_view))
+    "${command_group("Playback",playback)}${command_group("Export",files)}<span class=\"cam-status\">$status</span>${command_group("Orientation",index)}${command_group("Schedule",channels)}${command_group("Profiles",sheet)}${command_group("Checks",checks)}"
 }
 
 priv fn cam_operation(s:State) -> str {

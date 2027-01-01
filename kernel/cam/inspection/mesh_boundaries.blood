@@ -1,0 +1,116 @@
+namespace bloodform
+
+// Walk one incident fan per vertex, starting at an incoming free edge
+// when the fan is open. A second fan touching only at a vertex is invalid.
+priv fn inspection_cycles(mesh:Mesh,mut cycles:Vec<Vec<u32>>) -> bool {
+    let ids=mesh.indices[..]
+    let n=mesh.vertices.len()/3
+    let mates:Vec<u64>=[]
+    if !inspection_adjacency(ids,mut mates) { return false }
+    let start=Vec.filled<u64>(n,ids.len())
+    let out=Vec.filled<u64>(n,n)
+    let incoming=Vec.filled<bool>(n,false)
+    for k in 0..ids.len() {
+        let a=ids[k].to_u64()
+        let b=ids[next_use(k)].to_u64()
+        if start[a]==ids.len() { start[a]=k }
+        if mates[k]==ids.len() {
+            if out[a]!=n || incoming[b] { return false }
+            incoming[b]=true
+            out[a]=b
+            start[b]=next_use(k)
+        } else if ids[mates[k]]!=ids[next_use(k)] { return false }
+    }
+    let count=0u64
+    for i in 0..n {
+        if incoming[i]!=(out[i]!=n) { return false }
+        let k=start[i]
+        if k==ids.len() { continue }
+        while true {
+            count+=1
+            if count>ids.len() { return false }
+            if mates[k]==ids.len() { break }
+            k=next_use(mates[k])
+            if k==start[i] { break }
+        }
+    }
+    if count!=ids.len() { return false }
+    for i in 0..n {
+        if out[i]==n { continue }
+        let loop_ids:Vec<u32>=[]
+        let j=i
+        while j<n {
+            loop_ids.push(j.to_u32())
+            let k=out[j]
+            out[j]=n
+            if k==i { break }
+            if k==n { return false }
+            j=k
+        }
+        if loop_ids.len()<3 { return false }
+        cycles.push(move loop_ids)
+    }
+    true
+}
+
+// Compare the ordered edges, allowing the starting vertex and the
+// traversal direction to differ. An unordered vertex set is insufficient.
+priv fn inspection_same_loop(a:[u32],b:[u32]) -> bool {
+    let n=a.len()
+    if n<3 || n!=b.len() { return false }
+    let j=0u64
+    while j<n && a[0]!=b[j] { j+=1 }
+    if j==n { return false }
+    let stride=if a[1]==b[(j+1)%n] { 1u64 } else { n-1 }
+    for i in 1..n { if a[i]!=b[(j+i*stride)%n] { return false } }
+    true
+}
+
+priv fn inspection_remap(ids:[u32],remap:[u32],mut target:Vec<u32>) -> bool {
+    if ids.len()<3 || ids.len()>remap.len() { return false }
+    let used:Set<u32>=Set.new()
+    for i in ids {
+        if i.to_u64()>=remap.len() || !used.insert(remap[i]) { return false }
+        target.push(remap[i])
+    }
+    true
+}
+
+priv fn inspection_boundaries(q:InspectionInput,remap:[u32],mut mesh:Mesh,mut report:InspectionReport) -> str {
+    let loops:Vec<Vec<u32>>=[]
+    if !inspection_cycles(mesh,mut loops) { return "Pinched vertex or invalid boundary" }
+    if q.preserve.len()>128 { return "Too many protected boundaries" }
+    let keep=Vec.filled<bool>(loops.len(),false)
+    for row in q.preserve {
+        let fixed:Vec<u32>=[]
+        if !inspection_remap(row,remap,mut fixed) { return "Invalid boundary index or repeated vertex" }
+        let k=0u64
+        while k<loops.len() && !inspection_same_loop(fixed,loops[k]) { k+=1 }
+        if k==loops.len() || keep[k] { return "Protected boundary missing or duplicated" }
+        keep[k]=true
+    }
+    if q.port is .Some(p) {
+        if p.rings.len()<2 || p.rings.len()>64 { return "Expected 2 to 64 port stations" }
+        for row in [0u64,p.rings.len()-1] {
+            let fixed:Vec<u32>=[]
+            if !inspection_remap(p.rings[row],remap,mut fixed) { return "Invalid port boundary" }
+            let k=0u64
+            while k<loops.len() && !inspection_same_loop(fixed,loops[k]) { k+=1 }
+            if k==loops.len() { return "Port opening is not a mesh boundary" }
+            keep[k]=true
+        }
+    }
+    for i in 0..loops.len() {
+        if keep[i] { continue }
+        let row:view Vec<u32>=loops[i]
+        if !q.repair || row.len()!=3 { return "Declare each required boundary. Only triangular gaps can be repaired." }
+        let a=at3(mesh.vertices,row[0])
+        let area=cross(sub(at3(mesh.vertices,row[1]),a),sub(at3(mesh.vertices,row[2]),a))
+        if norm(area)<=TOL*TOL { return "Degenerate triangular boundary" }
+        triangle(mut mesh,row[0],row[2],row[1])
+        report.filled+=1
+    }
+    if !inspection_cycles(mesh,mut report.boundaries) { return "Invalid repaired mesh boundary" }
+    report.closed=report.boundaries.is_empty()
+    ""
+}

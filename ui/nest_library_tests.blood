@@ -1,0 +1,27 @@
+namespace workbench
+
+test "Sheet library selects a named tool, preserves layout and imports a different layout" {
+    let s=State {region_name:"lab-router",query:"library"}
+    let raw=panel(s)
+    assert raw.contains("Straight 4")
+    s.laboratory_input=raw.clone()
+    s.region_name="cam-router"
+    let html=panel(s)
+    assert html.contains("sheet_choice") && html.contains("import-layout")
+    s.region_name="lab-router"
+    s.query="run"
+    s.values.insert("request",raw.clone())
+    s.values.insert("sheet_choice","Fine laser")
+    let chosen=panel(s)
+    let job=std.json.decode<NestRequest>(chosen)?
+    assert job.process=="laser" && job.tool=="Fine laser"
+    assert job.tools[0].name=="Straight 4" && job.fixtures.len()==1
+    s.query="import-layout"
+    s.laboratory_input=nest_example("router").replace("120","144")
+    let layout=panel(s)
+    assert layout.contains("144") && layout.contains("Fine laser") && !layout.contains("fixtures")
+    s.laboratory_input=nest_example("router").replace(r#""process":"#,r#""units":"inch","process":"#)
+    assert panel(s).contains("error")
+    s.query="snapshot"
+    assert panel(s).contains("error")
+}

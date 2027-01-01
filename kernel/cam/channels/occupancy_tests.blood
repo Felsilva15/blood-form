@@ -10,7 +10,7 @@ priv fn channel_concurrent() -> ChannelPlan {
     q.events.push(ChannelEvent {id:6,channel:2,kind:"turn",start:4.0,duration:30.0,program:2,station:2})
     let tool=CamTool {diameter:2.0,flute:20.0,feed:120.0,plunge:120.0,stickout:3.0,holder_length:2.0,holder_diameter:2.0}
     for depth in [99.0f64,20.0] {
-        let job=CamJob {machine:"lathe",stock:CamStock {radius:10.0,depth},tool,clearance:4.0,
+        let job=CamJob {machine:"lathe",stock:CamStock {radius:10.0,depth},tool:tool.clone(),clearance:4.0,
             operations:[CamOp {kind:"turn",x:8.0,length:12.0,step_down:2.0}]}
         q.programs.push(ChannelProgram {id:q.programs.len()+1,job:std.json.encode(job)})
     }

@@ -4,7 +4,7 @@ namespace bloodform
 // radius, with a stationary centerline at X=Y=0. Both span [-depth,0].
 @derive(Copy,std.Json)
 priv struct CamStock { width:f64=0.0,length:f64=0.0,depth:f64=0.0,radius:f64=0.0 }
-@derive(Copy,std.Json)
+@derive(std.Json)
 priv struct CamTool {
     id:u64=0,ball:bool=false,diameter:f64,flute:f64=0.0,feed:f64,plunge:f64
     stickout:f64=0.0,holder_diameter:f64=0.0,holder_length:f64=0.0

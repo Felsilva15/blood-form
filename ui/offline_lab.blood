@@ -18,6 +18,19 @@ priv fn lab_rules(group:str) -> str {
         "bushing"=>" front length radius outer "
         "programs"=>" id job features "
         "events"=>" id channel kind start duration wait program value station "
+        "router"=>" process sheets parts zones spacing margin tab feed head cutter flute step_down kerf clearance units tool tools fixtures "
+        "tools"=>" id name process head feed cutter flute step_down kerf "
+        "fixtures"=>" id sheet x y width length "
+        "sheets"=>" id width length thickness "
+        "parts"=>" id width length thickness quantity grain sheet holes points "
+        "holes"=>" x y diameter "
+        "zones"=>" sheet x y width length "
+        "mesh"=>" vertices indices repair preserve port "
+        "port"=>" rings diameter reach_a reach_b overlap "
+        "wire"=>" stock wire gap feed lower upper travel thread bottom top allowances tab max_taper "
+        "stock"=>" width length depth "
+        "travel"=>" x y width length "
+        "bottom" | "top" | "thread" | "points"=>" x y "
         _=>""
     }
 }
@@ -30,8 +43,8 @@ priv fn lab_invalid(value:std.json.Value,group:str) -> str {
         let key=keys.get(i).clone()
         if key.is_empty() || key.contains(" ") || !allowed.contains(" $key ") { return "Unknown field in $group. Check $key." }
         for j in 0..i { if keys.get(j)==key { return "Duplicate field in $group. Check $key." } }
-        if lab_rules(key).is_empty() { continue }
-        if key=="bushing" {
+        if key=="wire" || lab_rules(key).is_empty() { continue }
+        if key=="port" || key=="bushing" || key=="stock" || key=="thread" || key=="travel" {
             let problem=lab_invalid(values.get(i),key)
             if !problem.is_empty() { return problem }
             continue
@@ -53,6 +66,9 @@ priv fn lab_request(raw:str,family:str) -> str {
     let bad=r#"{"error":"Check required fields and data types against the example."}"#
     match family {
         "channels"=>{ let _=std.json.decode<ChannelRequest>(raw) ?? { return bad.clone() } }
+        "router"=>{ let _=std.json.decode<NestRequest>(raw) ?? { return bad.clone() } }
+        "wire"=>{ let _=std.json.decode<WireRequest>(raw) ?? { return bad.clone() } }
+        "mesh"=>{ let _=std.json.decode<MeshInputView>(raw) ?? { return bad.clone() } }
         _=>{ return bad.clone() }
     }
     raw.clone()
@@ -85,6 +101,15 @@ dialog:has(#lab-form){width:min(1080px,96vw);max-width:96vw;max-height:94dvh;ove
 #lab-form table{border-collapse:collapse;white-space:nowrap;font-variant-numeric:tabular-nums;width:100%}
 #lab-form th,#lab-form td{padding:6px 8px;text-align:left;border-bottom:1px solid var(--line)}
 #lab-form th{position:sticky;top:0;background:var(--soft);font-weight:600}
+#lab-form .lab-plot{display:block;width:100%;height:clamp(140px,25dvh,270px);margin:10px auto;color:var(--brand-ink);stroke-width:1.2;fill:none}
+#lab-form .lab-plot rect,#lab-form .lab-plot polyline{vector-effect:non-scaling-stroke}
+#lab-form .lab-plot .lab-piece{stroke:currentColor;fill:var(--brand-wash)}
+#lab-form .lab-plot .lab-waste{stroke:var(--muted);stroke-dasharray:3 4}
+#lab-form .lab-plot .lab-lower{stroke:currentColor;stroke-width:2}
+#lab-form .lab-plot .lab-upper{stroke:var(--ink);stroke-dasharray:5 4}
+#lab-form .lab-plot .lab-edge{stroke:var(--muted);stroke-width:1}
+#lab-form .lab-plot .lab-loop{stroke:currentColor;stroke-width:2.5}
+#lab-form .lab-plot .lab-envelope{fill:var(--soft);stroke:var(--line)}
 #lab-form .lab-lane{display:flex;gap:10px;align-items:center;margin-block:8px}
 #lab-form .lab-track{position:relative;flex:1;height:24px;background:var(--soft);border-radius:4px;overflow:hidden}
 #lab-form .lab-block{position:absolute;height:100%;display:block;background:var(--brand-wash);border-left:2px solid var(--brand-ink);color:var(--brand-ink);padding:3px;overflow:hidden;white-space:nowrap}
@@ -108,6 +133,9 @@ priv fn lab_report(s:State,spec:OfflineLab) -> str {
     if reported.lookup("error") is .Some(reason) { return "<div role=\"alert\">${escape(reason)}</div>" }
     match spec.family {
         "channels"=>channel_report(raw)
+        "router"=>nest_report(s.laboratory_input,raw)
+        "wire"=>wire_report(s.laboratory_input,raw)
+        "mesh"=>mesh_report(raw)
         _=>"<div role=\"alert\">No review for this request.</div>"
     }
 }
@@ -117,6 +145,11 @@ priv fn offline_lab(s:State,spec:OfflineLab) -> str {
         else if !s.laboratory_input.is_empty() || s.query=="import" { s.laboratory_input.clone() } else { spec.example.clone() }
     if s.region_name=="lab-${spec.family}" {
         if s.query=="open" || s.query=="reset" { return spec.example.clone() }
+        if spec.family=="router" && (s.query=="laser" || s.query=="plasma") { return nest_example(s.query) }
+        if spec.family=="router" && s.query=="library" { return nest_library_example() }
+        if spec.family=="router" { return nest_edit(s,input) }
+        if spec.family=="wire" && s.query=="vertical" { return wire_example(false) }
+        if spec.family=="mesh" && s.query=="repair" { return mesh_repair_example() }
         if spec.family=="channels" && s.query=="turrets" { return channel_turret_example() }
         return lab_request(input,spec.family)
     }
@@ -130,7 +163,9 @@ priv fn offline_lab(s:State,spec:OfflineLab) -> str {
     html.push(lab_button("export","Export request"))
     html.push(lab_button("reset","Load example"))
     html.push(spec.options)
-    html.push("</div><label>${label_text("Request · JSON, mm")}")
+    html.push("</div>")
+    if spec.family=="router" { html.push(nest_picker(s,input)) }
+    html.push("<label>${label_text("Request · JSON, mm")}")
     html.push(entry("Request JSON",Entry {multiline:true,value:input.clone(),attrs:"name=\"request\" spellcheck=\"false\" maxlength=\"262144\""}))
     html.push("</label></section><section class=\"lab-side\" aria-label=\"Simulation review\">")
     html.push("<div id=\"lab-result\" aria-live=\"polite\">$result</div>")

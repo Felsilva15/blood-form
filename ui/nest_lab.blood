@@ -1,0 +1,129 @@
+namespace workbench
+
+@derive(Copy,std.Json)
+priv struct NestSheet { id:u64,width:f64,length:f64,thickness:f64 }
+@derive(Copy,std.Json)
+priv struct NestHole { x:f64,y:f64,diameter:f64 }
+@derive(std.Json)
+priv struct NestPart {
+    id:u64,width:f64,length:f64,thickness:f64,quantity:u64=1
+    grain:bool=false,sheet:u64=0,holes:Vec<NestHole> = [],points:Vec<Corner> = []
+}
+@derive(Copy,std.Json)
+priv struct NestBox { sheet:u64,x:f64,y:f64,width:f64,length:f64 }
+@derive(std.Json)
+priv struct NestRequest {
+    process:str,sheets:Vec<NestSheet>,parts:Vec<NestPart>,zones:Vec<NestBox> = []
+    @std.Json(omit_empty) units:str=""
+    @std.Json(omit_empty) tool:str=""
+    @std.Json(omit_empty) tools:Vec<NestTool> = []
+    @std.Json(omit_empty) fixtures:Vec<NestFixture> = []
+    spacing:f64,margin:f64,tab:f64,feed:f64=0.0,head:f64=0.0,clearance:f64=5.0
+    cutter:f64=0.0,flute:f64=0.0,step_down:f64=0.0,kerf:f64=0.0
+}
+@derive(Copy,std.Json)
+priv struct NestPlacement {
+    sheet:u64,part:u64,copy:u64,x:f64,y:f64,width:f64,length:f64,rotated:bool
+}
+@derive(Copy,std.Json)
+priv struct NestStock { sheet:u64,columns:u64,rows:u64,removed:f64,removed_min:f64,removed_max:f64 }
+@derive(std.Json)
+priv struct NestDisplay {
+    snapshot:Option<NestSnapshot> = .None
+    placements:Vec<NestPlacement>,remnants:Vec<NestBox>,stock:Vec<NestStock>
+    utilization:f64,cut_mm:f64,warnings:Vec<str>,feed_minutes:f64=0.0
+}
+
+priv fn nest_example(process:str) -> str {
+    let html="{\n  \"process\": \"$process\","
+    html.push(r#"
+  "sheets": [
+    { "id": 1, "width": 120, "length": 80,
+      "thickness": 6 }
+  ],
+  "parts": [
+    { "id": 1, "width": 40, "length": 30,
+      "thickness": 6, "quantity": 2, "grain": true,
+      "holes": [ { "x": 12, "y": 12, "diameter": 10 } ] }
+  ],
+  "spacing": 10, "margin": 6, "tab": 4,
+  "feed": 300, "head": 4,
+  "#)
+    if process=="router" { html.push(r#""cutter": 4, "flute": 12, "step_down": 3"#) }
+    else { html.push(r#""kerf": 1"#) }
+    html.push("\n}")
+    html
+}
+
+priv fn nest_lab() -> OfflineLab {
+    let guide=r#"<ul>
+<li>Choose <b>Tool library</b> for a reusable recipe. Use unique names and positive IDs, <code>units</code> set to mm and one selected <code>tool</code>. Do not mix inline tool settings with a library.</li>
+<li>Fixed <code>fixtures</code> use id, sheet, x, y, width and length. The head must clear the entire rectangle even during retracted travel.</li>
+<li>Give sheets and parts separate numeric IDs. Match thickness, specify <code>quantity</code> and optionally a fixed <code>sheet</code> ID for each part. Set <code>grain</code> to true to lock orientation.</li>
+<li>Enter circular <code>holes</code> relative to each panel. Optional <code>points</code> define a convex outline inside the part bounds. Set a positive <code>tab</code> to retain the panels. Allow room in <code>margin</code> and <code>spacing</code> for the head and cutter.</li>
+<li>For <code>router</code>, use cutter diameter, flute length and step down. Optional vacuum <code>zones</code> have sheet, x, y, width and length.</li>
+<li>For <code>laser</code> and <code>plasma</code>, supply <code>kerf</code> and omit router fields and vacuum zones. Feed is in mm/min.</li>
+</ul>"#
+    let options=lab_button("library","Tool library")
+    options.push(lab_button("laser","Laser example"))
+    options.push(lab_button("plasma","Plasma example"))
+    OfflineLab {family:"router",title:"Sheet nesting",example:nest_example("router"),guide,options,note:"Arrange panels and retain them with tabs."}
+}
+
+// All rectangles come directly from the nesting report. The drawing shows
+// placement envelopes only. Hole order, depths and tabs stay in the motion file.
+priv fn nest_plot(r:NestDisplay,sheet:NestSheet,fixtures:[NestFixture]) -> str {
+    let w=sheet.width
+    let h=sheet.length
+    let id=sheet.id
+    let html="<strong>Sheet $id · $w × $h × ${sheet.thickness} mm</strong>"
+    html.push("<svg role=\"img\" aria-label=\"Panel envelopes on sheet $id\" class=\"lab-plot\" viewBox=\"0 0 $w $h\">")
+    html.push("<rect class=\"lab-envelope\" width=\"$w\" height=\"$h\"/><g transform=\"translate(0 $h) scale(1 -1)\">")
+    for box in r.remnants {
+        if box.sheet==id {
+            html.push("<rect class=\"lab-waste\" x=\"${box.x}\" y=\"${box.y}\" width=\"${box.width}\" height=\"${box.length}\"><title>Remnant · ${box.width} × ${box.length} mm</title></rect>")
+        }
+    }
+    for p in r.placements {
+        if p.sheet==id {
+            html.push("<rect class=\"lab-piece\" x=\"${p.x}\" y=\"${p.y}\" width=\"${p.width}\" height=\"${p.length}\"><title>Part ${p.part} · Copy ${p.copy}</title></rect>")
+        }
+    }
+    for f in fixtures {
+        if f.sheet==id {
+            html.push("<rect class=\"lab-fixture\" fill=\"var(--danger)\" x=\"${f.x}\" y=\"${f.y}\" width=\"${f.width}\" height=\"${f.length}\"><title>Fixture ${f.id}</title></rect>")
+        }
+    }
+    html.push("</g></svg>")
+    for item in r.stock {
+        if item.sheet==id {
+            html.push("<p>Grid ${item.columns} × ${item.rows} · Removed ${cam_measure(item.removed)} mm³ · Bounds ${cam_measure(item.removed_min)}–${cam_measure(item.removed_max)} mm³</p>")
+        }
+    }
+    html
+}
+
+priv fn nest_report(input:str,raw:str) -> str {
+    let bad="<div role=\"alert\">Cannot read the sheet layout.</div>"
+    let request=std.json.decode<NestRequest>(input) ?? { return bad.clone() }
+    let report=std.json.decode<NestDisplay>(raw) ?? { return bad.clone() }
+    let html="<div class=\"lab-stats\">"
+    html.push(lab_metric("Panels","${report.placements.len()}"))
+    html.push(lab_metric("Utilization","${cam_measure(report.utilization)}%"))
+    html.push(lab_metric("Cut length","${cam_measure(report.cut_mm)} mm"))
+    if report.feed_minutes>0.0 { html.push(lab_metric("Feed time","${cam_measure(report.feed_minutes)} min")) }
+    html.push(lab_metric("Remnants","${report.remnants.len()}"))
+    html.push("</div>")
+    if report.snapshot is .Some(snap) { html.push(nest_snapshot(snap)) }
+    if !request.fixtures.is_empty() { html.push("<p>Red rectangles mark fixed fixtures. Head clearance includes retracted travel.</p>") }
+    html.push(lab_messages(report.warnings))
+    html.push("<p>Solid outlines mark panel bounds. Dashed outlines mark remnants. Download the review for holes, tabs and full motion.</p>")
+    for sheet in request.sheets { html.push(nest_plot(report,sheet,request.fixtures)) }
+    html.push("<div class=\"lab-table\"><table><thead><tr><th>Sheet</th><th>Part</th><th>Copy</th><th>X mm</th><th>Y mm</th><th>Width mm</th><th>Length mm</th><th>Rotated</th></tr></thead><tbody>")
+    for p in report.placements {
+        let rotated=if p.rotated { "Yes" } else { "No" }
+        html.push("<tr><td>${p.sheet}</td><td>${p.part}</td><td>${p.copy}</td><td>${cam_measure(p.x)}</td><td>${cam_measure(p.y)}</td><td>${cam_measure(p.width)}</td><td>${cam_measure(p.length)}</td><td>$rotated</td></tr>")
+    }
+    html.push("</tbody></table></div>")
+    html
+}
