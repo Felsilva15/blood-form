@@ -169,26 +169,34 @@ export function camDialog(
     const pilot = pane.querySelector<HTMLInputElement>('#pilot-file')
     if (pilot) {
       const note = el('pilot-status')
+      let selection = 0
       const inspect = async (file?: File) => {
+        const current = ++selection
+        note.replaceChildren()
         try {
           if (file && file.size > 8000000) throw new Error('File exceeds 8 MB.')
           const source = file
             ? new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await file.arrayBuffer())
             : undefined
-          if (!pilot.isConnected || !dialog.open) return
+          if (current !== selection || !pilot.isConnected || !dialog.open) return
           const result = engine.pilotCam(job, attached ? project.features : [], source)
-          note.textContent = render('pilot-feedback', {
+          note.innerHTML = render('pilot-feedback', {
+            query: file ? 'verified' : 'export',
             values: {
               loads: String(result.loads),
               events: String(result.events),
               drift: String(result.drift),
             },
           })
+          const receipt = note.querySelector<HTMLButtonElement>('#pilot-receipt')
+          if (receipt)
+            receipt.onclick = () =>
+              download('-axis-verification.json', JSON.stringify(result.receipt, null, 2))
           if (!file) download('-axes.bfsim', result.file)
         } catch (error) {
-          note.textContent = error instanceof Error ? error.message : String(error)
+          if (current === selection) note.textContent = error instanceof Error ? error.message : String(error)
         } finally {
-          pilot.value = ''
+          if (current === selection) pilot.value = ''
         }
       }
       el('pilot-export').onclick = () => inspect()

@@ -1558,6 +1558,22 @@ export async function startEngine(wasm: BufferSource) {
         profile: string
         drift: number
         qualified: boolean
+        receipt: {
+          schema: number
+          profile: string
+          controller: string
+          writer: string
+          reader: string
+          qualified: boolean
+          revision: string
+          file_blake3: string
+          file_bytes: number
+          events: number
+          loads: number
+          drift_mm: number
+          drift_limit_mm: number
+          limits: string
+        }
         limits: string
       }>(
         { profile, job: typeof job === 'string' ? job : JSON.stringify(job), features, file },
