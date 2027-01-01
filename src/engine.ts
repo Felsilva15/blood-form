@@ -1681,6 +1681,25 @@ export async function startEngine(wasm: BufferSource) {
       return camOutput<{
         seconds: number
         parts: number
+        qualified: boolean
+        runs: {
+          id: number
+          channel: number
+          station: number
+          gauge: number
+          turret: number
+          assembly: number
+          steps: { at: number; x: number; y: number; z: number }[]
+        }[]
+        clearances: {
+          first: number
+          second: number
+          start: number
+          end: number
+          at: number
+          gap: number
+          pair: string
+        }[]
         trace: {
           id: number
           channel: number

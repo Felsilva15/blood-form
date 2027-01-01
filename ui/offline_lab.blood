@@ -13,7 +13,8 @@ priv fn lab_button(action:str,title:str) -> str {
 
 priv fn lab_rules(group:str) -> str {
     match group {
-        "channels"=>" radius length grip exposed guide kerf bushing programs events "
+        "channels"=>" radius length grip exposed guide kerf bushing programs events turrets "
+        "turrets"=>" channel x y z radius rapid "
         "bushing"=>" front length radius outer "
         "programs"=>" id job features "
         "events"=>" id channel kind start duration wait program value station "
@@ -116,6 +117,7 @@ priv fn offline_lab(s:State,spec:OfflineLab) -> str {
         else if !s.laboratory_input.is_empty() || s.query=="import" { s.laboratory_input.clone() } else { spec.example.clone() }
     if s.region_name=="lab-${spec.family}" {
         if s.query=="open" || s.query=="reset" { return spec.example.clone() }
+        if spec.family=="channels" && s.query=="turrets" { return channel_turret_example() }
         return lab_request(input,spec.family)
     }
     let result=lab_report(s,spec)

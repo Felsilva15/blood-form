@@ -1,0 +1,41 @@
+namespace bloodform
+
+priv fn channel_concurrent() -> ChannelPlan {
+    let q=channel_cycle()
+    q.events[3].start=34.0
+    q.events[3].wait=0
+    q.events[3].id=7
+    q.events.push(ChannelEvent {id:4,channel:1,kind:"advance",start:3.0,duration:1.0,value:20.0})
+    q.events.push(ChannelEvent {id:5,channel:1,kind:"turn",start:4.0,duration:30.0,program:1,station:1})
+    q.events.push(ChannelEvent {id:6,channel:2,kind:"turn",start:4.0,duration:30.0,program:2,station:2})
+    let tool=CamTool {diameter:2.0,flute:20.0,feed:120.0,plunge:120.0,stickout:3.0,holder_length:2.0,holder_diameter:2.0}
+    for depth in [99.0f64,20.0] {
+        let job=CamJob {machine:"lathe",stock:CamStock {radius:10.0,depth},tool,clearance:4.0,
+            operations:[CamOp {kind:"turn",x:8.0,length:12.0,step_down:2.0}]}
+        q.programs.push(ChannelProgram {id:q.programs.len()+1,job:std.json.encode(job)})
+    }
+    q
+}
+
+test "CAM channels require both turret frames before concurrent cuts" {
+    let q=channel_concurrent()
+    assert cam_channel_request(std.json.encode(q)).contains("turret")
+}
+
+priv fn channel_test_turrets(y:f64) -> Vec<ChannelTurret> {
+    [ChannelTurret {channel:1,x:0.0,y:0.0,z:0.0,radius:3.0,rapid:120.0},
+     ChannelTurret {channel:2,x:0.0,y,z:10.0,radius:3.0,rapid:120.0}]
+}
+
+test "CAM channels locate an interior turret minimum on independent spindles" {
+    let q=channel_concurrent()
+    q.turrets=channel_test_turrets(7.0)
+    let report=std.json.decode<ChannelReport>(cam_channel_request(std.json.encode(q)))?
+    assert report.runs.len()==2 && report.clearances.len()==1
+    let gap:view ChannelGap=report.clearances[0]
+    assert (gap.gap-1.0).abs()<1e-8 && (gap.at-8.75).abs()<1e-8
+    q.turrets=channel_test_turrets(6.0)
+    assert cam_channel_request(std.json.encode(q)).contains("turret / turret")
+    q.turrets=channel_test_turrets(5.9)
+    assert cam_channel_request(std.json.encode(q)).contains("8.75")
+}

@@ -48,3 +48,14 @@ test "Channel simulator preserves guide bushing and displays final body identity
     let report=r#"{"seconds":1,"parts":1,"warnings":[],"trace":[],"bodies":[{"id":2,"owner":"released","length":20,"volume_min":12,"volume_max":13}]}"#
     assert channel_report(report).contains("released")
 }
+
+test "Channel simulator offers a timed turret study and presents the gap" {
+    let s=State {region_name:"lab-channels",query:"turrets"}
+    let raw=panel(s)
+    assert raw.contains("turrets") && raw.contains("rapid")
+    assert lab_request(raw,"channels")==raw
+    s.region_name="cam-channels"
+    s.laboratory_result=r#"{"seconds":35,"trace":[],"parts":1,"warnings":[],"clearances":[{"first":5,"second":6,"start":4,"end":34,"pair":"turret / turret","gap":1,"at":8.75}]}"#
+    let html=panel(s)
+    assert html.contains("Closest approach") && html.contains("8.75") && html.contains("turret / turret")
+}
