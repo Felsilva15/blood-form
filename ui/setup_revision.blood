@@ -1,0 +1,53 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct SetupRevision { algorithm:str,inputs:str,design:str,attached:bool }
+@derive(std.Json)
+priv struct SetupNotice { html:str,invalidate:bool }
+
+priv fn revision_prefix(key:str) -> str {
+    if key.len()<8 { return escape(key) }
+    escape(key[0..8].clone())
+}
+
+// A matching input snapshot is a reminder only. It cannot recreate or
+// authorize an output. A preview requires actual generation in this session.
+priv fn setup_revision(s:State) -> str {
+    let id=escape(s.setup_id)
+    let html="<span title=\"$id\">Setup ${revision_prefix(s.setup_id)}</span>"
+    let .Some(last)=s.last_valid else {
+        html.push(" · No previous check")
+        return std.json.encode(SetupNotice {html:move html,invalidate:true})
+    }
+    let reason=""
+    if s.current_revision is .Some(now) {
+        if last.algorithm!=now.algorithm { reason.push("Simulation version changed. ") }
+        if last.design!=now.design { reason.push("Part history changed. ") }
+        if last.attached!=now.attached { reason.push("Part attachment changed. ") }
+        if last.inputs!=now.inputs { reason.push("Setup inputs changed. ") }
+    } else { reason="Incomplete setup. " }
+    let invalidate=!reason.is_empty()
+    let stamp="${escape(last.algorithm)}-${escape(last.inputs)}-${escape(last.design)}"
+    let label="${revision_prefix(last.inputs)}·${revision_prefix(last.design)}"
+    html.push(" · Last valid <code title=\"$stamp\">$label</code><br>")
+    if invalidate { html.push("${badge("Stale")} ${reason}Regenerate.") }
+    else { html.push("Inputs match the last check. Simulation only.") }
+    std.json.encode(SetupNotice {html:move html,invalidate})
+}
+
+test "A missing, changed or incomplete revision disables the preview" {
+    let saved=SetupRevision {algorithm:"stock-v1",inputs:"123456789",design:"876543210",attached:false}
+    let s=State {region_name:"cam-revision",setup_id:"abcd1234"}
+    let fresh=std.json.decode<SetupNotice>(panel(s))?
+    assert fresh.invalidate && fresh.html.contains("No previous check")
+    s.last_valid=.Some(saved.clone())
+    let incomplete=std.json.decode<SetupNotice>(panel(s))?
+    assert incomplete.invalidate && incomplete.html.contains("Incomplete setup")
+    s.current_revision=.Some(saved.clone())
+    let same=std.json.decode<SetupNotice>(panel(s))?
+    assert !same.invalidate && same.html.contains("Inputs match")
+    saved.attached=true
+    s.current_revision=.Some(move saved)
+    let changed=std.json.decode<SetupNotice>(panel(s))?
+    assert changed.invalidate && changed.html.contains("Part attachment changed")
+}
