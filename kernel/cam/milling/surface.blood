@@ -124,6 +124,7 @@ priv fn cam_drive_rows(job:CamJob,op:CamOp,index:u64,mut plan:CamDrive,mut path:
         // Sagitta of two equal ball traces on an interior horizontal plane.
         step=std.num.min(step,2.0*(op.scallop*(2.0*r-op.scallop)).sqrt())
     }
+    if op.kind=="blend" || op.kind=="crossflow" { return cam_flow_rows(job,op,index,step,mut plan,mut path,mut report) }
     if op.kind=="hybrid" { return cam_hybrid_rows(job,op,index,step,mut plan,mut path,mut report) }
     let window=cam_window(job,op)
     let width=window.width
@@ -158,33 +159,12 @@ priv fn cam_drive_rows(job:CamJob,op:CamOp,index:u64,mut plan:CamDrive,mut path:
     ""
 }
 
-priv fn cam_blend_rows(job:CamJob,op:CamOp,index:u64,mut plan:CamDrive,mut path:CamPath) -> str {
-    if op.points.len()!=4 { return "Blend requires two ordered line segments" }
-    let a=op.points[0]
-    let b=op.points[1]
-    let c=op.points[2]
-    let d=op.points[3]
-    let normals:Vec<XY>=[]
-    if !cam_xy_normals([a,b,d,c],mut normals) { return "Blend boundaries cross, fold or collapse" }
-    let n=(std.num.max(cam_length_xy(a,c),cam_length_xy(b,d))/op.step_over).ceil()
-    if n>4096.0 { return RELIEF_LIMIT }
-    for j in 0..(n.to_u64()+1) {
-        let t=j.to_f64()/n
-        let p=cam_mix_xy(a,c,t)
-        let q=cam_mix_xy(b,d,t)
-        let row=if j%2==0 { [p,q] } else { [q,p] }
-        let error=cam_drive_curve(job,op,index,row,mut plan,mut path)
-        if !error.is_empty() { return error }
-    }
-    ""
-}
-
 priv fn cam_finish_surface(job:CamJob,op:CamOp,index:u64,mut path:CamPath,mut report:CamResult) -> str {
     if op.columns==0 || op.columns>64 || op.rows==0 || op.rows>64 ||
         op.heights.len()!=op.columns*op.rows { return "Surface requires 1..64 columns and rows of Z heights" }
     if op.z!=0.0 || op.depth!=0.0 ||
         (!cam_windowed(op.kind) && (op.x!=0.0 || op.y!=0.0 || op.width!=0.0 || op.length!=0.0)) ||
-        (!op.points.is_empty() && op.kind!="guided" && op.kind!="flowline" && op.kind!="blend") {
+        (!op.points.is_empty() && op.kind!="guided" && op.kind!="flowline" && op.kind!="blend" && op.kind!="crossflow") {
         return "Use only a full stock height grid and the guides for the selected strategy"
     }
     if op.step_down<=0.0 || op.step_over<=0.0 || op.step_over>job.tool.diameter {
@@ -213,7 +193,6 @@ priv fn cam_finish_surface(job:CamJob,op:CamOp,index:u64,mut path:CamPath,mut re
     let issue=if op.kind=="waterline" { cam_waterline(job,op,index,mut plan,mut path) }
         else if op.kind=="flats" { cam_flats(job,op,index,mut path) }
         else if op.kind=="pencil" { cam_pencil(job,op,index,mut plan,mut path) }
-        else if op.kind=="blend" { cam_blend_rows(job,op,index,mut plan,mut path) }
         else if op.kind=="flowline" {
             if op.points.len()<2 || op.points.len()>256 { return "Flowline needs 2 to 256 drive points" }
             cam_drive_curve(job,op,index,op.points,mut plan,mut path)

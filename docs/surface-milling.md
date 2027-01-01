@@ -38,7 +38,8 @@ Use one operation per setup. Supply `columns` and `rows` from 1 through 64, `ste
 | `guided` | Two points in stock define a nonzero direction | Parallel clipped chords along the guide |
 | `radial` | Flat or ball | Diametric passes through the drive window center with spacing bounded at the outer radius |
 | `flowline` | Two to 256 points | Project a single polyline along the tiles. This follows an authored guide, independent of surface parameters. |
-| `blend` | Four points A, B, C, D | Interpolate AB to CD inside a strictly convex strip. Reject folded or crossed limits. |
+| `blend` | Two guides with 2 to 128 matching stations each | Interpolate rows along the two polylines with an equal blend fraction at each station |
+| `crossflow` | Same paired guides | Run across the strip between corresponding stations, including each shared seam once |
 | `hybrid` | Flat or ball, `transition` from 1° through 89° | Parallel passes over shallow areas and tighter, axis-aligned passes along steep walls |
 | `flats` | Flat tool | Split equal-height runs around raised obstacles, reaching accessible horizontal floors exactly. |
 | `waterline` | Flat or ball | Closed constant-height loops around reachable cells. Check for remaining uncut interiors and staircase corners. |
@@ -46,9 +47,17 @@ Use one operation per setup. Supply `columns` and `rows` from 1 through 64, `ste
 
 For projected curves the kernel bounds the entire linear chord against every nearby tile. Both endpoints stay at or above this required tip height. A ball uses the spherical rise at the nearest tile point. Adjacent chords share the more conservative height. This protects the projected surface and can leave stock at steep transitions.
 
-For ball `parallel`, `guided`, `radial` and `hybrid`, `scallop` below radius R additionally limits pitch to 2√(scallop × (2R − scallop)). The `surface` report gives pitch and theoretical interior flat cusp. The bound does not apply to corners, clipping, transitions, curved surfaces or the approximation between the solid and protected tiles.
+For ball `parallel`, `guided`, `radial`, `hybrid`, `blend` and `crossflow`, `scallop` below radius R additionally limits pitch to 2√(scallop × (2R − scallop)). The `surface` report gives pitch and theoretical interior flat cusp. The bound does not apply to corners, clipping, transitions, curved surfaces or the approximation between the solid and protected tiles.
 
 Review `max_rest`, `rest_mm3`, the signed residual map and the volume interval together. Residuals compare sampled remaining stock against the original target, including any intentional allowance. The grid cannot represent undercuts, disconnected material along Z or part release. Unreachable regions may remain even when no sampled point overcuts. No program here establishes physical clearance, cutting conditions or controller readiness.
+
+### Follow paired guides
+
+Open the [drafted mold](../examples/cam/mold.bloodform), then import the [transverse flowlines](../examples/cam/flowlines.json) in Job setup. The six XY points give the three stations of the first guide followed by the three stations of the second. Both guides run in the same direction. Keep the order and change `kind` to `blend` in a copy to compare the two directions.
+
+Each pair of guide segments defines a bilinear patch in the stock plane. **Blend two guides** holds the fraction between guides constant along a whole pass. The longest connecting segment determines spacing. **Transverse flowlines** holds the fraction along each guide segment constant and travels between guides. The longer guide segment in each patch determines the number of intervals in that patch. The kernel rejects singular corners, winding changes and any contact between nonadjacent patches. Up to 4,096 intervals fit in one operation, subject to the movement and tile check budgets.
+
+These curves sample a parameterized XY strip. The protected height tiles still supply Z. The pitch bounds corresponding XY stations, with no guarantee of uniform 3D spacing or a cusp limit at transitions. Native spline parameters, closed strips and trimmed surface seams remain unavailable.
 
 ### Select the drive window
 

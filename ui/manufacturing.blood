@@ -44,14 +44,14 @@ priv struct SetupDisplay { html:str,job:SetupJob,selected:u64,part:bool,error:st
 
 priv fn setup_surface(kind:str) -> bool {
     match kind {
-        "relief" | "parallel" | "guided" | "radial" | "waterline" | "flats" | "flowline" | "blend" | "pencil" | "hybrid"=>true
+        "relief" | "parallel" | "guided" | "radial" | "waterline" | "flats" | "flowline" | "blend" | "pencil" | "hybrid" | "crossflow"=>true
         _=>false
     }
 }
 
 priv fn setup_kinds(machine:str) -> Vec<str> {
     match machine {
-        "mill"=>["pocket","drill","pattern","polygon","region","finish","adaptive","rest","face","bore","helix","profile","slot","trace","ramp","relief","parallel","waterline","flats","radial","guided","flowline","blend","pencil","hybrid","deburr"]
+        "mill"=>["pocket","drill","pattern","polygon","region","finish","adaptive","rest","face","bore","helix","profile","slot","trace","ramp","relief","parallel","waterline","flats","radial","guided","flowline","blend","crossflow","pencil","hybrid","deburr"]
         "lathe"=>["turn","face","groove","drill","bore"]
         _=>["cutout","profile","trace"]
     }
@@ -76,6 +76,7 @@ priv fn setup_label(machine:str,key:str) -> str {
         "deburr"=>"Deburr contour"
         "flowline"=>"Projected flowline"
         "blend"=>"Blend two guides"
+        "crossflow"=>"Transverse flowlines"
         "pencil"=>"Pencil cleanup"
         "hybrid"=>"Steep and shallow"
         "drill"=>if machine=="lathe" { "Center drill" } else { "Drill" }
@@ -118,7 +119,7 @@ priv fn setup_example(machine:str,key:str,id:u64) -> SetupCut {
         op.depth=5.0
         match key {
             "face" | "pocket" | "region" | "polygon" | "bore" | "relief" | "adaptive"=>{ op.step_over=2.0 }
-            "parallel" | "waterline" | "flats" | "radial" | "guided" | "flowline" | "blend" | "pencil" | "hybrid" | "rest"=>{ op.step_over=0.5 }
+            "parallel" | "waterline" | "flats" | "radial" | "guided" | "flowline" | "blend" | "pencil" | "hybrid" | "crossflow" | "rest"=>{ op.step_over=0.5 }
             _=>{}
         }
         if key=="adaptive" { op.engagement=90.0 }
@@ -130,12 +131,16 @@ priv fn setup_example(machine:str,key:str,id:u64) -> SetupCut {
         "face"=>{ op.depth=1.0 }
         "drill"=>{ op.x=6.0; op.y=6.0; op.depth=10.0; op.step_down=4.0 }
         "bore" | "helix"=>{ op.x=30.0; op.y=20.0; op.width=12.0 }
-        "relief" | "parallel" | "waterline" | "flats" | "radial" | "guided" | "flowline" | "blend" | "pencil" | "hybrid"=>{
+        "relief" | "parallel" | "waterline" | "flats" | "radial" | "guided" | "flowline" | "blend" | "pencil" | "hybrid" | "crossflow"=>{
             op.depth=0.0
             op.rows=24
             op.columns=32
             if key=="hybrid" { op.transition=.Some(45.0) }
             if key=="flowline" { op.points=[Corner {x:6.0,y:10.0},Corner {x:30.0,y:10.0},Corner {x:30.0,y:32.0}] }
+            if key=="crossflow" {
+                op.points=[Corner {x:1.0,y:1.0},Corner {x:6.0,y:3.0},Corner {x:13.0,y:1.0},
+                    Corner {x:1.0,y:5.0},Corner {x:6.0,y:7.0},Corner {x:13.0,y:5.0}]
+            }
             if key=="blend" { op.points=[Corner {x:6.0,y:6.0},Corner {x:54.0,y:6.0},Corner {x:10.0,y:30.0},Corner {x:50.0,y:32.0}] }
             if key=="guided" { op.points=[Corner {x:0.0,y:0.0},Corner {x:10.0,y:10.0}] }
         }

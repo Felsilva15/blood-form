@@ -2,7 +2,7 @@ namespace bloodform
 
 priv fn cam_driven(kind:str) -> bool {
     kind=="parallel" || kind=="guided" || kind=="radial" || kind=="flowline" ||
-        kind=="blend" || kind=="pencil" || kind=="hybrid"
+        kind=="blend" || kind=="crossflow" || kind=="pencil" || kind=="hybrid"
 }
 priv fn cam_surface(kind:str) -> bool {
     kind=="relief" || kind=="flats" || kind=="waterline" || cam_driven(kind)

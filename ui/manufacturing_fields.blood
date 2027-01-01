@@ -123,7 +123,7 @@ priv fn setup_parameters(job:SetupJob,op:SetupCut) -> str {
         if key=="adaptive" { out.push(setup_number("engagement","Engagement · °",op.engagement)) }
         if surface && key!="relief" { out.push(setup_number("allowance","Vertical allowance",op.allowance)) }
         if key=="hybrid" { out.push(setup_number("transition","Steep from · °",op.transition ?? 45.0)) }
-        if window {
+        if window || key=="blend" || key=="crossflow" {
             out.push(setup_number("scallop","Ball scallop · mm",op.scallop))
         }
         if !surface {
@@ -155,7 +155,8 @@ priv fn setup_parameters(job:SetupJob,op:SetupCut) -> str {
         "guided"=>"Enter two XY points for the travel direction. Use a dedicated height target."
         "flats"=>"Select a flat end mill and use a dedicated height target."
         "flowline"=>"Enter an ordered XY chain to project onto the protected surface."
-        "blend"=>"Enter A, B, C and D as four XY pairs. AB and CD describe the two guide lines."
+        "blend"=>"List the first guide, then the second in the same direction with equal vertex counts. Passes follow both guides."
+        "crossflow"=>"List the first guide, then the second in the same direction with equal vertex counts. Passes connect matching stations."
         "pencil"=>"Select a ball tool to trace valleys next to raised areas."
         "waterline"=>"Use a dedicated height target. Set the allowance above the protected surface."
         "deburr"=>"Select a ball tool. Enter a convex outside contour without repeating its first point. Edge setback must be smaller than the ball radius."

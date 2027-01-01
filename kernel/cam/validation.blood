@@ -88,8 +88,8 @@ priv fn cam_validate(job:CamJob) -> str {
             return "Expected an adaptive engagement target from 15 to 180 degrees"
         }
         if op.scallop!=0.0 && (!cam_size(op.scallop) || job.machine!="mill" ||
-            !cam_windowed(op.kind)) {
-            return "Scallop control needs positive height and parallel, radial, hybrid or guided passes"
+            (!cam_windowed(op.kind) && op.kind!="blend" && op.kind!="crossflow")) {
+            return "Scallop control needs positive height and projected rows or paired guides"
         }
         if op.allowance!=0.0 && (!cam_size(op.allowance) || job.machine!="mill" ||
             (op.kind!="pocket" && op.kind!="finish" && op.kind!="adaptive" && op.kind!="rest" && (!cam_surface(op.kind) || op.kind=="relief"))) {
