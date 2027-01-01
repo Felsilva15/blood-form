@@ -51,12 +51,12 @@ The `cad_cam_targets` export accepts a JSON object containing `features` and ret
 - **Bore** can use one circular target with a smaller tool and a specified lateral step. The resulting path follows concentric polygonal rings.
 - **Counterbores and countersinks** from the face drilling command are identified separately. A single flat-ended drilling operation cannot reproduce a stepped seat. The candidate explains that a separate process is required.
 - **Pocket** follows an exposed top-side rectangular or supported planar extrusion. Linked rectangular corners retain the cutter radius. Other supported outlines use the kernel's evaluated section. A sampled outline can leave material between the chords and the design curve.
-- **Finish** follows the inside of one rectangular or convex pocket at the specified depth spacing. Set a positive `allowance` in mm on the rough pocket to leave wall stock. Use the same target on a separate `finish` operation with zero allowance to cut the nominal wall. Give the finishing operation a separate tool snapshot for a different feed or flute reach. Omit `step_over` on the finish operation. The allowance affects radial offset only.
+- **Finish** follows the walls of a rectangular, convex, concave or nested pocket at the specified depth spacing. Set a positive `allowance` in mm on the rough pocket to leave wall stock. Use the same target on a separate `finish` operation with zero allowance to cut the nominal wall. Give the finishing operation a separate tool snapshot for a different feed or flute reach. Omit `step_over` on the finish operation. The allowance affects radial offset only.
 - **Manual operations** can coexist with linked operations. They retain their explicit coordinates when the part changes. A relief target continues to require its own setup.
 
 ## Concave regions and islands
 
-A linked pocket can use a single grouped sketch with straight edges and one level of islands. Concave pockets and grouped sketches use separate horizontal cuts with vertical retracts between disconnected passes. Use `kind: "region"` for explicit input. Supply `points` for the outside boundary and optional `islands` as an array of inner point lists. Each loop closes implicitly, so omit its repeated last point.
+A linked pocket can use a single grouped sketch with straight edges, one outer boundary and nested inner loops. Each crossing alternates between a recess and a protected island. The order and winding of the inner loops do not change which material is protected. Concave pockets and grouped sketches use separate horizontal cuts with vertical retracts between disconnected passes. Use `kind: "region"` for explicit input. Supply `points` for the outside boundary and optional `islands` as an array of inner point lists. Each loop closes implicitly, so omit its repeated last point.
 
 ```json
 {
@@ -75,7 +75,15 @@ A linked pocket can use a single grouped sketch with straight edges and one leve
 }
 ```
 
-Use a 40 × 32 mm or larger blank and a 4 mm cutter for this example. The [region planner](../kernel/cam/milling/regions.blood) excludes each boundary expanded by the cutter radius and tests the remaining intervals for inclusion. It accepts up to 15 islands and 256 total vertices. Nonadjacent edges must be farther apart than one cutter diameter. This conservative restriction can reject closely spaced short segments. Nested islands, touching loops, independently finished region walls and automatic recutting of leftover material are unavailable. Inspect residual stock, especially at inside corners and sloping or oblique boundaries.
+Use a 40 × 32 mm or larger blank and a 4 mm cutter for this example. The [region planner](../kernel/cam/milling/regions.blood) excludes each boundary expanded by the cutter radius and tests the remaining intervals for inclusion. It accepts up to 15 islands and 256 total vertices. Nonadjacent edges must be farther apart than the cutter diameter plus twice the radial allowance. This conservative restriction can reject closely spaced short segments. Each nested recess receives a separate set of rows. If one recess has no accessible row the entire operation fails. Touching loops and automatic recutting of leftover material remain unavailable. Inspect residual stock, especially at inside corners and sloping or oblique boundaries.
+
+## Finish a nested pocket
+
+Open the [nested plate](../examples/cam/nested-plate.bloodform). The 60 × 60 mm plate contains a 56 mm pocket, a 32 mm square island and a 10 mm well centered inside the island. Tool 1 leaves 0.5 mm on every wall. Tool 2 finishes the three loops with a 1 mm lead. Check the stock across the center at X = 8, 18 and 30 mm. The two recesses reach Z = −3 mm and the island stays at Z = 0.
+
+- For a linked finish, choose **Finish pocket** and select the same named cut. For manual boundaries, choose **Finish region walls**, enter the outer points and separate each inner loop with a blank line.
+- Use **Entry and exit lead** for a perpendicular approach and departure at cutting depth. Enter zero in the editor to plunge on the compensated path. In JSON omit `lead` or give a positive length in millimetres. The planner chooses the longest compensated segment with an accessible midpoint, retraces the lead on exit and returns to clearance between loops and levels. It rejects a lead that intersects any protected boundary.
+- At a projecting corner, short tangent segments approximate a circular offset with at most 0.002 mm radial excess plus a 0.0000001 mm clearance margin. Inside corners retain the tool radius. A collapsed offset, a crossing, inadequate clearance or more than 2,048 compensated points on one loop stops generation. The simulation assumes a flat center-cutting tool. Check stock after roughing before selecting the finishing tool.
 
 ## Imported geometry
 

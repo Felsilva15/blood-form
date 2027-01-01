@@ -14,7 +14,7 @@ priv fn cam_keys(value:std.json.Value,group:str) -> bool {
         "stock"=>" width length depth radius "
         "tool" | "tools"=>" id diameter flute feed plunge stickout holder_diameter holder_length "
         "origin"=>" x y z "
-        "operations"=>" id tool_id suppressed kind target allowance x y z width length depth step_down step_over points islands columns rows heights "
+        "operations"=>" id tool_id suppressed kind target allowance lead x y z width length depth step_down step_over points islands columns rows heights "
         "points"=>" x y "
         "fixtures" | "travel"=>" x y z width length height "
         "bands"=>" z length outer inner "
@@ -79,10 +79,15 @@ priv fn cam_validate(job:CamJob) -> str {
     if !issue.is_empty() { return issue }
     for op in job.operations {
         if op.allowance!=0.0 && (!cam_size(op.allowance) || job.machine!="mill" ||
-            (op.kind!="pocket" && op.kind!="finish")) {
+            (op.kind!="pocket" && op.kind!="finish" && op.kind!="region")) {
             return "Radial allowance requires a mill pocket or boundary finish"
         }
-        if !op.islands.is_empty() && (job.machine!="mill" || op.kind!="region") {
+        if op.lead is .Some(distance) {
+            if job.machine!="mill" || op.kind!="finish" || !cam_size(distance) {
+                return "A positive entry and exit lead requires a mill finish operation"
+            }
+        }
+        if !op.islands.is_empty() && (job.machine!="mill" || (op.kind!="region" && op.kind!="finish")) {
             return "Islands require a milling region"
         }
         if op.kind=="relief" && job.operations.len()!=1 { return "Relief requires a dedicated setup" }

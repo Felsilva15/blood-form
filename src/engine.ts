@@ -18,6 +18,7 @@ import {
   type JointDynamics,
   type Instance,
   type Project,
+  type SetupRevision,
 } from './project.ts'
 
 // STEP transport can exceed the native project size. The kernel checks
@@ -93,6 +94,7 @@ export type CamOperation = Partial<CamGrid> & {
   suppressed?: boolean
   target?: string
   allowance?: number
+  lead?: number
   islands?: { x: number; y: number }[][]
   kind: string
   x?: number
@@ -460,6 +462,7 @@ type Kernel = {
   cad_cam_frame: Kernel['cad_cam_plan']
   cad_cam_targets: Kernel['cad_cam_plan']
   cad_cam_setup: Kernel['cad_cam_plan']
+  cad_cam_revision: Kernel['cad_cam_plan']
   cad_cam_model: Kernel['cad_cam_plan']
   cad_cam_part: Kernel['cad_cam_plan']
   cad_draft_analysis(p: number, n: number, out: number, size: number): number
@@ -1583,6 +1586,9 @@ export async function startEngine(wasm: BufferSource) {
     },
     camTargets(features: Feature[]): CamCatalog {
       return camOutput({ features }, e.cad_cam_targets)
+    },
+    camRevision(job: CamJob, features: Feature[], attached: boolean): SetupRevision {
+      return camOutput({ job: JSON.stringify(job), features, attached }, e.cad_cam_revision)
     },
     readCamJob(raw: string): CamJob {
       return camOutput(raw, e.cad_cam_setup)

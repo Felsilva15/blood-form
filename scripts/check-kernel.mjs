@@ -35,6 +35,7 @@ for (const name of [
   'cad_cam_frame',
   'cad_cam_batch',
   'cad_cam_setup',
+  'cad_cam_revision',
   'cad_cam_model',
   'cad_cam_part',
   'cad_cam_targets',

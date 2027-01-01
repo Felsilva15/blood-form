@@ -101,6 +101,9 @@ priv struct State {
     comparison:Vec<f64>=[]
     body_measures:Vec<BodyVolume>=[]
     inertia:Option<InertiaReport> = .None
+    setup_id:str=""
+    last_valid:Option<SetupRevision> = .None
+    current_revision:Option<SetupRevision> = .None
     cam_plan:Option<SetupJob> = .None
     cam_targets:Option<SetupTargets> = .None
     cam_recipes:Vec<str> = []
@@ -256,6 +259,7 @@ priv fn panel(s:State) -> str {
     match s.region_name {
         "cam"=>cam_dialog(s)
         "cam-operation"=>cam_operation(s)
+        "cam-revision"=>setup_revision(s)
         "cam-manager"=>setup_manager(s)
         "cam-job"=>cam_job(s)
         "cam-preview"=>cam_preview(s)

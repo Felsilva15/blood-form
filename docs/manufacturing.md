@@ -33,6 +33,25 @@ a positive diameter and length. A tool event records the preceding clearance ind
 operation ID and tool ID. The model does not simulate the physical tool change.
 Use the same kerf for the entire sheet. See [regression contracts](cam-contracts.md).
 
+### Read the setup revision
+
+**Save setup** assigns the embedded setup an ID that stays with its project.
+**Last valid** shows the first eight hexadecimal digits of the setup and part
+fingerprints after successful generation. Hover over these values for their
+full keys. The setup key covers the normalized job, including the ordered
+operations, tools, fixtures, origin and sampling settings. The part key covers
+the kernel's feature history, even when the job uses manually entered coordinates.
+Changing folders, the project title or camera position leaves both keys intact.
+
+Changing a relevant input clears the preview. The status identifies changed
+setup inputs, part history, attachment or simulation version. A failed attempt
+leaves the last valid keys intact. Restoring inputs can make the keys match
+again, but motion and reports still require regeneration. A successful
+**Generate job** updates the current session. Choose **Save setup**, then save
+the project to retain the keys. Older projects without the keys open with
+**No previous check**. These keys detect input changes only. They do not
+authenticate the project or qualify a toolpath for physical use.
+
 ## Create a toolpath in the workbench
 
 1. Finish any active feature edit. Open the **Design** picker at the top left and choose **Manufacturing**. Model and Manufacturing share the active part and camera.

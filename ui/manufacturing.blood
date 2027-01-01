@@ -24,6 +24,7 @@ priv struct SetupCut {
     points:Vec<Corner> = []
     @std.Json(omit_empty) target:str=""
     allowance:f64=0.0
+    @std.Json(omit_empty) lead:Option<f64> = .None
     @std.Json(omit_empty) islands:Vec<Vec<Corner>> = []
 }
 @derive(std.Json)
@@ -41,7 +42,7 @@ priv struct SetupDisplay { html:str,job:SetupJob,selected:u64,part:bool,error:st
 
 priv fn setup_kinds(machine:str) -> Vec<str> {
     match machine {
-        "mill"=>["pocket","drill","pattern","polygon","region","finish","face","bore","profile","slot","trace","relief"]
+        "mill"=>["pocket","drill","pattern","polygon","region","finish","finish-region","face","bore","profile","slot","trace","relief"]
         "lathe"=>["turn","face","groove","drill","bore"]
         _=>["cutout","profile","trace"]
     }
@@ -54,6 +55,7 @@ priv fn setup_label(machine:str,key:str) -> str {
         "region"=>"Pocket with islands"
         "pocket"=>"Pocket"
         "finish"=>"Finish pocket"
+        "finish-region"=>"Finish region walls"
         "drill"=>if machine=="lathe" { "Center drill" } else { "Drill" }
         "face"=>"Face"
         "turn"=>"Turn"
@@ -70,12 +72,13 @@ priv fn setup_label(machine:str,key:str) -> str {
 priv fn setup_kind(op:SetupCut) -> str {
     if !op.points.is_empty() && op.kind=="drill" { return "pattern" }
     if !op.points.is_empty() && op.kind=="pocket" { return "polygon" }
+    if !op.points.is_empty() && op.kind=="finish" { return "finish-region" }
     op.kind.clone()
 }
 
 // Starting dimensions are examples, never inferred from viewport geometry.
 priv fn setup_example(machine:str,key:str,id:u64) -> SetupCut {
-    let kind=match key { "pattern"=>"drill", "polygon"=>"pocket", _=>key.clone() }
+    let kind=match key { "pattern"=>"drill", "polygon"=>"pocket", "finish-region"=>"finish", _=>key.clone() }
     let op=SetupCut {id,kind:move kind}
     if machine=="lathe" {
         op.step_down=2.0
@@ -101,7 +104,7 @@ priv fn setup_example(machine:str,key:str,id:u64) -> SetupCut {
         "bore"=>{ op.x=30.0; op.y=20.0; op.width=12.0 }
         "relief"=>{ op.depth=0.0; op.rows=24; op.columns=32 }
         "slot" | "trace"=>{ op.points=[Corner {x:10.0,y:10.0},Corner {x:50.0,y:30.0}] }
-        "region"=>{
+        "region" | "finish-region"=>{
             op.points=[Corner {x:8.0,y:6.0},Corner {x:52.0,y:6.0},Corner {x:52.0,y:34.0},Corner {x:8.0,y:34.0}]
             op.islands=[[Corner {x:25.0,y:16.0},Corner {x:35.0,y:16.0},Corner {x:35.0,y:24.0},Corner {x:25.0,y:24.0}]]
         }
@@ -196,6 +199,10 @@ priv fn setup_collect(s:State,mut job:SetupJob,index:u64) -> Option<bool> {
     op.depth=setup_read(s,"depth",op.depth)?
     op.step_down=setup_read(s,"step_down",op.step_down)?
     op.allowance=setup_read(s,"allowance",op.allowance)?
+    if op.kind=="finish" {
+        let lead=setup_read(s,"lead",op.lead ?? 0.0)?
+        op.lead=if lead==0.0 { .None } else { .Some(lead) }
+    }
     op.step_over=setup_read(s,"step_over",op.step_over)?
     if s.values.contains("columns") || s.values.contains("rows") {
         let columns=setup_read(s,"columns",op.columns.to_f64())?

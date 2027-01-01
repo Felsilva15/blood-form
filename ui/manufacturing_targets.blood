@@ -23,6 +23,7 @@ priv fn setup_link(mut op:SetupCut,target:str) {
         manual.step_down=op.step_down
         manual.step_over=op.step_over
         manual.allowance=op.allowance
+        manual.lead=op.lead
         op=move manual
         return
     }

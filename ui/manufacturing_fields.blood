@@ -112,7 +112,8 @@ priv fn setup_parameters(job:SetupJob,op:SetupCut) -> str {
             if area || pocket { out.push(setup_number("width",if pocket { "Pocket width" } else { "Bore diameter" },op.width)) }
             if pocket { out.push(setup_number("length","Pocket length",op.length)) }
         }
-        if pocket { out.push(setup_number("allowance","Wall allowance",op.allowance)) }
+        if pocket || key=="region" { out.push(setup_number("allowance","Wall allowance",op.allowance)) }
+        if key=="finish" { out.push(setup_number("lead","Entry and exit lead",op.lead ?? 0.0)) }
         if key!="relief" {
             if op.target.is_empty() { out.push(setup_number("depth","Cut depth",op.depth)) }
         }
@@ -130,14 +131,14 @@ priv fn setup_parameters(job:SetupJob,op:SetupCut) -> str {
         let input=entry("XY points",Entry {attrs:"name=\"points\" rows=\"4\" spellcheck=\"false\"",multiline:true,value:move points})
         out.push("<label class=\"cam-points\">X,Y per line (mm)$input</label>")
     }
-    if key=="region" {
+    if key=="region" || (key=="finish" && !op.points.is_empty()) {
         let points=""
         for loop_points in op.islands {
             for p in loop_points { points.push("${p.x},${p.y}\n") }
             points.push("\n")
         }
         let input=entry("Island boundaries",Entry {attrs:"name=\"islands\" rows=\"4\" spellcheck=\"false\"",multiline:true,value:move points})
-        out.push("<label class=\"cam-points\">Islands · blank line between loops$input</label>")
+        out.push("<label class=\"cam-points\">Inner loops · alternate solid and pocket, blank line between loops$input</label>")
     }
     out
 }
