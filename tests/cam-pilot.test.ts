@@ -36,3 +36,20 @@ test('reference machine reconstructs the complete plate and rejects altered reco
   }
   assert.throws(() => engine.pilotCam(job, features, undefined, 'generic'), /Unknown machine/)
 })
+
+test('reference machine enforces the resolved operation feed and round locator clearance', () => {
+  const setup = JSON.parse(job)
+  setup.material = 'Aluminum'
+  setup.operations[0].cutting = { material: 'Aluminum', feed: 12000, plunge: 60 }
+  setup.fixtures = [
+    { id: 42, shape: 'cylinder', role: 'locator', x: 56.05, y: 4, z: -4, width: 4, length: 4, height: 4 },
+  ]
+  const record = engine.pilotCam(JSON.stringify(setup), features)
+  assert.match(record.file, / 12000\)/)
+  assert.equal(record.receipt.qualified, false)
+  setup.operations[0].cutting.feed += 1
+  assert.throws(() => engine.pilotCam(JSON.stringify(setup), features), /Machine limits/)
+  setup.operations[0].cutting.feed -= 1
+  setup.fixtures[0].x -= 0.1
+  assert.throws(() => engine.pilotCam(JSON.stringify(setup), features), /fixture 1.*42/)
+})

@@ -1,0 +1,40 @@
+{
+  "machine": "mill",
+  "review": true,
+  "near": 0.6,
+  "stock": { "width": 20, "length": 16, "depth": 5 },
+  "clearance": 3,
+  "tool": {
+    "diameter": 2,
+    "flute": 6,
+    "feed": 300,
+    "plunge": 50,
+    "stickout": 7,
+    "holder_diameter": 6,
+    "holder_length": 4
+  },
+  "fixtures": [
+    {
+      "id": 42,
+      "role": "locator",
+      "shape": "cylinder",
+      "x": 11.5,
+      "y": 7.5,
+      "z": -1,
+      "width": 2,
+      "length": 2,
+      "height": 2
+    }
+  ],
+  "operations": [
+    {
+      "kind": "slot",
+      "points": [
+        { "x": 4, "y": 7 },
+        { "x": 11, "y": 7 }
+      ],
+      "step_down": 2,
+      "depth": 3
+    }
+  ]
+}

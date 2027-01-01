@@ -1,0 +1,9 @@
+namespace workbench
+
+test "Stock comparison shows sampled engagement and recutting separately from the control" {
+    let e=std.json.decode<SetupEngagement>(r#"{"op":1,"passes":30,"entries":58,"cut_mm":387,"skipped_mm":190,"peak_degrees":180,"limited":true,"measured":{"entries":58,"reentries":57,"cut_mm":387,"peak_degrees":180,"mean_degrees":50,"above_target_mm":5.75,"recut_mm2":1876.375,"removed_mm3":1009.375},"fixed":{"entries":10,"reentries":10,"cut_mm":115,"peak_degrees":180,"mean_degrees":95,"above_target_mm":69,"recut_mm2":204.75,"removed_mm3":963.75}}"#)?
+    let html=setup_cut_comparison(e,true)
+    assert html.contains("Target exceeded") && html.contains("Fixed step")
+    assert html.contains("1876.375") && html.contains("204.75") && html.contains("Over target")
+    assert !setup_cut_comparison(e,false).contains("Over target")
+}

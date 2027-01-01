@@ -5,7 +5,7 @@ namespace bloodform
 // Unselected features of a CAD part are outside this comparison.
 priv fn cam_nominal_contains(op:CamOp,p:XY,r:f64) -> bool {
     if op.kind=="face" { return true }
-    if op.kind=="region" { return cam_in_region(op,p) }
+    if op.kind=="region" || (op.kind=="finish" && !op.islands.is_empty()) { return cam_in_region(op,p) }
     if op.kind=="pocket" || op.kind=="rest" || op.kind=="adaptive" || op.kind=="finish" {
         if op.points.is_empty() {
             let corner=if op.target_radius is .Some(value) { value } else { 0.0 }

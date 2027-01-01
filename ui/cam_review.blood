@@ -5,22 +5,32 @@ namespace workbench
 @derive(std.Json)
 priv struct SetupSheet {
     job:SetupJob,revision:str,frame:str
-    units:str="mm, mm/min, mm³",interpolation:str="",time_basis:str="",limits:str="",algorithm:str=""
+    units:str="mm, mm/min, mm³",interpolation:str="",checks:str="",time_basis:str="",limits:str="",algorithm:str=""
 }
 @derive(Copy,std.Json)
-priv struct SetupEvent { op:u64,at:u64,tool_id:u64,operation_id:u64 }
+priv struct SetupEvent { op:u64,at:u64,end_at:u64=0,tool_id:u64,operation_id:u64 }
 @derive(Copy,std.Json)
 priv struct SetupCheckpoint { op:u64,at:u64,removed:f64 }
 @derive(Copy,std.Json)
+priv struct SetupCutMeasure {
+    entries:u64,reentries:u64,cut_mm:f64,peak_degrees:f64,mean_degrees:f64
+    above_target_mm:f64,recut_mm2:f64,removed_mm3:f64
+}
+@derive(std.Json)
 priv struct SetupEngagement {
-    op:u64,passes:u64,entries:u64,skipped_mm:f64,cut_mm:f64
-    peak_degrees:f64,limited:bool
+    measured:SetupCutMeasure,fixed:SetupCutMeasure
+    op:u64,passes:u64,skipped_mm:f64,limited:bool
 }
 @derive(Copy,std.Json)
-priv struct SetupSurface { pitch:f64,cusp:f64 }
+priv struct SetupHybrid { steep:u64,shallow:u64,minimum_pitch:f64 }
+@derive(Copy,std.Json)
+priv struct SetupSurface { pitch:f64,cusp:f64,hybrid:Option<SetupHybrid> = .None }
+@derive(Copy,std.Json)
+priv struct SetupGrip { start_front:f64,front:f64,back:f64,bar_tail:f64,checked_cuts:u64 }
 @derive(std.Json)
 priv struct SetupReview {
     surface:Option<SetupSurface> = .None
+    turning_grip:Option<SetupGrip> = .None
     engagement:Vec<SetupEngagement> = []
     setup:SetupSheet
     tooling:Vec<SetupEvent> = []
@@ -93,8 +103,16 @@ priv fn setup_sheet_op(job:SetupJob,i:u64) -> str {
     if op.step_down>0.0 { cuts.push("Step down ${op.step_down} ") }
     if op.step_over>0.0 { cuts.push("Step over ${op.step_over} ") }
     if op.allowance>0.0 { cuts.push("Allowance ${op.allowance} ") }
-    if op.engagement>0.0 { cuts.push("Target ${op.engagement}°") }
-    if op.scallop>0.0 { cuts.push("Scallop ${op.scallop} mm") }
+    if op.engagement>0.0 { cuts.push("Target ${op.engagement}° ") }
+    if setup_surface(op.kind) && op.width>0.0 { source.push(" · Window X ${op.x} Y ${op.y}") }
+    if op.transition is .Some(angle) { cuts.push("Transition $angle° ") }
+    if op.scallop>0.0 { cuts.push("Scallop ${op.scallop} mm ") }
+    if op.cutting is .Some(data) {
+        if data.feed>0.0 { cuts.push("Feed ${data.feed} ") }
+        if data.plunge>0.0 { cuts.push("Plunge ${data.plunge} ") }
+        if !data.material.is_empty() { cuts.push("For ${escape(data.material)} ") }
+    }
+    if op.lead is .Some(distance) { cuts.push("Lead $distance ") }
     if op.section_limit>0.0 { cuts.push("Max section ${op.section_limit} mm² ") }
     for row in op.profile { cuts.push("R ${row.x} × ${row.length} ") }
     if cuts.is_empty() { cuts="Through" }
@@ -102,7 +120,32 @@ priv fn setup_sheet_op(job:SetupJob,i:u64) -> str {
 }
 
 priv fn setup_sheet_box(title:str,b:SetupBox) -> str {
+    if b.shape is .Some(.cylinder) {
+        return "<tr><th scope=\"row\">$title</th><td>${b.x}, ${b.y}, ${b.z}</td><td>Ø ${b.width} × ${b.height} high</td></tr>"
+    }
     "<tr><th scope=\"row\">$title</th><td>${b.x}, ${b.y}, ${b.z}</td><td>${b.width} × ${b.length} × ${b.height}</td></tr>"
+}
+
+priv fn setup_cut_metric(label:str,measured:f64,fixed:f64) -> str {
+    "<tr><th scope=\"row\">$label</th><td>${cam_measure(measured)}</td><td>${cam_measure(fixed)}</td></tr>"
+}
+
+priv fn setup_cut_comparison(e:SetupEngagement,adaptive:bool) -> str {
+    let a=e.measured
+    let b=e.fixed
+    let limit=if e.limited { " · Target exceeded" } else { "" }
+    let out="<p><strong>Operation ${e.op+1}</strong> · ${e.passes} rows · ${cam_measure(e.skipped_mm)} mm skipped$limit</p>"
+    out.push("<table><thead><tr><th>Measure</th><th>Planned</th><th>Fixed step</th></tr></thead><tbody>")
+    out.push("<tr><th scope=\"row\">Entries</th><td>${a.entries}</td><td>${b.entries}</td></tr>")
+    out.push("<tr><th scope=\"row\">Re-entries</th><td>${a.reentries}</td><td>${b.reentries}</td></tr>")
+    out.push(setup_cut_metric("Lateral cut (mm)",a.cut_mm,b.cut_mm))
+    out.push(setup_cut_metric("Peak (°)",a.peak_degrees,b.peak_degrees))
+    out.push(setup_cut_metric("Mean (°)",a.mean_degrees,b.mean_degrees))
+    if adaptive { out.push(setup_cut_metric("Over target (mm)",a.above_target_mm,b.above_target_mm)) }
+    out.push(setup_cut_metric("Recut (mm²)",a.recut_mm2,b.recut_mm2))
+    out.push(setup_cut_metric("Removed (mm³)",a.removed_mm3,b.removed_mm3))
+    out.push("</tbody></table>")
+    out
 }
 
 priv fn setup_sheet_body(review:SetupReview,summary:CamSummary) -> str {
@@ -117,17 +160,29 @@ priv fn setup_sheet_body(review:SetupReview,summary:CamSummary) -> str {
         out.push("<p>${job.bands.len()} stock bands · $orientation</p>")
     }
     out.push("<p>${escape(sheet.frame)} ${escape(sheet.interpolation)}</p>")
+    out.push("<p>${escape(sheet.checks)}</p>")
+    if !job.material.is_empty() { out.push("<p><b>Stock material</b> ${escape(job.material)}</p>") }
     out.push("<p><b>Units</b> ${escape(sheet.units)}</p>")
     if job.chuck is .Some(c) {
         out.push("<h3>Chuck and workholding</h3>")
         out.push("<p>Jaw front Z ${c.front} · Grip ${c.grip} mm at R ${c.grip_radius} · Jaw R ${c.jaw_radius}</p>")
         out.push("<p>Body R ${c.body_radius} × ${c.body_length} mm · Advance ${c.advance} mm</p>")
+        if review.turning_grip is .Some(g) {
+            out.push("<p><b>Active grip</b> Z ${g.front} to Z ${g.back} mm · Bar end Z ${g.bar_tail} mm</p>")
+            out.push("<p>Jaw contact checked from Z ${g.start_front} through the advance and after ${g.checked_cuts} cutting passes. Clamping forces and feeder motion are unchecked.</p>")
+        }
     }
     if job.travel.is_some() || !job.fixtures.is_empty() {
         out.push("<table><thead><tr><th>Envelope</th><th>Lower XYZ</th><th>Size XYZ</th></tr></thead><tbody>")
         if job.travel is .Some(box) { out.push(setup_sheet_box("Travel",box)) }
-        for i in 0..job.fixtures.len() { out.push(setup_sheet_box("Fixture ${i+1}",job.fixtures[i])) }
+        for i in 0..job.fixtures.len() { out.push(setup_sheet_box(setup_fixture_title(i,job.fixtures[i]),job.fixtures[i])) }
         out.push("</tbody></table>")
+        for b in job.fixtures {
+            if b.shape is .Some(.cylinder) {
+                out.push("<p>For each vertical cylinder, lower XYZ marks the corner of its bounding square at the base.</p>")
+                break
+            }
+        }
     }
     out.push("<h3>Tool list</h3><table><thead><tr><th>Tool</th><th>Ø</th><th>Flute</th><th>Feed</th><th>Plunge</th><th>Holder</th></tr></thead><tbody>")
     out.push(setup_sheet_tool(job.tool))
@@ -135,6 +190,14 @@ priv fn setup_sheet_body(review:SetupReview,summary:CamSummary) -> str {
     out.push("</tbody></table><h3>Sequence</h3><table><thead><tr><th>Order</th><th>Operation</th><th>Tool</th><th>Target</th><th>Settings</th></tr></thead><tbody>")
     for i in 0..job.operations.len() { out.push(setup_sheet_op(job,i)) }
     out.push("</tbody></table><h3>Simulation</h3>")
+    if !review.tooling.is_empty() {
+        out.push("<table><thead><tr><th>Operation</th><th>Tool</th><th>Start position</th><th>Final move</th></tr></thead><tbody>")
+        for event in review.tooling {
+            let name=if event.tool_id==0 { "Default" } else { "Tool ${event.tool_id}" }
+            out.push("<tr><td>${event.op+1}</td><td>$name</td><td>${event.at}</td><td>${event.end_at}</td></tr>")
+        }
+        out.push("</tbody></table>")
+    }
     out.push("<p>Feed time ${cam_measure(summary.feed_minutes)} min · Cutting ${cam_measure(summary.cut_mm)} mm · Rapid ${cam_measure(summary.rapid_mm)} mm</p>")
     out.push("<p>${escape(sheet.time_basis)}</p>")
     out.push("<p>Removed ${cam_measure(summary.removed)} mm³ · Bounds ${cam_measure(review.removed_min)}–${cam_measure(review.removed_max)} mm³ · Remaining ${cam_measure(summary.remaining)} mm³</p>")
@@ -147,14 +210,17 @@ priv fn setup_sheet_body(review:SetupReview,summary:CamSummary) -> str {
     }
     if review.surface is .Some(surface) {
         out.push("<h3>Surface passes</h3><p>Maximum pitch ${surface.pitch} mm · Nominal cusp on flat interiors ${surface.cusp} mm</p>")
+        if surface.hybrid is .Some(bands) {
+            out.push("<p>Steep lanes ${bands.steep} · Shallow lanes ${bands.shallow} · Minimum pitch ${cam_measure(bands.minimum_pitch)} mm</p>")
+        }
     }
     if !review.engagement.is_empty() {
-        out.push("<h3>Stock-aware milling</h3><table><thead><tr><th>Operation</th><th>Passes</th><th>Entries</th><th>Cut (mm)</th><th>Skipped (mm)</th><th>Peak</th></tr></thead><tbody>")
+        out.push("<h3>Stock-aware milling</h3>")
+        out.push("<p>Fixed step compares full rows on the same starting stock. The comparison omits clearance checks. Angles are sampled along lateral cuts.</p>")
         for e in review.engagement {
-            let limit=if e.limited { " · Limited" } else { "" }
-            out.push("<tr><td>${e.op+1}</td><td>${e.passes}</td><td>${e.entries}</td><td>${cam_measure(e.cut_mm)}</td><td>${cam_measure(e.skipped_mm)}</td><td>${cam_measure(e.peak_degrees)}°$limit</td></tr>")
+            let adaptive=e.op<job.operations.len() && job.operations[e.op].kind=="adaptive"
+            out.push(setup_cut_comparison(e,adaptive))
         }
-        out.push("</tbody></table>")
     }
     out.push("<h3>Verification scope</h3><p>Comparison · ${escape(review.comparison)}</p>")
     if setup_compared(review) {

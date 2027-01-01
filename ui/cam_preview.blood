@@ -86,8 +86,20 @@ priv fn cam_preview(s:State) -> str {
 }
 
 priv fn pilot_feedback(s:State) -> str {
-    let loads=value(s,"loads")
-    let events=value(s,"events")
-    let drift=value(s,"drift")
-    "BF-XYZ-1 · $events events · $loads tool loads · maximum drift $drift mm. Physical use unqualified."
+    let loads=escape(value(s,"loads"))
+    let events=escape(value(s,"events"))
+    let drift=escape(value(s,"drift"))
+    let out="BF-XYZ-1 · $events events · $loads tool loads · maximum drift $drift mm. Physical use unqualified."
+    if s.query=="verified" {
+        out.push("<br>")
+        out.push(push_button("type=\"button\" id=\"pilot-receipt\"","Save verification record"))
+    }
+    out
+}
+
+test "Reference machine receipt is offered only after checking the saved file" {
+    let s=State {region_name:"pilot-feedback"}
+    assert !pilot_feedback(s).contains("pilot-receipt")
+    s.query="verified"
+    assert pilot_feedback(s).contains("pilot-receipt")
 }

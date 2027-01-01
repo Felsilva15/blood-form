@@ -98,3 +98,15 @@ test "CAM machine pilot detects sub-tolerance edits to canonical axes" {
     assert pilot_evaluate(req).contains("error")
     assert pilot_number("1e300").is_none()
 }
+
+test "CAM machine pilot audit identifies the exact serialized bytes and interpreter limits" {
+    let job=pilot_plate()
+    let req=PilotRequest {profile:"BF-XYZ-1",job:std.json.encode(job)}
+    let result=pilot_evaluate(req)
+    let data=std.json.decode<PilotResult>(result)?
+    let digest=std.enc.hex_32(std.hash.blake3(std.bytes.of_str(data.file)))
+    assert result.contains("\"file_blake3\":\"${digest}\"")
+    assert result.contains("\"file_bytes\":${data.file.len()}")
+    assert result.contains("\"controller\":\"unassigned\"")
+    assert result.contains("\"qualified\":false")
+}
