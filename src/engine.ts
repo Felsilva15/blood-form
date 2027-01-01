@@ -128,6 +128,16 @@ export type CamJob = {
 }
 export type CamCheckpoint = { op: number; at: number; removed: number; key: string; heights: number[] }
 export type CamFrame = { at: number; op: number; tool: CamTool; heights: number[]; bands: CamBand[] }
+export type CamCutMeasure = {
+  entries: number
+  reentries: number
+  cut_mm: number
+  peak_degrees: number
+  mean_degrees: number
+  above_target_mm: number
+  recut_mm2: number
+  removed_mm3: number
+}
 export type CamPlan = CamGrid & {
   setup?: {
     job: CamJob
@@ -142,6 +152,8 @@ export type CamPlan = CamGrid & {
   checkpoints: CamCheckpoint[]
   changes: { at: number; cells: number[]; z: number; depths?: number[] }[]
   engagement?: {
+    measured: CamCutMeasure
+    fixed: CamCutMeasure
     op: number
     passes: number
     entries: number
