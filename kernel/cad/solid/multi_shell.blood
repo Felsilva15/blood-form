@@ -100,7 +100,7 @@ priv fn cut_openings(mut history:History,id:u32,t:f64,keys:[u32],mut out:Output)
     // is not a support for an independent normal offset.
     for face in history.model.faces { if face.support==0 { return 63 } }
     let planes:Vec<Plane>=[]
-    if shell_planes(history.model.faces,Feature {},mut planes)!=0 || planes.len()>128 { return 63 }
+    if shell_planes(history.model.faces,mut planes)!=0 || planes.len()>128 { return 63 }
     let chosen:Vec<Plane>=[]
     let code=opening_planes(history.model.faces,keys,mut chosen)
     if code!=0 { return code }

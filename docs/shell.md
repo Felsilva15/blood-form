@@ -24,6 +24,12 @@ These two feature rows make the **Open tray** gallery case.
 
 The 36 × 26 × 18 mm recess leaves a 2 mm floor and 7,152 mm³ of material. Set `shell_kind` to 4 and `open_face` to 0 to close the top. The void is now 16 mm high and the material volume is 9,024 mm³. STEP represents the interior with a second, reversed shell in a `BREP_WITH_VOIDS` entity.
 
+## Chamfered openings
+
+On a convex solid, a single-face Shell extends the inset walls to the opening. An exterior chamfer on the opening trims the rim without narrowing the cavity. For example, a 30 × 20 × 8 mm block with 2 mm corner fillets and a 1 mm shell has a 28 × 18 mm opening with 1 mm inside radii. A 0.5 mm chamfer leaves a 0.5 mm flat rim. A 1 mm chamfer meets the inner wall directly. If the chamfer would cut through the wall, Shell reports code 22. Reduce the chamfer or increase the wall thickness.
+
+The kernel still offsets bevels at the closed end, upright corner bevels and drafted walls. Hollow and multi-face shells retain their normal offsets.
+
 ## Supported geometry
 
 - **Convex solids.** The kernel verifies that every vertex lies inside each supporting plane. It shifts the planes and intersects their half-spaces to rebuild the solid. Corners meet at miters. This path handles up to 512 distinct planes and 2,500 input polygons. Slots and rounded rectangles use the planes of their faceted boundary.

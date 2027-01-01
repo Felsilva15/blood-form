@@ -1355,6 +1355,11 @@ export async function startEngine(wasm: BufferSource) {
         throw new Error('Keep bodies separate. Check for overlapping, touching or invalid geometry.')
       if (f && status % 100 === 47 && (f.body_id || f.target_body))
         throw new Error(f.name + ' — Choose a different body or move the body creator before this step.')
+      if (f?.shell_kind === 2 && status % 100 === 22)
+        throw new Error(
+          f.name +
+            ' — The rim chamfer cuts through the wall. Reduce the chamfer or increase the wall thickness.',
+        )
       if (f?.shell_kind === 43 && status % 100 === 86)
         throw new Error(
           f.name +

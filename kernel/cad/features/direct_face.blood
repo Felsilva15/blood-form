@@ -39,7 +39,7 @@ priv fn face_corner(p:Point,planes:[Plane],selected:u64,target:Plane) -> Option<
 // with different keys cannot be moved without creating additional walls.
 priv fn direct_boundary(faces:[Polygon],key:u32,target:Plane,id:u32,mut out:Vec<Polygon>) -> bool {
     let planes:Vec<Plane>=[]
-    if shell_planes(faces,Feature {},mut planes)!=0 {
+    if shell_planes(faces,mut planes)!=0 {
         let walls:Vec<HealWall>=[]
         if !prism_walls(faces,mut walls) { return false }
         let count=0u64

@@ -8,6 +8,81 @@ test "a shell retains a base and a rim after feature replay" {
     assert (volume_of(history.model.faces)-7152.0).abs()<TOL
 }
 
+test "a rim chamfer leaves the rounded shell opening and floor unchanged" {
+    let rows:Vec<Feature>=[
+        Feature {width:30.0,length:20.0,depth:8.0},
+        rounded_box_edges(1,2.0),
+        Feature {dress:2,reference:1,edge:1,bevel:1.0,extra_edges:[
+            EdgeRef {reference:1,edge:2},EdgeRef {reference:1,edge:3},EdgeRef {reference:1,edge:4},
+            EdgeRef {reference:2,edge:465},EdgeRef {reference:2,edge:565},
+            EdgeRef {reference:2,edge:665},EdgeRef {reference:2,edge:765}]},
+        Feature {shell_kind:2,open_face:1,thickness:1.0}
+    ]
+    for distance in [1.0f64,0.5,0.0] {
+        rows[2].hidden=distance==0.0
+        if distance>0.0 { rows[2].bevel=distance }
+        let stock=History {}
+        let tray=History {}
+        assert replay(rows[..3],mut stock)==0
+        assert replay(rows,mut tray)==0
+        // A 28 x 18 opening with R1 corners and a 1 mm floor. Both
+        // the shell and the chamfer use 32 chords per quarter circle.
+        let cavity=7.0*(28.0*18.0-4.0+64.0*(PI/64.0).sin())
+        assert (volume_of(stock.model.faces)-volume_of(tray.model.faces)-cavity).abs()<1e-6
+        for face in tray.model.faces {
+            if face.owner==3 { assert face.plane.n.z.abs()<TOL || face.plane.n.z>1.0-TOL }
+        }
+        assert watertight(tray)
+    }
+    // When the bevel uses the full radius, each conical facet ends
+    // at one point on the opening instead of a chord.
+    rows[1].radius=1.0
+    rows[2].hidden=false
+    rows[2].bevel=1.0
+    let stock=History {}
+    let tray=History {}
+    assert replay(rows[..3],mut stock)==0
+    assert replay(rows,mut tray)==0
+    assert (volume_of(stock.model.faces)-volume_of(tray.model.faces)-3528.0).abs()<1e-6
+    assert watertight(tray)
+}
+
+test "a chamfered circular shell meets its bore at the opening" {
+    let rows:Vec<Feature>=[Feature {shape:1,width:30.0,depth:8.0},
+        Feature {dress:2,reference:1,edge:302,bevel:1.0},
+        Feature {shell_kind:2,open_face:2,thickness:1.0}]
+    let stock=History {}
+    let cup=History {}
+    assert replay(rows[..2],mut stock)==0
+    assert replay(rows,mut cup)==0
+    let cavity=7.0*14.0*14.0*64.0*(PI/64.0).sin()
+    assert (volume_of(stock.model.faces)-volume_of(cup.model.faces)-cavity).abs()<1e-6
+    assert watertight(cup)
+}
+
+test "a shell rejects an opening chamfer that cuts through its wall" {
+    let h=History {}
+    let rows:Vec<Feature>=[Feature {width:30.0,length:20.0,depth:8.0},
+        Feature {dress:2,reference:1,edge:1,bevel:1.1},
+        Feature {shell_kind:2,open_face:1,thickness:1.0}]
+    assert replay(rows,mut h)==322
+}
+
+test "a block bevel at the opening leaves the opposite bevel offset at the floor" {
+    let rows:Vec<Feature>=[Feature {width:30.0,length:20.0,depth:8.0,bevel:1.0},
+        Feature {shell_kind:2,open_face:1,thickness:1.0}]
+    let block=History {}
+    let tray=History {}
+    assert replay(rows[..1],mut block)==0
+    assert replay(rows,mut tray)==0
+    // Offsetting the bottom bevel by 1 mm leaves a smaller bevel where
+    // it intersects the offset floor. Integrate the four missing strips.
+    let d=2.0f64.sqrt()-1.0
+    let cavity=28.0*18.0*7.0-d*d*(28.0+18.0-4.0*d/3.0)
+    assert (volume_of(block.model.faces)-volume_of(tray.model.faces)-cavity).abs()<1e-6
+    assert watertight(tray)
+}
+
 test "an open shell may be thicker than half the axial depth but not the entire depth" {
     let input=r#"[{"width":40,"length":30,"depth":6},{"shell_kind":2,"thickness":6,"open_face":1}]"#
     let history=History {}

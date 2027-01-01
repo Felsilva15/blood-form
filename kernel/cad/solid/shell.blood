@@ -23,23 +23,12 @@ priv fn shell_box(faces:[Polygon]) -> Bounds {
 // The boundary of a convex body is the intersection of its inward half
 // spaces. Verify that premise on the full input before shifting any plane.
 // Parallel supporting polygons can result from a previous Boolean split.
-priv fn shell_planes(faces:[Polygon],f:Feature,mut planes:Vec<Plane>) -> u32 {
+priv fn shell_planes(faces:[Polygon],mut planes:Vec<Plane>) -> u32 {
     if faces.len()>2500 { return 43 }
-    let axis=shell_axis(f.open_face)
-    let matched=f.open_face==0
     for face in faces {
         let plane=face.plane
-        let selected=norm(sub(axis,plane.n))<1e-10
-        if selected { matched=true }
-        let d=match f.shell_kind {
-            1=>f.thickness
-            2 if selected=>0.0
-            3=>if selected { f.thickness } else { 0.0 }
-            _=>-f.thickness
-        }
-        let shifted_plane=Plane { n:plane.n,h:plane.h+d }
         let duplicate=for prior in planes {
-            if (prior.h-shifted_plane.h).abs()<TOL && norm(sub(prior.n,plane.n))<1e-12 { break true }
+            if (prior.h-plane.h).abs()<TOL && norm(sub(prior.n,plane.n))<1e-12 { break true }
         } else { false }
         if duplicate { continue }
         if planes.len()>=512 { return 43 }
@@ -48,24 +37,99 @@ priv fn shell_planes(faces:[Polygon],f:Feature,mut planes:Vec<Plane>) -> u32 {
                 if dot(plane.n,p)-plane.h>TOL { return 43 }
             }
         }
-        planes.push(shifted_plane)
+        planes.push(plane)
     }
-    if !matched { return 42 }
     0
+}
+
+// A grouped fillet may include several corners. Recover the generating
+// pair of walls from the normal sector, even if a chord was split later.
+priv fn shell_fillet_scale(n:Point,axis:Point,source:Feature,sets:[EdgeSet]) -> f64 {
+    if source.fillet_continuity!=1 || source.end_radius!=0.0 { return 1.0 }
+    for slot in 0..(source.extra_edges.len()+1) {
+        let pick=edge_ref(source,slot)
+        if pick.edge<201 || pick.edge>264 || pick.reference==0 || pick.reference>sets.len() { continue }
+        let set:view EdgeSet=sets[pick.reference-1]
+        let i=pick.edge-201
+        let count=set.walls.len()
+        if i>=count || set.cut || dot(set.basis.n,axis).abs()<1.0-TOL { continue }
+        let a=set.walls[i].n
+        let b=set.walls[(i+count-1)%count].n
+        let mid=unit(add(a,b))
+        if dot(unrotate(set.basis,n),mid)>dot(a,mid) { return fillet_chord_scale(a,b) }
+    }
+    1.0
+}
+
+// Only the exterior chamfer at the opening is omitted from the cavity.
+// A conical facet can meet the opening at just its tip when the chamfer
+// consumes the corner radius. Check all fragments of a split support.
+priv fn shell_wall_scale(history:History,fs:[Feature],plane:Plane,opening:Plane) -> Option<f64> {
+    let slope=dot(plane.n,opening.n)
+    if slope< -TOL { return .Some(1.0) }
+    for face in history.model.faces {
+        if face.owner.to_u64()>=fs.len() || !same_wall(face.plane,plane) { continue }
+        let source:view Feature=fs[face.owner]
+        if slope>TOL {
+            if source.dress!=2 {
+                // A primitive's built-in bevel shares its owner with
+                // the caps and straight walls. Only the bevel is oblique.
+                if source.dress!=0 || source.bevel<=0.0 || source.shell_kind!=0 || source.form!=0 ||
+                    source.cut || face.owner.to_u64()>=history.sets.len() { continue }
+                let axial=dot(plane.n,history.sets[face.owner].basis.n).abs()
+                if axial<TOL || axial>1.0-TOL { continue }
+            }
+            for p in face.pts {
+                if (dot(p,opening.n)-opening.h).abs()<TOL { return .None }
+            }
+        } else if source.dress==1 {
+            return .Some(shell_fillet_scale(plane.n,opening.n,source,history.sets))
+        } else if face.support==0 && face.owner.to_u64()<history.sets.len() {
+            let set:view EdgeSet=history.sets[face.owner]
+            if set.curved && dot(set.basis.n,opening.n).abs()>1.0-TOL {
+                return .Some((PI/(4.0*QUARTER.to_f64())).cos())
+            }
+        }
+    }
+    .Some(1.0)
 }
 
 // Clip a temporary enclosing box. If any of its faces survive, a miter
 // extended outside the construction bounds and cannot be represented here.
-priv fn shell_polyhedron(faces:[Polygon],f:Feature,id:u32,mut result:Vec<Polygon>) -> u32 {
+priv fn shell_polyhedron(history:History,f:Feature,id:u32,fs:[Feature],mut result:Vec<Polygon>) -> u32 {
     let planes:Vec<Plane>=[]
-    let code=shell_planes(faces,f,mut planes)
+    let code=shell_planes(history.model.faces,mut planes)
     if code!=0 { return code }
-    let bounds=shell_box(faces)
+    let axis=shell_axis(f.open_face)
+    let opening=Plane {n:axis,h:0.0}
+    if f.open_face!=0 {
+        opening=for plane in planes {
+            if norm(sub(axis,plane.n))<1e-10 { break plane }
+        } else { return 42 }
+    }
+    let rim:Vec<Plane>=[]
+    let bounds=shell_box(history.model.faces)
     let center=times(add(bounds.lo,bounds.hi),0.5)
     let margin=1.0+norm(sub(bounds.hi,bounds.lo))+16.0*f.thickness.abs()
     let stock=Feature { x:center.x,y:center.y,z:center.z-margin,width:2.0*margin,length:2.0*margin,depth:2.0*margin }
     result=make_tool(stock,999)
-    for plane in planes {
+    for support in planes {
+        let plane=support
+        let selected=norm(sub(axis,plane.n))<1e-10
+        let d=match f.shell_kind {
+            1=>f.thickness
+            2 if selected=>0.0
+            3=>if selected { f.thickness } else { 0.0 }
+            _=>-f.thickness
+        }
+        if f.shell_kind==2 && !selected {
+            let scale=shell_wall_scale(history,fs,plane,opening) ?? {
+                rim.push(plane)
+                continue
+            }
+            d*=scale
+        }
+        plane.h+=d
         let positive=false
         let negative=false
         for face in result {
@@ -80,10 +144,14 @@ priv fn shell_polyhedron(faces:[Polygon],f:Feature,id:u32,mut result:Vec<Polygon
         if positive && !trim_corner(mut result,plane,id) { return 41 }
     }
     let assigned=f.open_face==0
-    let axis=shell_axis(f.open_face)
     for face in result {
         if face.owner!=id { return 41 }
         if norm(sub(face.plane.n,axis))<1e-8 { assigned=true }
+        // Contact at the opening is valid, but the cavity must never
+        // break through the exterior chamfer below it.
+        for plane in rim {
+            for p in face.pts { if dot(plane.n,p)>plane.h+TOL { return 22 } }
+        }
     }
     if !assigned { return 41 }
     0
@@ -236,7 +304,7 @@ priv fn apply_shell(mut history:History,f:Feature,id:u32,fs:[Feature]) -> u32 {
     } else if round { code=round_shell(mut history,f,id) }
     else {
         let tool:Vec<Polygon>=[]
-        code=shell_polyhedron(history.model.faces,f,id,mut tool)
+        code=shell_polyhedron(history,f,id,fs,mut tool)
         if code==43 { code=shell_prism(history.model.faces,f,id,mut tool) }
         if code==43 && (k==2 || k==4) { code=pierced_prism(history.model.faces,f,id,mut tool) }
         if code!=0 { return code }

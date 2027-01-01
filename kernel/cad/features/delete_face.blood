@@ -46,7 +46,7 @@ priv fn heal_edge(walls:[HealWall],i:u64,j:u64,center:Point,mut ends:Vec<Point>)
 // outline are safe to merge. Coincident faces of distinct origins are not.
 priv fn convex_walls(faces:[Polygon],key:u32,mut walls:Vec<HealWall>) -> bool {
     let planes:Vec<Plane>=[]
-    if shell_planes(faces,Feature {},mut planes)!=0 || planes.len()>129 { return false }
+    if shell_planes(faces,mut planes)!=0 || planes.len()>129 { return false }
     for plane in planes {
         let support=0u32
         let owner=0u32

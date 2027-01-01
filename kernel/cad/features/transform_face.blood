@@ -38,7 +38,7 @@ priv fn face_wall(move points:Vec<Point>,source:Polygon,id:u32,mut assigned:Map<
 priv fn transform_face(faces:[Polygon],key:u32,id:u32,r:Frame,m:BodyMap,mut dest:Vec<Polygon>) -> bool {
     let assigned:Map<u32,u32>=Map.new()
     let planes:Vec<Plane>=[]
-    if shell_planes(faces,Feature {},mut planes)!=0 { return false }
+    if shell_planes(faces,mut planes)!=0 { return false }
     let normal=direction(m.basis,r.n)
     let height=dot(r.origin,r.n)
     let changed=false
@@ -71,7 +71,7 @@ priv fn transform_face(faces:[Polygon],key:u32,id:u32,r:Frame,m:BodyMap,mut dest
     // Every patch must bound the same convex volume. This excludes
     // flipped walls, folds and twists past a change of adjacency.
     let tested:Vec<Plane>=[]
-    if shell_planes(dest,Feature {},mut tested)!=0 || tested.len()<planes.len() { return false }
+    if shell_planes(dest,mut tested)!=0 || tested.len()<planes.len() { return false }
     let stats=properties(tessellate(dest),false)
     !stats.is_empty() && stats[17]==1.0 && stats[19]==2.0
 }
