@@ -24,6 +24,14 @@ priv fn cam_mill(job:CamJob,op:CamOp,index:u64,mut path:CamPath) -> str {
     if op.kind=="ramp" { return cam_ramp(job,op,index,levels.to_u64(),mut path) }
     if op.kind=="helix" { return cam_helix(job,op,index,levels.to_u64(),mut path) }
     if op.kind=="region" { return cam_region(job,op,index,levels.to_u64(),mut path) }
+    if op.kind=="finish" {
+        if op.points.len()>256 { return "Use up to 256 finish vertices" }
+        let normals:Vec<XY>=[]
+        if op.lead.is_some() || !op.islands.is_empty() ||
+            (!op.points.is_empty() && !cam_xy_normals(op.points,mut normals)) {
+            return cam_finish_loops(job,op,index,levels.to_u64(),mut path)
+        }
+    }
     if op.kind=="drill" {
         if op.width!=0.0 || op.length!=0.0 || op.step_over!=0.0 { return "Drill uses the tool diameter" }
         return mill_drill(job,op,index,levels.to_u64(),mut path)

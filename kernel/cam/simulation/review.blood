@@ -4,10 +4,11 @@ namespace bloodform
 priv struct CamSetupSheet {
     job:CamJob,revision:str,frame:str
     units:str="mm, mm/min, mm³"
-    interpolation:str="Linear moves between consecutive absolute endpoints. Each move's op selects its tool."
+    interpolation:str="Linear motion from each previous endpoint to the next absolute endpoint. The tooling record names the operation and its tool."
+    checks:str="Motion replay requires exact endpoints, order, move kinds and feeds. Grid uncertainty is the cell half-diagonal."
     time_basis:str="Feed and plunge time only. Excludes rapid motion, acceleration, tool changes and dwell."
     limits:str="Simulation only. Machine bodies, dynamics, tool-change motion, retention and controller behavior unchecked."
-    algorithm:str="stock-v1"
+    algorithm:str="stock-v2"
 }
 
 // Key the complete validated inputs rather than trusting a revision number
@@ -15,11 +16,8 @@ priv struct CamSetupSheet {
 // to later operations. Replay always checks the actual data as well.
 priv fn cam_review_keys(raw:str,features:[Feature],mut report:CamResult) {
     let job=std.json.decode<CamJob>(raw) ?? { return }
-    let stamp=std.enc.hex_32(std.hash.blake3(std.bytes.of_str(std.json.encode(job))))
-    let digest=std.hash.Blake3.new()
-    for f in features { digest.update(std.bytes.of_str(std.json.encode(f))) }
-    let design=std.enc.hex_32(digest.finish())
-    let revision="stock-v1-$stamp-$design"
+    let key=cam_input_revision(job,features,!features.is_empty())
+    let revision="${key.algorithm}-${key.inputs}-${key.design}"
     for i in 0..report.checkpoints.len() {
         let op=report.checkpoints[i].op
         let at=report.checkpoints[i].at
@@ -30,5 +28,11 @@ priv fn cam_review_keys(raw:str,features:[Feature],mut report:CamResult) {
     if job.travel is .None { report.warnings.push("Travel unchecked. No reference-point limits supplied.") }
     if job.machine=="lathe" { report.warnings.push("Jaws, holders, tool nose and work support unchecked.") }
     if cam_beam(job) { report.warnings.push("Ideal through-cut only. No standoff, heat, power or released-part motion.") }
-    report.setup=.Some(CamSetupSheet {job:move job,revision:move revision,frame})
+    let sheet=CamSetupSheet {job:move job,revision:move revision,frame,algorithm:key.algorithm.clone()}
+    if sheet.job.machine=="lathe" {
+        sheet.checks="Motion replay requires exact endpoints, order, move kinds and feeds. The stock model uses axial bands."
+    } else if sheet.job.machine=="mill" {
+        sheet.checks.push(" Fixture clearance at or below 0.00000001 mm blocks the motion.")
+    }
+    report.setup=.Some(move sheet)
 }

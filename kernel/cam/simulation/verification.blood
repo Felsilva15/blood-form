@@ -45,10 +45,9 @@ priv fn cam_simulate(job:CamJob,path:CamPath,mut result:CamResult) -> str {
     let a:view CamMove=path.moves[0]
     if a.kind!="start" || a.x!=0.0 || a.y!=0.0 || a.z!=job.clearance || a.feed!=0.0 ||
         path.moves[path.moves.len()-1].z!=job.clearance { return "invalid mill start or end" }
-    if job.fixtures.len()>64 { return "too many fixtures" }
-    for box in job.fixtures {
-        if !cam_valid_box(box) { return "invalid fixture" }
-    }
+    let fixtures=cam_fixtures_valid(job.fixtures)
+    if !fixtures.is_empty() { return fixtures }
+    if job.review { cam_fixture_outlines(job.fixtures,mut result) }
     let stock=job.stock
     let pitch=if job.resolution==0.0 { std.num.max(stock.width,stock.length)/64.0 } else { job.resolution }
     let cols=(stock.width/pitch).ceil()

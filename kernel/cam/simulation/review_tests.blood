@@ -90,3 +90,18 @@ test "CAM review distinguishes planned wall allowance from the independent finis
     assert final.unknown_cells==0 && final.max_rest==0.0 && final.max_overcut==0.0
     assert final.checkpoints.len()==3 && final.checkpoints[1].heights==rough.heights
 }
+
+test "CAM review respects a protected annulus when the well and surrounding recess are finished" {
+    let job=std.json.decode<CamJob>(region_ring_request())?
+    job.review=true
+    let finish=job.operations[0].clone()
+    finish.kind="finish"
+    finish.step_over=0.0
+    finish.lead=.Some(1.0)
+    job.operations.push(move finish)
+    let report=std.json.decode<CamResult>(cam_request(std.json.encode(job)))?
+    assert report.unknown_cells==0 && report.max_overcut==0.0
+    assert report.residuals[120*240+72]==0.0
+    assert report.residuals[120*240+120]==0.0
+    assert report.rest_mm3>0.0 && report.rest_mm3<30.0
+}

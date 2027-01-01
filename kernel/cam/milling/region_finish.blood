@@ -1,0 +1,133 @@
+namespace bloodform
+
+// A positive side puts the cutter to the left of the oriented wall.
+// Reverse that side for a protected island, independent of loop winding.
+priv fn cam_finish_side(ring:RegionLoop) -> f64 {
+    let twice=0.0f64
+    let anchor=ring.wire[0]
+    for i in 1..(ring.wire.len()-1) { twice+=turn(anchor,ring.wire[i],ring.wire[i+1]) }
+    if (twice>0.0)==(ring.level%2==0) { 1.0 } else { -1.0 }
+}
+
+priv fn cam_finish_normal(a:XY,b:XY,side:f64) -> XY {
+    let dx=b.x-a.x
+    let dy=b.y-a.y
+    let scale=side/(dx*dx+dy*dy).sqrt()
+    XY {x: -dy*scale,y:dx*scale}
+}
+
+// Intersect translated walls on the inside of a turn. On a projecting
+// corner intersect consecutive circle tangents rather than connecting
+// points on the circle, which would cut into the protected vertex.
+priv fn cam_finish_offset(ring:RegionLoop,side:f64,r:f64,mut track:Vec<XY>) -> str {
+    let n=ring.wire.len()
+    let max_angle=2.0*(r/(r+0.002)).acos()
+    for i in 0..n {
+        let p=ring.wire[i]
+        let a=cam_finish_normal(ring.wire[(i+n-1)%n],p,side)
+        let b=cam_finish_normal(p,ring.wire[(i+1)%n],side)
+        let cross=a.x*b.y-a.y*b.x
+        let dot=a.x*b.x+a.y*b.y
+        if cross*side>0.0 {
+            if 1.0+dot<1e-8 { return "Finish corner is too acute" }
+            let scale=r/(1.0+dot)
+            track.push(XY {x:p.x+scale*(a.x+b.x),y:p.y+scale*(a.y+b.y)})
+        } else {
+            let angle=cross.atan2(dot)
+            let count=std.num.max(1.0,(angle.abs()/max_angle).ceil()).to_u64()
+            if count+track.len()>2048 { return CAM_XY_LIMIT }
+            let step=angle/count.to_f64()
+            let distance=r/(0.5*step).cos()
+            for k in 0..count {
+                let t=(k.to_f64()+0.5)*step
+                let x=distance*(a.x*t.cos()-a.y*t.sin())
+                let y=distance*(a.y*t.cos()+a.x*t.sin())
+                track.push(XY {x:p.x+x,y:p.y+y})
+            }
+        }
+    }
+    if track.len()>2048 || !simple(track) { return "Compensated finish has collapsed or crosses itself" }
+    ""
+}
+
+// Every line of the compensated path, including the leads, must have a
+// complete disk sweep on the correct side. Endpoint checks alone can miss
+// a lead passing through an island. The generated offset adds a small
+// margin above the tolerance in sheet_intersects.
+priv fn cam_finish_clear(op:CamOp,walls:[CamSweep],r:f64,a:XY,b:XY) -> bool {
+    if !cam_xy_distinct(a,b) || !cam_in_region(op,a) { return false }
+    let segment=cam_wall(a,b)
+    for edge in walls {
+        if sheet_intersects(segment,edge,r) { return false }
+    }
+    true
+}
+
+priv fn cam_finish_approach(op:CamOp,walls:[CamSweep],side:f64,r:f64,mut track:Vec<XY>) -> str {
+    let n=track.len()
+    let best=0.0f64
+    let first=0u64
+    let entry=track[0]
+    let center=entry
+    for i in 0..n {
+        let a=track[i]
+        let b=track[(i+1)%n]
+        if !cam_finish_clear(op,walls,r,a,b) { return "Finish unreachable after cutter compensation" }
+        let distance=op.lead ?? { continue }
+        let length2=(b.x-a.x)*(b.x-a.x)+(b.y-a.y)*(b.y-a.y)
+        if length2<=best { continue }
+        let mid=XY {x:(a.x+b.x)*0.5,y:(a.y+b.y)*0.5}
+        let normal=cam_finish_normal(a,b,side)
+        let start=XY {x:mid.x+distance*normal.x,y:mid.y+distance*normal.y}
+        if cam_finish_clear(op,walls,r,start,mid) {
+            best=length2
+            first=(i+1)%n
+            entry=start
+            center=mid
+        }
+    }
+    if !op.lead.is_some() {
+        track.push(entry)
+        return ""
+    }
+    if best==0.0 { return "No unobstructed finish lead of the requested length" }
+    let result:Vec<XY>=[entry,center]
+    for k in 0..n { result.push(track[(k+first)%n]) }
+    result.push(center)
+    result.push(entry)
+    track=move result
+    ""
+}
+
+priv fn cam_finish_loops(job:CamJob,op:CamOp,index:u64,levels:u64,mut path:CamPath) -> str {
+    if op.step_over!=0.0 { return "Boundary finishing has no lateral stepover" }
+    let outline=op.clone()
+    if outline.points.is_empty() {
+        if !outline.islands.is_empty() || op.width<=0.0 || op.length<=0.0 {
+            return "Supply an outer boundary for the finish loops"
+        }
+        let x=op.x+op.width
+        let y=op.y+op.length
+        outline.points=[XY {x:op.x,y:op.y},XY {x,y:op.y},XY {x,y},XY {x:op.x,y}]
+        outline.x=0.0
+        outline.y=0.0
+        outline.width=0.0
+        outline.length=0.0
+    }
+    let radius=job.tool.diameter*0.5+op.allowance
+    let walls:Vec<CamSweep>=[]
+    let loops:Vec<RegionLoop>=[]
+    let error=cam_region_loops(job.stock,outline,radius*2.0,mut walls,mut loops)
+    if !error.is_empty() { return error }
+    for ring in loops {
+        let side=cam_finish_side(ring)
+        let track:Vec<XY>=[]
+        let issue=cam_finish_offset(ring,side,radius+CAM_XY_EPS,mut track)
+        if !issue.is_empty() { return "Boundary ${ring.key}: $issue" }
+        let why=cam_finish_approach(outline,walls,side,radius,mut track)
+        if !why.is_empty() { return "Boundary ${ring.key}: $why" }
+        let result=cam_xy_repeat(job,op,index,track,levels,mut path)
+        if !result.is_empty() { return result }
+    }
+    ""
+}

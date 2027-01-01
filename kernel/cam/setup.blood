@@ -4,10 +4,17 @@ namespace bloodform
 // independent of the position of the tool or operation in either list.
 priv fn cam_tool(job:CamJob,index:u64) -> CamTool {
     let id=job.operations[index].tool_id
+    let active=job.tool
     if id!=0 {
-        for tool in job.tools { if tool.id==id { return tool } }
+        for tool in job.tools { if tool.id==id { active=tool; break } }
     }
-    return job.tool
+    // Apply only to this station. The catalog and all other operations
+    // keep the saved tool dimensions and cutting data.
+    if job.operations[index].cutting is .Some(data) {
+        if data.feed>0.0 { active.feed=data.feed }
+        if data.plunge>0.0 { active.plunge=data.plunge }
+    }
+    active
 }
 
 priv fn cam_station(job:CamJob,index:u64) -> CamJob {
@@ -26,6 +33,10 @@ priv fn cam_cutting_tool(tool:CamTool,machine:str) -> bool {
 }
 
 priv fn cam_setup_check(job:CamJob) -> str {
+    if job.material.len()>80 || job.material.trim()!=job.material ||
+        job.material.contains("\n") || job.material.contains("\r") || job.material.contains("\t") {
+        return "Use a single stock material name up to 80 bytes"
+    }
     if job.version>1 { return "Unsupported manufacturing version" }
     if job.tool.id!=0 || !cam_cutting_tool(job.tool,job.machine) { return "Invalid default tool or holder" }
     for d in [job.origin.x,job.origin.y,job.origin.z] {
@@ -45,6 +56,15 @@ priv fn cam_setup_check(job:CamJob) -> str {
     let active=false
     for i in 0..job.operations.len() {
         let op:view CamOp=job.operations[i]
+        if op.cutting is .Some(data) {
+            if !data.material.is_empty() && data.material!=job.material {
+                return "Operation ${i+1}: cutting data requires the specified stock material"
+            }
+            if (data.feed==0.0 && data.plunge==0.0) ||
+                (data.feed!=0.0 && !cam_size(data.feed)) || (data.plunge!=0.0 && !cam_size(data.plunge)) {
+                return "Operation ${i+1}: supply a positive feed or plunge override in mm/min"
+            }
+        }
         if op.id>999999999 || (job.version==1 && op.id==0) { return "Operation ${i+1}: invalid ID" }
         if op.id!=0 {
             for j in 0..i {

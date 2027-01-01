@@ -6,6 +6,12 @@ BF-XYZ-1 is a fictional fixed Cartesian frame. Travel is âˆ’50 to 450 mm in X, â
 
 The inert UTF-8 .bfsim file has one parenthesized record per LF-terminated line. The writer serializes the revision, fixed mode, origin, park/load/lower transitions, ordered gauge moves and an end marker. The independent reader reconstructs tip positions, checks state, travel, spindle clearance, motion and feed against regenerated Blood results and rejects unsupported records. The reader rechecks the reconstructed cutter and holder sweeps and requires byte-for-byte identity with the reviewed serialization. Axis drift over 0.0000001 mm is rejected. Revision checks detect accidental mismatch. They provide no authentication.
 
+## Save the verification record
+
+After **Verify saved file** accepts the bytes you selected, use **Save verification record**. Keep this JSON next to the file and its setup review. The record contains the byte count, BLAKE3 digest, setup revision, simulated profile, writer and interpreter versions, event and tool load counts, maximum measured drift and acceptance limit. A new file selection clears the previous result. Failed verification produces no record.
+
+The record is unsigned and can be edited. Reopen the associated setup and verify the actual file to reproduce it. The controller stays unassigned and `qualified` stays false. The workbench accepts no receipt as proof of qualification.
+
 ## Physical qualification remains closed
 
 A generic post can inform a future review. The responsible owner must supply a specific machine and control build, enabled options, exact frame tree, offsets and tooling, fixed bodies, operating limits, documented control semantics and approved cases. A separate review must record versioned interpreter and post evidence, exact serialized file tests, independent inspection, restrictions, sign-off and rollback. Any change invalidates that decision until repeated. There is no transfer or execution command.

@@ -1,0 +1,35 @@
+namespace bloodform
+
+@derive(std.Json)
+priv struct CamRevisionRequest { job:str,features:Vec<Feature>,attached:bool }
+
+@derive(std.Json)
+priv struct CamInputRevision {
+    algorithm:str="stock-v2"
+    inputs:str,design:str,attached:bool
+}
+
+// Only the typed, authored inputs enter these keys. Folder and camera state
+// have no geometric meaning. Even a manually positioned setup belongs to a
+// specific part and needs review if the part changes underneath it.
+priv fn cam_input_revision(job:CamJob,features:[Feature],attached:bool) -> CamInputRevision {
+    let inputs=std.enc.hex_32(std.hash.blake3(std.bytes.of_str(std.json.encode(job))))
+    let digest=std.hash.Blake3.new()
+    for f in features { digest.update(std.bytes.of_str(std.json.encode(f))) }
+    CamInputRevision {inputs:move inputs,design:std.enc.hex_32(digest.finish()),attached}
+}
+
+// A draft may be incomplete. A matching key never validates motion or grants
+// access to a report. Only a successful plan may replace the last valid key.
+@export("cad_cam_revision")
+pub fn cam_revision(data:[u8],mut out:[u8]) -> i32 {
+    if data.len()>3145728 { return -12 }
+    let raw=data.to_str() ?? { return -13 }
+    let request=std.json.decode<CamRevisionRequest>(raw) ?? { return -13 }
+    if request.job.len()>1048576 { return -12 }
+    let job=std.json.decode<CamJob>(request.job) ?? { return -13 }
+    let value=std.json.Value.parse(request.job) ?? { return -13 }
+    if !cam_keys(value,"job") || job.version>1 { return -13 }
+    let revision=cam_input_revision(job,request.features,request.attached)
+    cam_write(std.json.encode(revision),mut out)
+}

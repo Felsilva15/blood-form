@@ -13,12 +13,21 @@ priv fn setup_number(key:str,title:str,n:f64) -> str {
     "<label><span>${label_text(title)}</span>$field</label>"
 }
 
+priv fn setup_material(key:str,title:str,text:str) -> str {
+    let field=entry(title,Entry {attrs:"name=\"$key\" maxlength=\"80\"",value:text.clone()})
+    "<label><span>${label_text(title)}</span>$field</label>"
+}
+
 priv fn setup_dims(prefix:str,b:SetupBox) -> str {
     let out=setup_number("$prefix.x","$prefix X",b.x)
     out.push(setup_number("$prefix.y","$prefix Y",b.y))
     out.push(setup_number("$prefix.z","$prefix Z",b.z))
-    out.push(setup_number("$prefix.width","Width",b.width))
-    out.push(setup_number("$prefix.length","Length",b.length))
+    if b.shape is .Some(.cylinder) {
+        out.push(setup_number("$prefix.width","Diameter",b.width))
+    } else {
+        out.push(setup_number("$prefix.width","Width",b.width))
+        out.push(setup_number("$prefix.length","Length",b.length))
+    }
     out.push(setup_number("$prefix.height","Height",b.height))
     out
 }
@@ -37,6 +46,7 @@ priv fn setup_stock(s:State,job:SetupJob) -> str {
     out.push(setup_number("stock.depth",if turn { "Bar length" } else { "Stock depth" },job.stock.depth))
     out.push(setup_number("clearance","Clearance",job.clearance))
     if job.machine=="mill" { out.push(setup_number("near","Near miss · mm",job.near)) }
+    out.push(setup_material("material","Stock material",job.material))
     if !job.bands.is_empty() {
         let options=option("false","As supplied",!job.flip)
         options.push(option("true","Flip stock",job.flip))
@@ -53,10 +63,13 @@ priv fn setup_stock(s:State,job:SetupJob) -> str {
     } else { out.push(setup_button("add-travel","Add travel limits",false)) }
     if job.machine=="mill" {
         for i in 0..job.fixtures.len() {
-            out.push("<fieldset class=\"cam-fields\"><legend>Fixture ${i+1}</legend>${setup_dims("fixture.$i",job.fixtures[i])}</fieldset>")
+            out.push(setup_fixture_fields(i,job.fixtures[i]))
             out.push(setup_button("remove-fixture:$i","Remove fixture ${i+1}",false))
         }
+        out.push("<div class=\"setup-line\">")
         out.push(setup_button("add-fixture","Add fixture",job.fixtures.len()>=64))
+        out.push(setup_button("add-fixture-cylinder","Add cylinder",job.fixtures.len()>=64))
+        out.push("</div>")
     }
     let choices=""
     for key in ["mill","lathe","laser","plasma"] { choices.push(option(key,key,job.machine==key)) }
@@ -69,6 +82,7 @@ priv fn setup_tools(job:SetupJob,op:SetupCut,opened:bool) -> str {
     let .Some(t)=setup_tool(job,op.tool_id) else { return "Unavailable tool" }
     let beam=job.machine=="laser" || job.machine=="plasma"
     let out=disclosure("class=\"setup-section\"","Tool · ${cam_measure(t.diameter)} mm · ${cam_measure(t.feed)} mm/min",opened)
+    let data=op.cutting.clone() ?? CuttingData {}
     let choices=option("0","Default · ${cam_measure(job.tool.diameter)} mm",op.tool_id==0)
     for tool in job.tools {
         choices.push(option("${tool.id}","Tool ${tool.id} · ${cam_measure(tool.diameter)} mm",tool.id==op.tool_id))
@@ -94,6 +108,11 @@ priv fn setup_tools(job:SetupJob,op:SetupCut,opened:bool) -> str {
             else { "Stickout must cover the full flute. Fixture and stock checks use a cylindrical holder." }
         out.push("<p class=\"cam-note\">$msg</p>")
     }
+    out.push("<fieldset class=\"cam-fields\"><legend>This operation only</legend>")
+    out.push(setup_number("cutting.feed","Feed override",data.feed))
+    out.push(setup_number("cutting.plunge",if beam { "Pierce override" } else { "Plunge override" },data.plunge))
+    out.push(setup_material("cutting.material","Required material",data.material))
+    out.push("</fieldset><p class=\"cam-note\">Use mm/min. Zero inherits the tool rate. To restrict an override, enter the exact stock material from Setup.</p>")
     out.push("</details>")
     out
 }
@@ -119,7 +138,8 @@ priv fn setup_parameters(job:SetupJob,op:SetupCut) -> str {
             if bore || pocket { out.push(setup_number("width",if pocket { "Pocket width" } else { "Bore diameter" },op.width)) }
             if pocket { out.push(setup_number("length","Pocket length",op.length)) }
         }
-        if pocket { out.push(setup_number("allowance","Wall allowance",op.allowance)) }
+        if pocket || key=="region" { out.push(setup_number("allowance","Wall allowance",op.allowance)) }
+        if key=="finish" { out.push(setup_number("lead","Entry and exit lead",op.lead ?? 0.0)) }
         if key=="adaptive" { out.push(setup_number("engagement","Engagement · °",op.engagement)) }
         if surface && key!="relief" { out.push(setup_number("allowance","Vertical allowance",op.allowance)) }
         if key=="hybrid" { out.push(setup_number("transition","Steep from · °",op.transition ?? 45.0)) }
@@ -169,14 +189,14 @@ priv fn setup_parameters(job:SetupJob,op:SetupCut) -> str {
         let input=entry("XY points",Entry {attrs:"name=\"points\" rows=\"4\" spellcheck=\"false\"",multiline:true,value:move points})
         out.push("<label class=\"cam-points\">X,Y per line (mm)$input</label>")
     }
-    if key=="region" {
+    if key=="region" || (key=="finish" && !op.points.is_empty()) {
         let points=""
         for loop_points in op.islands {
             for p in loop_points { points.push("${p.x},${p.y}\n") }
             points.push("\n")
         }
         let input=entry("Island boundaries",Entry {attrs:"name=\"islands\" rows=\"4\" spellcheck=\"false\"",multiline:true,value:move points})
-        out.push("<label class=\"cam-points\">Islands · blank line between loops$input</label>")
+        out.push("<label class=\"cam-points\">Inner loops · alternate solid and pocket, blank line between loops$input</label>")
     }
     out
 }

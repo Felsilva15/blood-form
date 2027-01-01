@@ -5,10 +5,10 @@ namespace workbench
 @derive(std.Json)
 priv struct SetupSheet {
     job:SetupJob,revision:str,frame:str
-    units:str="mm, mm/min, mm³",interpolation:str="",time_basis:str="",limits:str="",algorithm:str=""
+    units:str="mm, mm/min, mm³",interpolation:str="",checks:str="",time_basis:str="",limits:str="",algorithm:str=""
 }
 @derive(Copy,std.Json)
-priv struct SetupEvent { op:u64,at:u64,tool_id:u64,operation_id:u64 }
+priv struct SetupEvent { op:u64,at:u64,end_at:u64=0,tool_id:u64,operation_id:u64 }
 @derive(Copy,std.Json)
 priv struct SetupCheckpoint { op:u64,at:u64,removed:f64 }
 @derive(Copy,std.Json)
@@ -99,15 +99,24 @@ priv fn setup_sheet_op(job:SetupJob,i:u64) -> str {
     if op.step_down>0.0 { cuts.push("Step down ${op.step_down} ") }
     if op.step_over>0.0 { cuts.push("Step over ${op.step_over} ") }
     if op.allowance>0.0 { cuts.push("Allowance ${op.allowance} ") }
-    if op.engagement>0.0 { cuts.push("Target ${op.engagement}°") }
+    if op.engagement>0.0 { cuts.push("Target ${op.engagement}° ") }
     if setup_surface(op.kind) && op.width>0.0 { source.push(" · Window X ${op.x} Y ${op.y}") }
     if op.transition is .Some(angle) { cuts.push("Transition $angle° ") }
-    if op.scallop>0.0 { cuts.push("Scallop ${op.scallop} mm") }
+    if op.scallop>0.0 { cuts.push("Scallop ${op.scallop} mm ") }
+    if op.cutting is .Some(data) {
+        if data.feed>0.0 { cuts.push("Feed ${data.feed} ") }
+        if data.plunge>0.0 { cuts.push("Plunge ${data.plunge} ") }
+        if !data.material.is_empty() { cuts.push("For ${escape(data.material)} ") }
+    }
+    if op.lead is .Some(distance) { cuts.push("Lead $distance ") }
     if cuts.is_empty() { cuts="Through" }
     "<tr><th scope=\"row\">${i+1}$id</th><td>$name$state</td><td>$tool</td><td>$source</td><td>$cuts</td></tr>"
 }
 
 priv fn setup_sheet_box(title:str,b:SetupBox) -> str {
+    if b.shape is .Some(.cylinder) {
+        return "<tr><th scope=\"row\">$title</th><td>${b.x}, ${b.y}, ${b.z}</td><td>Ø ${b.width} × ${b.height} high</td></tr>"
+    }
     "<tr><th scope=\"row\">$title</th><td>${b.x}, ${b.y}, ${b.z}</td><td>${b.width} × ${b.length} × ${b.height}</td></tr>"
 }
 
@@ -145,12 +154,20 @@ priv fn setup_sheet_body(review:SetupReview,summary:CamSummary) -> str {
         out.push("<p>${job.bands.len()} stock bands · $orientation</p>")
     }
     out.push("<p>${escape(sheet.frame)} ${escape(sheet.interpolation)}</p>")
+    out.push("<p>${escape(sheet.checks)}</p>")
+    if !job.material.is_empty() { out.push("<p><b>Stock material</b> ${escape(job.material)}</p>") }
     out.push("<p><b>Units</b> ${escape(sheet.units)}</p>")
     if job.travel.is_some() || !job.fixtures.is_empty() {
         out.push("<table><thead><tr><th>Envelope</th><th>Lower XYZ</th><th>Size XYZ</th></tr></thead><tbody>")
         if job.travel is .Some(box) { out.push(setup_sheet_box("Travel",box)) }
-        for i in 0..job.fixtures.len() { out.push(setup_sheet_box("Fixture ${i+1}",job.fixtures[i])) }
+        for i in 0..job.fixtures.len() { out.push(setup_sheet_box(setup_fixture_title(i,job.fixtures[i]),job.fixtures[i])) }
         out.push("</tbody></table>")
+        for b in job.fixtures {
+            if b.shape is .Some(.cylinder) {
+                out.push("<p>For each vertical cylinder, lower XYZ marks the corner of its bounding square at the base.</p>")
+                break
+            }
+        }
     }
     out.push("<h3>Tool list</h3><table><thead><tr><th>Tool</th><th>Ø</th><th>Flute</th><th>Feed</th><th>Plunge</th><th>Holder</th></tr></thead><tbody>")
     out.push(setup_sheet_tool(job.tool))
@@ -158,6 +175,14 @@ priv fn setup_sheet_body(review:SetupReview,summary:CamSummary) -> str {
     out.push("</tbody></table><h3>Sequence</h3><table><thead><tr><th>Order</th><th>Operation</th><th>Tool</th><th>Target</th><th>Settings</th></tr></thead><tbody>")
     for i in 0..job.operations.len() { out.push(setup_sheet_op(job,i)) }
     out.push("</tbody></table><h3>Simulation</h3>")
+    if !review.tooling.is_empty() {
+        out.push("<table><thead><tr><th>Operation</th><th>Tool</th><th>Start position</th><th>Final move</th></tr></thead><tbody>")
+        for event in review.tooling {
+            let name=if event.tool_id==0 { "Default" } else { "Tool ${event.tool_id}" }
+            out.push("<tr><td>${event.op+1}</td><td>$name</td><td>${event.at}</td><td>${event.end_at}</td></tr>")
+        }
+        out.push("</tbody></table>")
+    }
     out.push("<p>Feed time ${cam_measure(summary.feed_minutes)} min · Cutting ${cam_measure(summary.cut_mm)} mm · Rapid ${cam_measure(summary.rapid_mm)} mm</p>")
     out.push("<p>${escape(sheet.time_basis)}</p>")
     out.push("<p>Removed ${cam_measure(summary.removed)} mm³ · Bounds ${cam_measure(review.removed_min)}–${cam_measure(review.removed_max)} mm³ · Remaining ${cam_measure(summary.remaining)} mm³</p>")
