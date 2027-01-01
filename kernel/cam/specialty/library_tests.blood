@@ -1,0 +1,42 @@
+namespace bloodform
+
+priv fn panel_catalog_case() -> str {
+    r#"{"process":"router","units":"mm","tool":"Bit","tools":[{"id":1,"name":"Bit","process":"router","cutter":4,"flute":12,"step_down":3,"feed":300,"head":4},{"id":2,"name":"Beam","process":"laser","kerf":1,"feed":600,"head":3}],"sheets":[{"id":1,"width":120,"length":80,"thickness":6}],"parts":[{"id":1,"width":40,"length":30,"thickness":6,"quantity":2,"grain":true,"holes":[{"x":12,"y":12,"diameter":10}]}],"spacing":10,"margin":6,"tab":4}"#
+}
+
+test "CAM specialty library resolves a named cutter identically to explicit panel settings" {
+    let raw=panel_catalog_case()
+    let text=nest_request(raw)
+    assert text.contains("snapshot")
+    let library=std.json.decode<PanelReport>(text)?
+    let direct=std.json.decode<PanelReport>(nest_request(panel_demo()))?
+    assert std.json.encode(library.moves)==std.json.encode(direct.moves)
+    assert std.json.encode(library.stock)==std.json.encode(direct.stock)
+    assert library.feed_minutes==direct.feed_minutes
+    assert nest_request(raw.replace("Beam","Bit")).contains("Ambiguous")
+    assert nest_request(raw.replace("mm","inch")).contains("units")
+    assert nest_request(raw.replace(r#""tool":"Bit""#,r#""tool":"Absent""#)).contains("Unknown")
+}
+
+test "CAM specialty library checks the swept head against a fixture between rapid endpoints" {
+    let raw=panel_catalog_case()
+    let altered=raw.replace(r#""tab":4"#,r#""tab":4,"fixtures":[{"id":8,"sheet":1,"x":50,"y":17,"width":1,"length":2}]"#)
+    let issue=nest_request(altered)
+    assert issue.contains("fixture 8") && issue.contains("move")
+    let tangency=altered.replace(r#""x":50,"y":17,"width":1"#,r#""x":0,"y":10,"width":2"#)
+    assert nest_request(tangency).contains("fixture 8")
+    let safe=tangency.replace(r#""width":2,"length":2"#,r#""width":1.99,"length":2"#)
+    assert nest_request(safe).contains("placements")
+}
+
+test "CAM specialty library refuses unsupported head motion in verification" {
+    let job=std.json.decode<PanelJob>(panel_demo())?
+    let result=std.json.decode<PanelReport>(nest_request(panel_demo()))?
+    let station=CamJob {machine:"mill",stock:CamStock {width:120.0,length:80.0,depth:6.0},clearance:5.0,
+        tool:CamTool {diameter:4.0,flute:12.0,feed:300.0,plunge:300.0},operations:[CamOp {kind:"trace"}]}
+    result.moves[0].kind="tilt"
+    assert panel_verify(job,station,job.sheets[0],0,mut result).contains("Unsupported")
+    result.moves[0].kind="rapid"
+    result.moves[1].kind="pierce"
+    assert panel_verify(job,station,job.sheets[0],0,mut result).contains("Unsupported")
+}

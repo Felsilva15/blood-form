@@ -4,7 +4,9 @@ namespace bloodform
 // synchronization. Reject unknown and repeated fields at every level.
 priv fn specialty_keys(value:std.json.Value,group:str) -> bool {
     let allowed=match group {
-        "nest"=>" process sheets parts zones spacing margin tab feed head cutter flute step_down kerf clearance "
+        "nest"=>" process sheets parts zones spacing margin tab feed head cutter flute step_down kerf clearance units tool tools fixtures "
+        "tools"=>" id name process head feed cutter flute step_down kerf "
+        "fixtures"=>" id sheet x y width length "
         "sheets"=>" id width length thickness "
         "parts"=>" id width length thickness quantity grain sheet holes points "
         "holes"=>" x y diameter "
@@ -19,11 +21,12 @@ priv fn specialty_keys(value:std.json.Value,group:str) -> bool {
     if keys.len()>16 { return false }
     for i in 0..keys.len() {
         let key=keys.get(i).clone()
+        if group=="tools" && std.json.encode(values.get(i))=="null" { return false }
         if key.is_empty() || key.contains(" ") || !allowed.contains(" $key ") { return false }
         for j in 0..i { if keys.get(j)==key { return false } }
         if key=="stock" || key=="travel" || key=="thread" {
             if !specialty_keys(values.get(i),key) { return false }
-        } else if key=="sheets" || key=="parts" || key=="holes" || key=="zones" || key=="top" || key=="bottom" || key=="points" {
+        } else if key=="tools" || key=="fixtures" || key=="sheets" || key=="parts" || key=="holes" || key=="zones" || key=="top" || key=="bottom" || key=="points" {
             let .List {items}=values.get(i) else { return false }
             for j in 0..items.len() {
                 if !specialty_keys(items.get(j),key) { return false }
@@ -39,6 +42,8 @@ priv fn nest_request(raw:str) -> str {
     let value=std.json.Value.parse(raw) ?? { return invalid }
     if !specialty_keys(value,"nest") { return invalid }
     let report=PanelReport {}
+    let resolution=panel_resolve(raw,value,mut job,mut report)
+    if !resolution.is_empty() { return std.json.encode(CamError {error:move resolution}) }
     let issue=panel_generate(job,mut report)
     if !issue.is_empty() { return std.json.encode(CamError {error:move issue}) }
     std.json.encode(report)
