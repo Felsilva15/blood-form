@@ -4,6 +4,18 @@ namespace workbench
 priv struct IndexReview { lower:f64,upper:f64,removed:f64,cuts:Vec<f64> }
 
 priv fn workcell_request(s:State) -> str {
+    if s.query=="pocket" && s.region_name=="lab-guide" {
+        return r#"{
+  "mode": "pocket", "radius": 3, "reach": 16, "holder": 6, "length": 12,
+  "feed": 120, "tolerance": 0.005, "pitch": 1.5, "scallop": 0.11, "floor": -0.51,
+  "curve": [
+    {"x": -8, "y": -5, "z": -0.5, "i": 0.5, "j": 0, "k": 0.8660254037844386},
+    {"x": 8, "y": 5, "z": -0.5, "i": 0, "j": 0.6, "k": 0.8}
+  ],
+  "samples": [{"x": 0, "y": 0}, {"x": -8, "y": 0, "floor": 0}, {"x": 0, "y": 5, "floor": 0}],
+  "fixtures": []
+}"#
+    }
     if s.query=="open" && s.region_name=="lab-guide" { return "{\n  \"mode\": \"guide\", \"radius\": 3, \"reach\": 16, \"holder\": 6, \"length\": 12,\n  \"feed\": 120, \"tolerance\": 0.01, \"rewind\": true, \"fixtures\": [],\n  \"samples\": [{\"x\":0,\"y\":4},{\"x\":0,\"y\":10,\"floor\":0}],\n  \"curve\": [\n    {\"x\": -8, \"y\": 0, \"z\": 2.5, \"i\": 0.5, \"j\": 0, \"k\": 0.8660254037844386},\n    {\"x\": 0, \"y\": 4, \"z\": 2.6, \"i\": 0, \"j\": 0.6, \"k\": 0.8},\n    {\"x\": 8, \"y\": 0, \"z\": 2.5, \"i\": -0.5, \"j\": 0, \"k\": 0.8660254037844386}\n  ]\n}\n" }
     if s.query=="open" { return "{\n  \"stock\": {\"width\": 20, \"length\": 20, \"depth\": 20},\n  \"pitch\": 0.5, \"radius\": 2.5, \"reach\": 24, \"holder\": 4, \"length\": 12,\n  \"fixtures\": [],\n  \"cuts\": [\n    {\"x\": 0, \"y\": 0, \"z\": 10, \"b\": 0, \"c\": 0, \"depth\": 20},\n    {\"x\": 10, \"y\": 0, \"z\": 0, \"b\": 90, \"c\": 0, \"depth\": 20}\n  ]\n}\n" }
     let text=if s.query=="import" { s.laboratory_input.clone() } else { value(s,"request") }

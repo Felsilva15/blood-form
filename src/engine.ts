@@ -1605,6 +1605,16 @@ export async function startEngine(wasm: BufferSource) {
         seconds: number
         maximum: number
         azimuth: number
+        pocket?: {
+          passes: number
+          pitch: number
+          width: number
+          length: number
+          inset: number
+          margin: number
+          low: number
+          crest: number
+        }
         sections: { x: number; y: number; height: number; low: number; high: number }[]
         qualified: boolean
         moves: {

@@ -8,6 +8,9 @@ priv struct GuideCheck { x:f64,y:f64,floor:f64= -1000.0 }
 priv struct GuideSection { x:f64,y:f64,height:f64,low:f64,high:f64 }
 @derive(std.Json)
 priv struct GuideJob {
+    @std.Json(omit_empty) pitch:Option<f64> = .None
+    @std.Json(omit_empty) scallop:Option<f64> = .None
+    @std.Json(omit_empty) floor:Option<f64> = .None
     avoid:bool=false,samples:Vec<GuideCheck> = []
     mode:str,radius:f64,reach:f64,holder:f64,length:f64,feed:f64,tolerance:f64
     rewind:bool=false,drum:f64=0.0,curve:Vec<GuidePoint>,fixtures:Vec<CamBox> = []
@@ -18,6 +21,7 @@ priv struct GuideMove {
 }
 @derive(std.Json)
 priv struct GuideReport {
+    @std.Json(omit_empty) pocket:Option<GuidePocketReport> = .None
     azimuth:f64=0.0,sections:Vec<GuideSection> = []
     moves:Vec<GuideMove> = [],seconds:f64=0.0,maximum:f64=0.0,qualified:bool=false
 }
@@ -217,6 +221,12 @@ priv fn guide_sections(job:GuideJob,mut result:GuideReport) -> str {
 }
 
 priv fn guide_run(job:GuideJob,mut result:GuideReport) -> str {
+    if job.mode=="pocket" { return guide_pocket(job,mut result) }
+    if job.pitch.is_some() || job.scallop.is_some() || job.floor.is_some() { return "Surface constraints require pocket mode" }
+    guide_follow(job,mut result)
+}
+
+priv fn guide_follow(job:GuideJob,mut result:GuideReport) -> str {
     if job.samples.len()>128 || (job.mode=="wrap" && (!job.samples.is_empty() || job.avoid || job.rewind)) {
         return "Unsupported sample or rotary options"
     }
