@@ -81,6 +81,7 @@ export function camDialog(
             tooling,
             engagement: report.engagement,
             surface: report.surface,
+            turning_bound: report.turning_bound,
             checkpoints: checkpoints.map(({ op, at, removed }) => ({ op, at, removed })),
             clearance_min,
             clearance_pair,

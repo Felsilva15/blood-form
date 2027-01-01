@@ -4,7 +4,7 @@ namespace bloodform
 // an unfamiliar setting (especially a fixture or a limit) is ambiguous.
 priv fn cam_keys(value:std.json.Value,group:str) -> bool {
     let allowed=match group {
-        "job"=>" version origin tools machine stock tool clearance operations fixtures resolution bands flip travel review near "
+        "job"=>" version origin tools machine stock tool clearance operations fixtures resolution bands flip travel review near chuck "
         "index"=>" stock pitch radius reach holder length fixtures cuts "
         "cuts"=>" x y z b c depth "
         "pilot"=>" profile job features file "
@@ -14,10 +14,12 @@ priv fn cam_keys(value:std.json.Value,group:str) -> bool {
         "path"=>" moves "
         "moves"=>" op kind x y z feed "
         "checkpoint"=>" at op key removed heights "
+        "chuck"=>" front grip grip_radius jaw_radius body_radius body_length advance "
+        "profile"=>" x length "
         "stock"=>" width length depth radius "
-        "tool" | "tools"=>" id ball diameter flute feed plunge stickout holder_diameter holder_length "
+        "tool" | "tools"=>" id ball diameter flute feed plunge stickout holder_diameter holder_length nose_radius "
         "origin"=>" x y z "
-        "operations"=>" id tool_id suppressed kind target allowance engagement scallop x y z width length depth step_down step_over points islands columns rows heights "
+        "operations"=>" id tool_id suppressed kind target allowance engagement scallop profile section_limit x y z width length depth step_down step_over points islands columns rows heights "
         "points"=>" x y "
         "fixtures" | "travel"=>" x y z width length height "
         "bands"=>" z length outer inner "
@@ -29,7 +31,7 @@ priv fn cam_keys(value:std.json.Value,group:str) -> bool {
         let key=keys.get(i).clone()
         if key.is_empty() || key.contains(" ") || !allowed.contains(" $key ") { return false }
         for j in 0..i { if keys.get(j)==key { return false } }
-        if key=="path" || key=="checkpoint" || key=="origin" || key=="stock" || key=="tool" || key=="travel" {
+        if key=="chuck" || key=="path" || key=="checkpoint" || key=="origin" || key=="stock" || key=="tool" || key=="travel" {
             if !cam_keys(values.get(i),key) { return false }
         } else if key=="islands" {
             let .List {items}=values.get(i) else { return false }
@@ -39,7 +41,7 @@ priv fn cam_keys(value:std.json.Value,group:str) -> bool {
                     if !cam_keys(points.get(j),"points") { return false }
                 }
             }
-        } else if key=="cuts" || key=="moves" || key=="tools" || key=="operations" || key=="points" || key=="fixtures" || key=="bands" {
+        } else if (key=="profile" && group=="operations") || key=="cuts" || key=="moves" || key=="tools" || key=="operations" || key=="points" || key=="fixtures" || key=="bands" {
             let .List {items}=values.get(i) else { return false }
             for k in 0..items.len() {
                 if !cam_keys(items.get(k),key) { return false }
@@ -55,7 +57,10 @@ priv fn cam_beam(job:CamJob) -> bool { job.machine=="laser" || job.machine=="pla
 
 priv fn cam_validate(job:CamJob) -> str {
     if !job.near.is_finite() || job.near<0.0 || job.near>100000.0 ||
-        (job.near>0.0 && job.machine!="mill") { return "Near miss limit requires a mill and a distance in [0, 100000] mm" }
+        (job.near>0.0 && job.machine!="mill" && job.machine!="lathe") { return "Near miss limit requires a mill or lathe and a distance in [0, 100000] mm" }
+    if job.chuck is .Some(chuck) {
+        if job.machine!="lathe" || !turn_chuck_valid(chuck) { return "Invalid lathe chuck or grip dimensions" }
+    }
     let stock=job.stock
     let tool=job.tool
     if !cam_size(stock.depth) || !cam_size(job.clearance) ||
@@ -89,9 +94,17 @@ priv fn cam_validate(job:CamJob) -> str {
             (op.kind!="guided" && op.kind!="parallel" && op.kind!="radial")) {
             return "Scallop control needs positive height and parallel, radial or guided passes"
         }
-        if op.allowance!=0.0 && (!cam_size(op.allowance) || job.machine!="mill" ||
-            (op.kind!="pocket" && op.kind!="finish" && op.kind!="adaptive" && op.kind!="rest" && (!cam_surface(op.kind) || op.kind=="relief"))) {
-            return "Allowance requires a pocket or finishing surface"
+        if op.allowance!=0.0 && (!cam_size(op.allowance) ||
+            !((job.machine=="mill" && (op.kind=="pocket" || op.kind=="finish" || op.kind=="adaptive" || op.kind=="rest" || (cam_surface(op.kind) && op.kind!="relief"))) ||
+              (job.machine=="lathe" && op.kind=="turn-profile"))) {
+            return "Radial allowance requires a mill pocket, finishing surface or turning profile"
+        }
+        if op.section_limit!=0.0 && (!cam_size(op.section_limit) || job.machine!="lathe" ||
+            (op.kind!="turn" && op.kind!="turn-profile")) {
+            return "Section limit requires OD turning"
+        }
+        if op.profile.len()>64 || (!op.profile.is_empty() && (job.machine!="lathe" || op.kind!="turn-profile")) {
+            return "Use up to 64 stations on a turning profile"
         }
         if !op.islands.is_empty() && (job.machine!="mill" || op.kind!="region") {
             return "Islands require a milling region"

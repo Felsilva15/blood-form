@@ -1,0 +1,118 @@
+namespace bloodform
+
+priv fn profiled_turn() -> str {
+    r#"{"machine":"lathe","review":true,"stock":{"radius":16,"depth":60},"clearance":4,"tool":{"diameter":2,"flute":36,"feed":160,"plunge":70},"chuck":{"front":-40,"grip":10,"grip_radius":16,"jaw_radius":24,"body_radius":30,"body_length":15,"advance":3},"operations":[{"kind":"turn-profile","profile":[{"x":8,"length":10},{"x":10,"length":8},{"x":12,"length":12}],"allowance":1,"section_limit":120,"step_down":2},{"kind":"turn-profile","profile":[{"x":8,"length":10},{"x":10,"length":8},{"x":12,"length":12}],"step_down":1}]}"#
+}
+
+test "CAM profile cuts stepped stock with bounded radial engagements and a separate finish" {
+    let response=cam_request(profiled_turn())
+    assert !response.contains("error")
+    let r=std.json.decode<CamResult>(response)?
+    assert r.bands.len()==4 && r.bands[0].outer==8.0 && r.bands[0].length==10.0
+    assert r.bands[1].outer==10.0 && r.bands[1].length==8.0
+    assert r.bands[2].outer==12.0 && r.bands[2].length==12.0 && r.bands[3].length==30.0
+    let exact=PI*(192.0*10.0+156.0*8.0+112.0*12.0)
+    assert (r.removed-exact).abs()<1e-7
+    let before=16.0
+    for m in r.path.moves {
+        if m.op>0 { break }
+        if m.kind=="cut" && m.x<16.0 && m.z== -10.0 {
+            assert PI*(before*before-m.x*m.x)<=120.0+1e-9
+            before=m.x
+        }
+    }
+    assert before==9.0
+}
+
+test "CAM profile finite holder and jaws are separate from insert contact" {
+    let raw=r#"{"machine":"lathe","stock":{"radius":16,"depth":60},"clearance":4,"tool":{"diameter":2,"flute":40,"stickout":10,"holder_diameter":12,"holder_length":9,"feed":180,"plunge":75},"chuck":{"front":-34,"grip":10,"grip_radius":16,"jaw_radius":28,"body_radius":30,"body_length":15},"operations":[{"kind":"turn","x":12,"length":30,"step_down":2}]}"#
+    let issue=cam_request(raw)
+    assert issue.contains("jaw") && issue.contains("holder") && issue.contains("move")
+}
+
+test "CAM profile fails closed on stock advance without enough jaw engagement" {
+    let raw=r#"{"machine":"lathe","stock":{"radius":16,"depth":60},"clearance":4,"tool":{"diameter":2,"flute":40,"feed":180,"plunge":75},"chuck":{"front":-44,"grip":10,"grip_radius":16,"jaw_radius":28,"body_radius":30,"body_length":15,"advance":7},"operations":[{"kind":"turn","x":12,"length":30,"step_down":2}]}"#
+    assert cam_request(raw).contains("grip")
+}
+
+test "CAM profile round insert preserves shoulder material with bounded radial error" {
+    let raw=r#"{"machine":"lathe","stock":{"radius":16,"depth":60},"clearance":4,"tool":{"diameter":2,"flute":40,"nose_radius":0.4,"feed":180,"plunge":75},"operations":[{"kind":"turn","x":12,"length":30,"step_down":2}]}"#
+    let response=cam_request(raw)
+    assert response.contains("turning_bound")
+    let result=std.json.decode<CamResult>(response)?
+    assert result.bands.len()>4 && result.bands[0].outer==12.0
+    assert (result.bands[0].length-29.6).abs()<1e-9
+    assert result.removed<PI*112.0*30.0 && result.removed_max>=result.removed
+}
+
+test "CAM profile round groove protects both shoulders" {
+    let raw=r#"{"machine":"lathe","stock":{"radius":16,"depth":60},"clearance":4,"tool":{"diameter":2,"flute":40,"nose_radius":1,"feed":180,"plunge":75},"operations":[{"kind":"groove","x":12,"z":-10,"length":2,"step_down":1}]}"#
+    let response=cam_request(raw)
+    assert !response.contains("error")
+    let result=std.json.decode<CamResult>(response)?
+    assert result.bands.len()>6
+    let last=result.bands.len()-1
+    for i in 1..last {
+        assert (result.bands[i].outer-result.bands[last-i].outer).abs()<1e-9
+        assert result.bands[i].outer>=12.0 && result.bands[i].outer<=13.0
+    }
+}
+
+test "CAM profile named revolution follows the radial CAD section" {
+    let fs:Vec<Feature>=[Feature {name:"Section",sketch:true,width:8.0,length:20.0,x:4.0},
+        Feature {name:"Shaft",profile:1,form:1}]
+    let raw=r#"{"machine":"lathe","stock":{"radius":16,"depth":60},"clearance":4,"tool":{"diameter":2,"flute":40,"feed":180,"plunge":75},"operations":[{"kind":"turn-profile","target":"Shaft","step_down":2}]}"#
+    let report=cam_request_for(raw,fs)
+    assert !report.contains("error")
+    let result=std.json.decode<CamResult>(report)?
+    assert result.bands.len()==2 && result.bands[0].outer==8.0 && result.bands[0].length==20.0
+    fs[0].width=10.0
+    fs[0].x=5.0
+    let changed=std.json.decode<CamResult>(cam_request_for(raw,fs))?
+    assert changed.bands[0].outer==10.0
+    fs[1].turn_degrees=180.0
+    assert cam_request_for(raw,fs).contains("error")
+}
+
+test "CAM profile rejects a holder entering material and an oversized boring bar" {
+    let outside=r#"{"machine":"lathe","stock":{"radius":16,"depth":60},"clearance":4,"tool":{"diameter":2,"flute":40,"stickout":2,"holder_diameter":8,"holder_length":9,"feed":180,"plunge":75},"operations":[{"kind":"turn","x":10,"length":30,"step_down":2}]}"#
+    let bore=r#"{"machine":"lathe","stock":{"radius":16,"depth":60},"clearance":4,"tool":{"diameter":4,"flute":40,"feed":180,"plunge":75},"tools":[{"id":2,"diameter":5,"flute":30,"feed":120,"plunge":60}],"operations":[{"kind":"drill","length":20,"step_down":5},{"kind":"bore","x":6,"length":12,"tool_id":2,"step_down":2}]}"#
+    assert cam_request(outside).contains("holder / stock")
+    assert cam_request(bore).contains("bar diameter")
+}
+
+test "CAM profile identifies increasing OD steps from a coaxial CAD solid" {
+    let fs:Vec<Feature>=[Feature {name:"Back",shape:1,width:24.0,depth:8.0},
+        Feature {name:"Front",shape:1,width:16.0,depth:10.0,reference:1}]
+    let raw=r#"{"machine":"lathe","stock":{"radius":16,"depth":60},"clearance":4,"tool":{"diameter":2,"flute":40,"feed":180,"plunge":75},"operations":[{"kind":"turn-profile","target":"Front","step_down":2}]}"#
+    let report=cam_request_for(raw,fs)
+    assert !report.contains("error")
+    let result=std.json.decode<CamResult>(report)?
+    assert result.bands.len()==3 && result.bands[0].outer==8.0 && result.bands[1].outer==12.0
+    let input=std.json.encode(CamDiscovery {features:fs.clone()})
+    let output:Vec<u8>=Vec.filled<u8>(8192,0)
+    let n=cam_targets(std.bytes.of_str(input),mut output)
+    assert n>0 && n<8192
+    let catalog=std.json.decode<CamCatalog>(output[0..n.to_u64()].to_str()?)?
+    assert catalog.targets.len()==1 && catalog.targets[0].kind=="turn-profile"
+    assert catalog.stock.radius==12.0 && catalog.stock.depth==18.0
+    fs[1].x=1.0
+    assert cam_request_for(raw,fs).contains("error")
+}
+
+test "CAM profile identifies stepped closed full revolutions" {
+    let path:Vec<XY>=[XY {x:0.0,y:0.0},XY {x:12.0,y:0.0},XY {x:12.0,y:8.0},
+        XY {x:8.0,y:8.0},XY {x:8.0,y:18.0},XY {x:0.0,y:18.0}]
+    let fs:Vec<Feature>=[Feature {name:"Section",sketch:true,shape:4,width:12.0,length:18.0,x:6.0,path},
+        Feature {name:"Shaft",profile:1,form:1}]
+    let raw=r#"{"machine":"lathe","stock":{"radius":16,"depth":60},"clearance":4,"tool":{"diameter":2,"flute":40,"feed":180,"plunge":75},"operations":[{"kind":"turn-profile","target":"Shaft","step_down":2}]}"#
+    let report=cam_request_for(raw,fs)
+    assert !report.contains("error")
+    let result=std.json.decode<CamResult>(report)?
+    assert result.bands.len()==3 && result.bands[0].outer==8.0 && result.bands[1].outer==12.0
+}
+
+test "CAM profile exposes a new shoulder after a validated stock advance" {
+    let raw=r#"{"machine":"lathe","stock":{"radius":16,"depth":60},"clearance":4,"tool":{"diameter":2,"flute":40,"feed":180,"plunge":75},"chuck":{"front":-25,"grip":10,"grip_radius":16,"jaw_radius":28,"body_radius":30,"body_length":15,"advance":10},"operations":[{"kind":"turn","x":12,"length":30,"step_down":2}]}"#
+    assert !cam_request(raw).contains("error")
+}

@@ -8,6 +8,7 @@ priv struct CamStock { width:f64=0.0,length:f64=0.0,depth:f64=0.0,radius:f64=0.0
 priv struct CamTool {
     id:u64=0,ball:bool=false,diameter:f64,flute:f64=0.0,feed:f64,plunge:f64
     stickout:f64=0.0,holder_diameter:f64=0.0,holder_length:f64=0.0
+    nose_radius:f64=0.0
 }
 @derive(Copy,std.Json)
 priv struct CamBox { x:f64,y:f64,z:f64,width:f64,length:f64,height:f64 }
@@ -17,6 +18,8 @@ priv struct CamOp {
     kind:str
     @std.Json(omit_empty) target:str=""
     allowance:f64=0.0,engagement:f64=0.0,scallop:f64=0.0
+    section_limit:f64=0.0
+    @std.Json(omit_empty) profile:Vec<TurnStation> = []
     // Derived when binding CAD. The job reader rejects this input field.
     @std.Json(omit_empty) target_radius:Option<f64> = .None
     x:f64=0.0,y:f64=0.0,z:f64=0.0
@@ -36,6 +39,7 @@ priv struct CamJob {
     bands:Vec<CamBand> = []
     flip:bool=false
     review:bool=false,near:f64=0.0
+    @std.Json(omit_empty) chuck:Option<CamChuck> = .None
     @std.Json(omit_empty) travel:Option<CamBox> = .None
 }
 
@@ -75,6 +79,7 @@ priv struct CamResult {
     @std.Json(omit_empty) setup:Option<CamSetupSheet> = .None
     tooling:Vec<CamToolEvent> = []
     turning_changes:Vec<TurnFrame> = []
+    turning_bound:f64=0.0
     checkpoints:Vec<CamCheckpoint> = []
     changes:Vec<CamChange> = []
     clearance_min:f64= -1.0,clearance_pair:str="",clearance_move:u64=0

@@ -6,7 +6,7 @@ namespace workbench
 priv struct SetupTool {
     id:u64=0,diameter:f64=4.0,flute:f64=12.0,feed:f64=320.0,plunge:f64=80.0
     stickout:f64=0.0,holder_diameter:f64=0.0,holder_length:f64=0.0
-    ball:bool=false
+    ball:bool=false,nose_radius:f64=0.0
 }
 @derive(Copy,std.Json)
 priv struct SetupStock { width:f64=0.0,length:f64=0.0,radius:f64=0.0,depth:f64 }
@@ -26,6 +26,8 @@ priv struct SetupCut {
     @std.Json(omit_empty) target:str=""
     allowance:f64=0.0
     engagement:f64=0.0,scallop:f64=0.0
+    section_limit:f64=0.0
+    @std.Json(omit_empty) profile:Vec<SetupStation> = []
     @std.Json(omit_empty) islands:Vec<Vec<Corner>> = []
 }
 @derive(std.Json)
@@ -34,6 +36,7 @@ priv struct SetupJob {
     origin:SetupOrigin=SetupOrigin {},tools:Vec<SetupTool> = []
     resolution:f64=0.0,fixtures:Vec<SetupBox> = []
     @std.Json(omit_empty) travel:Option<SetupBox> = .None
+    @std.Json(omit_empty) chuck:Option<SetupChuck> = .None
     operations:Vec<SetupCut> = []
     bands:Vec<SetupBand> = [],flip:bool=false
     review:bool=false,near:f64=0.0
@@ -51,7 +54,7 @@ priv fn setup_surface(kind:str) -> bool {
 priv fn setup_kinds(machine:str) -> Vec<str> {
     match machine {
         "mill"=>["pocket","drill","pattern","polygon","region","finish","adaptive","rest","face","bore","helix","profile","slot","trace","ramp","relief","parallel","waterline","flats","radial","guided","flowline","blend","pencil","deburr"]
-        "lathe"=>["turn","face","groove","drill","bore"]
+        "lathe"=>["turn","turn-profile","face","groove","drill","bore"]
         _=>["cutout","profile","trace"]
     }
 }
@@ -79,6 +82,7 @@ priv fn setup_label(machine:str,key:str) -> str {
         "drill"=>if machine=="lathe" { "Center drill" } else { "Drill" }
         "face"=>"Face"
         "turn"=>"Turn"
+        "turn-profile"=>"Profile turning"
         "groove"=>"Groove"
         "bore"=>"Bore"
         "profile"=>"Outside profile"
@@ -105,6 +109,10 @@ priv fn setup_example(machine:str,key:str,id:u64) -> SetupCut {
         match key {
             "face"=>{ op.length=3.0 }
             "turn"=>{ op.x=12.0 }
+            "turn-profile"=>{
+                op.length=0.0
+                op.profile=[SetupStation {x:8.0,length:10.0},SetupStation {x:10.0,length:8.0},SetupStation {x:12.0,length:12.0}]
+            }
             "groove"=>{ op.x=10.0; op.z= -18.0; op.length=6.0 }
             "bore"=>{ op.x=4.0; op.length=16.0; op.step_down=1.0 }
             _=>{ op.length=24.0; op.step_down=6.0 }
@@ -198,6 +206,7 @@ priv fn setup_collect(s:State,mut job:SetupJob,index:u64) -> Option<bool> {
     job.origin.y=setup_read(s,"origin.y",job.origin.y)?
     job.origin.z=setup_read(s,"origin.z",job.origin.z)?
     if s.values.lookup("flip") is .Some(flag) { job.flip=flag=="true" }
+    let _=setup_chuck(s,mut job)?
     if job.travel is .Some(box) {
         let b=box
         let _=setup_box(s,"travel",mut b)?
@@ -216,6 +225,7 @@ priv fn setup_collect(s:State,mut job:SetupJob,index:u64) -> Option<bool> {
     t.flute=setup_read(s,"tool.flute",t.flute)?
     t.feed=setup_read(s,"tool.feed",t.feed)?
     t.plunge=setup_read(s,"tool.plunge",t.plunge)?
+    t.nose_radius=setup_read(s,"tool.nose_radius",t.nose_radius)?
     t.stickout=setup_read(s,"tool.stickout",t.stickout)?
     t.holder_diameter=setup_read(s,"tool.holder_diameter",t.holder_diameter)?
     t.holder_length=setup_read(s,"tool.holder_length",t.holder_length)?
@@ -235,6 +245,8 @@ priv fn setup_collect(s:State,mut job:SetupJob,index:u64) -> Option<bool> {
     op.allowance=setup_read(s,"allowance",op.allowance)?
     op.engagement=setup_read(s,"engagement",op.engagement)?
     op.scallop=setup_read(s,"scallop",op.scallop)?
+    op.section_limit=setup_read(s,"section_limit",op.section_limit)?
+    if s.values.lookup("profile") is .Some(stations) { op.profile=setup_stations(stations)? }
     op.step_over=setup_read(s,"step_over",op.step_over)?
     if s.values.contains("columns") || s.values.contains("rows") {
         let columns=setup_read(s,"columns",op.columns.to_f64())?
@@ -279,6 +291,7 @@ priv fn setup_action(s:State,mut job:SetupJob,mut index:u64) -> str {
         return ""
     }
     if !setup_collect(s,mut job,index).is_some() {
+        if value(s,"profile")!="" { return "Enter one radius,length pair per station and complete all numeric fields." }
         return "Complete all numeric fields and enter one X,Y pair per line for point lists."
     }
     let n=job.operations.len()
@@ -324,6 +337,10 @@ priv fn setup_action(s:State,mut job:SetupJob,mut index:u64) -> str {
     } else if action.starts_with("remove-fixture:") {
         let i=std.num.parse_u64(action[15..]) ?? job.fixtures.len()
         let _=job.fixtures.remove(i) ?? { return "Choose a fixture." }
+    } else if action=="add-chuck" && job.machine=="lathe" {
+        job.chuck=.Some(SetupChuck {front: -44.0,grip:8.0,grip_radius:16.0,jaw_radius:25.0,body_radius:32.0,body_length:20.0})
+    } else if action=="remove-chuck" {
+        job.chuck=.None
     } else if action=="add-travel" {
         job.travel=.Some(SetupBox {x: -100.0,y: -100.0,z: -100.0,width:200.0,length:200.0,height:200.0})
     } else if action=="remove-travel" {

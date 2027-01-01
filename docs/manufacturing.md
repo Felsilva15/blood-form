@@ -122,17 +122,18 @@ For an explicit target, supply `heights` as in [relief.json](../examples/cam/rel
 
 ## Turning
 
-X is a nonnegative **radius**. Y is zero. The start is (stock radius + clearance, 0, clearance). Each rapid runs on a line outside the original cylinder. The listing alone converts X to diameter. All operations take positive `length` toward negative Z and a maximum `step_down`.
+X is a nonnegative **radius**. Y is zero. The start is (stock radius + clearance, 0, clearance). Each rapid runs on a line outside the original cylinder. The listing alone converts X to diameter. Use positive axial lengths toward negative Z and a maximum `step_down`.
 
 | Operation | How to specify the cut |
 | --- | --- |
 | `face` | Remove `length` from the current front. Each pass feeds to X zero. |
 | `turn` | Set `x` to the final outside radius and `z` to the front station. |
+| `turn-profile` | Link a stepped turned solid by name or enter front-to-back radius and length pairs. See [shaft setup and verification](turning.md). |
 | `groove` | Set the floor radius `x` and front wall `z`. The blade spans one tool diameter toward negative Z. |
 | `drill` | Set `z` to the exposed front and use the tool diameter for the hole. |
 | `bore` | Set the final inside radius `x` and start `z`. Requires an open pilot hole through the entire cut. |
 
-The model assumes square shoulders, point tools for turning, facing and boring, a flat drill and an ideal groove blade. The remaining `bands` contain front `z`, axial `length`, `inner` and `outer` radii. Pass them to the next lathe job to continue from that stock. Use `flip: true` with the bands to bring their back end to Z zero. Adjacent annuli must overlap, and gaps or disconnected sections are refused. Volume changes apply only to the current job. The model does not include nose radii, holders, jaw engagement, threads or parting.
+By default, the model uses square shoulders, point tools for turning, facing and boring, a flat drill and an ideal groove blade. The remaining `bands` contain front `z`, axial `length`, `inner` and `outer` radii. Pass them to the next lathe job to continue from that stock. Use `flip: true` with the bands to bring their back end to Z zero. Adjacent annuli must overlap, and gaps or disconnected sections are refused. Volume changes apply only to the current job. The optional insert, holder and chuck dimensions enable [additional checks](turning.md). Threads and parting are unavailable in this single setup.
 
 ## Sheet cutting
 

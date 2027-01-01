@@ -14,6 +14,11 @@ priv fn cam_run(job:CamJob,mut report:CamResult) -> str {
         if !replay.is_empty() { return replay }
         report.removed_min=report.removed
         report.removed_max=report.removed
+        if report.turning_bound>0.0 {
+            let extra=2.0*PI*job.stock.radius*job.stock.depth*report.turning_bound
+            report.removed_max=std.num.min(report.removed+extra,PI*job.stock.radius*job.stock.radius*job.stock.depth)
+            report.warnings.push("Rounded insert. Retained stock encloses the nominal nose arc within ${report.turning_bound} mm radially.")
+        }
     } else {
         for i in 0..job.operations.len() {
             let op:view CamOp=job.operations[i]

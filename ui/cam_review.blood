@@ -26,7 +26,7 @@ priv struct SetupReview {
     tooling:Vec<SetupEvent> = []
     checkpoints:Vec<SetupCheckpoint> = []
     clearance_min:f64= -1.0,clearance_pair:str="",clearance_move:u64=0
-    uncertainty:f64=0.0,warnings:Vec<str> = []
+    uncertainty:f64=0.0,warnings:Vec<str> = [],turning_bound:f64=0.0
     comparison:str="unchecked"
     overcut_mm3:f64=0.0,max_overcut:f64=0.0,unknown_cells:u64=0
     removed_min:f64,removed_max:f64
@@ -64,7 +64,7 @@ priv fn setup_navigation(review:SetupReview) -> str {
 
 priv fn setup_sheet_tool(t:SetupTool) -> str {
     let title=if t.id==0 { "Default" } else { "Tool ${t.id}" }
-    let shape=if t.ball { " · Ball" } else { "" }
+    let shape=if t.ball { " · Ball" } else if t.nose_radius>0.0 { " · Nose R ${t.nose_radius}" } else { "" }
     let holder=if t.holder_diameter==0.0 { "Unchecked" } else {
         "Ø${t.holder_diameter} × ${t.holder_length}<br>Stickout ${t.stickout}"
     }
@@ -80,6 +80,7 @@ priv fn setup_sheet_op(job:SetupJob,i:u64) -> str {
     let source=if !op.target.is_empty() { escape(op.target) }
         else if setup_surface(op.kind) { "${op.columns} × ${op.rows} target" }
         else if op.points.len()>0 { "${op.points.len()} points" }
+        else if op.kind=="turn-profile" { "${op.profile.len()} stations" }
         else if job.machine=="lathe" { "R ${op.x} · Z ${op.z}" }
         else if op.kind=="face" { "Top face" }
         else { "X ${op.x} · Y ${op.y}" }
@@ -94,6 +95,8 @@ priv fn setup_sheet_op(job:SetupJob,i:u64) -> str {
     if op.allowance>0.0 { cuts.push("Allowance ${op.allowance} ") }
     if op.engagement>0.0 { cuts.push("Target ${op.engagement}°") }
     if op.scallop>0.0 { cuts.push("Scallop ${op.scallop} mm") }
+    if op.section_limit>0.0 { cuts.push("Max section ${op.section_limit} mm² ") }
+    for row in op.profile { cuts.push("R ${row.x} × ${row.length} ") }
     if cuts.is_empty() { cuts="Through" }
     "<tr><th scope=\"row\">${i+1}$id</th><td>$name$state</td><td>$tool</td><td>$source</td><td>$cuts</td></tr>"
 }
@@ -115,6 +118,11 @@ priv fn setup_sheet_body(review:SetupReview,summary:CamSummary) -> str {
     }
     out.push("<p>${escape(sheet.frame)} ${escape(sheet.interpolation)}</p>")
     out.push("<p><b>Units</b> ${escape(sheet.units)}</p>")
+    if job.chuck is .Some(c) {
+        out.push("<h3>Chuck and workholding</h3>")
+        out.push("<p>Jaw front Z ${c.front} · Grip ${c.grip} mm at R ${c.grip_radius} · Jaw R ${c.jaw_radius}</p>")
+        out.push("<p>Body R ${c.body_radius} × ${c.body_length} mm · Advance ${c.advance} mm</p>")
+    }
     if job.travel.is_some() || !job.fixtures.is_empty() {
         out.push("<table><thead><tr><th>Envelope</th><th>Lower XYZ</th><th>Size XYZ</th></tr></thead><tbody>")
         if job.travel is .Some(box) { out.push(setup_sheet_box("Travel",box)) }
@@ -153,6 +161,9 @@ priv fn setup_sheet_body(review:SetupReview,summary:CamSummary) -> str {
         out.push("<p>Excess ${cam_measure(summary.rest_mm3)} mm³ · Maximum ${cam_measure(summary.max_rest)} mm</p>")
         out.push("<p>Overcut ${cam_measure(review.overcut_mm3)} mm³ · Maximum ${cam_measure(review.max_overcut)} mm</p>")
         out.push("<p>Positive samples indicate excess. Negative samples indicate overcut. Comparison covers selected targets only.</p>")
+    }
+    if review.turning_bound>0.0 {
+        out.push("<p>Insert corner · radial uncertainty ≤ ${review.turning_bound} mm</p>")
     }
     if review.uncertainty>0.0 {
         out.push("<p>Half-cell diagonal ${cam_measure(review.uncertainty)} mm · ${review.unknown_cells} unverified cells</p>")

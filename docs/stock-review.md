@@ -30,7 +30,7 @@ Every checked lateral motion stays at a fixed Z. Every checked vertical motion s
 
 Set `near` to a nonnegative mill warning distance. `clearance_min`, `clearance_move` and `clearance_pair` identify the nearest measured fixture pair or a closer holder-to-stock lower bound within the warning distance. A value of −1 means no measured gap was recorded. The holder check uses the guaranteed-cleared stock depth and expands cells by the half diagonal in `uncertainty`. Ambiguous stock contact blocks generation. Refine the sampling or revise the setup before trying again.
 
-Neither these checks nor the preview model machine bodies, tool-change trajectories, retention, machine dynamics or controller behavior. Turned parts omit jaw and holder geometry. Sheet work omits heat, standoff and released-part motion.
+Neither these checks nor the preview model machine bodies, tool-change trajectories, retention, machine dynamics or controller behavior. For turned parts, supply [jaw and holder dimensions](turning.md) to enable envelope checks. Sheet work omits heat, standoff and released-part motion.
 
 ## Replay and evidence
 

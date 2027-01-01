@@ -1,0 +1,73 @@
+namespace workbench
+
+@derive(Copy,std.Json)
+priv struct SetupChuck {
+    front:f64,grip:f64,grip_radius:f64,jaw_radius:f64
+    body_radius:f64,body_length:f64,advance:f64=0.0
+}
+
+@derive(Copy,std.Json)
+priv struct SetupStation { x:f64,length:f64 }
+
+priv fn setup_chuck(s:State,mut job:SetupJob) -> Option<bool> {
+    let .Some(chuck)=job.chuck else { return .Some(true) }
+    let c=chuck
+    c.front=setup_read(s,"chuck.front",c.front)?
+    c.grip=setup_read(s,"chuck.grip",c.grip)?
+    c.grip_radius=setup_read(s,"chuck.grip_radius",c.grip_radius)?
+    c.jaw_radius=setup_read(s,"chuck.jaw_radius",c.jaw_radius)?
+    c.body_radius=setup_read(s,"chuck.body_radius",c.body_radius)?
+    c.body_length=setup_read(s,"chuck.body_length",c.body_length)?
+    c.advance=setup_read(s,"chuck.advance",c.advance)?
+    job.chuck=.Some(c)
+    .Some(true)
+}
+
+priv fn setup_chuck_editor(job:SetupJob) -> str {
+    let .Some(c)=job.chuck else { return setup_button("add-chuck","Attach chuck",false) }
+    let out="<fieldset class=\"cam-fields\"><legend>Chuck and jaws · mm</legend>"
+    out.push(setup_number("chuck.front","Jaw front Z",c.front))
+    out.push(setup_number("chuck.grip","Grip length",c.grip))
+    out.push(setup_number("chuck.grip_radius","Grip radius",c.grip_radius))
+    out.push(setup_number("chuck.jaw_radius","Jaw radius",c.jaw_radius))
+    out.push(setup_number("chuck.body_radius","Body radius",c.body_radius))
+    out.push(setup_number("chuck.body_length","Body length",c.body_length))
+    out.push(setup_number("chuck.advance","Bar advance",c.advance))
+    out.push("</fieldset><p class=\"cam-note\">Jaw front is a negative Z station. Check full grip before and after advancing the bar.</p>")
+    out.push(setup_button("remove-chuck","Remove chuck",false))
+    out
+}
+
+// Parse the station text only. Radius ordering, profile reach and remaining
+// material are qualified by the CAM kernel at generation.
+priv fn setup_stations(text:str) -> Option<Vec<SetupStation>> {
+    let profile:Vec<SetupStation>=[]
+    for line in text.split("\n") {
+        if line.trim().is_empty() { continue }
+        let fields=line.split(",")
+        if fields.len()!=2 || profile.len()>=64 { return .None }
+        let x=std.num.parse_f64(fields[0].trim()) ?? { return .None }
+        let length=std.num.parse_f64(fields[1].trim()) ?? { return .None }
+        if !x.is_finite() || !length.is_finite() { return .None }
+        profile.push(SetupStation {x,length})
+    }
+    if profile.is_empty() { return .None }
+    .Some(move profile)
+}
+
+priv fn setup_station_editor(op:SetupCut) -> str {
+    let text=""
+    for row in op.profile { text.push("${row.x},${row.length}\n") }
+    let input=entry("Turning profile",Entry {attrs:"name=\"profile\" rows=\"4\" spellcheck=\"false\"",multiline:true,value:move text})
+    let out="<label class=\"cam-points\">Radius, axial length per station (mm)$input</label>"
+    out.push("<p class=\"cam-note\">Order the stations from front to back with increasing radii. Each length extends toward negative Z.</p>")
+    out
+}
+
+priv fn setup_lathe_target(s:State) -> str {
+    let .Some(catalog)=s.cam_targets else { return "" }
+    if !catalog.error.is_empty() { return "<p class=\"cam-note\">${escape(catalog.error)}</p>" }
+    let .Some(stock)=catalog.stock else { return "" }
+    if stock.radius==0.0 { return "" }
+    "<p class=\"cam-note\">Turned part · radius ${stock.radius} × length ${stock.depth} mm. Allow extra bar length for grip.</p>"
+}

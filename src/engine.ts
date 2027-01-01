@@ -65,6 +65,7 @@ export type CamStock = { depth: number; width?: number; length?: number; radius?
 export type CamBand = { z: number; length: number; outer: number; inner: number }
 export type CamGrid = { columns: number; rows: number; heights: number[] }
 export type CamTool = {
+  nose_radius?: number
   ball?: boolean
   id?: number
   diameter: number
@@ -94,6 +95,8 @@ export type CamOperation = Partial<CamGrid> & {
   suppressed?: boolean
   target?: string
   engagement?: number
+  section_limit?: number
+  profile?: { x: number; length: number }[]
   scallop?: number
   allowance?: number
   islands?: { x: number; y: number }[][]
@@ -109,6 +112,15 @@ export type CamOperation = Partial<CamGrid> & {
   points?: { x: number; y: number }[]
 }
 export type CamJob = {
+  chuck?: {
+    front: number
+    grip: number
+    grip_radius: number
+    jaw_radius: number
+    body_radius: number
+    body_length: number
+    advance?: number
+  }
   review?: boolean
   near?: number
   machine: 'mill' | 'lathe' | 'laser' | 'plasma'
@@ -150,6 +162,7 @@ export type CamPlan = CamGrid & {
     limited: boolean
   }[]
   surface?: { pitch: number; cusp: number }
+  turning_bound: number
   turning_changes: { at: number; bands: CamBand[] }[]
   clearance_min: number
   clearance_pair: string

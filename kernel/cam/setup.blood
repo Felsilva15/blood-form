@@ -16,12 +16,14 @@ priv fn cam_station(job:CamJob,index:u64) -> CamJob {
 
 priv fn cam_cutting_tool(tool:CamTool,machine:str) -> bool {
     if tool.ball && (machine!="mill" || tool.flute<0.5*tool.diameter) { return false }
+    if tool.nose_radius!=0.0 && (machine!="lathe" || !cam_size(tool.nose_radius) ||
+        2.0*tool.nose_radius>tool.diameter) { return false }
     if !cam_size(tool.diameter) || !cam_size(tool.feed) || !cam_size(tool.plunge) { return false }
     if machine=="laser" || machine=="plasma" {
         if tool.flute!=0.0 { return false }
     } else if !cam_size(tool.flute) { return false }
     if tool.stickout==0.0 && tool.holder_diameter==0.0 && tool.holder_length==0.0 { return true }
-    machine=="mill" && cam_size(tool.stickout) && tool.stickout>=tool.flute &&
+    ((machine=="mill" && tool.stickout>=tool.flute) || machine=="lathe") && cam_size(tool.stickout) &&
         cam_size(tool.holder_length) && cam_size(tool.holder_diameter)
 }
 

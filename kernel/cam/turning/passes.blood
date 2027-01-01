@@ -52,6 +52,7 @@ priv fn lathe_groove(job:CamJob,i:u64,mut p:CamPath,c:LatheCut,x:f64) -> bool {
 
 priv fn lathe_passes(job:CamJob,i:u64,mut path:CamPath,c:LatheCut) -> bool {
     let op:view CamOp=job.operations[i]
+    if op.section_limit>0.0 { return turn_section_passes(job,i,c,mut path) }
     let end_cut=op.kind=="face" || op.kind=="drill"
     let start=if end_cut { c.front } else { c.initial }
     let goal=if end_cut { c.back } else { c.target }
