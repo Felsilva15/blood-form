@@ -72,14 +72,43 @@ test('import a job, assign a new tool, regenerate, undo, save and reopen', async
 
 test('a malformed import leaves the editor and existing project intact', async ({ page }) => {
   const before = await project(page)
-  await page
-    .locator('#cam-import')
-    .setInputFiles({
-      name: 'invalid.json',
-      mimeType: 'application/json',
-      buffer: Buffer.from('{"machine":"mill","machine":"lathe"}'),
-    })
+  await page.locator('#cam-import').setInputFiles({
+    name: 'invalid.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from('{"machine":"mill","machine":"lathe"}'),
+  })
   await expect(page.locator('#cam-manager-error')).not.toBeEmpty()
   await action(page, 'close').click()
   expect(await project(page)).toEqual(before)
+})
+
+test('use one material-specific plunge override on a shared tool and reject stock changes', async ({
+  page,
+}) => {
+  const form = page.locator('#cam-manager-form')
+  const field = (name: string) => form.locator('[name="' + name + '"]')
+  await page.locator('#cam-import').setInputFiles('examples/cam/plate.json')
+  await action(page, 'select:1').click()
+  await form.locator('summary').filter({ hasText: 'Tool ·' }).click()
+  await field('cutting.plunge').fill('45')
+  await field('cutting.material').fill('6061-T6')
+  await action(page, 'generate').click()
+  await expect(page.locator('#cam-manager-error')).toContainText('material')
+  await expect(page.locator('#cam-download')).toHaveCount(0)
+  await form.locator('summary').filter({ hasText: 'Setup ·' }).click()
+  await field('material').fill('6061-T6')
+  await action(page, 'generate').click()
+  await expect(page.locator('#cam-manager-error')).toBeEmpty()
+  const next = page.waitForEvent('download')
+  await page.locator('#cam-download').click()
+  const report = JSON.parse(await readFile(await (await next).path(), 'utf8'))
+  const plunge = (op: number) =>
+    report.path.moves.find((m: { op: number; kind: string }) => m.op === op && m.kind === 'plunge').feed
+  expect([plunge(0), plunge(1)]).toEqual([80, 45])
+  await action(page, 'save').click()
+  await expect(form).toBeHidden()
+  const job = JSON.parse((await project(page)).manufacturing!.job)
+  expect(job.tool.plunge).toBe(80)
+  expect(job.operations[1].cutting.material).toBe(job.material)
+  expect(job.operations[0].cutting).toBeUndefined()
 })

@@ -12,7 +12,13 @@ priv struct CamTool {
 @derive(Copy,std.Json)
 priv struct CamBox { x:f64,y:f64,z:f64,width:f64,length:f64,height:f64 }
 @derive(std.Json)
+priv struct CuttingData {
+    @std.Json(omit_empty) material:str=""
+    feed:f64=0.0,plunge:f64=0.0
+}
+@derive(std.Json)
 priv struct CamOp {
+    @std.Json(omit_empty) cutting:Option<CuttingData> = .None
     id:u64=0,tool_id:u64=0,suppressed:bool=false
     kind:str
     @std.Json(omit_empty) target:str=""
@@ -27,6 +33,7 @@ priv struct CamOp {
 }
 @derive(std.Json)
 priv struct CamJob {
+    @std.Json(omit_empty) material:str=""
     version:u64=0,origin:Point=Point {x:0.0,y:0.0,z:0.0},tools:Vec<CamTool> = []
     machine:str, stock:CamStock, tool:CamTool, clearance:f64
     operations:Vec<CamOp> = []

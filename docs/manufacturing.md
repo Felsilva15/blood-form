@@ -161,3 +161,9 @@ The model assumes square shoulders, point tools for turning, facing and boring, 
 - `removed` and `remaining` are cubic millimetres. Turning integrates annular sections analytically. Milling and sheet cutting sample the deepest sweep at each grid cell's center. The grid records absolute Z. Shrinking and expanding the sweep by half a cell diagonal gives lower and upper removal estimates in `removed_min` and `removed_max`. Overlapping sweeps count once. The grid is limited to 512 cells per axis and 65,536 cells overall.
 - Milling fixture checks use continuous segment sweeps with a vertical cylinder extending upward indefinitely at cutter diameter. They are independent of the stock grid. No holder assembly, table, spindle, controller-specific rapid interpolation or workholding retention is modeled.
 - `preview` renders metric motion blocks as comments. The kernel parses the blocks back and checks axes and feeds against the planned motion. Controller-specific output, machine dynamics, adaptive engagement control, live tooling, and four- and five-axis paths are unavailable.
+
+## Set cutting data for one operation
+
+Enter an optional stock material or grade under **Setup**. Under **Tool → This operation only** set a feed, plunge rate or both in mm/min. A zero field inherits that rate from the shared tool. To restrict these rates to a grade, enter the same name in **Required material**. Changing the stock material then blocks generation until the overrides are reviewed. Clear the name and both rates to remove the override.
+
+For example, a job can specify `"material": "6061-T6"` and a drilling operation can carry `"cutting": {"material":"6061-T6","plunge":45}`. The material is a user-supplied stock label independent of the CAD display material. Matching uses the exact name, including case. The kernel does not recommend rates or infer cutting parameters from a material name.

@@ -24,6 +24,7 @@ priv fn setup_link(mut op:SetupCut,target:str) {
         manual.step_over=op.step_over
         manual.allowance=op.allowance
         manual.lead=op.lead
+        manual.cutting=op.cutting.clone()
         op=move manual
         return
     }

@@ -13,6 +13,11 @@ priv fn setup_number(key:str,title:str,n:f64) -> str {
     "<label><span>${label_text(title)}</span>$field</label>"
 }
 
+priv fn setup_material(key:str,title:str,text:str) -> str {
+    let field=entry(title,Entry {attrs:"name=\"$key\" maxlength=\"80\"",value:text.clone()})
+    "<label><span>${label_text(title)}</span>$field</label>"
+}
+
 priv fn setup_dims(prefix:str,b:SetupBox) -> str {
     let out=setup_number("$prefix.x","$prefix X",b.x)
     out.push(setup_number("$prefix.y","$prefix Y",b.y))
@@ -36,6 +41,7 @@ priv fn setup_stock(s:State,job:SetupJob) -> str {
     }
     out.push(setup_number("stock.depth",if turn { "Bar length" } else { "Stock depth" },job.stock.depth))
     out.push(setup_number("clearance","Clearance",job.clearance))
+    out.push(setup_material("material","Stock material",job.material))
     if !job.bands.is_empty() {
         let options=option("false","As supplied",!job.flip)
         options.push(option("true","Flip stock",job.flip))
@@ -68,6 +74,7 @@ priv fn setup_tools(job:SetupJob,op:SetupCut,opened:bool) -> str {
     let .Some(t)=setup_tool(job,op.tool_id) else { return "Unavailable tool" }
     let beam=job.machine=="laser" || job.machine=="plasma"
     let out=disclosure("class=\"setup-section\"","Tool · ${cam_measure(t.diameter)} mm · ${cam_measure(t.feed)} mm/min",opened)
+    let data=op.cutting.clone() ?? CuttingData {}
     let choices=option("0","Default · ${cam_measure(job.tool.diameter)} mm",op.tool_id==0)
     for tool in job.tools {
         choices.push(option("${tool.id}","Tool ${tool.id} · ${cam_measure(tool.diameter)} mm",tool.id==op.tool_id))
@@ -86,6 +93,11 @@ priv fn setup_tools(job:SetupJob,op:SetupCut,opened:bool) -> str {
     }
     out.push("</fieldset>")
     if job.machine=="mill" { out.push("<p class=\"cam-note\">Holder contact is unchecked.</p>") }
+    out.push("<fieldset class=\"cam-fields\"><legend>This operation only</legend>")
+    out.push(setup_number("cutting.feed","Feed override",data.feed))
+    out.push(setup_number("cutting.plunge",if beam { "Pierce override" } else { "Plunge override" },data.plunge))
+    out.push(setup_material("cutting.material","Required material",data.material))
+    out.push("</fieldset><p class=\"cam-note\">Use mm/min. Zero inherits the tool rate. To restrict an override, enter the exact stock material from Setup.</p>")
     out.push("</details>")
     out
 }

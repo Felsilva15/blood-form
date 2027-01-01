@@ -96,6 +96,7 @@ export type CamOperation = Partial<CamGrid> & {
   allowance?: number
   lead?: number
   islands?: { x: number; y: number }[][]
+  cutting?: { material?: string; feed?: number; plunge?: number }
   kind: string
   x?: number
   y?: number
@@ -108,6 +109,7 @@ export type CamOperation = Partial<CamGrid> & {
   points?: { x: number; y: number }[]
 }
 export type CamJob = {
+  material?: string
   machine: 'mill' | 'lathe' | 'laser' | 'plasma'
   stock: CamStock
   version?: number
