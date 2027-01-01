@@ -58,3 +58,43 @@ test "CAM machine pilot checks spindle travel, exchange clearance and missing as
     job.tool.stickout=0.0
     assert pilot_evaluate(PilotRequest {profile:"BF-XYZ-1",job:std.json.encode(job)}).contains("holder")
 }
+
+test "CAM machine pilot checks a cutter wider than the spindle on vertical exchange" {
+    let job=pilot_plate()
+    job.travel=.None
+    job.stock=CamStock {width:90.0,length:90.0,depth:5.0}
+    job.tool.diameter=60.0
+    job.operations=[CamOp {id:1,kind:"drill",x:45.0,y:45.0,depth:2.0,step_down:2.0}]
+    job.fixtures=[CamBox {x: -28.0,y:0.0,z:100.0,width:1.0,length:1.0,height:1.0}]
+    let r=CamResult {}
+    assert cam_run(job,mut r)==""
+    assert pilot_evaluate(PilotRequest {profile:"BF-XYZ-1",job:std.json.encode(job)}).contains("exchange column")
+}
+
+test "CAM machine pilot excludes an unused default holder on first load" {
+    let job=pilot_plate()
+    job.tool.holder_diameter=100.0
+    job.operations[0].tool_id=8
+    job.fixtures=[CamBox {x: -28.0,y:0.0,z:100.0,width:1.0,length:1.0,height:1.0}]
+    let r=CamResult {}
+    assert cam_run(job,mut r)==""
+    let text=pilot_evaluate(PilotRequest {profile:"BF-XYZ-1",job:std.json.encode(job)})
+    assert !text.contains("error")
+}
+
+test "CAM machine pilot detects sub-tolerance edits to canonical axes" {
+    let job=pilot_plate()
+    let req=PilotRequest {profile:"BF-XYZ-1",job:std.json.encode(job)}
+    let accepted=std.json.decode<PilotResult>(pilot_evaluate(req))?
+    let altered=""
+    for line in accepted.file.split("\n") {
+        if line.is_empty() { continue }
+        if line.starts_with("(MOTION 0 ") {
+            let w=line.split(" ")
+            altered.push("(MOTION 0 ${w[2]} ${w[3]} 100.00000008 ${w[5]} ${w[6]} ${w[7]}\n")
+        } else { altered.push("$line\n") }
+    }
+    req.file=.Some(move altered)
+    assert pilot_evaluate(req).contains("error")
+    assert pilot_number("1e300").is_none()
+}

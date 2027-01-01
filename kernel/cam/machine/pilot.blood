@@ -59,6 +59,10 @@ priv fn pilot_evaluate(req:PilotRequest) -> str {
     if packet.file.is_empty() || packet.file.len()>8000000 { return pilot_fail("Invalid pilot file length") }
     let why=pilot_interpret(job,plan.path,mut packet)
     if !why.is_empty() { return pilot_fail(why) }
+    // Drift is a rounding bound, never an allowance for changed bytes.
+    if req.file.is_some() && packet.file!=pilot_post(job,plan.path,sheet.revision) {
+        return pilot_fail("Saved machine file differs from the reviewed serialization")
+    }
     std.json.encode(packet)
 }
 
