@@ -310,6 +310,12 @@ priv fn variable_edge(s:State,f:Row) -> bool {
     if !source.cut || f.dress==2 || f.edge>200 { return true }
     return !source.through && ((f.edge>100)!=source.reverse)
 }
+priv fn fillet_selector(order:u32) -> str {
+    let choices=option("1","G1 Tangent",order==1)
+    choices.push(option("2","G2 Curvature",order==2))
+    choices.push(option("3","G3 Curvature rate",order==3))
+    select_field("fillet_continuity",SelectLabel { text:"Continuity",name:"Continuity" },choices)
+}
 priv fn edge_editor(s:State) -> str {
     let offset=s.mode=="Offset Edge"
     let out=editor_header(s.name,selected(s),if offset { "OK" } else { "" })
@@ -318,6 +324,7 @@ priv fn edge_editor(s:State) -> str {
         out.push("<div class=\"reference\">${glyph("aim")}Select an edge</div>")
         if offset { out.push("<p>Click one or more edges to split the adjacent faces at a set distance.</p>") }
         else { out.push("<p>Click one or more highlighted edges or rims to preview the result.</p>") }
+        if s.mode=="Fillet" { out.push("<div class=\"fields\">${fillet_selector(s.draft_continuity)}</div>") }
     } else {
         let f:view Row = s.rows[s.selected.to_u64()]
         let count=f.extra_edges.len()+1
@@ -331,9 +338,15 @@ priv fn edge_editor(s:State) -> str {
         let key=if f.dress==1 { "radius" } else { "bevel" }
         let hint=if driven(s,key) { "" } else { "Drag the arrow to adjust the size. " }
         out.push("</ul><p>${hint}Click an edge to add or remove it.</p><div class=\"fields\">")
-        if f.dress==1 { out.push(mm(s,"radius","Radius")) }
+        if f.dress==1 {
+            out.push(fillet_selector(f.fillet_continuity))
+            out.push(mm(s,"radius","Radius"))
+        }
         else { out.push(mm(s,"bevel","Distance")) }
         out.push("</div>")
+        if f.dress==1 && f.fillet_continuity>1 {
+            out.push("<p>Radius sets the same tangent points as a circular fillet. Curvature varies across the blend.</p>")
+        }
         let unequal=f.end_radius!=0.0 || f.second_bevel!=0.0
         if unequal || variable_edge(s,f) {
             let title=if f.dress==1 { "Variable radius" } else { "Unequal setbacks" }
@@ -360,6 +373,16 @@ test "the edge editor lists every source and offers a single shared size" {
     let html=panel(s)
     assert html.contains("Base · Top edge 2") && html.contains("Boss · Top rim")
     assert html.contains("remove-edge1") && html.contains("Radius") && html.contains("Clear all")
+    assert html.contains("value=\"1\" selected>G1 Tangent")
+    assert !html.contains("circular fillet")
+    s.rows[2].fillet_continuity=2
+    assert panel(s).contains("value=\"2\" selected>G2 Curvature")
+    assert panel(s).contains("circular fillet")
+    s.rows[2].fillet_continuity=3
+    assert panel(s).contains("value=\"3\" selected>G3 Curvature rate")
+    s.rows[2].dress=2
+    s.mode="Chamfer"
+    assert !panel(s).contains("fillet_continuity")
 }
 
 test "a tube identifies all four end circles in the edge editor" {

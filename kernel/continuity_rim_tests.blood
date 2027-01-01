@@ -1,0 +1,92 @@
+namespace bloodform
+
+// Exact normalized diagonal coordinates of the cubic and quartic sections.
+priv fn rim_diagonal(order:u32) -> f64 {
+    if order==2 { 0.7937005259840998 } else { 0.8408964152537145 }
+}
+
+priv fn rim_contains(h:History,p:Point) -> bool {
+    for face in h.model.faces {
+        for q in face.pts { if norm(sub(q,p))<TOL { return true } }
+    }
+    false
+}
+
+test "fillet order changes cylinder slot and rounded rectangle shoulders at fixed contacts" {
+    for shape in [1u32,2u32,0u32] {
+        let blank=Feature { shape,width:24.0,length:12.0,depth:18.0,radius:if shape==0 { 4.0 } else { 0.0 }}
+        let y=if shape==0 { 2.0f64 } else { 0.0f64 }
+        for order in [2u32,3u32] {
+            let finish=Feature { dress:1,reference:1,edge:301,radius:2.0,fillet_continuity:order }
+            let h=History {}
+            assert replay_dress([blank.clone(),finish],mut h)==0
+            let d=2.0*rim_diagonal(order)
+            assert rim_contains(h,vec(10.0+d,y,16.0+d))
+            assert rim_contains(h,vec(12.0,y,16.0)) && rim_contains(h,vec(10.0,y,18.0))
+            assert watertight(h)
+        }
+    }
+}
+
+test "fillet order respects inward bore and outward tube wall orientations" {
+    let tube=Feature {shape:8,width:26.0,length:10.0,depth:12.0}
+    let finish=Feature {dress:1,reference:1,edge:303,radius:2.0,fillet_continuity:3,
+        extra_edges:[EdgeRef {reference:1,edge:302}]}
+    let h=History {}
+    assert replay_dress([tube,finish],mut h)==0
+    let d=2.0*rim_diagonal(3)
+    assert rim_contains(h,vec(7.0-d,0.0,10.0+d))
+    assert rim_contains(h,vec(11.0+d,0.0,2.0-d))
+    assert watertight(h)
+    let cut=History {}
+    let stock=Feature {width:60.0,length:40.0,depth:12.0}
+    let hole=Feature {shape:1,width:10.0,depth:6.0,cut:true,reference:1}
+    let round=Feature {dress:1,reference:2,edge:301,radius:2.0,fillet_continuity:3}
+    assert replay_dress([stock,hole,round],mut cut)==0
+    assert rim_contains(cut,vec(7.0-d,0.0,10.0+d))
+    assert watertight(cut)
+}
+
+test "fillet order applies independently at both sloping chamfer boundaries" {
+    let stock=Feature {shape:1,width:20.0,depth:12.0}
+    let bevel=Feature {dress:2,reference:1,edge:301,bevel:2.0}
+    let wall=Feature {dress:1,reference:2,edge:401,radius:1.0,fillet_continuity:2}
+    let cap=Feature {dress:1,reference:2,edge:402,radius:1.0,fillet_continuity:3}
+    let h=History {}
+    assert replay_dress([stock,bevel,wall,cap],mut h)==0
+    let t=2.0f64.sqrt()-1.0
+    let a=t*(1.0-rim_diagonal(2))
+    let b=t*(1.0-rim_diagonal(3))
+    let c=1.0/2.0f64.sqrt()
+    assert rim_contains(h,vec(10.0-a*c,0.0,10.0-a*(1.0-c)))
+    assert rim_contains(h,vec(8.0-b*(1.0-c),0.0,12.0-b*c))
+    assert watertight(h)
+}
+
+test "fillet order keeps minimum size through-bore lips closed and rejects overlapping lips" {
+    let stock=Feature {width:60.0,length:40.0,depth:12.0}
+    let hole=Feature {shape:1,width:10.0,cut:true,through:true,reference:1}
+    let finish=Feature {dress:1,reference:2,edge:301,radius:0.01,fillet_continuity:3,
+        extra_edges:[EdgeRef {reference:2,edge:302}]}
+    let h=History {}
+    assert replay_dress([stock.clone(),hole.clone(),finish.clone()],mut h)==0
+    let d=0.01*rim_diagonal(3)
+    assert rim_contains(h,vec(5.01-d,0.0,11.99+d))
+    assert rim_contains(h,vec(5.01-d,0.0,0.01-d))
+    assert watertight(h)
+    let rejected=History {}
+    assert replay_dress([stock,hole,Feature {radius:6.0,..finish}],mut rejected)==322
+}
+
+test "fillet order keeps round block edge and corner sections compatible" {
+    for order in [2u32,3u32] {
+        let stock=Feature {width:28.0,length:20.0,depth:12.0}
+        let finish=Feature {dress:1,reference:1,edge:300,radius:2.0,fillet_continuity:order}
+        let h=History {}
+        assert replay_dress([stock,finish],mut h)==0
+        let d=rim_diagonal(order)
+        assert rim_contains(h,vec(12.0+2.0*d,8.0+2.0*d,10.0))
+        assert rim_contains(h,vec(12.0+2.0*d*d,8.0+2.0*d*d,10.0+2.0*d))
+        assert watertight(h)
+    }
+}

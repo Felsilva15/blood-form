@@ -177,6 +177,7 @@ let pending:
       playback?: 'play' | 'pause' | 'advance'
       playbackTimer?: number
       edgeDraft?: Feature
+      filletContinuity?: number
       edgeIndex?: number
       offsetOnPick?: boolean
       offsetDrag?: { x?: number; value: number; pointer?: number }
@@ -358,6 +359,7 @@ function inspector() {
   const top = panel.scrollTop
   const editor = {
     ...context(),
+    draft_continuity: pending?.filletContinuity ?? pending?.edgeDraft?.fillet_continuity,
     opening_options: pending?.openingOptions,
     opening_slot: pending?.openingSlot,
     values,
@@ -758,6 +760,7 @@ function openEdgeTool(mode: EdgeMode, draft?: Feature) {
   begin(mode, draft?.name ?? mode + ' ' + (count + 1))
   pending!.edgeDraft = draft
   if (edges.length) previewEdges(edges)
+  else if (draft?.fillet_continuity) inspector()
 }
 
 function offsetDrag(enabled: boolean) {
@@ -807,6 +810,7 @@ function previewEdges(refs: EdgeRef[]) {
     feature({ name: pending.name, dress: round ? 1 : 2, [key]: round ? 2 : 1 })
   // Keep the edited controls even when removing the last reference.
   const f = { ...draft }
+  if (pending.filletContinuity !== undefined) f.fillet_continuity = pending.filletContinuity
   if (field && Number.isFinite(field.valueAsNumber)) f[key] = field.valueAsNumber
   if (!offset) {
     const extra = round ? 'end_radius' : 'second_bevel'
@@ -1235,6 +1239,8 @@ function change(data: Partial<Feature>, live = false) {
     })
   }
   if (radii.length) doc.features[v.selected].corner_radii = radii
+  if (pending.filletContinuity !== undefined)
+    doc.features[v.selected].fillet_continuity = pending.filletContinuity
   Object.assign(item, data)
   try {
     if (live) {
@@ -1247,11 +1253,12 @@ function change(data: Partial<Feature>, live = false) {
       initIcons()
     } else stage(doc, v.selected)
   } catch (error) {
-    // A pair of selectors may need to change together to form a valid reference.
+    // Keep selector changes available while the other settings are corrected.
     if (
       !live &&
       !v.assembly &&
-      ((pending.mode === 'Plane' && doc.features[v.selected]?.datum >= 3) ||
+      (pending.mode === 'Fillet' ||
+        (pending.mode === 'Plane' && doc.features[v.selected]?.datum >= 3) ||
         doc.features[v.selected]?.shell_kind === 15 ||
         doc.features[v.selected]?.shell_kind === 16 ||
         [30, 33, 34, 35, 36, 37, 38, 45, 47, 49, 51].includes(doc.features[v.selected]?.shell_kind) ||
@@ -3767,7 +3774,7 @@ function run(act: string, i = v.selected, add = false) {
           const name = f.name.slice(0, 58) + ' copy'
           begin(f.shell_kind === 51 ? 'Offset Edge' : f.dress === 1 ? 'Fillet' : 'Chamfer', name)
           pending!.edgeDraft = { ...f, name, hidden: false }
-          return
+          return inspector()
         }
         const doc = f.body_id
           ? engine.timeline(v.project, [i + 1], {
@@ -4104,6 +4111,11 @@ function events() {
       return
     }
     if (t.dataset.key === 'explode_axis') return updateExploded()
+    if (pending?.mode === 'Fillet' && t.dataset.key === 'fillet_continuity') {
+      // The user can choose continuity before picking an edge or while Radius is blank.
+      pending.filletContinuity = Number(t.value)
+      return change({})
+    }
     if (
       ['sheet_edge', 'target_edge', 'continuity', 'target_continuity', 'pole_u', 'pole_v'].includes(
         t.dataset.key ?? '',

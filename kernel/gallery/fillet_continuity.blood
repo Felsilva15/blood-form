@@ -1,0 +1,13 @@
+namespace bloodform
+
+priv fn gallery_fillet_continuity() -> GalleryCase {
+    GalleryCase {
+        title:"Fillet continuity study",group:"Fillets",
+        check:"Look down from Top. Compare the sharp corner with G1, G2 and G3 on the other three corners. All three meet the sides 16 mm from the original edge.",
+        input:r#"[{"name":"Test block","width":64,"length":48,"depth":16},
+            {"name":"G1 tangent","dress":1,"edge":202,"reference":1,"radius":16},
+            {"name":"G2 curvature","dress":1,"edge":203,"reference":1,"radius":16,"fillet_continuity":2},
+            {"name":"G3 curvature rate","dress":1,"edge":204,"reference":1,"radius":16,"fillet_continuity":3}]"#,
+        euler:.Some(2)
+    }
+}

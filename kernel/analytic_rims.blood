@@ -25,6 +25,11 @@ priv fn recognize_turn(mut body:Meridian,f:Feature,h:Span,p:Pose,basis:Frame,op:
     if body.reliefs.is_empty() && edits.is_empty() && f.bevel==0.0 {
         return turn_operation(mut body,f,h,p,basis,op)
     }
+    // The exact relief integrals, point queries and toroidal STEP faces
+    // assume circular sections. Keep the evaluated boundary for G2/G3.
+    for edit in edits {
+        if fs[edit.feature].fillet_continuity!=1 { return false }
+    }
     if f.shape==8 { return finished_tube(mut body,f,h,p,basis,op,fs,edits) }
     if !circular_profile(f) || f.draft!=0.0 || f.nx*f.ny!=1 || body.ball!=0.0 || body.torus_major!=0.0 {
         return false

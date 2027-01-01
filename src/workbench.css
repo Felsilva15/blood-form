@@ -626,11 +626,11 @@ footer {
 :root[data-theme='dark'] .row.failed .warn {
   color: #ff8991;
 }
-#properties .pair:has([data-key='base']) {
+#properties .pair:has([data-key='base'], [data-key='fillet_continuity']) {
   align-items: stretch;
   flex-direction: column;
 }
-#properties .pair select[data-key='base'] {
+#properties .pair select:is([data-key='base'], [data-key='fillet_continuity']) {
   width: 100%;
   max-width: none;
   height: 30px;

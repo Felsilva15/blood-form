@@ -51,6 +51,7 @@ priv struct Row {
     right_hem:f64=0.0
     left_hem:f64=0.0
     dress:u32 = 0
+    fillet_continuity:u32 = 1
     end_radius:f64=0.0
     second_bevel:f64=0.0
     edge:u32 = 0
@@ -168,6 +169,7 @@ priv struct State {
     edge_source:u32=0
     edge_count:u32 = 0
     offset_drag:bool = false
+    draft_continuity:u32 = 1
     ribbon_tab:str = ""
     studio_open:bool = true
     assembly_open:bool = true

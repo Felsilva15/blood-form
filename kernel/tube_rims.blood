@@ -39,13 +39,14 @@ priv fn dress_tube(mut faces:Vec<Polygon>,fs:[Feature],edits:[EdgeEdit],f:Featur
     let thickness=(f.width-f.length)*0.5
     let blank=Rim { primary:Finish { owner:id,distance:0.0,rounded:false } }
     // Outer top, outer bottom, inner top, inner bottom.
-    let rims=[blank,blank,blank,blank]
+    let rims=Vec.filled<Rim>(4,blank)
     for edit in edits {
         let feature:view Feature=fs[edit.feature]
         let prefix=(edit.feature.to_u32()+1)*100
         let source=if edit.code>=401 { edge_ref(fs[edit.parent],(edit.code-401)/100).edge } else { edit.code }
         if source<301 || source>304 { return prefix+21 }
-        let op=Finish {owner:edit.feature.to_u32(),distance:edge_size(feature),rounded:feature.dress==1}
+        let op=Finish {owner:edit.feature.to_u32(),distance:edge_size(feature),rounded:feature.dress==1,
+            order:feature.fillet_continuity}
         let pick=edit
         if pick.code==303 || pick.code==304 { pick.code-=2 }
         let reason=rim_edit(mut rims[source-301],pick,op,thickness,1.0)

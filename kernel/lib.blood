@@ -32,6 +32,7 @@ pub struct Feature {
     second: f64 = 0.0
     draft: f64 = 0.0
     dress: u32 = 0
+    fillet_continuity:u32=1
     end_radius:f64=0.0
     second_bevel:f64=0.0
     edge: u64 = 0

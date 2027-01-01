@@ -2646,9 +2646,10 @@ priv fn gallery_group_10(id:u32) -> GalleryCase {
     }
 }
 
-priv const GALLERY_COUNT:u32=468
+priv const GALLERY_COUNT:u32=469
 
 priv fn gallery_case(id:u32) -> GalleryCase {
+    if id==468 { return gallery_fillet_continuity() }
     if id==467 { return gallery_wear_rail() }
     if id==466 { return gallery_seal_tray() }
     if id==465 { return gauge_stands() }

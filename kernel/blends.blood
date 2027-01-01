@@ -46,6 +46,7 @@ priv fn tapered_round(mut faces:Vec<Polygon>,a:Point,b:Point,p:Point,q:Point,op:
         }
     }
     let gradient=times(step,(end-op.distance)/dot(step,step))
+    if op.order>1 { return smooth_fillet(mut faces,a,b,p,op,gradient,std.num.min(op.distance,end)) }
     let angle=cosine.acos()
     let half=angle/32.0
     let tangent=unit(sub(b,a))
@@ -62,19 +63,37 @@ priv fn tapered_round(mut faces:Vec<Polygon>,a:Point,b:Point,p:Point,q:Point,op:
 
 priv const ROUND_STEPS:u64=26
 
-// Parallel rounded-rectangle sections with fixed corner centers trace a
-// cylinder on each straight side and four spherical octants at each end.
-// The terminal slice collapses each quarter arc onto one corner vertex.
-priv fn blend_section(f:Feature,p:Pose,r:f64,arc:f64,z:f64) -> Vec<Point> {
+// Each horizontal section and its height use the same unit profile.
+// This makes a corner octant satisfy x^n + y^n + z^n = r^n relative to
+// its center and match all three adjoining edges at the selected order.
+priv fn block_profile(order:u32) -> Vec<XY> {
+    let curve:Vec<XY>=[]
+    for corner in 0..4u64 {
+        for i in 0..(ROUND_STEPS+1) {
+            if order==1 {
+                let t=(corner*ROUND_STEPS+i).to_f64()*PI/(2.0*ROUND_STEPS.to_f64())
+                curve.push(XY {x:t.cos(),y:t.sin()})
+            } else if corner==0 {
+                curve.push(fillet_quadrant(order,i.to_f64()/ROUND_STEPS.to_f64()))
+            } else {
+                let q=curve[(corner-1)*(ROUND_STEPS+1)+i]
+                curve.push(XY {x: -q.y,y:q.x})
+            }
+        }
+    }
+    curve
+}
+
+priv fn blend_section(f:Feature,p:Pose,r:f64,arc:f64,z:f64,curve:[XY]) -> Vec<Point> {
     let ring:Vec<Point>=[]
     let (s,c)=p.angle.sin_cos()
     for corner in 0..4u64 {
         let x=if corner==0 || corner==3 { f.width*0.5-r } else { r-f.width*0.5 }
         let y=if corner<2 { f.length*0.5-r } else { r-f.length*0.5 }
         for i in 0..(ROUND_STEPS+1) {
-            let t=(corner*ROUND_STEPS+i).to_f64()*PI/(2.0*ROUND_STEPS.to_f64())
-            let a=x+arc*t.cos()
-            let b=y+arc*t.sin()
+            let q=curve[corner*(ROUND_STEPS+1)+i]
+            let a=x+arc*q.x
+            let b=y+arc*q.y
             ring.push(vec(p.x+c*a-s*b,p.y+s*a+c*b,z))
         }
     }
@@ -87,7 +106,8 @@ priv fn round_block(mut faces:Vec<Polygon>,f:Feature,p:Pose,h:Span,source:u32,op
     let r=op.distance
     if 2.0*r+TOL>=std.num.min(std.num.min(f.width,f.length),h.high-h.low) { return 22 }
     faces.clear()
-    let lower=blend_section(f,p,r,0.0,h.low)
+    let curve=block_profile(op.order)
+    let lower=blend_section(f,p,r,0.0,h.low,curve)
     let n=lower.len()
     let base:Vec<Point>=[]
     for i in 0..4u64 { base.push(lower[(3-i)*(ROUND_STEPS+1)]) }
@@ -95,10 +115,10 @@ priv fn round_block(mut faces:Vec<Polygon>,f:Feature,p:Pose,h:Span,source:u32,op
     for step in 1..(2*ROUND_STEPS+2) {
         let top=step>ROUND_STEPS
         let k=if top { step-ROUND_STEPS-1 } else { ROUND_STEPS-step }
-        let (s,c)=(k.to_f64()*PI/(2.0*ROUND_STEPS.to_f64())).sin_cos()
-        let height=if top { h.high-r*(1.0-s) } else { h.low+r*(1.0-s) }
-        let arc=if k==ROUND_STEPS { 0.0 } else { r*c }
-        let upper=blend_section(f,p,r,arc,height)
+        let q=curve[k]
+        let height=if top { h.high-r*(1.0-q.y) } else { h.low+r*(1.0-q.y) }
+        let arc=if k==ROUND_STEPS { 0.0 } else { r*q.x }
+        let upper=blend_section(f,p,r,arc,height,curve)
         for i in 0..n {
             let j=(i+1)%n
             let line=i%(ROUND_STEPS+1)==ROUND_STEPS

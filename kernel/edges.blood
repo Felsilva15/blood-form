@@ -15,7 +15,7 @@ priv struct EdgeSet {
     offset_parents:Vec<u32>=[]
 }
 @derive(Copy)
-priv struct Finish { owner:u32, distance:f64, rounded:bool }
+priv struct Finish { owner:u32, distance:f64, rounded:bool, order:u32=1 }
 
 priv fn edge_set(f:Feature,faces:[Polygon]) -> EdgeSet {
     let result = EdgeSet { cut:f.cut }
@@ -47,6 +47,7 @@ priv fn check_finishes(fs:[Feature]) -> u32 {
     for i in 0..fs.len() {
         let f:view Feature = fs[i]
         let failure = (i.to_u32()+1)*100
+        if f.fillet_continuity!=1 && (f.dress!=1 || f.fillet_continuity<2 || f.fillet_continuity>3) { return failure+21 }
         if f.end_radius!=0.0 && (f.dress!=1 || !f.end_radius.is_finite() || f.end_radius<0.01 || f.end_radius>10000.0) { return failure+22 }
         if f.second_bevel!=0.0 && (f.dress!=2 || !f.second_bevel.is_finite() || f.second_bevel<0.01 || f.second_bevel>10000.0) { return failure+22 }
         if f.dress==0 {
@@ -158,6 +159,7 @@ priv fn convex_cap(mut faces:Vec<Polygon>,move cap:Vec<Point>,plane:Plane,owner:
 // Chord planes are tangent to the inscribed regular arc at the mid-angles.
 // The endpoints land on both incident faces at the exact tangent locations.
 priv fn dress_line(mut faces:Vec<Polygon>,a:Point,b:Point,p:Point,op:Finish) -> bool {
+    if op.order>1 { return smooth_fillet(mut faces,a,b,p,op,vec(0.0,0.0,0.0),op.distance) }
     let bisector = unit(add(a,b))
     let cosine = dot(a,bisector)
     if cosine<=TOL || cosine>=1.0-TOL { return false }
@@ -184,7 +186,7 @@ priv fn dress_prism(mut faces:Vec<Polygon>,fs:[Feature],edits:[EdgeEdit],mut edg
         let id=edit.feature
         let f: view Feature = fs[id]
         let failure = (id.to_u32()+1)*100
-        let op = Finish { owner:packed(edit),distance:edge_size(f),rounded:f.dress==1 }
+        let op = Finish { owner:packed(edit),distance:edge_size(f),rounded:f.dress==1,order:f.fillet_continuity }
         if edit.code>=401 {
             let status=trim_boundary(mut faces,edges.walls,owner,edit,op)
             if status!=0 { return failure+status }
@@ -222,7 +224,7 @@ priv fn dress_tool(mut faces:Vec<Polygon>,fs:[Feature],edits:[EdgeEdit],f:Featur
         let row:view Feature=fs[edit.feature]
         if edit.code==300 {
             if edits.len()!=1 { return (edit.feature.to_u32()+1)*100+21 }
-            let op=Finish {owner:edit.feature.to_u32(),distance:edge_size(row),rounded:row.dress==1}
+            let op=Finish {owner:edit.feature.to_u32(),distance:edge_size(row),rounded:row.dress==1,order:row.fillet_continuity}
             let result=round_block(mut faces,f,p,h,id,op)
             edges.walls.clear()
             if result!=0 { return (edit.feature.to_u32()+1)*100+result }

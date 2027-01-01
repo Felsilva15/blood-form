@@ -7,13 +7,13 @@ import { readProject } from '../src/project.ts'
 test('standalone gallery filters real results, orbits a part and downloads its analytic STEP offline', async ({
   page,
 }, info) => {
-  // The first test runs the entire 468-case gallery twice.
+  // The first test runs the entire 469-case gallery twice.
   if (process.env.CI) test.setTimeout(90_000)
   await page.context().setOffline(true)
   const errors: string[] = []
   page.on('pageerror', (err) => errors.push(err.message))
   await page.goto(pathToFileURL(resolve('dist/KernelGallery.html')).href)
-  await expect(page.locator('.tile')).toHaveCount(468, { timeout: 20000 })
+  await expect(page.locator('.tile')).toHaveCount(469, { timeout: 20000 })
   await expect(page.locator('.summary .fail')).toHaveText('0 failed')
   await page.screenshot({ path: info.outputPath('gallery.png') })
   await page.getByRole('button', { name: 'Booleans', exact: true }).click()

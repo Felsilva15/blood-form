@@ -11,7 +11,7 @@ priv struct PartDocument {
 }
 
 priv fn document_optional(key:str) -> bool {
-    key=="body_id" || key=="target_body" || key=="reducer" ||
+    key=="body_id" || key=="target_body" || key=="reducer" || key=="fillet_continuity" ||
     key=="equation_x" || key=="equation_y" || key=="equation_z" || key=="t_start" || key=="t_end" ||
     key=="trim_wires" || key=="pole_u" || key=="pole_v" || key=="control_net" || key=="facets" || key=="sheet_edge" || key=="target_edge" || key=="continuity" || key=="target_continuity" ||
     key=="tension" || key=="target_tension" ||

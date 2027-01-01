@@ -1,0 +1,60 @@
+namespace bloodform
+
+// Positive nth root for the normalized section and its inverse on a cut
+// lip. Scaling keeps the cube-root iteration in [1/8,1] near the axes.
+priv fn fillet_root(order:u32,value:f64) -> f64 {
+    if value<=0.0 { return 0.0 }
+    if order==3 { return value.sqrt().sqrt() }
+    let s=value
+    let scale:f64=1.0
+    while s<0.125 { s*=8.0; scale*=0.5 }
+    let x:f64=1.0
+    for i in 0..7u32 { x=(2.0*x+s/(x*x))/3.0 }
+    x*scale
+}
+
+// Unit superellipse x^n+y^n=1, n=3 for G2 and n=4 for G3. At x=0
+// the departure from the tangent is 1-y=x^n/n+O(x^(2n)). By symmetry
+// both ends have zero curvature, and G3 also has zero curvature slope.
+// Concentrate chord samples at the crown where the curvature is greatest.
+priv fn fillet_quadrant(order:u32,u:f64) -> XY {
+    let v=2.0*u-1.0
+    let t=u+0.25*v*(v*v-1.0)
+    let a=1.0-t
+    let sum=if order==2 { a*a*a+t*t*t } else { a*a*a*a+t*t*t*t }
+    let scale=fillet_root(order,sum)
+    XY { x:a/scale,y:t/scale }
+}
+
+// Use the perpendicular distances to the two incident planes as local
+// coordinates. At each contact the other plane is R*(1-a.b) away, just
+// as for a circular fillet. This affine map also preserves contact order
+// at non-right angles. R may vary linearly along the edge.
+priv fn smooth_fillet(mut faces:Vec<Polygon>,a:Point,b:Point,p:Point,op:Finish,gradient:Point,min_radius:f64) -> bool {
+    let span=1.0-dot(a,b)
+    if span<=TOL || span>=2.0-TOL { return false }
+    // At shallow corners the first and last chords may be indistinguishable
+    // from the support planes at model tolerance. Sample more coarsely
+    // in that case, preserving the two contacts and the diagonal exactly.
+    let steps=32u64
+    while steps>8 {
+        let first=fillet_quadrant(op.order,1.0/steps.to_f64())
+        if min_radius*span*(1.0-first.x)>4.0*TOL { break }
+        steps/=2
+    }
+    let prev=fillet_quadrant(op.order,0.0)
+    for i in 1..(steps+1) {
+        let next=fillet_quadrant(op.order,i.to_f64()/steps.to_f64())
+        let dx=prev.x-next.x
+        let dy=next.y-prev.y
+        let inset=span*(dy*(1.0-prev.x)+dx*(1.0-prev.y))
+        let raw=add(add(times(a,dy),times(b,dx)),times(gradient,inset))
+        let size=norm(raw)
+        if size<TOL { return false }
+        let normal=times(raw,1.0/size)
+        let plane=Plane {n:normal,h:dot(p,normal)-op.distance*inset/size}
+        if !trim_corner(mut faces,plane,op.owner) { return false }
+        prev=next
+    }
+    true
+}

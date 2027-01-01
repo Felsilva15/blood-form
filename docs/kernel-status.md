@@ -77,6 +77,18 @@ Run `pnpm build` and open `dist/KernelGallery.html`. Filter by test group or use
 | Exchange | IGES sensor hood, Twin gauge stand | [Rational spline panels with ports](iges.md) and [named 3MF component hierarchies](mesh-exchange.md#named-3mf-assemblies) |
 | Projected constraints | Projected ramp gauge, Gauge ring stop | [Signed offsets and tangency](sketch-links.md), [dimensioned expressions](parameters.md) |
 
+## Solid fillet continuity
+
+The [Fillet continuity study](../kernel/gallery/fillet_continuity.blood) uses a 64 × 48 mm block. In Top view the upper left corner is G1, the lower left G2 and the lower right G3. The upper right stays sharp. Each blend reaches both sides 16 mm from the original corner.
+
+Blood uses a circular section for G1. The [higher-order sections](../kernel/fillet_section.blood) follow the unit superellipse `xⁿ + yⁿ = 1` in the first quadrant. With `n = 3`, the normal departure from each tangent starts with a cubic term, so the cross-section curvature goes to zero at the contact. With `n = 4`, its rate of change also goes to zero. The kernel maps the endpoints to the same tangent points as the equivalent circular fillet, including on angled faces and edges with a linearly varying radius.
+
+Continuity describes each profile where it meets its supports. Separate intersecting blends can still meet at a miter. Blood samples the profiles for solid evaluation, measurements and STEP output. The [export tests](../tests/fillet-export.test.ts) check that higher-order rounds retain their sampled boundaries through STEP and do not acquire circular or toroidal measurements. Dense files can exceed the STEP reader’s limits, for example a tube with all four rims rounded. Save the native project to keep the editable profiles.
+
+## Verification snapshot for 469 cases
+
+The [compiled gallery](../tests/gallery.test.ts) covers 361 solids, 62 open sheets, 10 inspection surfaces and 36 expected refusals. It offers 333 editable projects, including 45 assemblies.
+
 ## Verification snapshot for 468 cases
 
 The [compiled gallery](../tests/gallery.test.ts) covers 360 solids, 62 open sheets, 10 inspection surfaces and 36 expected refusals. It offers 332 editable projects, including 45 assemblies.

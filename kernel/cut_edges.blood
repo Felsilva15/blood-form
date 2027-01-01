@@ -45,12 +45,20 @@ priv fn cut_depth(stock:[Polygon],basis:Frame,p:Pose,h:Span) -> CutDepth {
 }
 
 @derive(Copy)
-priv struct LipFinish { owner:u32,distance:f64,rounded:bool,side:f64=0.0 }
+priv struct LipFinish { owner:u32,distance:f64,rounded:bool,side:f64=0.0,order:u32=1 }
 
 priv fn lip_offset(f:LipFinish,depth:f64) -> f64 {
     let r=f.distance
     if depth>=r { return 0.0 }
     if !f.rounded { return if f.side>0.0 { f.side*(1.0-depth/r) } else { r-depth } }
+    if f.order>1 {
+        // Invert the profile at a shared depth. Factor 1-v^n to keep
+        // shallow levels accurate when adjacent walls have unequal sizes.
+        let t=depth/r
+        let v=1.0-t
+        let power=if f.order==2 { t*(1.0+v+v*v) } else { t*(1.0+v)*(1.0+v*v) }
+        return r*(1.0-fillet_root(f.order,power))
+    }
     r-std.num.max(0.0,depth*(2.0*r-depth)).sqrt()
 }
 
@@ -107,7 +115,12 @@ priv fn lip_band(mut faces:Vec<Polygon>,corners:[Point],walls:[Plane],ops:[LipFi
     for op in ops {
         if op.distance<=0.0 { continue }
         levels.push(op.distance)
-        if op.rounded {
+        if op.order>1 {
+            for i in 1..32u64 {
+                let q=fillet_quadrant(op.order,i.to_f64()/32.0)
+                levels.push(op.distance*(1.0-q.y))
+            }
+        } else if op.rounded {
             for i in 1..16u64 { levels.push(op.distance*(1.0-(PI*i.to_f64()/32.0).sin())) }
         }
     }
@@ -159,7 +172,8 @@ priv fn dress_cut(mut faces:Vec<Polygon>,fs:[Feature],edits:[EdgeEdit],f:Feature
         let slot=key%100
         if key<401 && (slot==0 || slot>count || key>=300) { return prefix+21 }
         let face:view Feature=fs[edit.feature]
-        let op=LipFinish { owner:edit.feature.to_u32(),distance:edge_size(face),rounded:face.dress==1,side:face.second_bevel }
+        let op=LipFinish { owner:edit.feature.to_u32(),distance:edge_size(face),rounded:face.dress==1,
+            side:face.second_bevel,order:face.fillet_continuity }
         if face.end_radius!=0.0 {
             if (key<100 && depth.high_open) || (key>=100 && key<200 && depth.low_open) { return prefix+21 }
             if f.through && (!depth.low_open || !depth.high_open) { return prefix+21 }

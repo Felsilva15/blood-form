@@ -220,6 +220,7 @@ function defaults() {
     second: 0,
     draft: 0,
     dress: 0,
+    fillet_continuity: undefined as number | undefined,
     end_radius: 0,
     second_bevel: 0,
     edge: 0,
@@ -648,6 +649,12 @@ function readPart(raw: ComponentPart, invalid: Error, depth = 0): ComponentPart 
         )
           throw invalid
         f.opening_faces = value.map(({ reference, face }) => ({ reference, face }))
+        continue
+      }
+      if (key === 'fillet_continuity') {
+        if (value === undefined) continue
+        if (value !== 1 && (input.dress !== 1 || (value !== 2 && value !== 3))) throw invalid
+        f.fillet_continuity = value
         continue
       }
       if (key === 'extra_edges') {

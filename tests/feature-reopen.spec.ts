@@ -12,7 +12,7 @@ test('gallery projects preserve corrected geometry and rim picks after invalid p
   context,
   page,
 }) => {
-  // This test opens, edits, saves and reopens fourteen designs using software WebGL in CI.
+  // This test opens, edits, saves and reopens gallery designs using software WebGL in CI.
   test.setTimeout(process.env.CI ? 360_000 : 60_000)
   await context.setOffline(true)
   const errors: string[] = []
@@ -20,7 +20,7 @@ test('gallery projects preserve corrected geometry and rim picks after invalid p
   const gallery = await context.newPage()
   gallery.on('pageerror', (error) => errors.push(error.message))
   await gallery.goto(offline('KernelGallery'))
-  await expect(gallery.locator('.tile')).toHaveCount(468, { timeout: 20000 })
+  await expect(gallery.locator('.tile')).toHaveCount(469, { timeout: 20000 })
   await page.goto(offline('BloodForm'))
   await expect(page.locator('#loading')).toBeHidden()
   for (const [title, field, bad, value, featureName] of [
@@ -30,6 +30,7 @@ test('gallery projects preserve corrected geometry and rim picks after invalid p
     ['Four direct tube rims', 'Radius', '4', '1.5'],
     ['Annular channel', 'Thickness', '8', '3'],
     ['Tapered fillet', 'End radius', '100', '3'],
+    ['Fillet continuity study', 'Radius', '0', '12', 'G3 curvature rate'],
     ['Two-distance chamfer', 'Second distance', '100', '4'],
     ['Hollow sphere', 'Thickness', '20', '4'],
     ['Intersecting drums', 'Diameter', '0', '18'],
@@ -68,6 +69,9 @@ test('gallery projects preserve corrected geometry and rim picks after invalid p
       await row.dblclick()
       const input = page.getByRole('spinbutton', { name: field, exact: true })
       const accept = page.getByRole('button', { name: 'Accept', exact: true })
+      if (title === 'Fillet continuity study') {
+        await expect(page.getByRole('combobox', { name: 'Continuity' })).toHaveValue('3')
+      }
       if (title === 'Four direct tube rims') {
         for (const rim of ['Top bore rim', 'Bottom bore rim', 'Top outer rim', 'Bottom outer rim'])
           await expect(page.locator('#properties')).toContainText(rim)
@@ -105,6 +109,9 @@ test('gallery projects preserve corrected geometry and rim picks after invalid p
       expect(await page.locator('#details').textContent()).toBe(before)
       await row.dblclick()
       expect(Number(await input.inputValue())).toBe(Number(value))
+      if (title === 'Fillet continuity study') {
+        await expect(page.getByRole('combobox', { name: 'Continuity' })).toHaveValue('3')
+      }
       await page.keyboard.press('Escape')
     })
   }

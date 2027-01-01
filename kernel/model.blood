@@ -156,7 +156,7 @@ priv fn apply_feature(mut history: History, f: Feature, id: u32,fs:[Feature]) ->
         history.sets[id].basis=basis.clone()
         let result = dress_tool(mut tool,fs,edits,f,pose,h,id,mut history.sets[id],history.model.faces)
         if result!=0 { return result }
-        if history.count==1 && edits.len()==1 && edits[0].code==300 {
+        if history.count==1 && edits.len()==1 && edits[0].code==300 && fs[edits[0].feature].fillet_continuity==1 {
             history.rounded=blended_box(f,h,pose,basis,edge_size(fs[edits[0].feature]))
         }
         tag_supports(mut tool,f,id,n,pose,fs,mut history.chamfer_faces)

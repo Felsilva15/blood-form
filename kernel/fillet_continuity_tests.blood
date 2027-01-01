@@ -1,0 +1,121 @@
+namespace bloodform
+
+test "higher order fillets match both tangent lines through the selected derivative" {
+    for order in [2u32,3u32] {
+        let first=fillet_quadrant(order,0.0)
+        let last=fillet_quadrant(order,1.0)
+        assert first.x==1.0 && first.y==0.0 && last.x==0.0 && last.y==1.0
+        let mid=fillet_quadrant(order,0.5)
+        let diagonal=if order==2 { 0.7937005259840998 } else { 0.8408964152537145 }
+        assert (mid.x-diagonal).abs()<1e-12 && (mid.y-diagonal).abs()<1e-12
+        // With h measured along each tangent, the normal departure is
+        // h^3/3 for G2 or h^4/4 for G3 to leading order, at BOTH supports.
+        for t in [0.01f64,0.0075f64,0.005f64] {
+            let a=fillet_quadrant(order,t)
+            let b=fillet_quadrant(order,1.0-t)
+            let scale=if order==2 { a.y*a.y*a.y/3.0 } else { a.y*a.y*a.y*a.y/4.0 }
+            assert ((1.0-a.x)/scale-1.0).abs()<0.00001
+            assert ((1.0-b.y)/scale-1.0).abs()<0.00001
+        }
+    }
+}
+
+test "fillet continuity changes a solid while preserving both tangent points and an editable radius" {
+    let base=Feature {width:60.0,length:60.0,depth:40.0}
+    let volume=0.0
+    for order in 1..4u32 {
+        let h=History {}
+        let finish=Feature {dress:1,edge:204,reference:1,radius:17.0,fillet_continuity:order}
+        assert replay([base.clone(),finish],mut h)==0
+        assert watertight(h)
+        let v=volume_of(h.model.faces)
+        assert v>volume && v<144000.0
+        volume=v
+        // Independent quarter-superellipse areas for powers 2, 3 and 4.
+        let area=if order==1 { PI/4.0 } else if order==2 { 0.883319375142725 } else { 0.927037338650686 }
+        assert ((144000.0-v)/(17.0*17.0*40.0)-(1.0-area)).abs()<0.001
+        let out=tessellate(h.model.faces)
+        let grip:Vec<f64>=[30.0,-30.0,20.0,0.0,0.0,0.0]
+        assert finish_grip(out.mesh.vertices,out.mesh.indices,out.owners,1,mut grip)==6
+        let u=if order==1 { 0.7071067811865475 } else if order==2 { 0.7937005259840998 } else { 0.8408964152537145 }
+        let x=13.0+17.0*u
+        assert norm(sub(at3(grip,0),vec(x,-x,20.0)))<1e-6
+        assert norm(sub(at3(grip,1),unit(vec(1.0,-1.0,0.0))))<1e-6
+        for p in [vec(30.0,-13.0,0.0),vec(13.0,-30.0,0.0)] {
+            let found=for face in h.model.faces {
+                if face.owner==1 && (for q in face.pts { if norm(sub(p,q))<1e-5 { break true } } else { false }) { break true }
+            } else { false }
+            assert found
+        }
+    }
+}
+
+test "invalid solid fillet orders fail before geometry is built" {
+    let f=Feature {dress:1,edge:204,reference:1,radius:1.0}
+    for bad in [0u32,4u32,42u32] {
+        assert check_finishes([Feature {},Feature { fillet_continuity:bad,..f.clone() }])==221
+    }
+    assert check_finishes([Feature {fillet_continuity:2}])==121
+    assert check_finishes([Feature {},Feature {dress:2,bevel:1.0,fillet_continuity:3,..f}])==221
+}
+
+test "shallow higher order corners keep both contacts at the minimum radius" {
+    let base=Feature {shape:3,sides:64,width:60.0,length:60.0,depth:20.0}
+    for order in [2u32,3u32] {
+        for end in [0.0f64,1.0f64] {
+            let fillet=Feature {dress:1,edge:202,reference:1,radius:0.01,end_radius:end,fillet_continuity:order}
+            let h=History {}
+            assert replay([base.clone(),fillet],mut h)==0
+            assert watertight(h)
+            let count=0u32
+            for face in h.model.faces { if face.owner==1 { count+=1 } }
+            assert count>=8
+        }
+    }
+}
+
+test "a grouped pocket lip uses higher order sections at matched miters" {
+    let base=Feature {width:60.0,length:40.0,depth:12.0}
+    let pocket=Feature {width:20.0,length:10.0,depth:6.0,cut:true,reference:1}
+    let last=0.0
+    for order in 1..4u32 {
+        let round=Feature {dress:1,reference:2,edge:1,radius:2.0,fillet_continuity:order}
+        for edge in 2..5u64 { round.extra_edges.push(EdgeRef {edge,reference:2}) }
+        let h=History {}
+        assert replay([base.clone(),pocket.clone(),round],mut h)==0
+        let volume=volume_of(h.model.faces)
+        assert volume>last && volume<27600.0
+        assert watertight(h)
+        last=volume
+    }
+}
+
+test "graduated upright and oblique edge sections preserve volume ordering at each continuity" {
+    for shape in [0u32,3u32] {
+        let last=0.0
+        for order in 1..4u32 {
+            let stock=Feature {width:60.0,length:60.0,depth:20.0,shape,sides:6}
+            let round=Feature {dress:1,edge:202,reference:1,radius:3.0,end_radius:7.0,fillet_continuity:order}
+            let h=History {}
+            assert replay([stock,round],mut h)==0
+            let volume=volume_of(h.model.faces)
+            assert volume>last
+            assert watertight(h)
+            last=volume
+        }
+    }
+}
+
+test "smooth fillets dress both a chamfer boundary and the exposed end of a round" {
+    for dress in [1u32,2u32] {
+        let base=Feature { width:60.0,length:40.0,depth:12.0 }
+        let first=Feature { dress,reference:1,edge:1,bevel:3.0,radius:3.0 }
+        let key:u64=if dress==1 {402} else {465}
+        for order in [2u32,3u32] {
+            let second=Feature { dress:1,reference:2,edge:key,radius:0.5,fillet_continuity:order }
+            let after=History {}
+            assert replay([base.clone(),first.clone(),second],mut after)==0
+            assert watertight(after)
+        }
+    }
+}

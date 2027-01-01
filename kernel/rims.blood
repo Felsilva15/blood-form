@@ -1,6 +1,5 @@
 namespace bloodform
 
-@derive(Copy)
 priv struct Rim {
     primary:Finish
     slot:u64=0
@@ -45,6 +44,13 @@ priv fn corner_sample(op:Finish,r:f64,j:u64,count:u64) -> XY {
         let s=if j==0 { 0.0 } else { t/2.0f64.sqrt() }
         return XY {x:s,y:if j==0 { r+t } else { r-s }}
     }
+    if op.order>1 {
+        // Local axes are the wall and the 45-degree chamfer, with the
+        // original edge at (0,r). Both contacts stay t from this corner.
+        let q=fillet_quadrant(op.order,j.to_f64()/count.to_f64())
+        let x=t*(1.0-q.x)/2.0f64.sqrt()
+        return XY { x, y:r+t*(1.0-q.y)-x }
+    }
     let angle=PI*j.to_f64()/(4.0*count.to_f64())
     XY { x:op.distance*(1.0-angle.cos()),y:r+t-op.distance*angle.sin() }
 }
@@ -59,8 +65,11 @@ priv fn rim_band(mut faces:Vec<Polygon>,f:Feature,p:Pose,z:f64,top:bool,band:Rim
     let owners:Vec<u32>=[]
     if op.rounded {
         for j in 0..17u64 {
-            let t=j.to_f64()*PI/32.0
-            samples.push(XY { x:r*(1.0-t.cos()),y:r*(1.0-t.sin()) })
+            let q=if op.order>1 { fillet_quadrant(op.order,j.to_f64()/16.0) } else {
+                let t=j.to_f64()*PI/32.0
+                XY { x:t.cos(),y:t.sin() }
+            }
+            samples.push(XY { x:r*(1.0-q.x),y:r*(1.0-q.y) })
             if j>0 { owners.push(op.owner) }
         }
     } else {
@@ -112,7 +121,8 @@ priv fn dress_rims(mut faces:Vec<Polygon>,fs:[Feature],edits:[EdgeEdit],f:Featur
     for edit in edits {
         let id=edit.feature
         let change:view Feature=fs[id]
-        let op=Finish {owner:id.to_u32(),distance:edge_size(change),rounded:change.dress==1}
+        let op=Finish {owner:id.to_u32(),distance:edge_size(change),rounded:change.dress==1,
+            order:change.fillet_continuity}
         let prefix=(id.to_u32()+1)*100
         let source=if edit.code>=401 { edge_ref(fs[edit.parent],(edit.code-401)/100).edge } else { edit.code }
         let status=if source==301 { rim_edit(mut top,edit,op,limit,upper) }
@@ -122,7 +132,7 @@ priv fn dress_rims(mut faces:Vec<Polygon>,fs:[Feature],edits:[EdgeEdit],f:Featur
         if rim_depth(top)+rim_depth(bottom)>=h.high-h.low-TOL { return prefix+22 }
     }
     for high in [true,false] {
-        let band=if high { top } else { bottom }
+        let band=if high { top.clone() } else { bottom.clone() }
         let parent=band.primary.owner
         if band.primary.rounded || parent==owner { continue }
         let key=401+band.slot*100

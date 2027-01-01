@@ -16,11 +16,12 @@ test('the radius arrow follows the projected fillet normal as the view and radiu
   await openProject(page, doc)
   await page.getByRole('button', { name: 'Round corner', exact: true }).dblclick()
   const guides = page.locator('#guides')
-  const check = async (radius: number) => {
+  const check = async (radius: number, order = 1) => {
     await expect(guides.locator('.handle text')).toHaveText(radius + ' mm')
     // The lower tip of edge 204 is (30, -30, 0). Its vector from world zero
-    // projects parallel to the radial normal at the middle of the 90° arc.
-    const { alignment, error } = await guides.evaluate((svg, radius) => {
+    // projects parallel to the normal at the diagonal of all three sections.
+    const inset = (radius * (1 - 2 ** (-1 / (order + 1)))) / 30
+    const { alignment, error } = await guides.evaluate((svg, setback) => {
       const edge = svg.querySelector<SVGPathElement>('.reference-edge')!.getBoundingClientRect()
       const origin = svg.querySelector<SVGCircleElement>('.world-origin .zero')!.getScreenCTM()!
       const base = svg.querySelector<SVGCircleElement>('.handle circle')!.getScreenCTM()!
@@ -29,12 +30,11 @@ test('the radius arrow follows the projected fillet normal as the view and radiu
       const y = edge.bottom
       const dx = x - origin.e
       const dy = y - origin.f
-      const setback = (radius * (1 - Math.SQRT1_2)) / 30
       return {
         alignment: (shaft.a * dx + shaft.b * dy) / (Math.hypot(dx, dy) * Math.hypot(shaft.a, shaft.b)),
         error: Math.hypot(base.e - x + dx * setback, base.f - (y - edge.height / 2) + dy * setback),
       }
-    }, radius)
+    }, inset)
     expect(alignment).toBeGreaterThan(Math.cos(Math.PI / 180))
     expect(error).toBeLessThan(1)
   }
@@ -51,4 +51,8 @@ test('the radius arrow follows the projected fillet normal as the view and radiu
   await check(17)
   await page.getByRole('spinbutton', { name: 'Radius', exact: true }).fill('8')
   await check(8)
+  for (const order of [2, 3, 1]) {
+    await page.getByRole('combobox', { name: 'Continuity' }).selectOption(String(order))
+    await check(8, order)
+  }
 })

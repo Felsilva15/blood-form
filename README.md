@@ -168,6 +168,10 @@ Drag the red arrow or its number along the shaft to increase the dimension. Drag
 
 For **Fillet**, the arrow sits on the rounded face and follows its surface normal as you orbit or adjust the radius. The dashed line marks the original sharp edge.
 
+Choose **Model → Fillet → Continuity** before or after picking edges. **G1 Tangent** uses a circular section and is the default for existing projects. **G2 Curvature** also matches the adjoining faces’ curvature at each contact. **G3 Curvature rate** additionally matches how fast that curvature changes. For G2 and G3, **Radius** sets the same contact points as a circular fillet while the curvature varies across the blend.
+
+Open **Fillets → Fillet continuity study** in the gallery and switch to **Top** to compare all three profiles at 16 mm. Save a `.bloodform` project to keep them editable. STEP exports the [sampled boundary](docs/kernel-status.md#solid-fillet-continuity) for G2 and G3.
+
 Select an edge or rim and choose **Modify → Offset Edge** to drag the arrow. Press **O** for a [free mouse preview](docs/direct-face.md#offset-edge) instead. Press **S** to offset both faces, then right-click to accept. Select a new planar strip and press **Q** to raise or recess it.
 
 Select edges before or after starting **Fillet** or **Chamfer**. Click an edge to toggle it in the preview, or use **×** to remove a reference. For eligible straight edges, expand **Variable radius** or **Unequal setbacks** to set the second value. A zero second value uses the initial size for both. Accept the preview to create one feature for the selected set.
